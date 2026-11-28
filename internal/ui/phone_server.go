@@ -203,6 +203,7 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["GET /api/chats/{id}/items/{index}/images/{n}"] = server.itemImage
 	routes["POST /api/chats/{id}/message"] = server.editMessage
 	routes["POST /api/chats/{id}/version"] = server.selectVersion
+	routes["POST /api/chats/{id}/queue"] = server.editQueue
 	routes["POST /api/attachments"] = server.uploadAttachment
 	syncEngine := server.ui.syncEngine()
 	syncEngine.Identity = server.fingerprint
@@ -228,13 +229,16 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["GET /api/files/download"] = server.projectFiles(remoteapi.DownloadFile)
 	routes["POST /api/files/upload"] = server.projectFiles(remoteapi.UploadFile)
 	routes["POST /api/send"] = server.send
+	routes["POST /api/sidebar"] = server.changeSidebar
 	routes["POST /api/stop"] = server.stop
 	routes["POST /api/approve"] = server.approve
 	routes["GET /api/review"] = server.review
+	routes["GET /api/search"] = server.searchChats
 	routes["POST /api/answer"] = server.answer
 	routes["POST /api/preferences"] = server.setPreferences
 	routes["POST /api/memory"] = server.setMemory
 	routes["POST /api/wrap-up"] = server.setWrapUp
+	routes["POST /api/dynamic-compaction"] = server.setDynamicCompaction
 	routes["GET /api/projects"] = server.projectFolders
 	routes["POST /api/projects"] = server.addProject
 	routes["POST /api/projects/{action}"] = server.changeProject
@@ -477,6 +481,20 @@ func (ui *desktopUI) chatByID(id string) *conversation {
 
 // phoneChats are the chats the phone sees: this computer's. Those of SSH
 // machines stay in the window.
+// searchChats is GET /api/search?q= (#700): the chats the phone lists, by
+// their title or their messages.
+func (server *remoteServer) searchChats(writer http.ResponseWriter, req *http.Request) {
+	var entries []remoteapi.SearchEntry
+	server.onUI(func() {
+		for _, chat := range server.ui.chats {
+			if chat.Config.MachineID == "" {
+				entries = append(entries, remoteapi.NewSearchEntry(chat.ID, chat.Title, remoteapi.ChatTexts(chat.Items)))
+			}
+		}
+	})
+	remoteapi.SearchChats(writer, req, entries)
+}
+
 func phoneChats(all []*conversation) []remoteapi.Chat {
 	chats := []remoteapi.Chat{}
 	for _, chat := range all {
@@ -485,6 +503,59 @@ func phoneChats(all []*conversation) []remoteapi.Chat {
 		}
 	}
 	return chats
+}
+
+// phoneSidebar is the order of the desktop's own projects and chats, the
+// ones the phone lists: a server's or an SSH machine's keys stay here (#699).
+func (ui *desktopUI) phoneSidebar() remoteapi.SidebarOrder {
+	own := func(key string) bool {
+		if id, ok := strings.CutPrefix(key, "chat:"); ok {
+			return !strings.Contains(id, ":")
+		}
+		project, ok := strings.CutPrefix(key, "project:")
+		return ok && !strings.Contains(project, "|")
+	}
+	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}}
+	for _, key := range ui.pinned {
+		if own(key) {
+			order.Pinned = append(order.Pinned, key)
+		}
+	}
+	for key, rank := range ui.sideRank {
+		if own(key) {
+			order.Rank[key] = rank
+		}
+	}
+	return order
+}
+
+// changeSidebar is POST /api/sidebar: the phone pins or moves one of the
+// desktop's own projects or chats, as the sidebar's menu does (#699).
+func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.Request) {
+	var change remoteapi.SidebarChange
+	if core.ReadJSON(req, &change) != nil {
+		core.Fail(writer, 400, "Invalid request")
+		return
+	}
+	var err error
+	var out remoteapi.SidebarOrder
+	server.onUI(func() {
+		ui := server.ui
+		order := remoteapi.SidebarOrder{Pinned: ui.pinned, Rank: ui.sideRank}
+		if err = order.Apply(change, time.Now().UnixNano()); err != nil {
+			return
+		}
+		ui.pinned, ui.sideRank = order.Pinned, order.Rank
+		ui.save()
+		ui.renderChats()
+		server.chatsChanged()
+		out = ui.phoneSidebar()
+	})
+	if err != nil {
+		core.Fail(writer, 400, err.Error())
+		return
+	}
+	core.WriteJSON(writer, 200, map[string]any{"sidebar": out})
 }
 
 func chatSummary(chat *conversation) remoteapi.Chat {
@@ -586,7 +657,7 @@ func (server *remoteServer) state(writer http.ResponseWriter, _ *http.Request) {
 			worktrees[folder] = project
 		}
 		out = map[string]any{"name": server.name, "projects": projects, "worktrees": worktrees, "workspace": workspace,
-			"projectManagement": true, "projectActions": true, "chats": chats, "current": current, "settings": server.ui.settingsForPhone()}
+			"projectManagement": true, "projectActions": true, "chats": chats, "sidebar": server.ui.phoneSidebar(), "current": current, "settings": server.ui.settingsForPhone()}
 	})
 	core.WriteJSON(writer, http.StatusOK, out)
 }
@@ -821,7 +892,7 @@ func (server *remoteServer) flush() {
 	}
 	if server.chatsDirt {
 		chats := phoneChats(server.ui.chats)
-		server.broadcast("chats", map[string]any{"chats": chats})
+		server.broadcast("chats", map[string]any{"chats": chats, "sidebar": server.ui.phoneSidebar()})
 	}
 	for chat, indexes := range server.dirty {
 		for index := range indexes {
@@ -990,6 +1061,74 @@ func (server *remoteServer) answer(writer http.ResponseWriter, req *http.Request
 	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (server *remoteServer) editQueue(writer http.ResponseWriter, req *http.Request) {
+	var args remoteapi.QueueAction
+	if core.ReadJSON(req, &args) != nil {
+		core.Fail(writer, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	status := http.StatusOK
+	problem := ""
+	server.onUI(func() {
+		chat := server.ui.chatByID(req.PathValue("id"))
+		if chat == nil {
+			status, problem = http.StatusNotFound, "Chat not found"
+			return
+		}
+		waiting := lane(chat, args.Steer)
+		switch args.Action {
+		case "move":
+			to := args.Index + args.Delta
+			if args.Index >= 0 && to >= 0 && args.Index < len(chat.queue) && to < len(chat.queue) {
+				chat.queue[args.Index], chat.queue[to] = chat.queue[to], chat.queue[args.Index]
+			}
+		case "remove":
+			if args.Index >= 0 && args.Index < len(*waiting) {
+				*waiting = append((*waiting)[:args.Index], (*waiting)[args.Index+1:]...)
+			}
+		case "send_now":
+			if args.Index >= 0 && args.Index < len(chat.queue) {
+				msg := chat.queue[args.Index]
+				chat.queue = append(chat.queue[:args.Index], chat.queue[args.Index+1:]...)
+				if chat.run != nil {
+					chat.steer = append(chat.steer, msg)
+				} else {
+					if server.ui.current != chat {
+						server.ui.openLocalChat(chat)
+					}
+					server.ui.start(msg)
+				}
+			}
+		case "edit":
+			if args.Index >= 0 && args.Index < len(*waiting) {
+				text := strings.TrimSpace(args.Text)
+				msg := (*waiting)[args.Index]
+				if text == "" && len(msg.Images) == 0 && len(msg.Files) == 0 {
+					*waiting = append((*waiting)[:args.Index], (*waiting)[args.Index+1:]...)
+				} else {
+					msg.Content = agent.AttachmentText(text, msg.Files)
+					(*waiting)[args.Index] = msg
+				}
+			}
+		case "clear":
+			chat.queue, chat.steer = nil, nil
+		default:
+			status, problem = http.StatusBadRequest, "Unknown queue action"
+			return
+		}
+		if server.ui.current == chat {
+			server.ui.renderQueue()
+		} else {
+			server.metaChanged(chat)
+		}
+	})
+	if problem != "" {
+		core.Fail(writer, status, problem)
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+}
+
 // review is the files of an edit waiting for approval (#242).
 func (server *remoteServer) review(writer http.ResponseWriter, req *http.Request) {
 	files := server.ui.backend.Review(req.URL.Query().Get("id"))
@@ -1065,7 +1204,7 @@ func (ui *desktopUI) settingsForPhone() map[string]any {
 			accounts = append(accounts, remoteapi.Account{ID: conn.ID, Name: conn.Name, Provider: conn.Provider, Kind: agent.ProviderName(conn.Provider), Problem: ui.modelUnavailable[conn.ID], DefaultModels: conn.DefaultModels})
 		}
 	}
-	return map[string]any{"defaultPresets": true, "autoResume": ui.autoResume, "userPreferences": ui.userInstructions, "preferencesEditable": true, "memory": !ui.memoryOff, "wrapUp": !ui.wrapUpOff, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
+	return map[string]any{"defaultPresets": true, "autoResume": ui.autoResume, "userPreferences": ui.userInstructions, "preferencesEditable": true, "memory": !ui.memoryOff, "wrapUp": !ui.wrapUpOff, "dynamicCompaction": !ui.classicCompaction, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
 		"namingModel":  ui.namingModel,
 		"approvalMode": agent.ApprovalFor(ui.approvalMode, ui.cfg), "autoMode": agent.AutoModeOffered(ui.cfg), "loading": ui.modelsLoading, "window": agent.ModelContextWindow(ui.resolveModel(ui.cfg))}
 }

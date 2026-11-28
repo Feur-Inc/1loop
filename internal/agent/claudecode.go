@@ -839,7 +839,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			// an empty folder of this computer that stands for it.
 			dir = machineDir
 		}
-		cmd, err := claudeCommand(context.Background(), cfg.ClaudeHome, dir, args...)
+		cmd, err := claudeCommand(context.WithoutCancel(ctx), cfg.ClaudeHome, dir, args...)
 		if err != nil {
 			for _, clean := range cleanup {
 				clean()

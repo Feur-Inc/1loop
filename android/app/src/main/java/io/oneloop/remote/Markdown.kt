@@ -3,10 +3,13 @@
 package io.oneloop.remote
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.net.Uri
+import android.provider.Browser
 import android.text.Spannable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -46,6 +49,7 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.widget.TextViewCompat
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
+import io.noties.markwon.MarkwonConfiguration
 import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.core.spans.LinkSpan
 import io.noties.markwon.ext.latex.JLatexMathPlugin
@@ -87,6 +91,20 @@ private fun markdownRenderer(context: Context, textSize: Float) = Markwon.builde
         builder.theme().textColor(Palette.text.toArgb())
     })
     .usePlugin(object : AbstractMarkwonPlugin() {
+        override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
+            builder.linkResolver { view, link ->
+                fileLinkCitation(link)?.let { citation ->
+                    @Suppress("UNCHECKED_CAST")
+                    (view.tag as? ((Citation) -> Unit))?.invoke(citation)
+                    return@linkResolver
+                }
+                val external = safeExternalLink(link) ?: return@linkResolver
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(external))
+                    .putExtra(Browser.EXTRA_APPLICATION_ID, view.context.packageName)
+                runCatching { view.context.startActivity(intent) }
+            }
+        }
+
         override fun configureTheme(builder: MarkwonTheme.Builder) {
             builder.linkColor(Palette.amber.toArgb())
                 .codeBackgroundColor(Palette.raised.toArgb())
@@ -95,6 +113,43 @@ private fun markdownRenderer(context: Context, textSize: Float) = Markwon.builde
         }
     })
     .build()
+
+private val externalLinkSchemes = setOf("http", "https", "mailto", "tel")
+private val fileLineFragment = Regex("""^L(\d+)(?:-L?(\d+))?$""", RegexOption.IGNORE_CASE)
+
+/**
+ * Only web, mail and phone links are handed to Android's ACTION_VIEW.
+ * Passing file:// (or content:// / intent://) URIs directly to startActivity
+ * throws FileUriExposedException on Android 7+ (#671).
+ */
+internal fun safeExternalLink(link: String): String? {
+    val trimmed = link.trim()
+    val colon = trimmed.indexOf(':')
+    if (colon <= 0) return null
+    val scheme = trimmed.substring(0, colon).lowercase()
+    return if (scheme in externalLinkSchemes) trimmed else null
+}
+
+/**
+ * Parses a markdown file:// link (such as file:///path/to/file.go#L10-L20)
+ * into a Citation so tapping it opens in the Files panel instead of crashing
+ * Android with FileUriExposedException (#671).
+ */
+internal fun fileLinkCitation(link: String): Citation? {
+    val trimmed = link.trim()
+    if (!trimmed.startsWith("file:", ignoreCase = true)) return null
+    val hash = trimmed.indexOf('#')
+    val beforeFragment = if (hash >= 0) trimmed.substring(0, hash) else trimmed
+    val fragment = if (hash >= 0) trimmed.substring(hash + 1) else ""
+    val decodedPath = runCatching { java.net.URI(beforeFragment).path }.getOrNull()
+        ?: beforeFragment.replaceFirst(Regex("^file:(?://)?", RegexOption.IGNORE_CASE), "")
+    val path = decodedPath.trim()
+    if (path.isEmpty()) return null
+    val match = fileLineFragment.matchEntire(fragment)
+    val start = match?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val end = match?.groupValues?.get(2)?.toIntOrNull() ?: start
+    return Citation(path, start, end)
+}
 
 // Markwon uses $$ for inline math. Normalize the model's common TeX delimiters,
 // preserving code examples and escaped dollars verbatim. Incomplete streaming
@@ -199,11 +254,13 @@ private class CiteChip : ReplacementSpan() {
     }
 }
 
+/** What a tap on the text's citations and references does: the TextView's tag. */
+private class MarkdownLinks(val onCite: ((Citation) -> Unit)?, val onRef: ((String) -> Unit)?)
+
 /** A tap on a chip hands the citation to the TextView's tag (Markdown's onCite). */
 private class CiteSpan(val link: String) : ClickableSpan() {
     override fun onClick(widget: View) {
-        @Suppress("UNCHECKED_CAST")
-        val onCite = (widget.tag as? ((Citation) -> Unit)) ?: return
+        val onCite = (widget.tag as? MarkdownLinks)?.onCite ?: return
         val lines = link.removePrefix(CITE_SCHEME).substringBefore(':')
         onCite(Citation(link.substringAfter(':').substringAfter(':'), lines.substringBefore('-').toInt(), lines.substringAfter('-').toInt()))
     }
@@ -211,6 +268,42 @@ private class CiteSpan(val link: String) : ClickableSpan() {
     override fun updateDrawState(paint: TextPaint) {
         paint.isUnderlineText = false
     }
+}
+
+/** An issue or pull request cited (#12, owner/name#12, or its GitHub address): a tap opens it (#698, the desktop's references.go). */
+private class RefSpan(val ref: String) : ClickableSpan() {
+    override fun onClick(widget: View) {
+        (widget.tag as? MarkdownLinks)?.onRef?.invoke(ref)
+    }
+
+    override fun updateDrawState(paint: TextPaint) {
+        paint.color = Palette.amber.toArgb()
+        paint.isUnderlineText = false
+    }
+}
+
+// #12 or owner/name#12, as gitrepo.ParseRef reads them, not inside a word or a path.
+private val refText = Regex("""(?<![\w/.#-])(?:[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100})?#[1-9][0-9]{0,6}(?![\w])""")
+private val refURL = Regex("""^https?://(?:www\.)?github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+/(?:pull|issues)/[1-9][0-9]{0,6}(?:[/?#]\S*)?$""")
+
+/** The text rendered with its issues and pull requests made references: GitHub addresses, and #12 outside code and links. */
+private fun references(rendered: Spanned): Spanned {
+    val text = rendered as? Spannable ?: SpannableStringBuilder(rendered)
+    for (link in text.getSpans(0, text.length, LinkSpan::class.java).filter { refURL.matches(it.link) }) {
+        val start = text.getSpanStart(link)
+        val end = text.getSpanEnd(link)
+        text.removeSpan(link)
+        text.setSpan(RefSpan(link.link), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    for (match in refText.findAll(text)) {
+        val start = match.range.first
+        val end = match.range.last + 1
+        val taken = text.getSpans(start, end, Any::class.java).any {
+            it is LinkSpan || it is ClickableSpan || it is io.noties.markwon.core.spans.CodeSpan || it is io.noties.markwon.core.spans.CodeBlockSpan
+        }
+        if (!taken) text.setSpan(RefSpan(match.value), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    return text
 }
 
 /** The text rendered, its citation links made chips. */
@@ -228,12 +321,12 @@ private fun chips(rendered: Spanned): Spanned {
     return text
 }
 
-private fun markdownParts(renderer: Markwon, text: String): List<MarkdownPart> {
+private fun markdownParts(renderer: Markwon, text: String, refs: Boolean = false): List<MarkdownPart> {
     val parts = mutableListOf<MarkdownPart>()
     val parsed = renderer.parse(normalizeMath(text))
     var section = Document()
     fun flush() {
-        if (section.firstChild != null) parts.add(MarkdownPart.Text(chips(renderer.render(section))))
+        if (section.firstChild != null) parts.add(MarkdownPart.Text(chips(renderer.render(section)).let { if (refs) references(it) else it }))
         section = Document()
     }
     var node = parsed.firstChild
@@ -263,12 +356,14 @@ private fun markdownParts(renderer: Markwon, text: String): List<MarkdownPart> {
 }
 
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, onCite: ((Citation) -> Unit)? = null) {
+fun Markdown(text: String, modifier: Modifier = Modifier, onCite: ((Citation) -> Unit)? = null, onRef: ((String) -> Unit)? = null) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val textSize = with(density) { Type.body.fontSize.toPx() }
     val renderer = remember(context, textSize) { markdownRenderer(context, textSize) }
-    val parts = remember(renderer, text) { markdownParts(renderer, text) }
+    val refs = onRef != null
+    val parts = remember(renderer, text, refs) { markdownParts(renderer, text, refs) }
+    val links = MarkdownLinks(onCite, onRef)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (part in parts) when (part) {
             is MarkdownPart.Code -> CodeWell(part.content, part.language.ifEmpty { "code" })
@@ -276,10 +371,10 @@ fun Markdown(text: String, modifier: Modifier = Modifier, onCite: ((Citation) ->
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val tableWidth = maxOf(maxWidth, (part.columns * 140).dp)
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        MarkdownText(renderer, part.content, textSize, Modifier.width(tableWidth), onCite)
+                        MarkdownText(renderer, part.content, textSize, Modifier.width(tableWidth), links)
                     }
                 }
-            } else MarkdownText(renderer, part.content, textSize, Modifier.fillMaxWidth(), onCite)
+            } else MarkdownText(renderer, part.content, textSize, Modifier.fillMaxWidth(), links)
         }
     }
 }
@@ -311,7 +406,7 @@ private class MarkdownTextView(context: Context) : TextView(context) {
 }
 
 @Composable
-private fun MarkdownText(renderer: Markwon, text: Spanned, textSize: Float, modifier: Modifier, onCite: ((Citation) -> Unit)?) {
+private fun MarkdownText(renderer: Markwon, text: Spanned, textSize: Float, modifier: Modifier, links: MarkdownLinks) {
     val lineHeight = with(LocalDensity.current) { Type.body.lineHeight.toPx() }.toInt()
     AndroidView(
         modifier = modifier,
@@ -324,8 +419,12 @@ private fun MarkdownText(renderer: Markwon, text: Spanned, textSize: Float, modi
             movementMethod = TableAwareMovementMethod.create()
         } },
         update = { view ->
-            view.tag = onCite
+            view.tag = links
             view.change {
+                // Read here, not only when the view is made: a project's own theme (#704)
+                // changes the colours while the chat stays on screen.
+                view.setTextColor(Palette.text.toArgb())
+                view.setLinkTextColor(Palette.amber.toArgb())
                 view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSize)
                 TextViewCompat.setLineHeight(view, lineHeight)
                 renderer.setParsedMarkdown(view, text)

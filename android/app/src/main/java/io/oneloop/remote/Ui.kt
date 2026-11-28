@@ -74,7 +74,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,6 +94,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -153,6 +153,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
@@ -514,7 +515,7 @@ fun PairScreen(app: RemoteApp, pair: Screen.Pair) {
         app.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), textAlign = TextAlign.Center) }
         Spacer(Modifier.height(20.dp))
         Text(
-            "A paired phone can send messages and approve commands on the computer.",
+            "A paired phone can send messages and approve commands on ${pair.server.name}.",
             style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 320.dp),
         )
     }
@@ -545,10 +546,10 @@ fun ChatScreen(app: RemoteApp) {
     SharedFilesDialog(app) // files shared to 1loop from another app
     val page = app.repositoryOpen?.let { ChatPage("repository", it) }
         ?: if (app.searchOpen) ChatPage("search")
+        else if (app.usageOpen) ChatPage("usage") // from Settings or from the drawer (#701)
         else if (!app.settingsOpen) ChatPage(if (app.loopyOpen) "loopy" else "chat")
         else if (app.extensionsOpen) ChatPage("extensions")
         else if (app.linuxOpen) ChatPage("linux")
-        else if (app.usageOpen) ChatPage("usage")
         else ChatPage("settings")
     AnimatedContent(
         page, label = "page",
@@ -576,7 +577,7 @@ fun ChatScreen(app: RemoteApp) {
     if (page.name != "chat") return
     val approval = app.approvals.values.firstOrNull()
     if (approval != null) ApprovalSheet(app, approval)
-    val question = app.questions.values.firstOrNull { it.id !in app.questionsAside }
+    val question = app.questions.values.firstOrNull { it.id in app.questionsOpen }
     // A sheet per request: closing one shows the next with its own state, not the last one's Hidden.
     if (approval == null && question != null) key(question.id) { QuestionSheet(app, question) }
     if (app.connectionsOpen) ConnectionsSheet(app) { app.connectionsOpen = false }
@@ -591,6 +592,10 @@ private data class ChatPage(val name: String, val project: String? = null) {
 @Composable
 private fun ChatMain(app: RemoteApp) {
     var panel by remember(app.current, app.selectedProject, app.server?.key) { mutableStateOf(false) }
+    // The open chat's project, for a theme of its own (#704).
+    val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject
+    val project = workspace?.takeIf { it != NO_FOLDER }?.let { app.worktrees[it] ?: it }?.let { "${app.server?.key}|$it" }
+    SideEffect { ThemeChoice.project = project }
     ChatGPTWebLease(app)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth >= 720.dp) {
@@ -747,7 +752,14 @@ private fun Conversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: Modifi
                         android.widget.Toast.makeText(context, failure.message ?: "The file did not open.", android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
-            }) { tool = it }
+            }) { item ->
+                // A task list update opens the panel on Tasks, not its raw call (#702).
+                if (todoTool(item.tool)) {
+                    focus.clearFocus(force = true)
+                    app.panelFocus = "tasks"
+                    onPanelChange(true)
+                } else tool = item
+            }
         }
         Composer(app, running)
     }
@@ -779,16 +791,24 @@ private fun Welcome(app: RemoteApp) {
     }
 }
 
+/** The error row of a turn the user stopped, as every engine writes it (agent.StoppedText). */
+private const val STOPPED_TEXT = "Response stopped."
+
 @Composable
 private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citation) -> Unit, onTool: (Item) -> Unit) {
-    val list = rememberLazyListState()
-    var follow by remember { mutableStateOf(true) }
+    // The list and following live in the app (#686): a Transcript composed
+    // again (back from Settings, a rotation) takes up where it was.
+    val list = app.transcript
+    var follow by app::followEnd
     val items = app.items
     val lastUser by remember { derivedStateOf { items.indexOfLast { it.kind == "user" } } }
     var editing by remember { mutableStateOf<Pair<Int, String>?>(null) } // a user message being edited: its index in the whole chat
+    var comparing by remember { mutableStateOf<String?>(null) } // a compaction note being compared
     // Following the newest line until the reader scrolls up, like the desktop.
+    // Only a scroll that ends decides it: the first value is no scroll at all,
+    // and a list composed again is not at its end yet.
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.collect { scrolling -> if (!scrolling) follow = !list.canScrollForward }
+        snapshotFlow { list.isScrollInProgress }.drop(1).collect { scrolling -> if (!scrolling) follow = !list.canScrollForward }
     }
     // Scrolled near the top of a long chat: the page before it, the view kept
     // on the same message. Not while following the end: a chat shown again
@@ -807,7 +827,7 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
     // Steered while the agent works: greyed at the end until the agent takes them in.
     // Queued ones wait in the tray above the composer (QueueTray) for the task's end (#433).
     val pending = app.meta?.steer.orEmpty()
-    LaunchedEffect(tail, running, app.meta?.label, pending.size) {
+    LaunchedEffect(tail, running, app.meta?.label, pending.size, follow) {
         if (follow && items.isNotEmpty()) list.scrollToItem(items.size + 1 + pending.size, 0)
     }
     // Items from fresh on arrived after the chat opened; older ones loaded above reset it.
@@ -815,6 +835,12 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
     val appeared = remember(app.current) { mutableSetOf<Int>() }
     val first = items.firstOrNull()
     LaunchedEffect(first) { fresh = items.size; appeared.clear() }
+    var referencing by remember { mutableStateOf<String?>(null) } // an issue or pull request cited, being read (#698)
+    referencing?.let { ref ->
+        // #12 is the project's repository: the chat's project, a worktree's own.
+        val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject ?: app.workspace
+        ReferenceSheet(app, app.worktrees[workspace] ?: workspace, ref) { referencing = null }
+    }
     LazyColumn(
         state = list, modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -835,7 +861,7 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
                             }
                         }
                         "assistant" -> Column {
-                            Markdown(item.text, onCite = onCite)
+                            Markdown(item.text, onCite = onCite, onRef = { referencing = it })
                             // One Copy per finished answer: under its last text, not while it runs.
                             val endsTurn = (index + 1 until items.size).takeWhile { items[it].kind != "user" }.none { items[it].kind == "assistant" }
                             if (endsTurn && !(running && index > lastUser)) {
@@ -862,16 +888,24 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
                             if (item.images > 0) ItemImages(app, app.firstItem + index, item.images, Modifier.padding(start = 32.dp, top = 2.dp))
                         }
                         "error" -> Column {
-                            Text(item.text, style = Type.body.copy(color = Palette.danger))
+                            // The user's Stop (agent.StoppedText) is not a failure (#687).
+                            Text(item.text, style = Type.body.copy(color = if (item.text == STOPPED_TEXT) Palette.muted else Palette.danger))
                             if (!(running && index > lastUser)) MessageActions(app, item, running) { app.retryMessage(index) }
                         }
-                        "note" -> Text(
-                            item.text, style = Type.caption, textAlign = TextAlign.Center,
-                            // Another chat's report opens that chat.
-                            modifier = Modifier.fillMaxWidth().then(
-                                if (item.fromId.isEmpty()) Modifier else Modifier.clickable(onClickLabel = "Open the chat") { app.open(item.fromId) }
-                            ),
-                        )
+                        "note" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                item.text, style = Type.caption, textAlign = TextAlign.Center,
+                                // Another chat's report opens that chat.
+                                modifier = Modifier.fillMaxWidth().then(
+                                    if (item.fromId.isEmpty()) Modifier else Modifier.clickable(onClickLabel = "Open the chat") { app.open(item.fromId) }
+                                ),
+                            )
+                            // A compaction of 1loop's: its context before and after (#697).
+                            if (compactionNote(item)) Text(
+                                "Compare", style = Type.caption.copy(color = Palette.amber),
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { comparing = item.text }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
         
@@ -909,7 +943,27 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
         }
     }
     TranscriptFade(list)
+    JumpToEnd(shown = !follow && list.canScrollForward) { follow = true } // the effect above scrolls
     editing?.let { (index, text) -> EditSheet(text, onSend = { app.editMessage(index, it) }) { editing = null } }
+    comparing?.let { note -> app.current?.let { chat -> CompactionSheet(app, chat, note) { comparing = null } } }
+}
+
+// The jump to the end (#692, the desktop's #605): while the conversation is
+// scrolled up, a small round down arrow sits just above the composer, at its
+// right end. A tap brings the conversation back to its end and follows the
+// live answer again.
+@Composable
+private fun BoxScope.JumpToEnd(shown: Boolean, onJump: () -> Unit) {
+    AnimatedVisibility(
+        shown, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp),
+        enter = fadeIn(motion(tween(160))) + scaleIn(motion(tween(160)), initialScale = 0.8f),
+        exit = fadeOut(motion(tween(120))),
+    ) {
+        RoundButton(
+            Icons.arrowDown, Palette.surface, Palette.muted, description = "Jump to the end",
+            modifier = Modifier.border(1.dp, Palette.border, CircleShape), size = 34.dp, iconSize = 16.dp, onClick = onJump,
+        )
+    }
 }
 
 // The conversation fades under the composer instead of a hard edge, while
@@ -1089,9 +1143,9 @@ private fun Composer(app: RemoteApp, running: Boolean) {
             }
         }
         if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
-        // Questions closed without an answer: the run still waits for them.
-        app.current?.let { app.questions[it] }?.takeIf { it.id in app.questionsAside }?.let { request ->
-            QuestionTray(request) { app.questionsAside.remove(request.id) }
+        // The chat's question waits here, above the composer; Answer opens its sheet.
+        app.current?.let { app.questions[it] }?.takeIf { it.id !in app.questionsOpen }?.let { request ->
+            QuestionTray(request) { app.questionsOpen.add(request.id) }
         }
         app.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), modifier = Modifier.padding(bottom = 6.dp)) }
         // The desktop's context line: the project and the computer.
@@ -1180,14 +1234,18 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                 }
                 if (running) {
                     if (ready) {
-                        // The arrow joins the running task at its next step, shown greyed
-                        // until then; Send queues the message for when the task ends (#433).
+                        // With text, the right end sends as it always does, here
+                        // queueing for when the task ends (#433); Stop steps aside so
+                        // that a tap where Send usually is never stops the run (#688).
+                        // The arrow joins the running task at its next step, shown greyed until then.
+                        RoundButton(Icons.close, Palette.raised, Palette.text, size = 36.dp, iconSize = 18.dp, description = "Stop") { app.stop() }
+                        Spacer(Modifier.width(8.dp))
                         RoundButton(Icons.arrowTurn, Palette.raised, Palette.text, size = 36.dp, iconSize = 18.dp, description = "Steer: send at the next step") { send("steer") }
                         Spacer(Modifier.width(8.dp))
                         RoundButton(Icons.send, Palette.amber, Palette.ink, size = 36.dp, description = "Queue: send when the task ends") { send("queue") }
-                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        RoundButton(Icons.close, Palette.text, Palette.ink, size = 36.dp, iconSize = 18.dp, description = "Stop") { app.stop() }
                     }
-                    RoundButton(Icons.close, Palette.text, Palette.ink, size = 36.dp, iconSize = 18.dp, description = "Stop") { app.stop() }
                 } else {
                     RoundButton(Icons.send, if (ready) Palette.amber else Palette.raised, if (ready) Palette.ink else Palette.faint, size = 36.dp, description = "Send") { send("send") }
                 }
@@ -1375,10 +1433,10 @@ private fun QuestionSheet(app: RemoteApp, request: Questions) {
     val draft = app.questionDraft(request) // survives the sheet being set aside
     val index = draft.page.coerceIn(0, (request.questions.size - 1).coerceAtLeast(0))
     val question = request.questions.getOrNull(index) ?: return
-    // Closing (swipe, back, outside tap) sets the questions aside, to answer
-    // from the composer: the run keeps waiting for them.
+    // Closing (swipe, back, outside tap) puts the questions back above the
+    // composer: the run keeps waiting for them.
     GlassBackdrop()
-    ModalBottomSheet(onDismissRequest = { app.questionsAside.add(request.id) }, sheetState = state, containerColor = Palette.surface, scrimColor = GlassScrim) {
+    ModalBottomSheet(onDismissRequest = { app.questionsOpen.remove(request.id) }, sheetState = state, containerColor = Palette.surface, scrimColor = GlassScrim) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WorkRing("approval", 34.dp)
@@ -1476,6 +1534,8 @@ private fun ChoiceMark(picked: Boolean, multi: Boolean) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ApprovalSheet(app: RemoteApp, approval: Approval) {
+    var reviewing by remember(approval.id) { mutableStateOf(false) }
+    if (reviewing) return ReviewSheet(app, approval) { reviewing = false }
     // Only Deny or Allow close it: a hidden sheet left in place would block every touch.
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden })
     val title = app.chats.firstOrNull { it.id == approval.chat }?.title.orEmpty()
@@ -1490,10 +1550,13 @@ private fun ApprovalSheet(app: RemoteApp, approval: Approval) {
                     Text(title, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text("1loop needs your approval to perform this action on the computer.", style = Type.small)
+            // Named after the target: a server or this phone may run it, not always a computer (#689).
+            Text(app.server?.name?.let { "1loop needs your approval to do this on $it." } ?: "1loop needs your approval to do this.", style = Type.small)
             CodeWell(approval.preview, "Preview", diff = approval.preview.startsWith("---"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 Pill("Deny") { app.answer(approval, false) }
+                // An edit: its files read whole and changed before approving (#690).
+                if (approval.review) Pill("Review…") { reviewing = true }
                 Pill("Allow", primary = true) { app.answer(approval, true) }
             }
         }

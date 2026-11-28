@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -121,6 +123,7 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		"POST /api/browser/clear":                      server.clearBrowser,
 		"POST /api/chats/{id}/message":                 server.editMessage,
 		"POST /api/chats/{id}/version":                 server.selectVersion,
+		"POST /api/chats/{id}/queue":                   server.editQueue,
 		"POST /api/attachments":                        server.uploadAttachment,
 		"GET /api/update":                              server.updateStatus,
 		"POST /api/update":                             server.installUpdate,
@@ -131,13 +134,16 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		"GET /api/projects/memory":                     server.projectFiles(remoteapi.ProjectMemory),
 		"POST /api/projects/memory":                    server.projectFiles(remoteapi.SaveProjectMemory),
 		"POST /api/send":                               server.send,
+		"POST /api/sidebar":                            server.changeSidebar,
 		"POST /api/stop":                               server.stop,
 		"POST /api/approve":                            server.approve,
 		"GET /api/review":                              server.review,
+		"GET /api/search":                              server.searchChats,
 		"POST /api/answer":                             server.answer,
 		"POST /api/preferences":                        server.setPreferences,
 		"POST /api/memory":                             server.setMemory,
 		"POST /api/wrap-up":                            server.setWrapUp,
+		"POST /api/dynamic-compaction":                 server.setDynamicCompaction,
 		"POST /api/max-subchats":                       server.setMaxSubchats,
 		"POST /api/model":                              server.setModel,
 		"POST /api/auto-resume":                        server.setAutoResume,
@@ -227,6 +233,7 @@ func (server *headlessServer) state(w http.ResponseWriter, r *http.Request) {
 		"projectManagement": true,
 		"projectActions":    true,
 		"chats":             server.summariesLocked(),
+		"sidebar":           server.sidebarLocked(),
 		"settings":          server.settingsLocked(),
 		"browser":           server.hasBrowser(), // false: no Browser Use here (the slim image, no client lending its browser)
 		"ownBrowser":        server.ownBrowser(), // false: no Chromium of its own (Install Chromium)
@@ -392,7 +399,7 @@ func (server *headlessServer) deleteChatsLocked(gone []*serverChat) ([]string, e
 	}
 	server.subchatQueue = slices.DeleteFunc(server.subchatQueue, func(c *serverChat) bool { return slices.Contains(gone, c) })
 	server.drainSubchatQueueLocked()
-	server.broadcastLocked("chats", map[string]any{"chats": server.summariesLocked()})
+	server.broadcastLocked("chats", server.chatsEventLocked())
 	server.mu.Unlock()
 	for _, tab := range tabs {
 		tab.close()
@@ -676,6 +683,20 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The sidebar lists the chat and its project first (#699).
+	keys := []string{remoteapi.ChatKey(chat.ID)}
+	if !chat.Config.InScratch() {
+		project := chat.Config.Workspace
+		if owner := server.worktrees[project]; owner != "" {
+			project = owner
+		}
+		keys = append(keys, remoteapi.ProjectKey(project))
+	}
+	server.sidebar.Touch(time.Now().UnixNano(), keys...)
+	if err := server.saveSettingsLocked(); err != nil {
+		log.Printf("Unable to save the sidebar's order: %v", err)
+	}
+
 	if chat.run != nil {
 		// A message sent while the agent works is queued for the next turn
 		// ("send", "queue"); "steer" joins the task at its next step (#433).
@@ -689,6 +710,30 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		server.runLocked(chat, m)
 	}
 	core.WriteJSON(w, 200, map[string]string{"chat": chat.ID})
+}
+
+// changeSidebar is POST /api/sidebar: a client pins or moves a project or
+// chat (#699); every client gets the new order with the chats.
+func (server *headlessServer) changeSidebar(w http.ResponseWriter, r *http.Request) {
+	var change remoteapi.SidebarChange
+	if core.ReadJSON(r, &change) != nil {
+		core.Fail(w, 400, "Invalid request")
+		return
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	previous := remoteapi.SidebarOrder{Pinned: slices.Clone(server.sidebar.Pinned), Rank: maps.Clone(server.sidebar.Rank)}
+	if err := server.sidebar.Apply(change, time.Now().UnixNano()); err != nil {
+		core.Fail(w, 400, err.Error())
+		return
+	}
+	if err := server.saveSettingsLocked(); err != nil {
+		server.sidebar = previous
+		core.Fail(w, 500, "Unable to save the order")
+		return
+	}
+	server.broadcastLocked("chats", server.chatsEventLocked())
+	core.WriteJSON(w, 200, map[string]any{"sidebar": server.sidebarLocked()})
 }
 
 func (server *headlessServer) stop(w http.ResponseWriter, r *http.Request) {
@@ -707,6 +752,64 @@ func (server *headlessServer) stop(w http.ResponseWriter, r *http.Request) {
 		chat.queue = nil
 		chat.steer = nil
 	}
+	core.WriteJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (server *headlessServer) editQueue(w http.ResponseWriter, r *http.Request) {
+	var args remoteapi.QueueAction
+	if core.ReadJSON(r, &args) != nil {
+		core.Fail(w, 400, "Invalid request")
+		return
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	chat := server.chatLocked(r.PathValue("id"))
+	if chat == nil {
+		core.Fail(w, 404, "Chat not found")
+		return
+	}
+	lane := &chat.queue
+	if args.Steer {
+		lane = &chat.steer
+	}
+	switch args.Action {
+	case "move":
+		to := args.Index + args.Delta
+		if args.Index >= 0 && to >= 0 && args.Index < len(chat.queue) && to < len(chat.queue) {
+			chat.queue[args.Index], chat.queue[to] = chat.queue[to], chat.queue[args.Index]
+		}
+	case "remove":
+		if args.Index >= 0 && args.Index < len(*lane) {
+			*lane = append((*lane)[:args.Index], (*lane)[args.Index+1:]...)
+		}
+	case "send_now":
+		if args.Index >= 0 && args.Index < len(chat.queue) {
+			msg := chat.queue[args.Index]
+			chat.queue = append(chat.queue[:args.Index], chat.queue[args.Index+1:]...)
+			if chat.run != nil {
+				chat.steer = append(chat.steer, msg)
+			} else {
+				server.runLocked(chat, msg)
+			}
+		}
+	case "edit":
+		if args.Index >= 0 && args.Index < len(*lane) {
+			text := strings.TrimSpace(args.Text)
+			msg := (*lane)[args.Index]
+			if text == "" && len(msg.Images) == 0 && len(msg.Files) == 0 {
+				*lane = append((*lane)[:args.Index], (*lane)[args.Index+1:]...)
+			} else {
+				msg.Content = agent.AttachmentText(text, msg.Files)
+				(*lane)[args.Index] = msg
+			}
+		}
+	case "clear":
+		chat.queue, chat.steer = nil, nil
+	default:
+		core.Fail(w, 400, "Unknown queue action")
+		return
+	}
+	server.changedLocked(chat, -1)
 	core.WriteJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -740,6 +843,18 @@ func (server *headlessServer) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// searchChats is GET /api/search?q= (#700): the server's chats by their
+// title or their messages.
+func (server *headlessServer) searchChats(w http.ResponseWriter, r *http.Request) {
+	server.mu.Lock()
+	entries := make([]remoteapi.SearchEntry, 0, len(server.chats))
+	for _, chat := range server.chats {
+		entries = append(entries, remoteapi.NewSearchEntry(chat.ID, chat.Title, remoteapi.ChatTexts(chat.Items)))
+	}
+	server.mu.Unlock()
+	remoteapi.SearchChats(w, r, entries)
 }
 
 // review is the files of an edit waiting for approval (#242).

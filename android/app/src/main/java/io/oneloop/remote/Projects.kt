@@ -2,7 +2,11 @@
 
 package io.oneloop.remote
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -87,7 +92,7 @@ fun ProjectsSheet(app: RemoteApp, onDone: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: () -> Unit = {}, onNewChat: (() -> Unit)? = null, onDone: () -> Unit) {
+internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: () -> Unit = {}, onNewChat: (() -> Unit)? = null, order: List<SideAction> = emptyList(), onDone: () -> Unit) {
     var action by remember(path) { mutableStateOf("") }
     var name by remember(path) { mutableStateOf(projectName(path)) }
     var busy by remember { mutableStateOf(false) }
@@ -120,12 +125,28 @@ fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: () -> Unit 
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(when (action) {
+                "theme" -> "Theme"
                 "rename" -> "Rename project"
+                "env" -> "Environment variables"
+                "memory" -> "Project memory"
                 "delete" -> "Delete project?"
                 else -> projectName(path)
             }, style = Type.title)
             Text(path, style = Type.small)
             when (action) {
+                "theme" -> {
+                    // A theme of the project's own (#704): its chats use it while on screen.
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val key = "${app.server?.key}|$path"
+                    val own = ThemeChoice.projectThemes[key]
+                    Text("Its chats use this theme while they are on screen; the others keep the app's.", style = Type.body)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Pill("As the app", primary = own == null) { ThemeChoice.setProject(context, key, null); onDone() }
+                        for ((id, label) in listOf("dark" to "Dark", "light" to "Light") + ThemeFiles.themes.map { ThemeFiles.PREFIX + it.id to it.name }) {
+                            Pill(label, primary = own == id) { ThemeChoice.setProject(context, key, id); onDone() }
+                        }
+                    }
+                }
                 "rename" -> {
                     Text("Renames this folder and keeps its contents and chats. Stop its agents and close its terminals first.", style = Type.body)
                     Field(name, { name = it }, "Folder name", KeyboardType.Text)
@@ -134,6 +155,8 @@ fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: () -> Unit 
                         Pill("Rename", primary = true, enabled = !busy && name.isNotBlank() && name.trim() != projectName(path) && name.trim() !in listOf(".", "..") && name.none { it == '/' || it == '\\' }) { apply() }
                     }
                 }
+                "env" -> ProjectEnvEditor(app, path) { action = "" }
+                "memory" -> ProjectMemoryEditor(app, path) { action = "" }
                 "delete" -> {
                     Text("Permanently deletes this folder, ALL its files and subfolders, and its chats. This cannot be undone. Stop its agents and close its terminals first.", style = Type.body)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -143,17 +166,132 @@ fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: () -> Unit 
                 }
                 else -> {
                     onNewChat?.let { Pill("New chat in ${projectName(path)}", primary = true, icon = Icons.plus) { onDone(); it() } }
+                    // Its place in the drawer: pin, unpin, move (#699).
+                    for (entry in order) Pill(entry.label, icon = entry.icon) { onDone(); entry.run() }
                     if (app.repositories[path]?.let { it.loaded && it.error == null } == true) {
                         Pill("New worktree", icon = Icons.branch) { onDone(); onNewWorktree() }
                         Pill("Repository", icon = Icons.branch) { onDone(); app.repositoryOpen = path }
                     }
+                    // As in the desktop's project menu (#693, #694).
+                    Pill("Environment variables", icon = Icons.terminal) { action = "env" }
+                    Pill("Project memory", icon = Icons.document) { action = "memory" }
                     if (app.projectActions) {
                         Pill("Rename") { action = "rename" }
                         Pill("Delete project") { action = "delete" }
                     }
+                    Pill("Theme") { action = "theme" }
                 }
             }
             problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
         }
     }
+}
+
+/**
+ * A project's environment variables (#693, the desktop's #408): its chats'
+ * commands, background tasks and terminals get them, on its target. One
+ * NAME=value per line; Save replaces them all, none forgets them. They are
+ * kept where the project is, never logged nor put in a prompt.
+ */
+@Composable
+private fun ProjectEnvEditor(app: RemoteApp, path: String, onDone: () -> Unit) {
+    var text by remember(path) { mutableStateOf<String?>(null) }
+    var problem by remember(path) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(path) {
+        try {
+            val env = app.projectEnv(path)
+            text = env.keys().asSequence().sorted().joinToString("\n") { it + "=" + env.optString(it) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { problem = failure.message ?: "Could not read the variables." }
+    }
+    Text("Its chats' commands, background tasks and terminals get them. One NAME=value per line.", style = Type.body)
+    val current = text
+    if (current == null) {
+        if (problem == null) WorkRing("wait", 24.dp)
+    } else {
+        BasicTextField(
+            current, { text = it },
+            Modifier.fillMaxWidth().heightIn(min = 120.dp).background(Palette.code, RoundedCornerShape(10.dp))
+                .border(1.dp, Palette.border, RoundedCornerShape(10.dp)).padding(12.dp),
+            textStyle = Type.mono, cursorBrush = SolidColor(Palette.amber),
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Pill("Back", enabled = !busy, onClick = onDone)
+        Pill("Save", primary = true, enabled = !busy && current != null) {
+            val env = JSONObject()
+            for (line in current.orEmpty().lines()) {
+                val at = line.indexOf('=')
+                if (line.isBlank()) continue
+                if (at <= 0) { problem = "Not NAME=value: ${line.trim()}"; return@Pill }
+                env.put(line.substring(0, at).trim(), line.substring(at + 1))
+            }
+            busy = true
+            problem = null
+            scope.launch {
+                try { app.saveProjectEnv(path, env); onDone() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { problem = failure.message ?: "Could not save the variables." }
+                finally { busy = false }
+            }
+        }
+    }
+    problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
+}
+
+/**
+ * Project memory (#694): the project's AGENTS.md, the instructions every
+ * agent reads there and where the agent saves what it learns about the
+ * project. A file of the project: written only with Save, and refused when
+ * it changed since it was read.
+ */
+@Composable
+private fun ProjectMemoryEditor(app: RemoteApp, path: String, onDone: () -> Unit) {
+    var read by remember(path) { mutableStateOf<String?>(null) } // as read, for Save's check
+    var text by remember(path) { mutableStateOf("") }
+    var exists by remember(path) { mutableStateOf(true) }
+    var problem by remember(path) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(path) {
+        try {
+            val (memory, found) = app.projectMemory(path)
+            read = memory
+            text = memory
+            exists = found
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { problem = failure.message ?: "Could not read AGENTS.md." }
+    }
+    Text(
+        if (exists) "AGENTS.md: what every agent reads in this project, and where it saves what it learns about it."
+        else "No AGENTS.md yet: Save creates it. Every agent reads it in this project.",
+        style = Type.body,
+    )
+    val before = read
+    if (before == null) {
+        if (problem == null) WorkRing("wait", 24.dp)
+    } else {
+        BasicTextField(
+            text, { text = it },
+            Modifier.fillMaxWidth().heightIn(min = 180.dp).background(Palette.code, RoundedCornerShape(10.dp))
+                .border(1.dp, Palette.border, RoundedCornerShape(10.dp)).padding(12.dp),
+            textStyle = Type.mono, cursorBrush = SolidColor(Palette.amber),
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Pill("Back", enabled = !busy, onClick = onDone)
+        Pill("Save", primary = true, enabled = !busy && before != null && text != before) {
+            busy = true
+            problem = null
+            scope.launch {
+                try { app.saveProjectMemory(path, before.orEmpty(), text); onDone() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { problem = failure.message ?: "Could not save AGENTS.md." }
+                finally { busy = false }
+            }
+        }
+    }
+    problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
 }

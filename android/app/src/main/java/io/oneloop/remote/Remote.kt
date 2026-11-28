@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -132,7 +133,8 @@ data class Goal(
 /** A tab of the chat's side panel on the computer. */
 data class PanelTab(val key: String, val kind: String, val title: String, val url: String, val index: Int)
 
-data class Approval(val chat: String, val id: String, val title: String, val preview: String)
+/** review: an edit whose files can be read and changed before approving it (GET /api/review, Review.kt). */
+data class Approval(val chat: String, val id: String, val title: String, val preview: String, val review: Boolean = false)
 
 data class QuestionOption(val label: String, val description: String)
 
@@ -278,7 +280,7 @@ data class Meta(
         fun from(o: JSONObject) = Meta(
             o.optString("chat"), o.optString("title"), o.optBoolean("running"),
             o.optString("label"), o.optString("mark"), strings(o.optJSONArray("queue")), strings(o.optJSONArray("steer")),
-            o.optJSONObject("approval")?.let { Approval(it.optString("chat"), it.optString("id"), it.optString("title"), it.optString("preview")) },
+            o.optJSONObject("approval")?.let { Approval(it.optString("chat"), it.optString("id"), it.optString("title"), it.optString("preview"), it.optBoolean("review")) },
             o.optJSONObject("question")?.let { Questions.from(it) },
             o.optString("model"), o.optString("effort"), o.optInt("used"), o.optInt("window"),
             o.optJSONArray("todo").let { array ->
@@ -379,6 +381,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var screen by mutableStateOf<Screen>(Screen.Launch)
     var target by mutableStateOf<ExecutionTarget?>(null) // the kind of target being linked
     var fileFocus by mutableStateOf<Citation?>(null) // a citation to show in the panel's Files tab
+    var panelFocus by mutableStateOf<String?>(null) // a tab the panel opens on, once
     val local = AndroidLocalRuntime.get(context)
     var starting by mutableStateOf(false) // the local engine is starting
     private var localStartGeneration = -1L
@@ -521,11 +524,20 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var projects by mutableStateOf(listOf<String>())
     // The target's worktrees, folder → project: their chats belong to the project (Worktrees.kt).
     var worktrees by mutableStateOf(mapOf<String, String>())
+    /** The open target's sidebar order: its pinned projects and chats, and their ranks (#699). */
+    var sidebar by mutableStateOf(SidebarOrder())
     // The headless server's SSH machines, and the projects that are folders of one (Machines.kt).
     var machines by mutableStateOf(listOf<SshMachine>())
     var projectMachines by mutableStateOf(mapOf<String, String>())
     val repositories = mutableStateMapOf<String, Repository>() // by project
     var repositoryOpen by mutableStateOf<String?>(null) // the project the Repository screen shows
+    /** The target's chat naming model (agent.NamingModel: connectionId and model), null for none (#695). */
+    var namingModel by mutableStateOf<JSONObject?>(null)
+    /** A server's subchats at once: 0 automatic (defaultMaxSubchats); null when the target has no such setting (#696). */
+    var maxSubchats by mutableStateOf<Int?>(null)
+    var defaultMaxSubchats by mutableStateOf(0)
+    /** Dynamic compaction on the target; null for one too old to say (#705). */
+    var dynamicCompaction by mutableStateOf<Boolean?>(null)
     var worktreeSort by mutableStateOf(prefs.getString("worktreeSort", null) ?: "recent")
         private set
 
@@ -598,19 +610,26 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     /** The index of items[0] in the chat: a long chat opens on its last page. */
     var firstItem by mutableStateOf(0)
     private var loadingEarlier = false
+    /** Where the open chat's transcript is, and whether it follows the end. Kept here, not in the
+     *  composition, so Settings, a rotation or a reconnect leave the reader where they were (#686). */
+    var transcript by mutableStateOf(LazyListState())
+        private set
+    var followEnd by mutableStateOf(true)
     var meta by mutableStateOf<Meta?>(null)
     /** The ChatGPT (Web) page of the chat shown on a local phone, as the engine last answered (see ChatGPTWebLease). */
     var chatgptPage by mutableStateOf<JSONObject?>(null)
     val approvals = mutableStateMapOf<String, Approval>() // by chat
     val questions = mutableStateMapOf<String, Questions>() // by chat
-    val questionsAside = mutableStateListOf<String>() // closed unanswered: reopened from the composer
+    // A question waits in a card above the composer, as on the desktop (#703);
+    // its sheet opens from there, and closing it unanswered puts it back.
+    val questionsOpen = mutableStateListOf<String>()
     private val questionDrafts = mutableMapOf<String, QuestionDraft>() // by request
 
     fun questionDraft(request: Questions) = questionDrafts.getOrPut(request.id) { QuestionDraft() }
 
     private fun forgetQuestion(request: Questions?) {
         if (request == null) return
-        questionsAside.remove(request.id)
+        questionsOpen.remove(request.id)
         questionDrafts.remove(request.id)
     }
     var busy by mutableStateOf(false)
@@ -962,6 +981,9 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         preferencesEditable = false
         memoryEnabled = null
         wrapUpEnabled = null
+        namingModel = null
+        maxSubchats = null
+        dynamicCompaction = null
         userPreferences = ""
         running.clear()
         AgentStatus.clear(context)
@@ -976,7 +998,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         current = null
         approvals.clear()
         questions.clear()
-        questionsAside.clear()
+        questionsOpen.clear()
         questionDrafts.clear()
         loopy.reset()
         loopyFiles.clear()
@@ -1064,6 +1086,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             val state = onConnection(target, generation) { it.get("/api/state") }
             chats.clear()
             chats.addAll(parseChats(state.optJSONArray("chats")))
+            sidebar = SidebarOrder.from(state.optJSONObject("sidebar"))
             projects = strings(state.optJSONArray("projects"))
             worktrees = stringMap(state.optJSONObject("worktrees"))
             machines = parseMachines(state.optJSONArray("machines"))
@@ -1107,6 +1130,14 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         chat.optJSONObject("meta")?.let { applyMeta(Meta.from(it)) }
     }
 
+    /** A chat's last compactions, to compare one (#697). */
+    suspend fun compactions(chat: String): List<CompactionRecord> {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.get("/api/chats/$chat/compactions") }
+        val array = reply.optJSONArray("records") ?: return emptyList()
+        return (0 until array.length()).map { CompactionRecord.from(array.getJSONObject(it)) }
+    }
+
     /** Loads the page before the first item shown; returns how many came. */
     suspend fun loadEarlier(): Int {
         val target = server ?: return 0
@@ -1131,6 +1162,26 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
+    /**
+     * Pins or unpins a project or chat of the open target, or moves it to index
+     * to among siblings, the keys of its list in the drawer's order (#699).
+     */
+    fun changeSidebar(action: String, key: String, siblings: List<String> = emptyList(), to: Int = 0) {
+        val generation = connectionGeneration
+        val target = server ?: return
+        scope.launch {
+            try {
+                val body = JSONObject().put("action", action).put("key", key).put("siblings", JSONArray(siblings)).put("to", to)
+                val reply = onConnection(target, generation) { it.post("/api/sidebar", body) }
+                if (generation == connectionGeneration) sidebar = SidebarOrder.from(reply.optJSONObject("sidebar"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                actionFailed(generation, e)
+            }
+        }
+    }
+
     /** Gives a chat a new title; the server keeps it on one line, 80 characters at most. */
     suspend fun renameChat(id: String, title: String) {
         val generation = connectionGeneration
@@ -1140,6 +1191,13 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         val kept = reply.optString("title").ifEmpty { title }
         val index = chats.indexOfFirst { it.id == id }
         if (index >= 0) chats[index] = chats[index].copy(title = kept)
+    }
+
+    /** An issue's or pull request's whole page, read by the target from GitHub (#698); ref: #12, owner/name#12 or its address. */
+    suspend fun githubItem(project: String, ref: String): JSONObject {
+        val target = server ?: error("Connect first.")
+        fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8")
+        return onConnection(target, connectionGeneration) { it.get("/api/git/github/item?project=${encode(project)}&ref=${encode(ref)}&detail=1") }
     }
 
     fun deleteChat(id: String) {
@@ -1169,6 +1227,10 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     fun open(id: String?) {
+        if (id != current) {
+            transcript = LazyListState()
+            followEnd = true
+        }
         current = id
         chats.firstOrNull { it.id == id }?.let { if (it.scratch) NO_FOLDER else it.workspace }?.let {
             selectedProject = it
@@ -1182,12 +1244,24 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         if (id != null) scope.launch { load(id, target, generation) }
     }
 
+    /** The target's chats found by their title or messages (#700): ids and, for a match in the messages, the words around it. */
+    suspend fun searchChats(query: String): List<Pair<String, String>> {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.get("/api/search?q=" + java.net.URLEncoder.encode(query, "UTF-8")) }
+        val array = reply.optJSONArray("chats") ?: return emptyList()
+        return (0 until array.length()).map { array.getJSONObject(it).let { hit -> hit.optString("id") to hit.optString("snippet") } }
+    }
+
     private fun applySettings(settings: JSONObject) {
         defaultAutoResume = settings.optJSONObject("autoResume")
         userPreferences = settings.optString("userPreferences")
         preferencesEditable = settings.optBoolean("preferencesEditable")
         memoryEnabled = if (settings.has("memory")) settings.optBoolean("memory") else null
         wrapUpEnabled = if (settings.has("wrapUp")) settings.optBoolean("wrapUp") else null
+        namingModel = settings.optJSONObject("namingModel")
+        maxSubchats = if (settings.has("maxSubchats")) settings.optInt("maxSubchats") else null
+        defaultMaxSubchats = settings.optInt("defaultMaxSubchats")
+        dynamicCompaction = if (settings.has("dynamicCompaction")) settings.optBoolean("dynamicCompaction") else null
         messageVersions = settings.optBoolean("messageVersions")
         attachmentsEnabled = settings.optBoolean("attachments")
         val array = settings.optJSONArray("models")
@@ -1258,6 +1332,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
                 val list = parseChats(data.optJSONArray("chats"))
                 chats.clear()
                 chats.addAll(list)
+                data.optJSONObject("sidebar")?.let { sidebar = SidebarOrder.from(it) }
                 if (current != null && chats.none { it.id == current }) open(null)
             }
             "item" -> {
@@ -1321,6 +1396,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         val pending = "sending:${java.util.UUID.randomUUID()}|$draft"
         drafts.save(pending, text)
         problem = null
+        followEnd = true // sending a message returns to the live answer, as on the desktop (#685)
         sendRequest(target, generation, draft, text, body, sent, pending)
     }
 
@@ -1472,6 +1548,34 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         if (current != null && chats.none { it.id == current }) open(null)
     }
 
+    /** A project's environment variables, for its chats' commands and terminals (#693, GET /api/projects/env). */
+    suspend fun projectEnv(path: String): JSONObject {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.get("/api/projects/env?path=" + java.net.URLEncoder.encode(path, "UTF-8")) }
+        return reply.optJSONObject("env") ?: JSONObject()
+    }
+
+    /** Replaces a project's variables; none forgets them. */
+    suspend fun saveProjectEnv(path: String, env: JSONObject) {
+        val target = server ?: error("Connect first.")
+        onConnection(target, connectionGeneration) { it.post("/api/projects/env", JSONObject().put("path", path).put("env", env)) }
+    }
+
+    /** A project's AGENTS.md, its project memory (#694): its text, and whether the file exists. */
+    suspend fun projectMemory(path: String): Pair<String, Boolean> {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.get("/api/projects/memory?workspace=" + java.net.URLEncoder.encode(path, "UTF-8")) }
+        return reply.optString("text") to reply.optBoolean("exists")
+    }
+
+    /** Saves AGENTS.md; refused when it changed since before was read. */
+    suspend fun saveProjectMemory(path: String, before: String, after: String) {
+        val target = server ?: error("Connect first.")
+        onConnection(target, connectionGeneration) {
+            it.post("/api/projects/memory?workspace=" + java.net.URLEncoder.encode(path, "UTF-8"), JSONObject().put("before", before).put("after", after))
+        }
+    }
+
     private fun applyProjects(data: JSONObject) {
         projects = strings(data.optJSONArray("projects"))
         data.optJSONObject("worktrees")?.let { worktrees = stringMap(it) }
@@ -1519,6 +1623,26 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         val generation = connectionGeneration
         val reply = onConnection(target, generation) { it.post("/api/wrap-up", JSONObject().put("enabled", enabled)) }
         wrapUpEnabled = reply.optBoolean("wrapUp")
+    }
+
+    /** model: an account's model (connectionId, model), or null for none. */
+    suspend fun setNamingModel(model: JSONObject?) {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.post("/api/naming-model", JSONObject().put("model", model ?: JSONObject.NULL)) }
+        namingModel = reply.optJSONObject("namingModel")
+    }
+
+    /** 0: automatic, from the server's memory. */
+    suspend fun setMaxSubchats(count: Int) {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.post("/api/max-subchats", JSONObject().put("maxSubchats", count)) }
+        maxSubchats = reply.optInt("maxSubchats")
+    }
+
+    suspend fun setDynamicCompaction(enabled: Boolean) {
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, connectionGeneration) { it.post("/api/dynamic-compaction", JSONObject().put("enabled", enabled)) }
+        dynamicCompaction = reply.optBoolean("dynamicCompaction")
     }
 
     suspend fun saveAutoResume(policy: JSONObject) {
@@ -2144,14 +2268,28 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
-    fun answer(approval: Approval, allow: Boolean) {
+    /** files: the texts the user changed in the review, by path; denied: the files refused; note: to the model (agent.ApprovalAnswer). */
+    fun answer(approval: Approval, allow: Boolean, files: Map<String, String> = emptyMap(), denied: List<String> = emptyList(), note: String = "") {
         val generation = connectionGeneration
         val target = server ?: return
         approvals.remove(approval.chat)
+        val body = JSONObject().put("id", approval.id).put("allow", allow)
+        if (files.isNotEmpty()) body.put("files", JSONObject(files))
+        if (denied.isNotEmpty()) body.put("denied", JSONArray(denied))
+        if (note.isNotBlank()) body.put("note", note.trim())
         scope.launch {
             runCatching {
-                onConnection(target, generation) { it.post("/api/approve", JSONObject().put("id", approval.id).put("allow", allow)) }
+                onConnection(target, generation) { it.post("/api/approve", body) }
             }.onFailure { actionFailed(generation, it) }
         }
+    }
+
+    /** The files of an edit waiting for approval, to review it (#690). */
+    suspend fun review(approval: Approval): List<ReviewFile> {
+        val generation = connectionGeneration
+        val target = server ?: error("Connect first.")
+        val reply = onConnection(target, generation) { it.get("/api/review?id=" + java.net.URLEncoder.encode(approval.id, "UTF-8")) }
+        val array = reply.optJSONArray("files") ?: return emptyList()
+        return (0 until array.length()).map { ReviewFile.from(array.getJSONObject(it)) }
     }
 }

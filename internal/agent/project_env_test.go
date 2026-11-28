@@ -80,3 +80,36 @@ func TestProjectEnvReachesAntigravityProcess(t *testing.T) {
 		t.Fatalf("agyCommand env missing TEST1LOOP=hello-env")
 	}
 }
+
+// Claude Code runs receive the project's environment variables (#408) even
+// when started with context.WithoutCancel(ctx), and changing cfg.Env changes
+// claudeProcessKey so a parked process is not reused with stale variables.
+func TestProjectEnvReachesClaudeProcessAndKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub")
+	}
+	bin := t.TempDir()
+	stub := filepath.Join(bin, "claude")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ONELOOP_FLATPAK", "")
+
+	cfg := Config{Workspace: t.TempDir(), Env: map[string]string{"TEST1LOOP": "v1"}}
+	ctx := context.WithoutCancel(toolContext(context.Background(), cfg))
+	cmd, err := claudeCommand(ctx, "", cfg.Workspace)
+	if err != nil {
+		t.Fatalf("claudeCommand: %v", err)
+	}
+	if !slices.Contains(cmd.Env, "TEST1LOOP=v1") {
+		t.Fatalf("claudeCommand env missing TEST1LOOP=v1")
+	}
+
+	k1 := claudeProcessKey(cfg, nil)
+	cfg.Env = map[string]string{"TEST1LOOP": "v2"}
+	k2 := claudeProcessKey(cfg, nil)
+	if k1 == k2 {
+		t.Fatalf("claudeProcessKey did not change when cfg.Env changed")
+	}
+}

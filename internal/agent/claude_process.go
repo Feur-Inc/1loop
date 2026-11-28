@@ -29,7 +29,7 @@ import (
 func claudeProcessKey(cfg Config, args []string) string {
 	active, _ := json.Marshal(extensions.Enabled())
 	return strings.Join(args, "\x00") + "\x00" + cfg.ClaudeHome + "\x00" + cfg.Workspace + "\x00" + cfg.MachineID +
-		fmt.Sprintf("\x00%d\x00%v\x00", cfg.CompactAt, cfg.Todo != nil) + string(active)
+		fmt.Sprintf("\x00%d\x00%v\x00", cfg.CompactAt, cfg.Todo != nil) + string(active) + "\x00" + strings.Join(platform.EnvPairs(cfg.Env), "\x00")
 }
 
 // claudeIdleLimit is how long a kept process waits for the chat's next turn.

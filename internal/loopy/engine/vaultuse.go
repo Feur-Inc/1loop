@@ -118,6 +118,12 @@ func unlockCard(why string) loopy.Card {
 // turns it off).
 const unlockStay = "Unlock, and keep it open here"
 
+// saveStay is the same choice on a vault form that opens (or makes) the
+// vault to save an entry: no master password again at the next start.
+const saveStay = "Save, and keep it open here"
+
+func saveAnswer(answer string) bool { return answer == "Save" || answer == saveStay }
+
 func unlockAnswer(answer string) bool {
 	return answer == "Unlock" || answer == unlockStay
 }
@@ -148,8 +154,10 @@ func (e *Engine) vaultAdd(ctx context.Context, args toolArgs) (string, error) {
 	case "none":
 		card.Body = strings.TrimSpace(card.Body + "\nYour vault is made with it: choose its master password, the one key to everything in it.")
 		card.Fields = append(card.Fields, loopy.Field{Label: "master"})
+		card.Actions = []string{"Save", saveStay, "Not now"}
 	case "locked":
 		card.Fields = append(card.Fields, loopy.Field{Label: "master"})
+		card.Actions = []string{"Save", saveStay, "Not now"}
 	}
 	if kind == "key" {
 		card.Fields = append(card.Fields, loopy.Field{Label: "key"})
@@ -160,7 +168,7 @@ func (e *Engine) vaultAdd(ctx context.Context, args toolArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if answer.Answer != "Save" {
+	if !saveAnswer(answer.Answer) {
 		return "The user did not save it. Do not ask again before their next message.", nil
 	}
 	entry := loopy.VaultEntry{Kind: kind, Name: name, Site: host}

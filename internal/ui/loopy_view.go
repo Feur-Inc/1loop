@@ -47,7 +47,10 @@ type loopyMode struct {
 	mainFill       *canvas.Rectangle // the window colour behind the conversation, clear over a shader
 	browserBg      fyne.CanvasObject // blurred panel backdrop for the browser pane
 	bigFace        *loopyFace
-	status         *canvas.Text
+	status         *moodPill
+	sleepZ         *sleepZ
+	onScreen       bool
+	hourly         *time.Ticker // while on screen: Loopy falls asleep at 23:00, wakes at 07:00, with nothing else happening
 	waiting        *fyne.Container
 	tasks          *fyne.Container
 	routines       *fyne.Container
@@ -350,6 +353,8 @@ func (mode *loopyMode) reloadSoon() {
 // shown starts or stops what only moves on screen.
 func (mode *loopyMode) shown(on bool) {
 	defer mode.syncBrowser()
+	mode.onScreen = on
+	mode.sleepZ.show(mode.bigFace.state == "sleep", on)
 	for _, face := range []*loopyFace{mode.bigFace, mode.typeFace} {
 		if on {
 			face.start()
@@ -357,8 +362,26 @@ func (mode *loopyMode) shown(on bool) {
 			face.stop()
 		}
 	}
+	if mode.hourly != nil {
+		mode.hourly.Stop()
+		mode.hourly = nil
+	}
+	if on {
+		ticker := time.NewTicker(time.Minute)
+		mode.hourly = ticker
+		go func() {
+			for range ticker.C {
+				fyne.Do(func() {
+					if mode.hourly == ticker && mode.bigFace.state != "hello" {
+						mode.show()
+					}
+				})
+			}
+		}()
+	}
 	if on && !mode.view.Running {
-		mode.bigFace.set("hello") // it greets the user each time they come
+		mode.sleepZ.show(false, on) // it greets, eyes open: no zzZ meanwhile
+		mode.bigFace.set("hello")   // it greets the user each time they come
 		time.AfterFunc(3200*time.Millisecond, func() { fyne.Do(mode.show) })
 	}
 }
@@ -374,7 +397,7 @@ func (mode *loopyMode) show() {
 		case len(mode.view.Waiting) > 0:
 			state, label = "waiting", "Waiting for you"
 		case hour >= 23 || hour < 7:
-			state, label = "sleep", "Watching quietly"
+			state, label = "sleep", "Asleep"
 		default:
 			label = "Here when you need me"
 		}
@@ -395,10 +418,8 @@ func (mode *loopyMode) show() {
 func (mode *loopyMode) face(state, text string) {
 	mode.bigFace.set(state)
 	mode.typeFace.set(state)
-	if mode.status.Text != text {
-		mode.status.Text = text
-		mode.status.Refresh()
-	}
+	mode.status.set(moodOf(state, text))
+	mode.sleepZ.show(state == "sleep", mode.onScreen)
 }
 
 func loopySectionHeader(text string) fyne.CanvasObject {
@@ -409,14 +430,15 @@ func loopySectionHeader(text string) fyne.CanvasObject {
 
 func (mode *loopyMode) buildSidebar() {
 	ui := mode.ui
-	mode.bigFace = newLoopyFaceRoom(76, bigFaceHead, "hello", false, false)
-	mode.status = textLine("Here when you need me", 13, colMuted)
-	mode.status.Alignment = fyne.TextAlignCenter
-	name := textLine("Loopy", 15, colText)
+	mode.bigFace = newLoopyFaceRoom(loopyHeroFace, bigFaceHead, "hello", false, false)
+	mode.status = newMoodPill()
+	mode.status.set(moodOf("idle", ""))
+	mode.sleepZ = newSleepZ()
+	name := textLine("Loopy", 16, colText)
 	name.TextStyle = fyne.TextStyle{Bold: true}
 	name.Alignment = fyne.TextAlignCenter
-	hero := container.NewVBox(container.NewCenter(mode.bigFace.image), // its room above takes the top margin
-		spacer(0, 6), name, mode.status, spacer(0, 10))
+	face := container.NewStack(container.NewCenter(mode.bigFace.image), mode.sleepZ.layer) // its room above takes the top margin
+	hero := container.NewVBox(face, spacer(0, 6), name, spacer(0, 2), mode.status.box, spacer(0, 10))
 
 	mode.waiting = container.NewVBox()
 	mode.tasks = container.NewVBox()

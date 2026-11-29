@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -225,7 +226,10 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 	if what.kind == "" && p.Aria != label {
 		what = riskOf(p.Aria)
 	}
-	if p.Password && (what.kind == "publish" || what.kind == "agree") { // signing in
+	if (what.kind == "send" || what.kind == "publish" || what.kind == "agree") && e.signingIn(page.Snapshot().URL, p.Password) {
+		// A step of signing in ("Se connecter", a security question's
+		// "Envoyer ma réponse"): the user allowed the sign-in already, and
+		// nothing is sent in their name.
 		return nil
 	}
 	if what.kind == "" {
@@ -256,6 +260,17 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 		e.addRule("browser:"+what.kind, host)
 	}
 	return nil
+}
+
+// signInPage is an address of a sign-in or verification step.
+var signInPage = regexp.MustCompile(`(?i)/(login|log-in|signin|sign-in|connexion|connect|auth|authenticate|verify|verification|challenge|2fa|mfa|otp|identite|identity)\b`)
+
+// signingIn says whether a button belongs to signing in: in a form with a
+// password, or on a sign-in or verification page (a security question
+// comes in a box over the sign-in page: EcoleDirecte's stays on /login).
+// A page past it is not: "Send" there sends in the user's name.
+func (e *Engine) signingIn(address string, password bool) bool {
+	return password || signInPage.MatchString(address)
 }
 
 func (e *Engine) rule(kind, host string) bool {

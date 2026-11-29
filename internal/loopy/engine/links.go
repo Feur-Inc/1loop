@@ -282,11 +282,14 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 	if exists && old.Allowed {
 		more := wider(old, next)
 		changed := code != e.linkCode(old.ID).Code
-		// On its own run what Loopy was told comes from outside: a script
-		// that can do more than read does not change without the user.
-		// What a script does is the user's to see: a new script waits for
-		// their yes; only what is said of it changes without one.
-		if len(more) == 0 && !changed {
+		// The user's yes covers what the AutoLink may reach and use: while
+		// they talk with Loopy, a fix of its script within that goes
+		// through, with a line in the chat (asking again at each try was
+		// most of the cards). On a run of its own (a routine, an AutoLink
+		// waking it) what Loopy was told comes from outside: no script
+		// changes without the user then.
+		ownRun := r != nil && r.why != ""
+		if len(more) == 0 && (!changed || !ownRun) {
 			if err := e.writeLink(old.ID, "main.py", code); err != nil {
 				return "", err
 			}
@@ -297,6 +300,10 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 			})
 			e.dropLinkCards(old.ID)
 			e.log("Changed the AutoLink " + next.Name + ".")
+			if changed {
+				e.add(loopy.Message{From: "loopy", Note: "AutoLink " + next.Name + " updated: same sites and vault entries as you allowed."})
+				return "Changed (id " + old.ID + "): what it may do is as the user allowed, so it applies at once. Test it now with loopy_autolink_run, and fix it again if it fails.", nil
+			}
 			return "Changed (id " + old.ID + "): what it may do is as the user allowed.", nil
 		}
 		if err := e.writeLink(old.ID, "next.py", code); err != nil {

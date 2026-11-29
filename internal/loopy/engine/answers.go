@@ -39,9 +39,14 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	if card.Kind == "signin" && answer.Answer == card.Actions[0] && strings.TrimSpace(strings.Join(slices.Collect(maps.Values(answer.Values)), "")) == "" {
 		return errors.New("type them first")
 	}
-	if card.Kind == "unlock" && answer.Answer == card.Actions[0] {
+	if card.Kind == "unlock" && unlockAnswer(answer.Answer) {
 		if err := e.UnlockVault(answer.Values["master"]); err != nil {
 			return err
+		}
+		if answer.Answer == unlockStay {
+			if err := e.changeSafe(func(s *safe) error { return s.Stay(true, answer.Values["master"]) }); err != nil {
+				return err
+			}
 		}
 	}
 	answer.Values = withoutMaster(answer.Values)

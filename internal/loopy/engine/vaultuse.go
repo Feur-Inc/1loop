@@ -102,14 +102,23 @@ func (e *Engine) openVaultFor(ctx context.Context, why string) error {
 	if err != nil {
 		return err
 	}
-	if answer.Answer != "Unlock" {
+	if !strings.HasPrefix(answer.Answer, "Unlock") {
 		return errors.New("the user left the vault locked")
 	}
 	return nil
 }
 
 func unlockCard(why string) loopy.Card {
-	return loopy.Card{Kind: "unlock", Title: "Open your vault", Body: why, Subtitle: "Loopy never sees what you type here", Fields: []loopy.Field{{Label: "master"}}, Secret: true, Actions: []string{"Unlock", "Not now"}}
+	return loopy.Card{Kind: "unlock", Title: "Open your vault", Body: why, Subtitle: "Loopy never sees what you type here", Fields: []loopy.Field{{Label: "master"}}, Secret: true, Actions: []string{"Unlock", unlockStay, "Not now"}}
+}
+
+// unlockStay opens the vault and has this machine open it by itself from
+// then on: no master password at each start (Settings → Loopy → Vault
+// turns it off).
+const unlockStay = "Unlock, and keep it open here"
+
+func unlockAnswer(answer string) bool {
+	return answer == "Unlock" || answer == unlockStay
 }
 
 // signInValues are what a sign-in at host is filled with: the vault's, or
@@ -137,7 +146,9 @@ func (e *Engine) signInValues(ctx context.Context, args toolArgs, host string) (
 		if len(entries) > 0 {
 			entry := entries[0]
 			if !e.rule("signin", host) {
-				answer, err := e.ask(ctx, loopy.Card{Kind: "approval", Title: "Sign in to " + host, Subtitle: "with your vault's " + entry.Name, Body: args.Why, Warning: "Filled directly on " + host + ": Loopy does not see it",
+				// Filled straight into the page, unseen by Loopy: said in the
+				// subtitle, not as a warning (nothing to fear).
+				answer, err := e.ask(ctx, loopy.Card{Kind: "approval", Title: "Sign in to " + host, Subtitle: "with your vault's " + entry.Name + " · filled directly, Loopy does not see it", Body: args.Why,
 					Actions: []string{"Allow once", "Always allow on " + host, "Deny"}})
 				if err != nil {
 					return nil, err

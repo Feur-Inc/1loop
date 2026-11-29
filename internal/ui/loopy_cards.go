@@ -41,7 +41,7 @@ func loopyCardIcon(kind string) fyne.Resource {
 		return iconMail
 	case "event":
 		return iconClock
-	case "signin", "secret", "unlock":
+	case "signin", "secret", "unlock", "vault":
 		return iconShield
 	case "autolink", "autolink_run":
 		return iconCode
@@ -400,7 +400,7 @@ func (mode *loopyMode) draft(message loopy.Message) *loopyDraft {
 		draft.ask.SetPlaceHolder(card.Ask)
 		draft.ask.OnSubmitted = func(string) { mode.answer(message, card.Actions[0]) }
 	}
-	if card.Kind == "signin" || card.Kind == "unlock" {
+	if typedCard(card.Kind) {
 		draft.values = map[string]*widget.Entry{}
 		for _, field := range card.Fields {
 			entry := widget.NewEntry()
@@ -412,6 +412,10 @@ func (mode *loopyMode) draft(message loopy.Message) *loopyDraft {
 			if field.Label == "master" {
 				entry = widget.NewPasswordEntry()
 				entry.SetPlaceHolder("Master password")
+			}
+			if field.Label == "key" {
+				entry = widget.NewPasswordEntry()
+				entry.SetPlaceHolder("Key")
 			}
 			entry.OnSubmitted = func(string) { mode.answer(message, card.Actions[0]) }
 			draft.values[field.Label] = entry
@@ -425,6 +429,11 @@ func (mode *loopyMode) draft(message loopy.Message) *loopyDraft {
 	mode.drafts[message.ID] = draft
 	return draft
 }
+
+// typedCard says whether the user types in a card's fields, values that go
+// straight where they belong and never to Loopy: a sign-in, the vault's
+// master password, an entry saved to the vault.
+func typedCard(kind string) bool { return kind == "signin" || kind == "unlock" || kind == "vault" }
 
 // loopyLabelWidth is the room of a card's labels.
 func loopyLabelWidth(kind string) float32 {
@@ -481,11 +490,11 @@ func (mode *loopyMode) cardView(message loopy.Message) fyne.CanvasObject {
 		rows = append(rows, padded(8, 8, 13, 13, plainFlow("⚠ "+c.Warning, 12.5, colDanger)))
 	}
 	var draft *loopyDraft
-	if waiting && (c.Editable || c.Ask != "" || c.Kind == "signin" || c.Kind == "unlock") {
+	if waiting && (c.Editable || c.Ask != "" || typedCard(c.Kind)) {
 		draft = mode.draft(message)
 	}
 	editing := draft != nil && draft.fields != nil
-	if len(c.Fields) > 0 && c.Kind != "signin" && c.Kind != "unlock" {
+	if len(c.Fields) > 0 && !typedCard(c.Kind) {
 		grid := container.New(layout.NewCustomPaddedVBoxLayout(6))
 		for i, field := range c.Fields {
 			label := textLine(field.Label, 13, colMuted)

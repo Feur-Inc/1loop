@@ -241,7 +241,7 @@ private fun SideNote(text: String) = Text(text, style = Type.caption, modifier =
 private fun loopyIcon(kind: String): ImageVector = when (kind) {
     "mail", "message" -> Icons.send
     "event", "routine" -> Icons.refresh
-    "signin", "secret", "unlock" -> Icons.lock
+    "signin", "secret", "unlock", "vault" -> Icons.lock
     "autolink", "autolink_run" -> Icons.terminal
     "approval" -> Icons.shield
     "delegate" -> Icons.terminal
@@ -408,7 +408,7 @@ private fun CardView(app: RemoteApp, message: LoopyMessage, card: LoopyCard) {
             if (text.isNotEmpty()) Box(Modifier.widthIn(max = 130.dp)) { Tag(text, ink, ink.copy(alpha = 0.16f)) }
         }
         if (card.warning.isNotEmpty()) Text("⚠ " + card.warning, style = Type.small.copy(color = Palette.danger))
-        if (card.kind != "signin" && card.kind != "unlock") card.fields.forEachIndexed { i, field ->
+        if (card.kind !in TYPED) card.fields.forEachIndexed { i, field ->
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(field.label, style = Type.caption)
                 if (editable && card.kind != "delegate") Field(values[i] ?: field.value, { values[i] = it }, field.label, KeyboardType.Text)
@@ -417,9 +417,9 @@ private fun CardView(app: RemoteApp, message: LoopyMessage, card: LoopyCard) {
         }
         if (editable) TextBox(body, { body = it }, "") else if (card.body.isNotEmpty()) Text(card.body, style = Type.body.copy(fontSize = 14.sp))
         if (card.waiting && card.ask.isNotEmpty()) Field(typed, { typed = it }, card.ask, KeyboardType.Text, password = card.secret)
-        if (card.waiting && (card.kind == "signin" || card.kind == "unlock")) {
+        if (card.waiting && card.kind in TYPED) {
             for (field in card.fields) Field(
-                secrets[field.label].orEmpty(), { secrets[field.label] = it }, when (field.label) { "password" -> "Password"; "master" -> "Master password"; else -> "User name or address" },
+                secrets[field.label].orEmpty(), { secrets[field.label] = it }, when (field.label) { "password" -> "Password"; "master" -> "Master password"; "key" -> "Key"; else -> "User name or address" },
                 if (field.label == "user") KeyboardType.Email else KeyboardType.Password, password = field.label != "user",
             )
             if (card.keep) {

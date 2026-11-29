@@ -39,6 +39,18 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	if card.Kind == "signin" && answer.Answer == card.Actions[0] && strings.TrimSpace(strings.Join(slices.Collect(maps.Values(answer.Values)), "")) == "" {
 		return errors.New("type them first")
 	}
+	if card.Kind == "vault" && answer.Answer == card.Actions[0] && answer.Values["master"] != "" {
+		// The vault's form: it makes the vault, or opens it, first.
+		var err error
+		if e.safe != nil && e.safe.State() == "none" {
+			err = e.CreateVault(answer.Values["master"])
+		} else {
+			err = e.UnlockVault(answer.Values["master"])
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if card.Kind == "unlock" && answer.Answer == card.Actions[0] {
 		if err := e.UnlockVault(answer.Values["master"]); err != nil {
 			return err

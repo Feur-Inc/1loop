@@ -253,7 +253,7 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 		}
 	}
 	if keyPattern.MatchString(code) {
-		return "", errors.New("refused: the script holds a key. The user puts it in their vault (Settings → Loopy → Vault); use autolink.secret(\"entry\")")
+		return "", errors.New("refused: the script holds a key. Offer loopy_vault_add to put it in the user's vault; use autolink.secret(\"entry\")")
 	}
 	e.set("copy", "Checking the script")
 	if err := e.links.python.Prepare(ctx, func(text string) { e.set("copy", text) }); err != nil { // the first time, Python comes
@@ -263,11 +263,13 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 	if err := e.links.python.Check(ctx, code); err != nil {
 		return "", err
 	}
-	for _, name := range next.Secrets { // named as the vault does, when it can be read
+	for i, name := range next.Secrets { // named as the vault does, when it can be read
 		if e.safe != nil && e.safe.State() == "unlocked" {
-			if _, err := e.safe.named(name); err != nil {
-				return "", fmt.Errorf("the vault holds no entry %q: ask the user to add it (Settings → Loopy → Vault), never for the value", name)
+			entry, err := e.safe.forLink(name, next.Sites)
+			if err != nil {
+				return "", fmt.Errorf("the vault holds no entry %q: offer loopy_vault_add to the user (a form in the chat), never ask for the value", name)
 			}
+			next.Secrets[i] = entry.Name // the vault's own name, whatever its case or spelling
 		}
 	}
 	e.store.Lock()
@@ -939,7 +941,7 @@ func (s *linkScript) entry(name string) (secretEntry, error) {
 	if s.e.safe == nil {
 		return secretEntry{}, errors.New("the vault cannot be read")
 	}
-	entry, err := s.e.safe.named(name)
+	entry, err := s.e.safe.forLink(name, s.link.Sites)
 	if err != nil {
 		return entry, err
 	}

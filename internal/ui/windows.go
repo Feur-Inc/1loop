@@ -214,6 +214,10 @@ func (ui *desktopUI) newWindowView(cfg agent.Config, size fyne.Size) *desktopUI 
 				files = append(files, uri.Path())
 			}
 		}
+		if view.inLoopy && view.loopy != nil { // dropped on Loopy: for Loopy
+			view.loopy.give(files)
+			return
+		}
 		view.paneAt(at).attachFiles(files)
 	})
 	view.prompt.switchDraft(view.draftKey())

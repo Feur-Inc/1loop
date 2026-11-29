@@ -114,6 +114,31 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	return nil
 }
 
+// answeredInChat is how a card the user answered by writing is closed.
+const answeredInChat = "Answered in the chat"
+
+// closeAnsweredInChat closes the "needs you" cards no run waits on when the
+// user writes: they answered in the chat, or moved on. Left open, they waited
+// for days and came back in each summary.
+func (e *Engine) closeAnsweredInChat() {
+	// The cards first, then the waits: ask() registers its wait before it
+	// adds its card, so a card seen here has its wait seen below.
+	e.store.Lock()
+	var open []string
+	for _, m := range e.store.Messages {
+		if m.Card != nil && m.Card.Kind == "needs_you" && m.Card.Waiting() {
+			open = append(open, m.ID)
+		}
+	}
+	e.store.Unlock()
+	e.mu.Lock()
+	open = slices.DeleteFunc(open, func(id string) bool { return e.waits[id] != nil })
+	e.mu.Unlock()
+	for _, id := range open {
+		e.update(id, func(m *loopy.Message) { m.Card.Answer = answeredInChat })
+	}
+}
+
 // close marks a card answered.
 func (e *Engine) close(id, answer, result string) {
 	e.update(id, func(m *loopy.Message) { m.Card.Answer, m.Card.Result = answer, result })

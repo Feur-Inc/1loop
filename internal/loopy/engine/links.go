@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -334,11 +335,15 @@ const (
 // linkKind says how an AutoLink works, in words: driving a browser, or
 // asking the site directly (its API, its pages' own requests).
 func linkKind(code string) string {
-	if strings.Contains(code, "autolink.browser") {
+	if usesBrowser.MatchString(code) {
 		return "a script that drives a browser"
 	}
 	return "a script that asks the site directly"
 }
+
+// usesBrowser finds a script's browser: autolink.browser, or browser taken
+// from autolink ("from autolink import browser", then browser.open).
+var usesBrowser = regexp.MustCompile(`autolink\.browser\b|from\s+autolink\s+import\s+[^\n]*\bbrowser\b`)
 
 // linkCard asks for the user's yes.
 func (e *Engine) linkCard(r *run, id string, link loopy.AutoLink, more []string) {
@@ -1112,9 +1117,6 @@ func (s *linkScript) ask(ctx context.Context, question string, options []string,
 		}
 	} else {
 		card.Kind, card.Ask, card.Secret, card.Actions = "needs_you", "Your answer", secret, []string{"Send"}
-	}
-	if !s.test {
-		e.notify("An AutoLink asks you", firstWords(question, 12), nil, false)
 	}
 	answer, err := e.ask(ctx, card)
 	if err != nil {

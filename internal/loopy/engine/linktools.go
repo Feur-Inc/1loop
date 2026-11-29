@@ -253,6 +253,7 @@ autolink.secret("Name")            a vault entry: .user .password .totp (the cod
 autolink.secret("Name").answer("Quel est votre mois de naissance ?", options=["janvier", …])
                                    a security question: the answer the entry keeps, else the user's (asked in the chat, not you), kept for next time; you never see it
 autolink.ask("Which class?", options=[…], secret=False)   asks the user in the chat and waits, without waking you
+Never print, output or pass on an answer kept with an entry, nor anything made from it (upper(), its index…): only exactly it is hidden from you.
 autolink.new("key", items, id=f)   the items not seen before (nothing at the first run)
 autolink.wake("what happened", key="pr-12")   wakes you with it (once a key); you then do what "do" says
 autolink.notify(title, text, level="normal")  tells the user without waking you

@@ -53,3 +53,16 @@ print("plain", autolink.ask("Quelle classe ?", options=["2nde", "1ère"]))
 		t.Errorf("%d questions shown, want 2 (the kept answer is not asked again)", asked)
 	}
 }
+
+// The card says how it works, however the script takes its browser.
+func TestLinkKind(t *testing.T) {
+	for code, want := range map[string]string{
+		"import autolink\npage = autolink.browser.open('https://a.example')":        "a script that drives a browser",
+		"from autolink import browser, secret\npage = browser.open('https://a.ex')": "a script that drives a browser",
+		"import autolink, urllib.request\nurllib.request.urlopen('https://a.ex')":   "a script that asks the site directly",
+	} {
+		if got := linkKind(code); got != want {
+			t.Errorf("%q: %s", code, got)
+		}
+	}
+}

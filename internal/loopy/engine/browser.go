@@ -267,16 +267,22 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 var signInStep = regexp.MustCompile(`(?i)^(login|log-in|signin|sign-in|connexion|auth|authenticate|verify|verification|challenge|2fa|mfa|otp)$`)
 
 // signInPage says whether an address is a sign-in or verification page: a
-// segment of its path, or of the route after # (kopilote.app/#/login), is
-// one. The host and the query are not looked at: auth.example.com/inbox or
-// /compose?next=/login are not sign-in pages.
+// segment of its path is one, or of the route after # of an app that routes
+// there (kopilote.app/#/login: a path of / and a fragment starting with /).
+// The host, the query and any other fragment are not looked at:
+// auth.example.com/inbox, /compose?next=/login or /compose#login are not
+// sign-in pages, and Loopy, which chooses the address, cannot make one so.
 func signInPage(address string) bool {
 	parsed, err := url.Parse(address)
 	if err != nil {
 		return false
 	}
-	route, _, _ := strings.Cut(parsed.Fragment, "?")
-	for _, path := range []string{parsed.Path, route} {
+	paths := []string{parsed.Path}
+	if (parsed.Path == "" || parsed.Path == "/") && strings.HasPrefix(parsed.Fragment, "/") {
+		route, _, _ := strings.Cut(parsed.Fragment, "?")
+		paths = append(paths, route)
+	}
+	for _, path := range paths {
 		for _, segment := range strings.Split(path, "/") {
 			if signInStep.MatchString(segment) {
 				return true

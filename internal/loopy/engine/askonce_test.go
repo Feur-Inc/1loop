@@ -22,7 +22,7 @@ func TestSignInStepsAreNotSending(t *testing.T) {
 		t.Error("a form with a password, to publish (\"Se connecter\"), is signing in")
 	}
 	// Only the path counts: a host, a query or a page past the sign-in is not one.
-	for _, address := range []string{"https://www.ecoledirecte.com/E/4264/Messagerie", "https://auth.example.com/inbox", "https://mail.example.com/compose?next=/login", "https://shop.example.com/checkout?return=/auth/cb", "https://connect.garmin.com/modern/activities", "https://example.com/loginhelp/send"} {
+	for _, address := range []string{"https://www.ecoledirecte.com/E/4264/Messagerie", "https://auth.example.com/inbox", "https://mail.example.com/compose?next=/login", "https://shop.example.com/checkout?return=/auth/cb", "https://connect.garmin.com/modern/activities", "https://example.com/loginhelp/send", "https://mail.example.com/compose#login", "https://mail.example.com/compose#/login", "https://shop.example.com/checkout#auth", "https://example.com/#login"} {
 		if signingIn(address, false, "send") {
 			t.Errorf("%s is taken for signing in", address)
 		}

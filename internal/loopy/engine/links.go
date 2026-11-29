@@ -293,7 +293,10 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 		// changes without the user then.
 		ownRun := r != nil && r.why != ""
 		if len(more) == 0 && (!changed || !ownRun) {
-			if changed { // the script before, for the user to go back to (link.undo)
+			// The script before, for the user to go back to (link.undo): the
+			// one they allowed, kept through Loopy's next changes, so a
+			// harmless first change cannot hide a second one.
+			if changed && !old.Undo {
 				if err := e.writeLink(old.ID, "prev.py", e.linkCode(old.ID).Code); err != nil {
 					return "", err
 				}

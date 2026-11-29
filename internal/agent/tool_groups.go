@@ -143,8 +143,8 @@ func builtinToolGroups(cfg Config) []toolGroup {
 		candidates = append(candidates, *group)
 	}
 	for _, group := range candidates {
-		if group.name == appToolGroup && cfg.Provider == "claudecode" {
-			continue // Claude Code gets these tools from 1loop's MCP server
+		if group.name == appToolGroup && CLIHarness(cfg.Provider) {
+			continue // CLI harnesses get these tools from 1loop's MCP server
 		}
 		var definitions []map[string]any
 		for _, definition := range group.tools() {

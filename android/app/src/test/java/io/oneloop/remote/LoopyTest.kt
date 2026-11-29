@@ -48,4 +48,12 @@ class LoopyTest {
         assertTrue(loopyMarkup("Voici :\n- un"))
         assertFalse(loopyMarkup("Salut 🙂"))
     }
+
+    @Test fun loopySleepsAtNightWhenItHasNothingToDo() {
+        assertEquals("sleep", moodState("", false, hour = 2))
+        assertEquals("sleep", moodState("idle", false, hour = 23))
+        assertEquals("idle", moodState("idle", false, hour = 14))
+        assertEquals("waiting", moodState("idle", true, hour = 2))
+        assertEquals("thinking", moodState("thinking", false, hour = 2))
+    }
 }

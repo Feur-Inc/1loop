@@ -297,12 +297,18 @@ func todoInstructions(cfg Config) string {
 type todoWatch struct {
 	calls, sinceUpdate int
 	started, stale     bool
+	work               int // calls that do the work, not the list's own (update_todo, wrap_up, the goal's)
 	ended              bool
-	endedAt            int // calls when the end check was sent
+	endedAt            int // work when the end check was sent
+	checks             int // end checks sent in this run
 }
 
 // todoWatchStale: tool calls in a row without a list update.
 const todoWatchStale = 12
+
+// todoEndChecks is the most end checks a run sends: the model's answer to
+// the last one stands, even when it keeps working between them.
+const todoEndChecks = 3
 
 func (watch *todoWatch) observe(tool string) {
 	tool = strings.TrimPrefix(tool, "mcp__1loop_todo__")
@@ -310,6 +316,11 @@ func (watch *todoWatch) observe(tool string) {
 	watch.sinceUpdate++
 	if tool == "update_todo" || tool == "wrap_up" {
 		watch.sinceUpdate = 0
+	}
+	// A model truly blocked answers the check with its wrap_up or a list
+	// update: that is no new work, and must not bring the check back.
+	if tool != "update_todo" && tool != "wrap_up" && !isGoalTool(tool) {
+		watch.work++
 	}
 }
 
@@ -341,8 +352,8 @@ func (watch *todoWatch) reminder(cfg Config) string {
 // endReminder is a reminder for a turn about to end with steps not
 // completed, or "".
 func (watch *todoWatch) endReminder(cfg Config) string {
-	if cfg.Todo == nil || watch.calls == 0 || watch.ended && watch.calls == watch.endedAt {
-		return "" // nothing done since the last check: the model's answer to it stands
+	if cfg.Todo == nil || watch.work == 0 || watch.ended && watch.work == watch.endedAt || watch.checks >= todoEndChecks {
+		return "" // no work since the last check, or enough checks: the model's answer to it stands
 	}
 	items := cfg.Todo.Snapshot()
 	var open []string
@@ -354,7 +365,8 @@ func (watch *todoWatch) endReminder(cfg Config) string {
 	if len(open) == 0 {
 		return ""
 	}
-	watch.ended, watch.endedAt = true, watch.calls
+	watch.ended, watch.endedAt = true, watch.work
+	watch.checks++
 	// Going on is the rule: the user asked for all of it. Stopping is for a
 	// real block only; "say what is left, then end the turn" read as leave
 	// to stop, and the model took it with work to do.

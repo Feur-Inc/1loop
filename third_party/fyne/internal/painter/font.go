@@ -11,6 +11,7 @@ import (
 	"github.com/go-text/render"
 	"github.com/go-text/typesetting/di"
 	"github.com/go-text/typesetting/font"
+	"github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/fontscan"
 	"github.com/go-text/typesetting/language"
 	"github.com/go-text/typesetting/shaping"
@@ -209,8 +210,62 @@ func DrawString(dst draw.Image, s string, color color.Color, f shaping.Fontmap, 
 			}
 		}
 
-		r.DrawShapedRunAt(run, dst, int(x), y)
+		if !drawCOLRRun(&r, run, dst, int(x), y, color) {
+			r.DrawShapedRunAt(run, dst, int(x), y)
+		}
 	})
+}
+
+// drawCOLRRun renders a shaped run from a COLR/CPAL v0 colour font (such as
+// the bundled Twemoji.Mozilla.ttf, 1loop #751) by drawing each colour layer
+// with its CPAL palette colour. Returns false when the run has no COLR v0
+// glyphs so the caller falls back to go-text/render.
+func drawCOLRRun(r *render.Renderer, run shaping.Output, dst draw.Image, x, y int, fg color.Color) bool {
+	if run.Face == nil || run.Face.Font == nil || run.Face.Font.COLR == nil || len(run.Face.Font.CPAL) == 0 {
+		return false
+	}
+	palette := run.Face.Font.CPAL[0]
+	hasColor := false
+	for _, g := range run.Glyphs {
+		if paint, ok := run.Face.Font.COLR.Search(tables.GlyphID(g.GlyphID)); ok {
+			if _, ok := paint.(tables.PaintColrLayersResolved); ok {
+				hasColor = true
+				break
+			}
+		}
+	}
+	if !hasColor {
+		return false
+	}
+	origColor := r.Color
+	defer func() { r.Color = origColor }()
+	gx := float32(x)
+	single := run
+	for _, g := range run.Glyphs {
+		if paint, ok := run.Face.Font.COLR.Search(tables.GlyphID(g.GlyphID)); ok {
+			if layers, ok := paint.(tables.PaintColrLayersResolved); ok {
+				for _, layer := range layers {
+					c := fg
+					if int(layer.PaletteIndex) < len(palette) {
+						cr := palette[layer.PaletteIndex]
+						c = color.NRGBA{R: cr.Red, G: cr.Green, B: cr.Blue, A: cr.Alpha}
+					}
+					lg := g
+					lg.GlyphID = font.GID(layer.GlyphID)
+					single.Glyphs = []shaping.Glyph{lg}
+					r.Color = c
+					r.DrawShapedRunAt(single, dst, int(gx), y)
+				}
+				gx += fixed266ToFloat32(g.XAdvance) * r.PixScale
+				continue
+			}
+		}
+		single.Glyphs = []shaping.Glyph{g}
+		r.Color = fg
+		r.DrawShapedRunAt(single, dst, int(gx), y)
+		gx += fixed266ToFloat32(g.XAdvance) * r.PixScale
+	}
+	return true
 }
 
 // parsedFonts holds each font file's parsed tables once (1loop, issue #476):
@@ -348,8 +403,10 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 		spacew = scale * fixed266ToFloat32(out.Advance)
 	}
 	ins := segmenter.Split(in, faces)
+	spaceFace := faces.ResolveFace(' ')
 	for _, in := range ins {
 		inEnd := in.RunEnd
+		_, hasSpace := in.Face.NominalGlyph(' ')
 
 		pending := false
 		// i is an index in the whole text: the segment (a run of one font,
@@ -357,12 +414,20 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 		start := in.RunStart
 		for n, r := range in.Text[start:inEnd] {
 			i := start + n
-			if r == '\t' {
+			if r == '\t' || (r == ' ' && !hasSpace) {
 				if pending {
 					in.RunEnd = i
 					x = shapeCallback(shaper, in, x, scale, cb)
 				}
-				x = tabStop(spacew, x, style.TabWidth)
+				if r == '\t' {
+					x = tabStop(spacew, x, style.TabWidth)
+				} else {
+					spaceIn := in
+					spaceIn.Face = spaceFace
+					spaceIn.RunStart = i
+					spaceIn.RunEnd = i + 1
+					x = shapeCallback(shaper, spaceIn, x, scale, cb)
+				}
 
 				in.RunStart = i + 1
 				in.RunEnd = inEnd
@@ -372,7 +437,9 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 			}
 		}
 
-		x = shapeCallback(shaper, in, x, scale, cb)
+		if pending {
+			x = shapeCallback(shaper, in, x, scale, cb)
+		}
 	}
 
 	*advance = x
@@ -468,7 +535,7 @@ func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
 		}
 	}
 
-	if theme.DefaultEmojiFont() == nil && isEmoji(r) && !d.emojiTried {
+	if isEmoji(r) && !d.emojiTried {
 		f := systemEmoji()
 		if f == nil {
 			d.emojiTried = true // no emoji font installed

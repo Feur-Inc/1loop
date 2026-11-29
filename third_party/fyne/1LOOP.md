@@ -81,10 +81,15 @@ shows every change.
   its position at a fractional scale: at 1.25 the logo's ring (26 pixels)
   was drawn 26×25, stretched and resampled out of round, and icons and text
   were resampled by a pixel. `round_test.go` checks it.
-- **Colour emoji** (`internal/painter/font.go`, #352): an emoji the text font
-  has a plain glyph for (a few faces and the heart, in Inter) is drawn with
-  the colour emoji font; and on Linux that font is also looked for by its
-  family, for the query by language could answer with a text font.
+- **Colour emoji** (`internal/painter/font.go`, `theme/bundled-emoji.go`,
+  `theme/font/Twemoji.Mozilla.ttf`, #352, #751): bundles Twemoji 15.1
+  (`Twemoji.Mozilla.ttf`, vector COLR/CPAL, 1.5 MB vs 4.2 MB EmojiOneColor)
+  on every platform unless built with `-tags no_emoji`, with `drawCOLRRun`
+  rendering COLR/CPAL v0 colour layers in `DrawString` and `systemEmoji()`
+  retained as fallback for codepoints not covered by Twemoji. An emoji the
+  text font has a plain glyph for (a few faces and the heart, in Inter) is
+  drawn with the colour emoji font. `internal/painter/colr_emoji_test.go`
+  checks it.
 - `driver/frametimes.go` (`TurnHook`, `Refreshes`, `KeepFonts`),
   `internal/driver/glfw/loop.go`, `canvas/canvas.go`,
   `widget/entry_cursor_anim.go`, `internal/cache/base.go`, `theme.go`

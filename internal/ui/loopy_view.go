@@ -49,7 +49,7 @@ type loopyMode struct {
 	bigFace        *loopyFace
 	status         *canvas.Text
 	feedRoom       *canvas.Rectangle // the composer's height at the feed's end
-	pageRoom       *canvas.Rectangle // the same at a page's end
+	pageRoom       *canvas.Rectangle // the same at a page's end: one, moved into each page opened (the page before is dropped)
 	waiting        *fyne.Container
 	tasks          *fyne.Container
 	routines       *fyne.Container

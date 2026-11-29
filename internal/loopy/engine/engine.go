@@ -440,7 +440,7 @@ func (e *Engine) View() loopy.View {
 	if problem != "" && view.Label == "" {
 		view.State, view.Label = "blocked", problem
 	}
-	view.Facts = len(e.memory.Facts(false))
+	view.Facts = len(e.memory.Kept()) // what the memory page lists, no more
 	view.Models = e.host.Models()
 	view.Links = e.viewLinks()
 	view.Browser = e.host.Page() != nil
@@ -496,6 +496,7 @@ func (e *Engine) Send(text string, files []string) (loopy.Message, error) {
 	// A run of Loopy's own lets the user's message come first, on its own.
 	steer := running != nil && running.why == ""
 	e.mu.Unlock()
+	e.closeAnsweredInChat()
 	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: running != nil})
 	if steer {
 		e.mu.Lock()
@@ -645,7 +646,7 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 // usable says why a model cannot be Loopy's.
 func usable(cfg agent.Config) error {
 	switch cfg.Provider {
-	case "antigravity", "chatgptweb":
+	case "chatgptweb":
 		return fmt.Errorf("I can't work with %s: it only runs its own tools, and mine have to be used. Choose another model for me.", agent.ProviderName(cfg.Provider))
 	}
 	if cfg.Model == "" {
@@ -709,7 +710,7 @@ func (e *Engine) event(r *run, kind string, data any) {
 	switch kind {
 	case "delta", "text":
 		text, _ := data.(string)
-		if r.quiet && r.why != "" { // nothing to tell: nor this
+		if r.quiet { // nothing to tell, it said: nor this ("Card closed.", "Nothing new.")
 			return
 		}
 		if r.stream == "" {
@@ -1111,6 +1112,9 @@ func (e *Engine) log(text string) {
 	}
 	e.store.Lock()
 	off := e.store.Settings.JournalOff
+	if n := len(e.store.Journal); !off && n > 0 && e.store.Journal[n-1].Text == text && e.now().Sub(e.store.Journal[n-1].Time) < 30*time.Minute {
+		off = true // the same line again (an AutoLink allowed at each change): once is enough
+	}
 	if !off {
 		e.store.Journal = append(e.store.Journal, loopy.Entry{Time: e.now(), Text: text})
 		if len(e.store.Journal) > 1000 {

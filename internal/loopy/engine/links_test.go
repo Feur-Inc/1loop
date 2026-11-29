@@ -263,7 +263,7 @@ func TestLinkUsesTheVault(t *testing.T) {
 	e.SaveSecret(loopy.VaultEntry{Kind: "signin", Site: "ecole.example", Name: "École"}, map[string]string{"user": "eleve", "password": "S3crét-hunter", "totp": "GEZDGNBVGY3TQOJQ"})
 	e.SaveSecret(loopy.VaultEntry{Kind: "signin", Site: "banque.example", Name: "Banque"}, map[string]string{"user": "moi", "password": "autre-secret"})
 	e.SaveSecret(loopy.VaultEntry{Kind: "key", Name: "API"}, map[string]string{"key": "clef-d-api-123"})
-	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"secrets": []string{"Inconnu"}})); err == nil || !strings.Contains(err.Error(), "ask the user to add it") {
+	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"secrets": []string{"Inconnu"}})); err == nil || !strings.Contains(err.Error(), "loopy_vault_add") {
 		t.Errorf("%v", err)
 	}
 	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"code": "p = 'S3crét-hunter'"})); err == nil || !strings.Contains(err.Error(), "vault") {

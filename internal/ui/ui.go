@@ -369,6 +369,9 @@ var (
 )
 
 func tinted(icon fyne.Resource, c color.NRGBA) fyne.Resource {
+	if strings.HasPrefix(icon.Name(), "space-") && strings.HasSuffix(icon.Name(), ".png") { // the space menu's logos (spaceIcon), in their own colours: as they are
+		return icon
+	}
 	if strings.HasPrefix(icon.Name(), "1loop-") {
 		hex := fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 		key := icon.Name() + hex

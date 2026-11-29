@@ -336,6 +336,18 @@ func (e *Engine) gather(ctx context.Context) string {
 			fmt.Fprintf(&b, "- Coding task %q: %s %s\n", task.Title, task.Status, strings.Join(task.PRs, " "))
 		}
 	}
+	// The AutoLinks as they are, not as the conversation last said: one
+	// removed since, or allowed, must not be announced as waiting.
+	for _, link := range e.store.Links {
+		switch {
+		case !link.Allowed:
+			fmt.Fprintf(&b, "- AutoLink %q waits for their yes on its card\n", link.Name)
+		case link.Next != nil:
+			fmt.Fprintf(&b, "- AutoLink %q: a change waits for their yes on its card (the old one runs)\n", link.Name)
+		case link.Failed >= 3:
+			fmt.Fprintf(&b, "- AutoLink %q fails (%d times in a row)\n", link.Name, link.Failed)
+		}
+	}
 	for _, routine := range e.store.Routines {
 		if n := len(routine.Runs); n > 0 && e.now().Sub(routine.Runs[n-1].Time) < 24*time.Hour {
 			fmt.Fprintf(&b, "- Routine %q last ran %s: %s\n", routine.Title, routine.Runs[n-1].Time.Local().Format("15:04"), routine.Runs[n-1].Outcome)

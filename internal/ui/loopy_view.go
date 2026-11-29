@@ -52,7 +52,12 @@ type loopyMode struct {
 	mainFill       *canvas.Rectangle // the window colour behind the conversation, clear over a shader
 	browserBg      fyne.CanvasObject // blurred panel backdrop for the browser pane
 	bigFace        *loopyFace
-	status         *canvas.Text
+	status         *moodPill
+	sleepZ         *sleepZ
+	onScreen       bool
+	hourly         *time.Ticker      // while on screen: Loopy falls asleep at 23:00, wakes at 07:00, with nothing else happening
+	feedRoom       *canvas.Rectangle // the composer's height at the feed's end
+	pageRoom       *canvas.Rectangle // the same at a page's end: one, moved into each page opened (the page before is dropped)
 	waiting        *fyne.Container
 	tasks          *fyne.Container
 	routines       *fyne.Container
@@ -158,8 +163,8 @@ func (ui *desktopUI) spaceSwitch(mark fyne.CanvasObject) fyne.CanvasObject {
 	tap := newTapArea(func() {
 		inLoopy := ui.inLoopy
 		showMenu(ui.window, anchor, []menuAction{
-			{label: "1loop", detail: "Build, debug and ship in your projects", checked: !inLoopy, run: func() { ui.showSpace(false) }},
-			{label: "Loopy", detail: "Your personal agent: mail, errands, routines", checked: inLoopy, run: ui.openLoopy},
+			{label: "1loop", detail: "Build, debug and ship in your projects", icon: spaceIcon(false), checked: !inLoopy, run: func() { ui.showSpace(false) }},
+			{label: "Loopy", detail: "Your personal agent: mail, errands, routines", icon: spaceIcon(true), checked: inLoopy, run: ui.openLoopy},
 		})
 	})
 	anchor = container.NewStack(row, tap)
@@ -355,6 +360,8 @@ func (mode *loopyMode) reloadSoon() {
 // shown starts or stops what only moves on screen.
 func (mode *loopyMode) shown(on bool) {
 	defer mode.syncBrowser()
+	mode.onScreen = on
+	mode.sleepZ.show(mode.bigFace.state == "sleep", on)
 	for _, face := range []*loopyFace{mode.bigFace, mode.typeFace} {
 		if on {
 			face.start()
@@ -362,8 +369,26 @@ func (mode *loopyMode) shown(on bool) {
 			face.stop()
 		}
 	}
+	if mode.hourly != nil {
+		mode.hourly.Stop()
+		mode.hourly = nil
+	}
+	if on {
+		ticker := time.NewTicker(time.Minute)
+		mode.hourly = ticker
+		go func() {
+			for range ticker.C {
+				fyne.Do(func() {
+					if mode.hourly == ticker && mode.bigFace.state != "hello" {
+						mode.show()
+					}
+				})
+			}
+		}()
+	}
 	if on && !mode.view.Running {
-		mode.bigFace.set("hello") // it greets the user each time they come
+		mode.sleepZ.show(false, on) // it greets, eyes open: no zzZ meanwhile
+		mode.bigFace.set("hello")   // it greets the user each time they come
 		time.AfterFunc(3200*time.Millisecond, func() { fyne.Do(mode.show) })
 	}
 }
@@ -379,7 +404,7 @@ func (mode *loopyMode) show() {
 		case len(mode.view.Waiting) > 0:
 			state, label = "waiting", "Waiting for you"
 		case hour >= 23 || hour < 7:
-			state, label = "sleep", "Watching quietly"
+			state, label = "sleep", "Asleep"
 		default:
 			label = "Here when you need me"
 		}
@@ -400,10 +425,8 @@ func (mode *loopyMode) show() {
 func (mode *loopyMode) face(state, text string) {
 	mode.bigFace.set(state)
 	mode.typeFace.set(state)
-	if mode.status.Text != text {
-		mode.status.Text = text
-		mode.status.Refresh()
-	}
+	mode.status.set(moodOf(state, text))
+	mode.sleepZ.show(state == "sleep", mode.onScreen)
 }
 
 func loopySectionHeader(text string) fyne.CanvasObject {
@@ -414,14 +437,15 @@ func loopySectionHeader(text string) fyne.CanvasObject {
 
 func (mode *loopyMode) buildSidebar() {
 	ui := mode.ui
-	mode.bigFace = newLoopyFaceRoom(76, bigFaceHead, "hello", false, false)
-	mode.status = textLine("Here when you need me", 13, colMuted)
-	mode.status.Alignment = fyne.TextAlignCenter
-	name := textLine("Loopy", 15, colText)
+	mode.bigFace = newLoopyFaceRoom(loopyHeroFace, bigFaceHead, "hello", false, false)
+	mode.status = newMoodPill()
+	mode.status.set(moodOf("idle", ""))
+	mode.sleepZ = newSleepZ()
+	name := textLine("Loopy", 16, colText)
 	name.TextStyle = fyne.TextStyle{Bold: true}
 	name.Alignment = fyne.TextAlignCenter
-	hero := container.NewVBox(container.NewCenter(mode.bigFace.image), // its room above takes the top margin
-		spacer(0, 6), name, mode.status, spacer(0, 10))
+	face := container.NewStack(container.NewCenter(mode.bigFace.image), mode.sleepZ.layer) // its room above takes the top margin
+	hero := container.NewVBox(face, spacer(0, 6), name, spacer(0, 2), mode.status.box, spacer(0, 10))
 
 	mode.waiting = container.NewVBox()
 	mode.tasks = container.NewVBox()
@@ -461,7 +485,11 @@ func (mode *loopyMode) openSettings() {
 func (mode *loopyMode) buildMain() {
 	ui := mode.ui
 	mode.feed = container.NewVBox()
-	mode.scroll = newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 18, 0, 0, mode.feed)))
+	// The composer floats over the conversation, which scrolls under it:
+	// a room as tall as the composer ends the feed (and a page), so the
+	// last message can come up above it (floatFooterLayout).
+	mode.feedRoom, mode.pageRoom = canvas.NewRectangle(color.Transparent), canvas.NewRectangle(color.Transparent)
+	mode.scroll = newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 0, 0, 0, container.NewVBox(mode.feed, mode.feedRoom))))
 	mode.typeFace = newLoopyFace(22, "idle", false, false)
 	mode.typeLabel = textLine("", 13, colMuted)
 	mode.typing = container.NewHBox(container.NewCenter(mode.typeFace.image), container.NewCenter(mode.typeLabel))
@@ -567,7 +595,7 @@ func (mode *loopyMode) buildMain() {
 	}
 	mode.browserPane = container.NewStack()
 	mode.browserPane.Hide()
-	conversation := container.NewBorder(nil, footer, nil, nil, mode.body)
+	conversation := container.New(&floatFooterLayout{mode: mode}, mode.body, footer)
 	mode.mainFill = canvas.NewRectangle(colBackground)
 	if shaderBehind {
 		mode.mainFill.FillColor = color.NRGBA{}
@@ -1084,6 +1112,45 @@ func (mode *loopyMode) openPR(ref string) {
 	}
 }
 
+// floatFooterLayout lays the composer over the conversation's bottom: the
+// conversation takes the whole height and scrolls under the composer, with
+// no band of its own behind it; the rooms at the end of the feed and of a
+// page are the composer's height, so the end comes up above it.
+type floatFooterLayout struct {
+	mode *loopyMode
+	room float32
+}
+
+func (layoutSpec *floatFooterLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	body, footer := objects[0].MinSize(), objects[1].MinSize()
+	return fyne.NewSize(fyne.Max(body.Width, footer.Width), footer.Height+60)
+}
+
+func (layoutSpec *floatFooterLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	footer := objects[1].MinSize().Height
+	objects[0].Move(fyne.Position{})
+	objects[0].Resize(size)
+	objects[1].Move(fyne.NewPos(0, size.Height-footer))
+	objects[1].Resize(fyne.NewSize(size.Width, footer))
+	if room := footer + 8; room != layoutSpec.room {
+		layoutSpec.room = room
+		mode := layoutSpec.mode
+		end := mode.atEnd()
+		for _, spacer := range []*canvas.Rectangle{mode.feedRoom, mode.pageRoom} {
+			spacer.SetMinSize(fyne.NewSize(1, room))
+		}
+		fyne.Do(func() { // after this layout: the scrolls take their new height
+			mode.scroll.Refresh()
+			if len(mode.body.Objects) == 2 {
+				mode.body.Objects[1].Refresh()
+			}
+			if end {
+				mode.scroll.ScrollToBottom() // a taller composer keeps the last message in view
+			}
+		})
+	}
+}
+
 // closePage takes a page off the conversation.
 func (mode *loopyMode) closePage() {
 	if mode.page == nil {
@@ -1110,7 +1177,7 @@ func (mode *loopyMode) putPage(content fyne.CanvasObject) {
 			offset = old.Offset
 		}
 	}
-	scroll := newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 24, 0, 0, content)))
+	scroll := newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 0, 0, 0, container.NewVBox(content, mode.pageRoom))))
 	mode.scroll.Hide()
 	mode.body.Objects = []fyne.CanvasObject{mode.scroll, scroll}
 	mode.body.Refresh()

@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -253,7 +254,7 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 		}
 	}
 	if keyPattern.MatchString(code) {
-		return "", errors.New("refused: the script holds a key. The user puts it in their vault (Settings → Loopy → Vault); use autolink.secret(\"entry\")")
+		return "", errors.New("refused: the script holds a key. Offer loopy_vault_add to put it in the user's vault; use autolink.secret(\"entry\")")
 	}
 	e.set("copy", "Checking the script")
 	if err := e.links.python.Prepare(ctx, func(text string) { e.set("copy", text) }); err != nil { // the first time, Python comes
@@ -263,11 +264,13 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 	if err := e.links.python.Check(ctx, code); err != nil {
 		return "", err
 	}
-	for _, name := range next.Secrets { // named as the vault does, when it can be read
+	for i, name := range next.Secrets { // named as the vault does, when it can be read
 		if e.safe != nil && e.safe.State() == "unlocked" {
-			if _, err := e.safe.named(name); err != nil {
-				return "", fmt.Errorf("the vault holds no entry %q: ask the user to add it (Settings → Loopy → Vault), never for the value", name)
+			entry, err := e.safe.forLink(name, next.Sites)
+			if err != nil {
+				return "", fmt.Errorf("the vault holds no entry %q: offer loopy_vault_add to the user (a form in the chat), never ask for the value", name)
 			}
+			next.Secrets[i] = entry.Name // the vault's own name, whatever its case or spelling
 		}
 	}
 	e.store.Lock()
@@ -331,6 +334,19 @@ const (
 	linkAsk  = "Ask me each time"
 )
 
+// linkKind says how an AutoLink works, in words: driving a browser, or
+// asking the site directly (its API, its pages' own requests).
+func linkKind(code string) string {
+	if usesBrowser.MatchString(code) {
+		return "a script that drives a browser"
+	}
+	return "a script that asks the site directly"
+}
+
+// usesBrowser finds a script's browser: autolink.browser, or browser taken
+// from autolink ("from autolink import browser", then browser.open).
+var usesBrowser = regexp.MustCompile(`autolink\.browser\b|from\s+autolink\s+import\s+[^\n]*\bbrowser\b`)
+
 // linkCard asks for the user's yes.
 func (e *Engine) linkCard(r *run, id string, link loopy.AutoLink, more []string) {
 	card := loopy.Card{Kind: "autolink", Title: link.Name, Subtitle: "AutoLink", Body: link.About, Link: id, Actions: []string{linkAuto, linkAsk, "Discard"}}
@@ -342,6 +358,13 @@ func (e *Engine) linkCard(r *run, id string, link loopy.AutoLink, more []string)
 			card.Fields = append(card.Fields, loopy.Field{Label: label, Value: strings.Join(list, ", ")})
 		}
 	}
+	// What kind of AutoLink it is, for the user to know: the script it waits
+	// to run (a change's, else its own).
+	code := e.linkCode(id)
+	if code.Next != "" {
+		code.Code = code.Next
+	}
+	add("Works by", []string{linkKind(code.Code)})
 	if slices.Contains(link.Sites, "*") {
 		card.Warning = "It may reach any site"
 		add("Reaches", []string{"any site"})
@@ -939,7 +962,7 @@ func (s *linkScript) entry(name string) (secretEntry, error) {
 	if s.e.safe == nil {
 		return secretEntry{}, errors.New("the vault cannot be read")
 	}
-	entry, err := s.e.safe.named(name)
+	entry, err := s.e.safe.forLink(name, s.link.Sites)
 	if err != nil {
 		return entry, err
 	}
@@ -971,6 +994,8 @@ func (s *linkScript) call(ctx context.Context, name string, raw json.RawMessage)
 	var args struct {
 		Name, Text, Key, Title, Level, Project, Brief, Path, Method string
 		Body                                                        json.RawMessage
+		Options                                                     []string
+		Secret                                                      bool
 	}
 	if !strings.HasPrefix(name, "page.") {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -993,6 +1018,8 @@ func (s *linkScript) call(ctx context.Context, name string, raw json.RawMessage)
 			}
 		}
 		return values, nil
+	case "ask":
+		return s.ask(ctx, args.Text, args.Options, args.Name, args.Key, args.Secret)
 	case "wake":
 		if strings.TrimSpace(args.Text) == "" {
 			return nil, errors.New("say what happened")
@@ -1038,6 +1065,81 @@ func (s *linkScript) call(ctx context.Context, name string, raw json.RawMessage)
 		return s.page(ctx, strings.TrimPrefix(name, "page."), raw)
 	}
 	return nil, fmt.Errorf("unknown call %s", name)
+}
+
+// answerPrefix keeps, in a vault entry, the answers its site asks for
+// (a security question: "your birth month"), by question.
+const answerPrefix = "answer:"
+
+// answerKey is a question as an entry keeps its answer: its words, plain.
+func answerKey(question string) string {
+	return answerPrefix + strings.Join(strings.FieldsFunc(plain(question), func(r rune) bool {
+		return !('a' <= r && r <= 'z' || '0' <= r && r <= '9') && r < 128
+	}), " ")
+}
+
+// ask is autolink.ask and Secret.answer: a question for the user in the
+// chat, the model never woken. With an entry, the answer is the one kept in
+// it if any, else the user's, kept in it for next time; such an answer is
+// treated as a secret (never in what the model reads).
+func (s *linkScript) ask(ctx context.Context, question string, options []string, name, key string, secret bool) (any, error) {
+	e := s.e
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return nil, errors.New("ask a question")
+	}
+	if key == "" {
+		key = question
+	}
+	var entry secretEntry
+	if name != "" {
+		var err error
+		if entry, err = s.entry(name); err != nil {
+			return nil, err
+		}
+		if value := entry.Values[answerKey(key)]; value != "" {
+			s.given = append(s.given, value)
+			return value, nil
+		}
+		secret = true
+	}
+	if err := s.often("ask", 10); err != nil {
+		return nil, err
+	}
+	card := loopy.Card{Kind: "choice", Title: firstWords(question, 40), Subtitle: "Asked by the AutoLink " + s.link.Name + " · your answer goes to it"}
+	if secret { // hidden from the model: true of what an entry keeps
+		card.Subtitle = "Asked by the AutoLink " + s.link.Name + " · Loopy does not read your answer"
+	}
+	if entry.ID != "" {
+		card.Body = "Kept in your vault's " + entry.Name + " for next time."
+	}
+	if len(options) > 0 {
+		for _, option := range options[:min(len(options), 12)] {
+			card.Options = append(card.Options, loopy.Option{Label: option})
+		}
+	} else {
+		card.Kind, card.Ask, card.Secret, card.Actions = "needs_you", "Your answer", secret, []string{"Send"}
+	}
+	answer, err := e.ask(ctx, card)
+	if err != nil {
+		return nil, err
+	}
+	value := strings.TrimSpace(answer.Text)
+	if len(options) > 0 {
+		value = answer.Answer
+	}
+	if value == "" {
+		return nil, errors.New("the user did not answer")
+	}
+	if secret {
+		s.given = append(s.given, value) // never in what the model reads
+	}
+	if entry.ID != "" {
+		if err := e.SaveSecret(entry.VaultEntry, map[string]string{answerKey(key): value}); err != nil {
+			e.log("An answer for " + entry.Name + " could not be kept: " + err.Error())
+		}
+	}
+	return value, nil
 }
 
 // wake starts a run of Loopy's on what the script saw.

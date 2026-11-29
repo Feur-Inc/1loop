@@ -90,10 +90,12 @@ func tools(e *Engine) []map[string]any {
 		define("loopy_routine", "Propose a routine, or change one of yours (id). It runs on a schedule (when) or when something happens (trigger, filter).", map[string]any{
 			"id": text("The routine to change, or empty."), "title": text("Short."), "task": text("What to do each time, as a message to yourself, complete on its own."),
 			"when":    text("\"daily 08:00\", \"weekdays 09:30\", \"mon,thu 18:00\", \"monthly 1 09:00\", \"once 2026-12-24 18:00\", \"every 2h\"; empty with a trigger."),
-			"trigger": one("", "", "github", "mail", "webhook"), "filter": text("github: \"owner/name issue\", \"… pr\" or \"… ci\"; mail: words of the sender or subject, or empty; else empty."),
+			"trigger": text("When an event starts it instead of a schedule: \"github\", \"mail\", \"webhook\", or empty."), "filter": text("github: \"owner/name issue\", \"… pr\" or \"… ci\"; mail: words of the sender or subject, or empty; else empty."),
 			"watch": map[string]any{"type": "boolean", "description": "It keeps an eye on something, at night too, and wakes the user only if it breaks."}}, "id", "title", "task", "when", "trigger", "filter", "watch"),
 		define("loopy_sign_in", "Have the user signed in on the page open in your browser. They type in a form of 1loop's, or allow their vault's entry; it goes straight into the page's fields: you never see it. Then press the page's button yourself.",
 			map[string]any{"why": text("What for, in a few words."), "user_field": text("CSS selector of the user name's field, or empty."), "password_field": text("CSS selector of the password's field, or empty when the page asks for it next."), "code_field": text("CSS selector of the field of a code the vault can make (two steps), or empty."), "entry": text("The vault entry's name to use when there are several, or empty.")}, "why", "user_field", "password_field", "code_field", "entry"),
+		define("loopy_vault_add", "Have the user put a sign-in (or a key) in their vault, in a small form in the chat: you never see what they type. Offer it whenever a sign-in or an AutoLink needs an entry the vault lacks, instead of sending them to Settings. It makes the vault first when there is none, or opens it.",
+			map[string]any{"name": text("The entry's name, as AutoLinks will use it: the site's name (\"Kopilote\")."), "site": text("The site, as example.com (empty for a key)."), "kind": one("", "signin", "key"), "why": text("What it is for, in a few words.")}, "name", "site", "kind", "why"),
 		define("loopy_quiet", "This run of your own has nothing to tell the user: it ends without a word.", map[string]any{"note": text("What you checked, for your journal.")}, "note"),
 		define("loopy_notify", "Send the user a notification, on their computer and their phone. level: normal, silent (no sound), or urgent (at night too: only what they asked you to watch and cannot wait). With buttons, their answer comes back as a message.", map[string]any{
 			"title": text("A few words."), "text": text("A sentence or two."), "level": one("", "normal", "silent", "urgent"), "buttons": list("Up to three answers, or none.", plain), "picture": text("A picture in your folder to show, or empty.")}, "title", "text", "level", "buttons", "picture"),
@@ -126,7 +128,7 @@ type toolArgs struct {
 	Reaction, Fact, Kind, Replaces, ID, Words, Since, Until          string
 	Title, Subtitle, Body, Warning, Ask, Action, Path, Text, Old, To string
 	Script, File, Project, Brief, When, Trigger, Filter, Task        string
-	Why, Entry, Note, From                                           string
+	Why, Entry, Note, From, Site                                     string
 	UserField                                                        string `json:"user_field"`
 	PasswordField                                                    string `json:"password_field"`
 	CodeField                                                        string `json:"code_field"`
@@ -208,9 +210,16 @@ func (e *Engine) tool(ctx context.Context, name string, arguments json.RawMessag
 		return e.proposeRoutine(r, args)
 	case "loopy_sign_in":
 		return e.signIn(ctx, args)
+	case "loopy_vault_add":
+		return e.vaultAdd(ctx, args)
 	case "loopy_quiet":
+		// Nothing to tell. A routine or an AutoLink keeps what it checked in
+		// the journal (its next run reads it); a summary or a reply does not
+		// ("nothing to report" each morning was most of the journal).
 		r.quiet = true
-		e.log(args.Note)
+		if r.routine != "" || r.link != "" {
+			e.log(args.Note)
+		}
 		return "Good. End your turn without words.", nil
 	case "loopy_notify":
 		return e.notifyTool(r, args)

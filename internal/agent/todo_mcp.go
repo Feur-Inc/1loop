@@ -79,12 +79,12 @@ func (binding *todoMCPBinding) get() (context.Context, Config, emitter, string) 
 	return binding.ctx, binding.cfg, binding.emit, binding.github
 }
 
-func (backend *App) startTodoMCP(binding *todoMCPBinding) (string, func(), error) {
+func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token string, stop func(), err error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
-	token := core.Identifier()
+	token = core.Identifier()
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(writer http.ResponseWriter, requestValue *http.Request) {
 		ctx, cfg, emit, githubConnection := binding.get()
 		state := cfg.Todo
@@ -281,8 +281,16 @@ func (backend *App) startTodoMCP(binding *todoMCPBinding) (string, func(), error
 		_ = json.NewEncoder(writer).Encode(response)
 	})}
 	go func() { _ = server.Serve(listener) }()
+	return "http://" + listener.Addr().String() + "/mcp", token, func() { _ = server.Close() }, nil
+}
+
+func (backend *App) startTodoMCP(binding *todoMCPBinding) (string, func(), error) {
+	endpoint, token, stop, err := backend.startTodoMCPServer(binding)
+	if err != nil {
+		return "", nil, err
+	}
 	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"1loop_todo": map[string]any{
-		"type": "http", "url": "http://" + listener.Addr().String() + "/mcp", "headers": map[string]string{"Authorization": "Bearer " + token},
+		"type": "http", "url": endpoint, "headers": map[string]string{"Authorization": "Bearer " + token},
 	}}})
 	// The token reaches Claude Code in a file only its user can read, not on
 	// its command line (which every process of the user can read): only this
@@ -290,16 +298,16 @@ func (backend *App) startTodoMCP(binding *todoMCPBinding) (string, func(), error
 	// settings, so the claude they run themselves does not see it.
 	dir, err := os.MkdirTemp("", "1loop-mcp-")
 	if err != nil {
-		_ = server.Close()
+		stop()
 		return "", nil, err
 	}
 	path := filepath.Join(dir, "mcp.json")
 	if err := os.WriteFile(path, config, 0600); err != nil {
-		_ = server.Close()
+		stop()
 		_ = os.RemoveAll(dir)
 		return "", nil, err
 	}
-	return path, func() { _ = server.Close(); _ = os.RemoveAll(dir) }, nil
+	return path, func() { stop(); _ = os.RemoveAll(dir) }, nil
 }
 
 // claudeMCPDefinitions are the tools 1loop's MCP server gives Claude Code.
@@ -345,7 +353,12 @@ func claudeMCPDefinitions(cfg Config) []map[string]any {
 		definitions = append(definitions, goalToolDefinitions()...)
 	}
 	for _, group := range builtinToolGroups(cfg) {
-		definitions = append(definitions, group.tools()...)
+		for _, definition := range group.tools() {
+			name, _ := definition["function"].(map[string]any)["name"].(string)
+			if !hasTool(definitions, name) {
+				definitions = append(definitions, definition)
+			}
+		}
 	}
 	return definitions
 }

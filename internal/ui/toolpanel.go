@@ -747,6 +747,16 @@ func (panel *toolPanel) details(item agent.ChatItem, state string) fyne.CanvasOb
 		add("Entries", item.Text, outputPlaceholder(running, "Empty directory"))
 	case "memory": // a change shows as its diff (render)
 		add("Memory", item.Text, outputPlaceholder(running, "Nothing saved"))
+	case "request_user_input", "AskUserQuestion": // the questions as asked, and what was answered
+		if asked, ok := agent.AskedQuestions(item); ok {
+			sections.Add(spacer(0, 10))
+			sections.Add(questionsPreview(asked, running))
+			break
+		}
+		if item.Args != "" {
+			add("Arguments", item.Args, "")
+		}
+		add("Output", agent.ToolText(item), outputPlaceholder(running, "No output"))
 	default:
 		if item.Args != "" {
 			add("Arguments", item.Args, "")

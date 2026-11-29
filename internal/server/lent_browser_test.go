@@ -353,8 +353,15 @@ func TestLentBrowserStartsAgain(t *testing.T) {
 		return browser.LaunchLent(ctx)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go browser.Lending{URL: address, Token: token, Launch: launch}.Run(ctx)
+	lent := make(chan struct{})
+	go func() {
+		defer close(lent)
+		browser.Lending{URL: address, Token: token, Launch: launch}.Run(ctx)
+	}()
+	// The lent browser is stopped, and done writing its profile, before the
+	// test's folders go: else their removal could fail ("directory not
+	// empty") while Chrome still wrote in them.
+	t.Cleanup(func() { cancel(); <-lent })
 	waitUntil(t, "the client to attach", func() bool { return server.lenders.current() != nil })
 	tools := server.browserTools(chat)
 	run := func(name, args string) (string, error) {

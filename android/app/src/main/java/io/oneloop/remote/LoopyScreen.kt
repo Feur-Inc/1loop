@@ -96,7 +96,9 @@ fun LoopyFace(size: Dp, state: String, modifier: Modifier = Modifier) {
         val unit = this.size.minDimension / 120f
         val turn = sin((sway?.value ?: 0f) * 2 * PI).toFloat()
         rotate(turn * 9f) {
-            drawArc(ring, -34f, 308f, false, Offset(20 * unit, 20 * unit), Size(80 * unit, 80 * unit), style = Stroke(15 * unit, cap = StrokeCap.Round))
+            // From -12° the long way round to -108°, as the desktop draws it
+            // (drawLoopy): the gap leaves the eye on the ring room to breathe.
+            drawArc(ring, -12f, 264f, false, Offset(20 * unit, 20 * unit), Size(80 * unit, 80 * unit), style = Stroke(15 * unit, cap = StrokeCap.Round))
             val open = blink.value
             fun eye(x: Float, y: Float, color: Color) = drawOval(color, Offset((x - 10) * unit, (y - 10 * open) * unit), Size(20 * unit, 20 * open * unit))
             val look = if (busy) turn * 3 else 0f
@@ -123,6 +125,8 @@ fun SpaceSwitch(app: RemoteApp, inLoopy: Boolean, onPicked: () -> Unit, logo: @C
             for ((name, about, loopy) in listOf(Triple("1loop", "Build, debug and ship in your projects", false), Triple("Loopy", "Your personal agent: mail, errands, routines", true))) {
                 DropdownMenuItem(
                     text = { Column { Text(name, style = Type.body); Text(about, style = Type.caption) } },
+                    // Each space's own mark, as on the desktop: 1loop's ring, Loopy's face.
+                    leadingIcon = { if (loopy) LoopyFace(22.dp, "still") else RingMark(22.dp) },
                     trailingIcon = { if (loopy == inLoopy) Icon(Icons.check, "Selected", tint = Palette.amber, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         open = false

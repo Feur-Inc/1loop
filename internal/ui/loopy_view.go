@@ -153,8 +153,8 @@ func (ui *desktopUI) spaceSwitch(mark fyne.CanvasObject) fyne.CanvasObject {
 	tap := newTapArea(func() {
 		inLoopy := ui.inLoopy
 		showMenu(ui.window, anchor, []menuAction{
-			{label: "1loop", detail: "Build, debug and ship in your projects", checked: !inLoopy, run: func() { ui.showSpace(false) }},
-			{label: "Loopy", detail: "Your personal agent: mail, errands, routines", checked: inLoopy, run: ui.openLoopy},
+			{label: "1loop", detail: "Build, debug and ship in your projects", icon: spaceIcon(false), checked: !inLoopy, run: func() { ui.showSpace(false) }},
+			{label: "Loopy", detail: "Your personal agent: mail, errands, routines", icon: spaceIcon(true), checked: inLoopy, run: ui.openLoopy},
 		})
 	})
 	anchor = container.NewStack(row, tap)

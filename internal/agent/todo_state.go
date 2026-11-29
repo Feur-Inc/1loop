@@ -291,11 +291,14 @@ func todoInstructions(cfg Config) string {
 
 // todoWatch follows a turn's tool calls to remind the model of the TODO
 // list when it works without one, lets it go stale, or ends a turn with
-// steps not completed (#446): at most once each per turn.
+// steps not completed (#446): the first two at most once per turn; the end
+// check once per stretch of work (again after the model worked since, as
+// when a background task woke it).
 type todoWatch struct {
 	calls, sinceUpdate int
 	started, stale     bool
 	ended              bool
+	endedAt            int // calls when the end check was sent
 }
 
 // todoWatchStale: tool calls in a row without a list update.
@@ -338,8 +341,8 @@ func (watch *todoWatch) reminder(cfg Config) string {
 // endReminder is a reminder for a turn about to end with steps not
 // completed, or "".
 func (watch *todoWatch) endReminder(cfg Config) string {
-	if cfg.Todo == nil || watch.ended || watch.calls == 0 {
-		return ""
+	if cfg.Todo == nil || watch.calls == 0 || watch.ended && watch.calls == watch.endedAt {
+		return "" // nothing done since the last check: the model's answer to it stands
 	}
 	items := cfg.Todo.Snapshot()
 	var open []string
@@ -351,8 +354,12 @@ func (watch *todoWatch) endReminder(cfg Config) string {
 	if len(open) == 0 {
 		return ""
 	}
-	watch.ended = true
-	return "[1loop TODO check before the turn ends] These steps are not completed: " + strings.Join(open, "; ") + ". Mark the ones you did completed with " + todoReminderTool(cfg) + "; for the others, continue the work or say in your answer what is left and why. Then end the turn."
+	watch.ended, watch.endedAt = true, watch.calls
+	// Going on is the rule: the user asked for all of it. Stopping is for a
+	// real block only; "say what is left, then end the turn" read as leave
+	// to stop, and the model took it with work to do.
+	return "[1loop TODO check before the turn ends] These steps are not completed: " + strings.Join(open, "; ") + ". Mark the ones you did completed with " + todoReminderTool(cfg) + ", then go on with the others now, in this turn: the user asked for all of it. " +
+		"Stop only if you are truly blocked: a decision only the user can make, or something outside your reach to wait for. Then say what is left and what blocks it. Waiting for a background task you started is not a block: it wakes you when it ends."
 }
 
 func todoAllDone(items []TodoItem) bool {

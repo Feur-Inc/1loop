@@ -642,7 +642,7 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 // usable says why a model cannot be Loopy's.
 func usable(cfg agent.Config) error {
 	switch cfg.Provider {
-	case "antigravity", "chatgptweb":
+	case "chatgptweb":
 		return fmt.Errorf("I can't work with %s: it only runs its own tools, and mine have to be used. Choose another model for me.", agent.ProviderName(cfg.Provider))
 	}
 	if cfg.Model == "" {

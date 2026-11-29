@@ -865,11 +865,51 @@ func TestErrorsAreSaid(t *testing.T) {
 	if note := e.View().Messages[1].Note; !strings.HasPrefix(note, "Something went wrong") {
 		t.Errorf("%q", note)
 	}
-	host.cfg.Provider = "antigravity"
+	if err := usable(agent.Config{Provider: "antigravity", Model: "gemini-4-neon"}); err != nil {
+		t.Fatalf("antigravity should be usable via ACP: %v", err)
+	}
+	host.cfg.Provider = "chatgptweb"
 	e.Send("hi", nil)
 	until(t, "refused", func() bool { return e.idle() && len(said(e)) == 1 })
 	if !strings.Contains(said(e)[0], "Choose another model") {
 		t.Errorf("%q", said(e))
+	}
+}
+
+func TestLoopyToolSchemasHaveNoEmptyEnum(t *testing.T) {
+	e, _ := wake(t, t.TempDir(), func([]heard) any { return "ok" })
+	var check func(path string, v any)
+	check = func(path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if enum, ok := x["enum"]; ok {
+				switch vals := enum.(type) {
+				case []string:
+					for i, s := range vals {
+						if s == "" {
+							t.Errorf("%s.enum[%d] is empty (rejected by Gemini API)", path, i)
+						}
+					}
+				case []any:
+					for i, item := range vals {
+						if s, ok := item.(string); ok && s == "" {
+							t.Errorf("%s.enum[%d] is empty (rejected by Gemini API)", path, i)
+						}
+					}
+				}
+			}
+			for k, val := range x {
+				check(path+"."+k, val)
+			}
+		case []any:
+			for i, item := range x {
+				check(fmt.Sprintf("%s[%d]", path, i), item)
+			}
+		}
+	}
+	for _, def := range tools(e) {
+		name, _ := def["function"].(map[string]any)["name"].(string)
+		check(name, def)
 	}
 }
 

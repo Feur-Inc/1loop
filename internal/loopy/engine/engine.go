@@ -493,6 +493,7 @@ func (e *Engine) Send(text string, files []string) (loopy.Message, error) {
 	// A run of Loopy's own lets the user's message come first, on its own.
 	steer := running != nil && running.why == ""
 	e.mu.Unlock()
+	e.closeAnsweredInChat()
 	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: running != nil})
 	if steer {
 		e.mu.Lock()
@@ -706,7 +707,7 @@ func (e *Engine) event(r *run, kind string, data any) {
 	switch kind {
 	case "delta", "text":
 		text, _ := data.(string)
-		if r.quiet && r.why != "" { // nothing to tell: nor this
+		if r.quiet { // nothing to tell, it said: nor this ("Card closed.", "Nothing new.")
 			return
 		}
 		if r.stream == "" {

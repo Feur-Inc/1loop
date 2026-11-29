@@ -352,7 +352,10 @@ func (watch *todoWatch) reminder(cfg Config) string {
 // endReminder is a reminder for a turn about to end with steps not
 // completed, or "".
 func (watch *todoWatch) endReminder(cfg Config) string {
-	if cfg.Todo == nil || watch.work == 0 || watch.ended && watch.work == watch.endedAt || watch.checks >= todoEndChecks {
+	// The first check follows any call, a list update included (the model
+	// makes its list and stops); a next one only new work, not the list's
+	// own calls (a model truly blocked answers with its wrap_up).
+	if cfg.Todo == nil || watch.calls == 0 || watch.ended && watch.work == watch.endedAt || watch.checks >= todoEndChecks {
 		return "" // no work since the last check, or enough checks: the model's answer to it stands
 	}
 	items := cfg.Todo.Snapshot()

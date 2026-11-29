@@ -34,6 +34,23 @@ func TestTodoCheckDoesNotLoopOnListCalls(t *testing.T) {
 		}
 	}
 	if checks != todoEndChecks {
-		t.Fatalf("%d checks in the run, want at most %d", checks, 3)
+		t.Fatalf("%d checks in the run, want %d: work brings it back up to the cap, no further", checks, todoEndChecks)
+	}
+}
+
+// A turn that only writes its list and wraps up, with steps left open,
+// still gets its first check: that is the "I make the list and stop" case.
+// Its wrap_up after the check brings no new one.
+func TestTodoCheckAfterListOnlyTurn(t *testing.T) {
+	cfg := Config{Todo: &TodoState{items: []TodoItem{{ID: "a", Text: "ship it", Status: "in_progress"}}}}
+	var watch todoWatch
+	watch.observe("update_todo")
+	watch.observe("mcp__1loop_todo__wrap_up")
+	if watch.endReminder(cfg) == "" {
+		t.Fatal("no check for a turn that only made its list and stopped")
+	}
+	watch.observe("mcp__1loop_todo__wrap_up")
+	if watch.endReminder(cfg) != "" {
+		t.Fatal("a new check after a wrap_up only")
 	}
 }

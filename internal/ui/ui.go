@@ -369,7 +369,7 @@ var (
 )
 
 func tinted(icon fyne.Resource, c color.NRGBA) fyne.Resource {
-	if strings.HasSuffix(icon.Name(), ".png") { // a picture in its own colours (a logo): as it is
+	if strings.HasPrefix(icon.Name(), "space-") && strings.HasSuffix(icon.Name(), ".png") { // the space menu's logos (spaceIcon), in their own colours: as they are
 		return icon
 	}
 	if strings.HasPrefix(icon.Name(), "1loop-") {

@@ -99,20 +99,19 @@ const answeredInChat = "Answered in the chat"
 // user writes: they answered in the chat, or moved on. Left open, they waited
 // for days and came back in each summary.
 func (e *Engine) closeAnsweredInChat() {
-	e.mu.Lock()
-	waited := map[string]bool{}
-	for id := range e.waits {
-		waited[id] = true
-	}
-	e.mu.Unlock()
+	// The cards first, then the waits: ask() registers its wait before it
+	// adds its card, so a card seen here has its wait seen below.
 	e.store.Lock()
 	var open []string
 	for _, m := range e.store.Messages {
-		if m.Card != nil && m.Card.Kind == "needs_you" && m.Card.Waiting() && !waited[m.ID] {
+		if m.Card != nil && m.Card.Kind == "needs_you" && m.Card.Waiting() {
 			open = append(open, m.ID)
 		}
 	}
 	e.store.Unlock()
+	e.mu.Lock()
+	open = slices.DeleteFunc(open, func(id string) bool { return e.waits[id] != nil })
+	e.mu.Unlock()
 	for _, id := range open {
 		e.update(id, func(m *loopy.Message) { m.Card.Answer = answeredInChat })
 	}

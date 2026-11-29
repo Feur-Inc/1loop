@@ -33,6 +33,8 @@ type promptEditor struct {
 	moving bool    // the animation runs
 	extra  float32 // the height the input gains, animated
 	target float32 // the height it gains once open: the room left
+	inner  float32 // the input line's own height, as it last measured
+	full   float32 // the input line's height once open: all the room, whatever the text
 	anim   *fyne.Animation
 	button *tapRow
 	gutter *lineGutter
@@ -128,6 +130,7 @@ func (editor *promptEditor) animate(to float32) {
 func (editor *promptEditor) fit(height, footer float32) {
 	base := footer - editor.extra
 	target := fyne.Max(0, height-editorTop-base)
+	editor.full = fyne.Max(0, height-editorTop-(base-editor.inner))
 	if target == editor.target {
 		return
 	}
@@ -139,11 +142,23 @@ func (editor *promptEditor) fit(height, footer float32) {
 }
 
 // editorGrowLayout gives the input line the editor's extra height.
+//
+// Once open, the line keeps the same height while the text grows: a new
+// line of text takes from the extra height in the same measure. Fyne lays
+// out again whatever's minimum size changes, from the inside out, before
+// the editor is told: the composer jumped by a line for a frame or two at
+// each new line (#760).
 type editorGrowLayout struct{ editor *promptEditor }
 
 func (layoutSpec editorGrowLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	editor := layoutSpec.editor
 	size := objects[0].MinSize()
-	return fyne.NewSize(size.Width, size.Height+layoutSpec.editor.extra)
+	editor.inner = size.Height
+	if editor.open && !editor.moving && editor.full > 0 {
+		editor.extra = fyne.Max(0, editor.full-size.Height)
+		editor.target = editor.extra
+	}
+	return fyne.NewSize(size.Width, size.Height+editor.extra)
 }
 
 func (layoutSpec editorGrowLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {

@@ -369,6 +369,9 @@ var (
 )
 
 func tinted(icon fyne.Resource, c color.NRGBA) fyne.Resource {
+	if strings.HasSuffix(icon.Name(), ".png") { // a picture in its own colours (a logo): as it is
+		return icon
+	}
 	if strings.HasPrefix(icon.Name(), "1loop-") {
 		hex := fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 		key := icon.Name() + hex

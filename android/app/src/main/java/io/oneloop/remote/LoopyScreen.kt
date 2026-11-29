@@ -123,6 +123,8 @@ fun SpaceSwitch(app: RemoteApp, inLoopy: Boolean, onPicked: () -> Unit, logo: @C
             for ((name, about, loopy) in listOf(Triple("1loop", "Build, debug and ship in your projects", false), Triple("Loopy", "Your personal agent: mail, errands, routines", true))) {
                 DropdownMenuItem(
                     text = { Column { Text(name, style = Type.body); Text(about, style = Type.caption) } },
+                    // Each space's own mark, as on the desktop: 1loop's ring, Loopy's face.
+                    leadingIcon = { if (loopy) LoopyFace(22.dp, "still") else RingMark(22.dp) },
                     trailingIcon = { if (loopy == inLoopy) Icon(Icons.check, "Selected", tint = Palette.amber, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         open = false

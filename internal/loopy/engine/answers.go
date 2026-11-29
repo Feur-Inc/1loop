@@ -92,7 +92,6 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	return nil
 }
 
-// close marks a card answered.
 // answeredInChat is how a card the user answered by writing is closed.
 const answeredInChat = "Answered in the chat"
 
@@ -119,6 +118,7 @@ func (e *Engine) closeAnsweredInChat() {
 	}
 }
 
+// close marks a card answered.
 func (e *Engine) close(id, answer, result string) {
 	e.update(id, func(m *loopy.Message) { m.Card.Answer, m.Card.Result = answer, result })
 	e.rest(time.Second)

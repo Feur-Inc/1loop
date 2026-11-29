@@ -78,7 +78,7 @@ type loopyMode struct {
 	problem     *fyne.Container
 	prompt      *chatEntry
 	files       []string               // names in Loopy's folder, to send with the next message
-	previews    map[string]image.Image // those that are pictures, shown as in 1loop's composer
+	previews    map[string]image.Image // those that are pictures, as small tiles (the file is read again to open one)
 	fileRow     *fyne.Container
 	fileTray    *fyne.Container // fileRow in its strip, hidden with its margins when empty
 	sendBtn     *tapRow
@@ -697,7 +697,23 @@ func (mode *loopyMode) preview(at string, data []byte) {
 	if mode.previews == nil {
 		mode.previews = map[string]image.Image{}
 	}
-	mode.previews[at] = img
+	mode.previews[at] = thumbnail(img, 2*composerPictureWidth) // never the whole photo while it waits here
+}
+
+// openGiven shows a picture given to Loopy whole, read again from its folder.
+func (mode *loopyMode) openGiven(name string) {
+	var data []byte
+	mode.do(func(ctx context.Context, client loopy.Client) (err error) {
+		data, err = client.Read(ctx, name)
+		return err
+	}, func(err error) {
+		if err != nil {
+			return
+		}
+		if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+			mode.ui.openImage(path.Base(name), img)
+		}
+	})
 }
 
 func (mode *loopyMode) give(paths []string) {
@@ -740,7 +756,7 @@ func (mode *loopyMode) renderFiles() {
 		if img := mode.previews[name]; img != nil { // its own shape, 64 high: the full picture opens in the viewer
 			bounds := img.Bounds()
 			size := fitPictureBox(bounds.Dx(), bounds.Dy(), composerPictureWidth, composerPictureHeight)
-			mode.fileRow.Add(newPictureTile(thumbnail(img, 2*composerPictureWidth), size, func() { mode.ui.openImage(path.Base(name), img) }, remove))
+			mode.fileRow.Add(newPictureTile(img, size, func() { mode.openGiven(name) }, remove))
 			continue
 		}
 		label := textLine(fitText(path.Base(name), 12.5, fyne.TextStyle{}, 180), 12.5, colText)

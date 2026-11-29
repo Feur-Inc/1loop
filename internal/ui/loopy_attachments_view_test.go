@@ -19,9 +19,9 @@ func TestLoopyComposerShowsPicturesAsIn1loop(t *testing.T) {
 	window, _ := deleteTreeWindow(t)
 	window.openLoopy()
 	mode := window.loopy
-	picture := image.NewRGBA(image.Rect(0, 0, 160, 100))
-	for x := range 160 {
-		for y := range 100 {
+	picture := image.NewRGBA(image.Rect(0, 0, 2000, 1250)) // a photo: only a tile of it is kept
+	for x := range 2000 {
+		for y := range 1250 {
 			picture.Set(x, y, color.RGBA{255, 176, 0, 255})
 		}
 	}
@@ -31,6 +31,9 @@ func TestLoopyComposerShowsPicturesAsIn1loop(t *testing.T) {
 	}
 	mode.preview("/inbox/pasted.png", raw.Bytes())
 	mode.preview("/inbox/notes.txt", []byte("not a picture"))
+	if kept := mode.previews["/inbox/pasted.png"].Bounds(); kept.Dx() > 2*composerPictureWidth {
+		t.Errorf("the composer keeps the picture %d pixels wide, not a tile", kept.Dx())
+	}
 	mode.files = []string{"/inbox/pasted.png", "/inbox/notes.txt"}
 	mode.renderFiles()
 	if !mode.fileTray.Visible() || len(mode.fileRow.Objects) != 2 {

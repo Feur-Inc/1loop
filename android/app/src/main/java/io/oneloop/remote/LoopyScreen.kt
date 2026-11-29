@@ -69,8 +69,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
@@ -673,13 +675,15 @@ fun isPicture(name: String) = name.substringAfterLast('.', "").lowercase() in se
 /** The pictures of a message the user sent, as thumbnails read from Loopy's folder. */
 @Composable
 private fun SentPictures(app: RemoteApp, names: List<String>) {
+    // Decoded at about twice the tile's size, never whole: a 48 MP photo is 200 MB of bitmap.
+    val target = with(androidx.compose.ui.platform.LocalDensity.current) { 2 * 120.dp.roundToPx() }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         for (name in names.take(4)) {
             var picture by remember(name) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
             LaunchedEffect(name, app.connected) {
                 if (picture == null && app.connected) app.loopy.act {
                     val data = app.loopyCall { it.bytes("/api/loopy/file?path=" + java.net.URLEncoder.encode(name, "UTF-8")) }
-                    android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)?.let { picture = it.asImageBitmap() }
+                    picture = withContext(Dispatchers.Default) { sampledPicture(data, target) }
                 }
             }
             Box(Modifier.size(120.dp, 90.dp).clip(RoundedCornerShape(12.dp)).background(Palette.raised)) {
@@ -687,4 +691,19 @@ private fun SentPictures(app: RemoteApp, names: List<String>) {
             }
         }
     }
+}
+
+/** A picture decoded down to about [side] pixels on its shorter side, whole only when it is small. */
+fun sampledPicture(data: ByteArray, side: Int): androidx.compose.ui.graphics.ImageBitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = pictureSample(bounds.outWidth, bounds.outHeight, side) })?.asImageBitmap()
+}
+
+/** The power of two to divide a picture by so its shorter side stays at least [side] pixels. */
+fun pictureSample(width: Int, height: Int, side: Int): Int {
+    var sample = 1
+    while (minOf(width, height) / (sample * 2) >= side) sample *= 2
+    return sample
 }

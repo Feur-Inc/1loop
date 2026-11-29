@@ -459,10 +459,13 @@ func agyArgs(cfg Config, session string, allow []string) []string {
 	return args
 }
 
-// runAntigravity runs one task in agy: the last message of history is the
-// prompt, sent in the chat's agy conversation when it has one. Each message
-// is a turn of agy's; messages sent while it works start the next turn.
+// runAntigravity runs one task in agy over ACP (Agent Client Protocol).
 func (backend *App) runAntigravity(ctx context.Context, cfg Config, history []Message, inboxValue Inbox, emit emitter) error {
+	return backend.runAntigravityACP(ctx, cfg, history, inboxValue, emit)
+}
+
+// runAntigravityHeadless runs one task in agy using headless stream-json mode.
+func (backend *App) runAntigravityHeadless(ctx context.Context, cfg Config, history []Message, inboxValue Inbox, emit emitter) error {
 	if len(history) == 0 {
 		return fmt.Errorf("Nothing to send")
 	}

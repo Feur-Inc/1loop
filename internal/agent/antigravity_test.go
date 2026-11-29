@@ -125,7 +125,7 @@ func TestRunAntigravityApprovesRefusedCommand(t *testing.T) {
 	}
 	cfg := Config{Provider: "antigravity", Model: "gemini-3.8-flash", Effort: "low", Workspace: t.TempDir()}
 	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
-	err := backend.runAntigravity(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit)
+	err := backend.runAntigravityHeadless(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestRunAntigravityDeniedCommandStops(t *testing.T) {
 	}
 	cfg := Config{Provider: "antigravity", Workspace: t.TempDir()}
 	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
-	if err := backend.runAntigravity(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit); err != nil {
+	if err := backend.runAntigravityHeadless(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit); err != nil {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(log)

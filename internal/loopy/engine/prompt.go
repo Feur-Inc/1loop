@@ -92,7 +92,7 @@ func (e *Engine) prompt(r *run) string {
 	if e.safe != nil {
 		switch e.safe.State() {
 		case "none":
-			b.WriteString("- Vault: the user has not made one yet (Settings → Loopy → Vault).\n")
+			b.WriteString("- Vault: the user has not made one yet; loopy_vault_add makes it with its first entry, in the chat.\n")
 		case "locked":
 			b.WriteString("- Vault: locked; loopy_sign_in and an AutoLink that needs it ask the user to open it.\n")
 		}

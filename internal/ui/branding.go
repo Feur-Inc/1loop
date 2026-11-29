@@ -121,6 +121,48 @@ func brandLogo(width, height float32) *canvas.Image {
 // inkedBrand is a logo's artwork with its letters in the theme's text
 // colour, drawn again when the theme changes.
 func inkedBrand(name string, width, height float32) *canvas.Image {
+	return inkedBrandPart(name, width, height, logoPart{})
+}
+
+// logoPart is a band of a logo's columns, in its artwork's pixels: kept
+// (only it shows) or cut (all but it shows). Zero: the whole logo.
+type logoPart struct {
+	from, to int
+	keep     bool
+}
+
+func (part logoPart) key() string {
+	if part.to == 0 {
+		return ""
+	}
+	return fmt.Sprintf("/%d-%d-%v", part.from, part.to, part.keep)
+}
+
+// apply clears the columns the part leaves out of a logo drawn from an
+// artwork artWidth wide.
+func (part logoPart) apply(img image.Image, artWidth int) image.Image {
+	if part.to == 0 || img == nil {
+		return img
+	}
+	b := img.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Draw(out, out.Rect, img, b.Min, xdraw.Src)
+	scale := float64(b.Dx()) / float64(artWidth)
+	from, to := int(float64(part.from)*scale+0.5), int(float64(part.to)*scale+0.5)
+	for y := 0; y < b.Dy(); y++ {
+		row := out.Pix[y*out.Stride:]
+		for x := 0; x < b.Dx(); x++ {
+			if inside := x >= from && x < to; inside != part.keep {
+				row[4*x+3] = 0
+				row[4*x], row[4*x+1], row[4*x+2] = 0, 0, 0
+			}
+		}
+	}
+	return out
+}
+
+// inkedBrandPart is inkedBrand showing only part of the logo.
+func inkedBrandPart(name string, width, height float32, part logoPart) *canvas.Image {
 	logo := canvas.NewImageFromImage(nil)
 	logo.FillMode = canvas.ImageFillContain
 	logo.SetMinSize(fyne.NewSize(width, height))
@@ -129,7 +171,7 @@ func inkedBrand(name string, width, height float32) *canvas.Image {
 	// (#475). The logo shows as soon as it is ready.
 	show := func() {
 		ink := currentArtInk()
-		key := fmt.Sprintf("%s/%s/%.0fx%.0f", name, ink.key(), width, height)
+		key := fmt.Sprintf("%s/%s/%.0fx%.0f%s", name, ink.key(), width, height, part.key())
 		if inked := logosInked[key]; inked != nil {
 			if logo.Image != inked { // the same ink: nothing to draw
 				logo.Image = inked
@@ -141,13 +183,16 @@ func inkedBrand(name string, width, height float32) *canvas.Image {
 		go func() {
 			defer brandRingWait.Done()
 			inked := inkedLogo(name, ink, width, height)
+			if art := logoArt(name); art != nil && inked != nil {
+				inked = part.apply(inked, art.Bounds().Dx())
+			}
 			fyne.Do(func() {
 				if inked == nil { // never with the embedded artwork
 					logo.Resource = brandResource(name)
 					logo.Refresh()
 					return
 				}
-				if len(logosInked) > 8 {
+				if len(logosInked) > 16 {
 					clear(logosInked)
 				}
 				logosInked[key] = inked

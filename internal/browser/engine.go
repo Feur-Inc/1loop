@@ -85,6 +85,9 @@ type Engine struct {
 	closed    chan struct{} // closed after the current Chrome generation exits
 }
 
+// browserStartTimeout is how long Chrome has to say where its DevTools are.
+const browserStartTimeout = 60 * time.Second
+
 func NewBrowserEngine(parent context.Context) *Engine {
 	ctx, cancel := context.WithCancel(parent)
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -143,6 +146,10 @@ func (engine *Engine) start() error {
 			chromedp.Flag("disable-dev-shm-usage", true),
 			chromedp.Flag("enable-automation", false),
 			chromedp.Flag("disable-blink-features", "AutomationControlled"),
+			// chromedp waits 20 s for Chrome's DevTools address: a busy
+			// machine (a CI runner, a laptop at login) starting a fresh
+			// profile takes longer, and the browser failed to start.
+			chromedp.WSURLReadTimeout(browserStartTimeout),
 		)
 		var contextOptions []chromedp.ContextOption
 		// One profile, kept between sessions: the agent's browser stays

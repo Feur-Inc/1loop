@@ -802,6 +802,7 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 		return out
 	}
 	out.Verb, out.Target, out.Mono = agent.DescribeTool(item, out.State != "done")
+	out.Questions, _ = agent.AskedQuestions(item)
 	if item.Failed != "" {
 		out.Meta, out.Tone = item.Failed, "danger"
 	}

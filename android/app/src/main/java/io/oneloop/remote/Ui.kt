@@ -1391,7 +1391,8 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                 if (item.diff.isNotEmpty() && item.failed.isEmpty() && item.meta.isNotEmpty()) Text(item.meta, style = Type.small.copy(color = Palette.added))
                 if (item.millis > 0) Text(elapsed(item.millis), style = Type.small)
             }
-            if (item.tool != "shell" && item.args.isNotBlank()) CodeWell(toolPreviewText(item.args), "Arguments", wrap = true)
+            if (item.questions.isNotEmpty()) QuestionsPreview(item.questions, item.state != "done")
+            else if (item.tool != "shell" && item.args.isNotBlank()) CodeWell(toolPreviewText(item.args), "Arguments", wrap = true)
             val at = app.items.indexOf(item)
             if (item.images > 0 && at >= 0) ItemImages(app, app.firstItem + at, item.images)
             val running = item.state != "done"
@@ -1404,7 +1405,7 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                 "read_file" -> Section("Content", item.text, if (running) "Waiting for the result…" else "Empty file")
                 "list_directory" -> Section("Entries", item.text, if (running) "Waiting for the result…" else "Empty directory")
                 "memory" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Section("Memory", item.text, if (running) "Waiting for the result…" else "Nothing saved")
-                else -> Section("Output", item.text, "No output")
+                else -> if (item.questions.isEmpty()) Section("Output", item.text, "No output") // a question call: its answers are above
             }
             if (item.failed.isNotEmpty() && item.failed != "Stopped") CodeWell(item.failed, "Error", wrap = true)
         }

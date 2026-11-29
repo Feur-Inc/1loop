@@ -90,7 +90,7 @@ func (m *Memory) Recall(message string, skip map[string]bool) string {
 	}
 	var facts []Fact
 	for _, fact := range m.near(message, 14, true) {
-		if !always[fact.ID] && len(facts) < 10 {
+		if !always[fact.ID] && fact.Sure() && len(facts) < 10 { // a candidate does not steer Loopy
 			facts = append(facts, fact)
 		}
 	}
@@ -198,7 +198,7 @@ func (m *Memory) FormatSearch(queries []string, since, until time.Time, limit in
 	var facts []Fact
 	for _, query := range queries {
 		for _, f := range m.known.search(query, 8, nil) {
-			if fact, ok := byID[f.id]; ok && !shown[f.id] && (f.close >= .3 || f.share > 0) {
+			if fact, ok := byID[f.id]; ok && !shown[f.id] && fact.Sure() && (f.close >= .3 || f.share > 0) {
 				shown[f.id] = true
 				facts = append(facts, fact)
 			}

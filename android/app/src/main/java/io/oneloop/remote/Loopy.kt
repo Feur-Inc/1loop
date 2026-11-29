@@ -28,7 +28,7 @@ data class LoopyField(val label: String, val value: String)
 data class LoopyOption(val label: String, val detail: String, val aside: String, val action: String)
 
 /** The kinds of card the user types in. */
-private val TYPED = listOf("signin", "unlock")
+val TYPED = listOf("signin", "unlock", "vault")
 
 data class LoopyCard(
     val kind: String, val title: String, val subtitle: String, val fields: List<LoopyField>, val body: String,

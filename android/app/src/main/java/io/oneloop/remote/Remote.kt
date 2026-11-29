@@ -94,6 +94,8 @@ data class Item(
     val files: List<String> = emptyList(), // a prompt's attached files not shown as images
     // Another chat's message or report: the chat that sent it, shown under its title rather than as the user's.
     val fromId: String = "", val fromTitle: String = "",
+    // A question call's questions and answers, read by the server: shown instead of the JSON.
+    val questions: List<AskedQuestion> = emptyList(),
     // A usage limit wait's note: when the wait ends, Unix ms, to count it down (liveNoteText).
     val until: Long = 0,
 ) {
@@ -106,6 +108,7 @@ data class Item(
             o.optString("id"), o.optJSONObject("versions")?.let { MessageVersions(it.optString("anchor"), it.optInt("current"), it.optInt("total")) },
             o.optJSONArray("files")?.let { names -> List(names.length()) { names.optString(it) } } ?: emptyList(),
             o.optJSONObject("from")?.optString("id").orEmpty(), o.optJSONObject("from")?.optString("title").orEmpty(),
+            AskedQuestion.list(o.optJSONArray("questions")),
             o.optLong("until"),
         )
     }

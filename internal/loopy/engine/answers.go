@@ -39,6 +39,28 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	if card.Kind == "signin" && answer.Answer == card.Actions[0] && strings.TrimSpace(strings.Join(slices.Collect(maps.Values(answer.Values)), "")) == "" {
 		return errors.New("type them first")
 	}
+	if card.Kind == "vault" && answer.Answer == card.Actions[0] {
+		// Checked before anything is made or the card closes: what the
+		// user typed stays in the form until it can be saved.
+		for _, field := range card.Fields {
+			if field.Label != "user" && strings.TrimSpace(answer.Values[field.Label]) == "" {
+				what := map[string]string{"master": "the master password", "password": "the password", "key": "the key"}[field.Label]
+				return fmt.Errorf("type %s first", what)
+			}
+		}
+	}
+	if card.Kind == "vault" && answer.Answer == card.Actions[0] && answer.Values["master"] != "" {
+		// The vault's form: it makes the vault, or opens it, first.
+		var err error
+		if e.safe != nil && e.safe.State() == "none" {
+			err = e.CreateVault(answer.Values["master"])
+		} else {
+			err = e.UnlockVault(answer.Values["master"])
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if card.Kind == "unlock" && unlockAnswer(answer.Answer) {
 		if err := e.UnlockVault(answer.Values["master"]); err != nil {
 			return err
@@ -95,6 +117,31 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	e.log(fmt.Sprintf("The user answered %q to %q.", shown, card.Title))
 	e.enqueue(queued{text: note}, false)
 	return nil
+}
+
+// answeredInChat is how a card the user answered by writing is closed.
+const answeredInChat = "Answered in the chat"
+
+// closeAnsweredInChat closes the "needs you" cards no run waits on when the
+// user writes: they answered in the chat, or moved on. Left open, they waited
+// for days and came back in each summary.
+func (e *Engine) closeAnsweredInChat() {
+	// The cards first, then the waits: ask() registers its wait before it
+	// adds its card, so a card seen here has its wait seen below.
+	e.store.Lock()
+	var open []string
+	for _, m := range e.store.Messages {
+		if m.Card != nil && m.Card.Kind == "needs_you" && m.Card.Waiting() {
+			open = append(open, m.ID)
+		}
+	}
+	e.store.Unlock()
+	e.mu.Lock()
+	open = slices.DeleteFunc(open, func(id string) bool { return e.waits[id] != nil })
+	e.mu.Unlock()
+	for _, id := range open {
+		e.update(id, func(m *loopy.Message) { m.Card.Answer = answeredInChat })
+	}
 }
 
 // close marks a card answered.

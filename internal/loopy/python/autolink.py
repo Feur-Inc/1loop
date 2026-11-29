@@ -28,8 +28,14 @@ def file(path):
 class Secret:
     """A vault entry's values: .user .password .totp .key ... ; never printed."""
 
-    def __init__(self, values):
+    def __init__(self, values, name=""):
         self.__dict__["_values"] = values
+        self.__dict__["_name"] = name
+
+    def answer(self, question, options=None, key=None):
+        """The answer to a question the site asks (a security question): the one this entry keeps,
+        else the user's, asked in the chat (not the model) and kept in the entry for next time."""
+        return _bridge.call("ask", text=question, options=list(options or []), name=self._name, key=key or "")
 
     def __getattr__(self, name):
         try:
@@ -51,7 +57,13 @@ class Secret:
 
 def secret(name):
     """The vault entry `name`, among those the user let this AutoLink use."""
-    return Secret(_bridge.call("secret", name=name))
+    return Secret(_bridge.call("secret", name=name), name)
+
+
+def ask(question, options=None, secret=False):
+    """Asks the user in the chat, without waking the model, and waits for the answer:
+    one of options when given, else what they type (hidden when secret)."""
+    return _bridge.call("ask", text=question, options=list(options or []), secret=bool(secret))
 
 
 class _State(dict):

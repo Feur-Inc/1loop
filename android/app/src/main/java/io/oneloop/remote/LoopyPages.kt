@@ -142,11 +142,14 @@ private fun MemoryPage(app: RemoteApp) {
     var editing by remember { mutableStateOf<LoopyFact?>(null) }
     var adding by remember { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf<LoopyFact?>(null) }
+    var clearing by remember { mutableStateOf(false) }
     LaunchedEffect(loopy.revision, app.connected) { if (app.connected) loopy.act { view = app.loopyCall { it.get("/api/loopy/memory") } } }
-    Text("Every exchange is kept as it was said, and searched when it matters. Facts are drawn from your own words: what you said, and what you pin, is always in its mind; what it only noticed once comes back when it has to do with your message, as a guess. Passwords and card numbers never go here.", style = Type.small)
+    Text("Every exchange is kept as it was said, and searched when it matters. It remembers what you tell it, and what you pin; what it only notices is kept once it has come back three times. Everything here can be edited or removed. Passwords and card numbers never go here.", style = Type.small)
     val memory = view ?: return Text("Loading…", style = Type.small)
     val waiting = memory.optInt("waiting")
-    Text("${memory.optInt("records")} exchanges kept" + if (waiting > 0) " · $waiting not read for facts yet" else "", style = Type.caption)
+    // The same count as the sidebar's: the things listed below, no more.
+    val kept = memory.objects("facts") { LoopyFact.from(it) }.count { it.until == null }
+    Text("$kept remembered · ${memory.optInt("records")} exchanges kept" + if (waiting > 0) " · $waiting not read for facts yet" else "", style = Type.caption)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Pill("Add something", icon = Icons.plus) { adding = true }
         if (waiting > 0) Pill("Read them now") { loopy.change("learn") }
@@ -170,8 +173,16 @@ private fun MemoryPage(app: RemoteApp) {
     if (facts.none { it.until == null }) Group("") { Line("Nothing yet", "Tell Loopy “remember that…”, correct it when it does something wrong, or let it notice as you talk.") }
     val ended = facts.filter { it.until != null }.reversed()
     if (ended.isNotEmpty()) Group("No longer true") { for (fact in ended.take(30)) Line(fact.text, "${day(fact.since)} to ${day(fact.until!!)}") { Link("Forget") { forgetting = fact } } }
-    val journal = memory.objects("journal") { instant(it.optString("t")) to it.optString("text") }.reversed()
-    if (journal.isNotEmpty()) Group("Journal") { for ((at, text) in journal) Line(text, "${day(at)}, ${clock(at)}") }
+    val journal = memory.objects("journal") { Triple(it.optString("t"), instant(it.optString("t")), it.optString("text")) }.reversed()
+    if (journal.isNotEmpty()) {
+        Group("Journal") {
+            for ((id, at, text) in journal) Line(text, "${day(at)}, ${clock(at)}") { Link("Remove") { loopy.change(JSONObject().put("do", "journal.remove").put("id", id)) } }
+        }
+        Pill("Clear the journal") { clearing = true }
+    }
+    if (clearing) ConfirmDialog("Clear the journal?", "Every line of what Loopy did goes, from the journal and from its memory. What it remembers of you stays.", "Clear", { clearing = false }) {
+        clearing = false; loopy.change(JSONObject().put("do", "journal.clear"))
+    }
     if (adding || editing != null) FactForm(app, editing) { adding = false; editing = null }
     forgetting?.let { fact ->
         var also by remember { mutableStateOf(false) }

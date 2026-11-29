@@ -39,7 +39,8 @@ type Action struct {
 	// "link.on", "link.off", "link.ask", "link.allow", "link.run",
 	// "link.stop", "link.remove", "link.undo" (Loopy's change of its script), "link.edit" (the script in Text),
 	// "vault.master", "vault.stay", "account.save",
-	// "account.remove", "file.remove", "summary", "learn", "browser.take", "browser.give".
+	// "account.remove", "file.remove", "summary", "learn", "browser.take", "browser.give",
+	// "journal.remove" (the line's time in ID, RFC 3339), "journal.clear".
 	Do      string            `json:"do"`
 	ID      string            `json:"id,omitempty"`
 	Text    string            `json:"text,omitempty"`

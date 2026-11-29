@@ -51,7 +51,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,10 +84,11 @@ private val loopyMe = Color(0xFF0F7A6E)
 fun LoopyFace(size: Dp, state: String, modifier: Modifier = Modifier) {
     val ring = when (state) { "blocked" -> Color(0xFFE86A5F); "done" -> Color(0xFF7FC88F); else -> Palette.amber }
     val busy = state in listOf("thinking", "reading", "copy", "typing")
+    val asleep = state == "sleep"
     // At rest it only blinks, now and then: nothing is drawn in between.
     val blink = remember { Animatable(1f) }
-    LaunchedEffect(Motion.enabled, state == "still") {
-        while (Motion.enabled && state != "still") {
+    LaunchedEffect(Motion.enabled, state == "still", asleep) {
+        while (Motion.enabled && state != "still" && !asleep) { // asleep, its eyes stay shut
             delay(3500L + (Math.random() * 3500).toLong())
             blink.animateTo(0.1f, tween(70)); blink.animateTo(1f, tween(120))
         }
@@ -96,8 +99,10 @@ fun LoopyFace(size: Dp, state: String, modifier: Modifier = Modifier) {
         val unit = this.size.minDimension / 120f
         val turn = sin((sway?.value ?: 0f) * 2 * PI).toFloat()
         rotate(turn * 9f) {
-            drawArc(ring, -34f, 308f, false, Offset(20 * unit, 20 * unit), Size(80 * unit, 80 * unit), style = Stroke(15 * unit, cap = StrokeCap.Round))
-            val open = blink.value
+            // From -12° the long way round to -108°, as the desktop draws it
+            // (drawLoopy): the gap leaves the eye on the ring room to breathe.
+            drawArc(ring, -12f, 264f, false, Offset(20 * unit, 20 * unit), Size(80 * unit, 80 * unit), style = Stroke(15 * unit, cap = StrokeCap.Round))
+            val open = if (asleep) 0.15f else blink.value // asleep: the eyes shut
             fun eye(x: Float, y: Float, color: Color) = drawOval(color, Offset((x - 10) * unit, (y - 10 * open) * unit), Size(20 * unit, 20 * open * unit))
             val look = if (busy) turn * 3 else 0f
             eye(50 + look, 47f, eyes)
@@ -123,6 +128,8 @@ fun SpaceSwitch(app: RemoteApp, inLoopy: Boolean, onPicked: () -> Unit, logo: @C
             for ((name, about, loopy) in listOf(Triple("1loop", "Build, debug and ship in your projects", false), Triple("Loopy", "Your personal agent: mail, errands, routines", true))) {
                 DropdownMenuItem(
                     text = { Column { Text(name, style = Type.body); Text(about, style = Type.caption) } },
+                    // Each space's own mark, as on the desktop: 1loop's ring, Loopy's face.
+                    leadingIcon = { if (loopy) LoopyFace(22.dp, "still") else RingMark(22.dp) },
                     trailingIcon = { if (loopy == inLoopy) Icon(Icons.check, "Selected", tint = Palette.amber, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         open = false
@@ -193,10 +200,19 @@ private fun LoopyPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) 
     Column(modifier.background(Palette.sidebar).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 12.dp)) {
         Box(Modifier.padding(top = 12.dp)) { SpaceSwitch(app, true, onPicked) { LoopyLogo() } }
         Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            LoopyFace(72.dp, loopy.state)
+            val state = moodState(loopy.state, loopy.waiting.isNotEmpty(), rememberHour())
+            Box {
+                LoopyFace(100.dp, state)
+                if (state == "sleep") SleepZ(Modifier.align(Alignment.TopEnd).offset(x = 26.dp, y = (-6).dp))
+            }
             Spacer(Modifier.height(8.dp))
             Text("Loopy", style = Type.body.copy(fontWeight = FontWeight.SemiBold))
-            Text(loopy.label.ifEmpty { if (app.connected) "Here when you need me" else "Reconnecting…" }, style = Type.caption, textAlign = TextAlign.Center)
+            val mood = if (app.connected) moodOf(state, loopy.label) else "Reconnecting…" to Palette.faint
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(mood.second))
+                Spacer(Modifier.width(6.dp))
+                Text(mood.first, style = Type.caption, textAlign = TextAlign.Center)
+            }
             if (loopy.host.isNotEmpty()) Text("Lives on ${loopy.host}", style = Type.caption)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -241,7 +257,7 @@ private fun SideNote(text: String) = Text(text, style = Type.caption, modifier =
 private fun loopyIcon(kind: String): ImageVector = when (kind) {
     "mail", "message" -> Icons.send
     "event", "routine" -> Icons.refresh
-    "signin", "secret", "unlock" -> Icons.lock
+    "signin", "secret", "unlock", "vault" -> Icons.lock
     "autolink", "autolink_run" -> Icons.terminal
     "approval" -> Icons.shield
     "delegate" -> Icons.terminal
@@ -279,14 +295,18 @@ private fun LoopyConversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: M
             }
             if (loopy.browser) RoundButton(Icons.globe, Color.Transparent, if (loopy.taken) Palette.amber else Palette.muted, description = "Loopy's browser", onClick = onBrowser)
         }
+        // The composer floats over the conversation, which scrolls under it:
+        // no band behind it; the list's end leaves its height free.
+        var composerHeight by remember { mutableStateOf(0.dp) }
+        val density = LocalDensity.current
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 !loopy.supported -> Centered("No Loopy here", "${app.server?.name ?: "This target"} runs a 1loop without Loopy: update it.")
-                loopy.loaded && loopy.messages.isEmpty() -> Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                loopy.loaded && loopy.messages.isEmpty() -> Column(Modifier.fillMaxSize().padding(16.dp).padding(bottom = composerHeight), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Bubble("Hi, I'm Loopy. I take care of the everyday things: mail, errands, reminders, and the coding tasks I can hand to an agent in your projects. I always ask before anything that matters.", false)
                     Bubble("Tell me what you need, and how you like things: I learn your ways as we talk.", false)
                 }
-                else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), list, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
+                else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), list, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 10.dp, bottom = composerHeight + 6.dp)) {
                     if (loopy.running) item("typing") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             LoopyFace(22.dp, loopy.state)
@@ -304,8 +324,8 @@ private fun LoopyConversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: M
                     if (loopy.more) item("earlier") { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Pill("Earlier messages") { loopy.earlier() } } }
                 }
             }
+            Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = with(density) { it.height.toDp() } }) { LoopyComposer(app) }
         }
-        LoopyComposer(app)
     }
 }
 
@@ -408,7 +428,7 @@ private fun CardView(app: RemoteApp, message: LoopyMessage, card: LoopyCard) {
             if (text.isNotEmpty()) Box(Modifier.widthIn(max = 130.dp)) { Tag(text, ink, ink.copy(alpha = 0.16f)) }
         }
         if (card.warning.isNotEmpty()) Text("⚠ " + card.warning, style = Type.small.copy(color = Palette.danger))
-        if (card.kind != "signin" && card.kind != "unlock") card.fields.forEachIndexed { i, field ->
+        if (card.kind !in TYPED) card.fields.forEachIndexed { i, field ->
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(field.label, style = Type.caption)
                 if (editable && card.kind != "delegate") Field(values[i] ?: field.value, { values[i] = it }, field.label, KeyboardType.Text)
@@ -417,9 +437,9 @@ private fun CardView(app: RemoteApp, message: LoopyMessage, card: LoopyCard) {
         }
         if (editable) TextBox(body, { body = it }, "") else if (card.body.isNotEmpty()) Text(card.body, style = Type.body.copy(fontSize = 14.sp))
         if (card.waiting && card.ask.isNotEmpty()) Field(typed, { typed = it }, card.ask, KeyboardType.Text, password = card.secret)
-        if (card.waiting && (card.kind == "signin" || card.kind == "unlock")) {
+        if (card.waiting && card.kind in TYPED) {
             for (field in card.fields) Field(
-                secrets[field.label].orEmpty(), { secrets[field.label] = it }, when (field.label) { "password" -> "Password"; "master" -> "Master password"; else -> "User name or address" },
+                secrets[field.label].orEmpty(), { secrets[field.label] = it }, when (field.label) { "password" -> "Password"; "master" -> "Master password"; "key" -> "Key"; else -> "User name or address" },
                 if (field.label == "user") KeyboardType.Email else KeyboardType.Password, password = field.label != "user",
             )
             if (card.keep) {
@@ -568,6 +588,48 @@ private fun SpeakAnswers(app: RemoteApp) {
             if (message.mine || message.text.isBlank() || !said.add(message.id)) continue
             voice.language = Locale.getDefault()
             voice.speak(message.text.replace(Regex("[*_`#|]"), ""), TextToSpeech.QUEUE_ADD, null, message.id)
+        }
+    }
+}
+
+
+/** Loopy's state for its face: at rest, asleep at night (23:00 to 07:00), as on the desktop. */
+fun moodState(state: String, waiting: Boolean, hour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)): String = when {
+    state.isNotEmpty() && state != "idle" -> state
+    waiting -> "waiting"
+    hour >= 23 || hour < 7 -> "sleep"
+    else -> "idle"
+}
+
+/** The hour of the day, kept current: the pane stays composed while closed, and Loopy falls asleep at 23:00. */
+@Composable
+fun rememberHour(): Int {
+    val now = { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    val hour by produceState(now()) { while (true) { delay(30_000); value = now() } }
+    return hour
+}
+
+/** What the sidebar says of Loopy, and its dot's colour, as on the desktop. */
+fun moodOf(state: String, label: String): Pair<String, Color> = when (state) {
+    "sleep" -> "Asleep" to Palette.faint
+    "waiting", "blocked" -> label.ifEmpty { "Waiting for you" } to Palette.amber
+    "idle", "hello", "ack", "done", "ding", "", "still" -> "Awake · here when you need me" to Color(0xFF7FC88F)
+    else -> label.ifEmpty { "Working" } to Color(0xFF6EA8FE)
+}
+
+/** "zzZ" rising from Loopy while it sleeps. */
+@Composable
+fun SleepZ(modifier: Modifier = Modifier) {
+    val rise = if (Motion.enabled) rememberInfiniteTransition(label = "sleep").animateFloat(0f, 1f, infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "rise").value else 0f
+    Box(modifier.size(40.dp, 48.dp)) {
+        listOf(12f, 16f, 21f).forEachIndexed { i, size ->
+            val q = if (Motion.enabled) (rise + i / 3f) % 1f else (i + 1) / 4f
+            Text(
+                if (i == 2) "Z" else "z",
+                color = Palette.muted.copy(alpha = sin(PI * q).toFloat().coerceIn(0f, 1f)),
+                style = Type.body.copy(fontSize = size.sp, fontWeight = FontWeight.Bold),
+                modifier = Modifier.offset(x = (q * 20).dp, y = (34 - q * 40).dp),
+            )
         }
     }
 }

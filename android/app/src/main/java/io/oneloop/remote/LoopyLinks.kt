@@ -364,8 +364,10 @@ private fun VaultShow(app: RemoteApp, entry: JSONObject, onDone: () -> Unit) {
         val shown = values ?: return@Form Text("Loading…", style = Type.small)
         for (field in shown.keys().asSequence().filter { it != "totp" }.sorted()) {
             val value = shown.optString(field)
-            val hidden = field in listOf("password", "key") && field !in seen
-            Text(VAULT_NAMES[field] ?: field, style = Type.caption)
+            // A security question's answer, kept by an AutoLink: named by its question, hidden like a password.
+            val answer = field.startsWith("answer:")
+            val hidden = (field in listOf("password", "key") || answer) && field !in seen
+            Text(if (answer) "Answer to “${field.removePrefix("answer:")}”" else VAULT_NAMES[field] ?: field, style = Type.caption)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (hidden) "••••••••••••" else value, style = Type.body.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Normal), modifier = Modifier.weight(1f))
                 if (hidden) Link("Show") { seen.add(field) }

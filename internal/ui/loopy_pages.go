@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -49,7 +50,7 @@ func (mode *loopyMode) openMemory() {
 	}
 	opened := false
 	draw = func() {
-		page := mode.pageHead("What Loopy remembers", "Every exchange is kept as it was said, and searched when it matters. Facts are drawn from your own words: what you said, and what you pin, is always in its mind; what it only noticed once comes back when it has to do with your message, as a guess. Passwords and card numbers never go here.")
+		page := mode.pageHead("What Loopy remembers", "Every exchange is kept as it was said, and searched when it matters. It remembers what you tell it, and what you pin; what it only notices is kept once it has come back three times. Everything here can be edited or removed. Passwords and card numbers never go here.")
 		if !loaded {
 			page.Add(spacer(0, 12))
 			page.Add(note("Loading…"))
@@ -70,7 +71,14 @@ func (mode *loopyMode) openMemory() {
 
 func (mode *loopyMode) memoryPage(page *fyne.Container, memory loopy.MemoryView) {
 	add := newRow("Add something", iconPlus, styleOutline, func() { mode.editFact(loopy.Fact{Kind: "instruction", Pinned: false}) })
-	about := fmt.Sprintf("%d exchanges kept", memory.Records)
+	kept := 0
+	for _, fact := range memory.Facts {
+		if fact.Until.IsZero() {
+			kept++
+		}
+	}
+	// The same count as the sidebar's: the things listed below, no more.
+	about := fmt.Sprintf("%d remembered · %d exchanges kept", kept, memory.Records)
 	if memory.Waiting > 0 {
 		about += fmt.Sprintf(" · %d not read for facts yet", memory.Waiting)
 	}
@@ -121,10 +129,19 @@ func (mode *loopyMode) memoryPage(page *fyne.Container, memory loopy.MemoryView)
 		page.Add(card(rows...))
 	}
 	if len(memory.Journal) > 0 {
-		page.Add(sectionTitle("Journal"))
+		clearAll := newRow("Clear the journal", nil, styleChip, func() {
+			mode.ui.confirm("Clear the journal?", "Every line of what Loopy did goes, from the journal and from its memory. What it remembers of you stays.", "Clear", func() {
+				mode.action(loopy.Action{Do: "journal.clear"}, nil)
+			})
+		})
+		page.Add(container.NewBorder(nil, nil, nil, padded(14, 4, 0, 2, clearAll), sectionTitle("Journal")))
 		var rows []fyne.CanvasObject
 		for i := len(memory.Journal) - 1; i >= 0; i-- {
-			rows = append(rows, settingRow(memory.Journal[i].Text, memory.Journal[i].Time.Local().Format("Mon 2 Jan 2006, 15:04"), nil))
+			entry := memory.Journal[i]
+			remove := newRow("Remove", nil, styleChip, func() {
+				mode.action(loopy.Action{Do: "journal.remove", ID: entry.Time.Format(time.RFC3339Nano)}, nil)
+			})
+			rows = append(rows, settingRow(entry.Text, entry.Time.Local().Format("Mon 2 Jan 2006, 15:04"), remove))
 		}
 		page.Add(card(rows...))
 	}

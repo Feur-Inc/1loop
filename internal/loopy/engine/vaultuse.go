@@ -7,6 +7,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -119,6 +120,58 @@ const unlockStay = "Unlock, and keep it open here"
 
 func unlockAnswer(answer string) bool {
 	return answer == "Unlock" || answer == unlockStay
+}
+
+// vaultAdd is loopy_vault_add: a form in the chat that puts an entry in
+// the vault, typed by the user and never seen by Loopy.
+func (e *Engine) vaultAdd(ctx context.Context, args toolArgs) (string, error) {
+	if e.safe == nil {
+		return "", errors.New("the vault cannot be read")
+	}
+	kind := args.Kind
+	if kind == "" {
+		kind = "signin"
+	}
+	name, host := strings.TrimSpace(args.Name), site(args.Site)
+	if name == "" {
+		return "", errors.New("give the entry a name: the site's")
+	}
+	if kind == "signin" && !strings.Contains(host, ".") && host != "localhost" {
+		return "", errors.New("name the site, as example.com")
+	}
+	card := loopy.Card{Kind: "vault", Title: "Save to your vault: " + name, Body: args.Why, Secret: true, Actions: []string{"Save", "Not now"}}
+	card.Subtitle = "Loopy never sees what you type here"
+	if host != "" {
+		card.Subtitle = host + " · " + card.Subtitle
+	}
+	switch e.safe.State() {
+	case "none":
+		card.Body = strings.TrimSpace(card.Body + "\nYour vault is made with it: choose its master password, the one key to everything in it.")
+		card.Fields = append(card.Fields, loopy.Field{Label: "master"})
+	case "locked":
+		card.Fields = append(card.Fields, loopy.Field{Label: "master"})
+	}
+	if kind == "key" {
+		card.Fields = append(card.Fields, loopy.Field{Label: "key"})
+	} else {
+		card.Fields = append(card.Fields, loopy.Field{Label: "user"}, loopy.Field{Label: "password"})
+	}
+	answer, err := e.ask(ctx, card)
+	if err != nil {
+		return "", err
+	}
+	if answer.Answer != "Save" {
+		return "The user did not save it. Do not ask again before their next message.", nil
+	}
+	entry := loopy.VaultEntry{Kind: kind, Name: name, Site: host}
+	if old, err := e.safe.named(name); err == nil && old.Kind == kind { // the same name: it is updated
+		entry.ID = old.ID
+	}
+	if err := e.SaveSecret(entry, answer.Values); err != nil {
+		return "", err
+	}
+	e.log("Saved " + name + " in the vault.")
+	return fmt.Sprintf("Saved in the vault as %q. Use that name (an AutoLink's secrets, loopy_sign_in's entry).", name), nil
 }
 
 // signInValues are what a sign-in at host is filled with: the vault's, or

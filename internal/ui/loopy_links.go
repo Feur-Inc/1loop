@@ -567,7 +567,11 @@ func (mode *loopyMode) showSecret(entry loopy.VaultEntry) {
 			if label == "" {
 				label = name
 			}
-			hidden := name == "password" || name == "key"
+			question, answer := strings.CutPrefix(name, "answer:") // a security question's, kept by an AutoLink
+			if answer {
+				label = "Answer to “" + question + "”"
+			}
+			hidden := name == "password" || name == "key" || answer
 			text := textLine(value, 14, colText)
 			text.TextStyle = fyne.TextStyle{Monospace: true}
 			if hidden {
@@ -588,7 +592,12 @@ func (mode *loopyMode) showSecret(entry loopy.VaultEntry) {
 					})
 				})
 			}))
-			body.Add(container.NewBorder(nil, nil, sized(110, container.NewVBox(padded(8, 0, 0, 0, textLine(label, 13, colMuted)))), buttons, container.NewHScroll(container.NewVBox(padded(6, 0, 0, 0, text)))))
+			shown := container.NewHScroll(container.NewVBox(padded(6, 0, 0, 0, text)))
+			if answer { // a question is longer than the labels' column: it goes above its answer
+				body.Add(container.NewVBox(padded(8, 0, 0, 0, plainFlow(label, 13, colMuted)), container.NewBorder(nil, nil, nil, buttons, shown)))
+				continue
+			}
+			body.Add(container.NewBorder(nil, nil, sized(110, container.NewVBox(padded(8, 0, 0, 0, textLine(label, 13, colMuted)))), buttons, shown))
 		}
 		var dialog *sheet
 		dialog = mode.ui.modal(entry.Name, body, 520, nil, newRow("Close", nil, styleOutline, func() { dialog.dismiss() }))

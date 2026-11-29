@@ -37,7 +37,7 @@ type Action struct {
 	// "routine.edit", "task.stop", "fact.change", "fact.add", "fact.forget",
 	// "rule.remove", "vault.save", "vault.remove", "vault.create", "vault.unlock", "vault.lock",
 	// "link.on", "link.off", "link.ask", "link.allow", "link.run",
-	// "link.stop", "link.remove", "link.edit" (the script in Text),
+	// "link.stop", "link.remove", "link.undo" (Loopy's change of its script), "link.edit" (the script in Text),
 	// "vault.master", "vault.stay", "account.save",
 	// "account.remove", "file.remove", "summary", "learn", "browser.take", "browser.give".
 	Do      string            `json:"do"`

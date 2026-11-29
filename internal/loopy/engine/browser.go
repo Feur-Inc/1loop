@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -226,7 +227,7 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 	if what.kind == "" && p.Aria != label {
 		what = riskOf(p.Aria)
 	}
-	if (what.kind == "send" || what.kind == "publish" || what.kind == "agree") && e.signingIn(page.Snapshot().URL, p.Password) {
+	if (what.kind == "send" || what.kind == "publish" || what.kind == "agree") && signingIn(page.Snapshot().URL, p.Password, what.kind) {
 		// A step of signing in ("Se connecter", a security question's
 		// "Envoyer ma réponse"): the user allowed the sign-in already, and
 		// nothing is sent in their name.
@@ -262,15 +263,36 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 	return nil
 }
 
-// signInPage is an address of a sign-in or verification step.
-var signInPage = regexp.MustCompile(`(?i)/(login|log-in|signin|sign-in|connexion|connect|auth|authenticate|verify|verification|challenge|2fa|mfa|otp|identite|identity)\b`)
+// signInStep is a path segment of a sign-in or verification step.
+var signInStep = regexp.MustCompile(`(?i)^(login|log-in|signin|sign-in|connexion|auth|authenticate|verify|verification|challenge|2fa|mfa|otp)$`)
 
-// signingIn says whether a button belongs to signing in: in a form with a
-// password, or on a sign-in or verification page (a security question
-// comes in a box over the sign-in page: EcoleDirecte's stays on /login).
-// A page past it is not: "Send" there sends in the user's name.
-func (e *Engine) signingIn(address string, password bool) bool {
-	return password || signInPage.MatchString(address)
+// signInPage says whether an address is a sign-in or verification page: a
+// segment of its path, or of the route after # (kopilote.app/#/login), is
+// one. The host and the query are not looked at: auth.example.com/inbox or
+// /compose?next=/login are not sign-in pages.
+func signInPage(address string) bool {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	route, _, _ := strings.Cut(parsed.Fragment, "?")
+	for _, path := range []string{parsed.Path, route} {
+		for _, segment := range strings.Split(path, "/") {
+			if signInStep.MatchString(segment) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// signingIn says whether a button belongs to signing in: on a sign-in or
+// verification page (a security question comes in a box over the sign-in
+// page: EcoleDirecte's stays on /login), or, to publish or agree, in a form
+// with a password ("Se connecter"). A form asking for the password again to
+// send (a transfer, an address change) is not one: it still asks.
+func signingIn(address string, password bool, kind string) bool {
+	return signInPage(address) || password && kind != "send"
 }
 
 func (e *Engine) rule(kind, host string) bool {

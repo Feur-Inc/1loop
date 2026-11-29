@@ -34,6 +34,9 @@ type AutoLink struct {
 	Changed time.Time `json:"changed,omitzero"`
 	// Next is a change that waits for the user's yes.
 	Next *AutoLink `json:"next,omitempty"`
+	// Undo: Loopy changed its script by itself (within what the user
+	// allowed); the script before is kept, and the user can go back to it.
+	Undo bool `json:"undo,omitempty"`
 	// Seen are the keys it woke Loopy or started an agent with.
 	Seen []string `json:"seen,omitempty"`
 }

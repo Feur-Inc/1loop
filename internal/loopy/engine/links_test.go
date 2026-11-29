@@ -188,6 +188,22 @@ func TestLinkIsAllowedFirst(t *testing.T) {
 	if got, _ := use(t, e, "loopy_autolink_run", m{"id": link.ID, "input_json": `{"n": 1}`}); !strings.Contains(got.Text, `"double": 3`) {
 		t.Error("the fix did not apply:", got.Text)
 	}
+	// The user can go back to the script before Loopy's change.
+	if got, _ := e.link(link.ID); !got.Undo {
+		t.Error("Loopy's change cannot be undone")
+	}
+	if err := e.Do(context.Background(), loopy.Action{Do: "link.undo", ID: link.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.link(link.ID); got.Undo || !strings.Contains(e.linkCode(link.ID).Code, "* 2") {
+		t.Errorf("not undone: %+v %q", got, e.linkCode(link.ID).Code)
+	}
+	if err := e.Do(context.Background(), loopy.Action{Do: "link.undo", ID: link.ID}); err == nil {
+		t.Error("undone twice")
+	}
+	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"id": link.ID, "old": "* 2", "code": "* 3", "sites": []string{"api.example.com"}, "when": "every 1m"})); err != nil {
+		t.Fatal(err)
+	}
 	// A wider one does, and the old one still runs meanwhile.
 	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"id": link.ID, "code": "print('wider')", "sites": []string{"*"}, "when": "every 1m"})); err != nil {
 		t.Fatal(err)

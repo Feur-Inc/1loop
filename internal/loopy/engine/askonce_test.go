@@ -13,12 +13,23 @@ import (
 // security question over it) or a form with a password. A page past it is
 // not one: sending a message there still asks.
 func TestSignInStepsAreNotSending(t *testing.T) {
-	e, _ := wake(t, t.TempDir(), func([]heard) any { return "ok" })
-	if !e.signingIn("https://www.ecoledirecte.com/login", false) || !e.signingIn("https://example.com/compte", true) {
-		t.Error("a sign-in page, or a password form, is not taken for signing in")
+	for _, address := range []string{"https://www.ecoledirecte.com/login", "https://kopilote.app/#/login", "https://example.com/auth/verify?step=2", "https://id.example.com/u/2fa"} {
+		if !signingIn(address, false, "send") {
+			t.Errorf("%s is a sign-in step", address)
+		}
 	}
-	if e.signingIn("https://www.ecoledirecte.com/E/4264/Messagerie", false) {
-		t.Error("a page past the sign-in is taken for signing in")
+	if !signingIn("https://example.com/compte", true, "publish") {
+		t.Error("a form with a password, to publish (\"Se connecter\"), is signing in")
+	}
+	// Only the path counts: a host, a query or a page past the sign-in is not one.
+	for _, address := range []string{"https://www.ecoledirecte.com/E/4264/Messagerie", "https://auth.example.com/inbox", "https://mail.example.com/compose?next=/login", "https://shop.example.com/checkout?return=/auth/cb", "https://connect.garmin.com/modern/activities", "https://example.com/loginhelp/send"} {
+		if signingIn(address, false, "send") {
+			t.Errorf("%s is taken for signing in", address)
+		}
+	}
+	// Sending from a form that asks the password again still asks.
+	if signingIn("https://bank.example.com/transfer", true, "send") {
+		t.Error("a send with a password field is taken for signing in")
 	}
 }
 

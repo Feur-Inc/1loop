@@ -437,7 +437,7 @@ func (e *Engine) View() loopy.View {
 	if problem != "" && view.Label == "" {
 		view.State, view.Label = "blocked", problem
 	}
-	view.Facts = len(e.memory.Facts(false))
+	view.Facts = len(e.memory.Kept()) // what the memory page lists, no more
 	view.Models = e.host.Models()
 	view.Links = e.viewLinks()
 	view.Browser = e.host.Page() != nil
@@ -1108,6 +1108,9 @@ func (e *Engine) log(text string) {
 	}
 	e.store.Lock()
 	off := e.store.Settings.JournalOff
+	if n := len(e.store.Journal); !off && n > 0 && e.store.Journal[n-1].Text == text && e.now().Sub(e.store.Journal[n-1].Time) < 30*time.Minute {
+		off = true // the same line again (an AutoLink allowed at each change): once is enough
+	}
 	if !off {
 		e.store.Journal = append(e.store.Journal, loopy.Entry{Time: e.now(), Text: text})
 		if len(e.store.Journal) > 1000 {

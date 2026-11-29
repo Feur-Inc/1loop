@@ -52,13 +52,14 @@ Each change is one of:
 {"do":"confirm","id":ID,"quote":Q,"exchange":N}   the user's words show it again
 {"do":"end","id":ID,"quote":Q,"exchange":N}   no longer true, and nothing replaces it
 
-K: "instruction" (how the assistant must act, a rule), "style" (how they like to be answered or texts written for them: length, tone, format, words), "preference", "habit" (what they regularly do or ask, and how), "person", "place", "work", "goal", "other".
+K: "instruction" (how the assistant must act, a rule), "style" (how they like to be answered or texts written for them: length, tone, format, words), "preference", "habit" (what they say they usually do, or what you see them do in several exchanges: never from one request), "person", "place", "work", "goal", "other".
 T: one short sentence, complete on its own, in the language the user writes in, with the date when it matters ("Préfère les trains avant 10 h"). It guesses neither their gender nor what they did not say. One fact a change. A "replace" keeps what still holds of the old one ("meetings after 2pm" then "only on Tuesdays" gives "Meetings only on Tuesdays, after 2 pm").
 Q: the user's own words that show it, copied exactly from one of their messages (or from the text they rewrote), at least three words.
 B: true when their words say it outright (a rule, how they want things, a fact about them: "je mange pas de viande", "meetings only on Tuesdays", "pas de liste"); false when you infer it from what they do or ask.
 
 Rules:
-- Only lasting things. Not the task at hand, not a one-off request, not what the assistant or a document said.
+- Only lasting things. Not the task at hand, not a one-off request ("check my timetable", "make an AutoLink for X" are tasks, not habits), not what the assistant or a document said.
+- A fact you only infer is kept once it has come back three times: propose it with told false, and "confirm" it when it comes back.
 - A correction of the assistant ("non, plus court", "je t'avais dit de ne pas…") is an instruction or a style: say the rule behind it, for next time.
 - When the user rewrote a text the assistant proposed, what they changed shows how they like their texts: a "style".
 - A rule keeps what it bears on: a wish about summaries is about summaries, not about every answer.
@@ -148,6 +149,7 @@ func (m *Memory) Learn(ctx context.Context, ask Ask, batch int) (Learned, error)
 		m.apply(c, records[c.Exchange-1], &learned)
 	}
 	m.state.Learned = records[len(records)-1].ID
+	m.dropStale(records[len(records)-1].Time)
 	return learned, m.save()
 }
 
@@ -183,7 +185,7 @@ func (m *Memory) apply(c change, record Record, learned *Learned) {
 		}
 		return nil
 	}
-	fact := Fact{Text: strings.TrimSpace(c.Text), Kind: c.Kind, Said: c.Told, Quote: strings.TrimSpace(c.Quote), From: record.ID, Since: record.Time}
+	fact := Fact{Text: strings.TrimSpace(c.Text), Kind: c.Kind, Said: c.Told, Quote: strings.TrimSpace(c.Quote), From: record.ID, Since: record.Time, Seen: record.Time}
 	switch c.Do {
 	case "add", "replace":
 		if fact.Text == "" || len(fact.Text) > 300 || secret(fact.Text) {

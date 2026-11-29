@@ -85,11 +85,52 @@ type Fact struct {
 // Current says whether the fact still holds.
 func (fact Fact) Current() bool { return fact.Until.IsZero() }
 
-// Sure says whether the fact may steer Loopy on its own: said by the user,
-// pinned, or seen more than once.
-func (fact Fact) Sure() bool { return fact.Said || fact.Pinned || fact.Times >= 2 }
+// Sure says whether the fact is kept: said by the user, pinned, or seen
+// again and again (keptAfter times). Until then it is only a candidate:
+// counted, never shown nor used, and dropped if it does not come back.
+func (fact Fact) Sure() bool { return fact.Said || fact.Pinned || fact.Times >= keptAfter }
+
+// keptAfter is how many times a fact noticed (not said) must come back to
+// be kept.
+const keptAfter = 3
+
+// candidateLife is how long a candidate waits to be seen again.
+const candidateLife = 45 * 24 * time.Hour
+
+// Kept are the current facts the user can see and Loopy uses.
+func (m *Memory) Kept() []Fact {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Fact
+	for _, fact := range m.state.Facts {
+		if fact.Current() && fact.Sure() {
+			out = append(out, fact)
+		}
+	}
+	return out
+}
+
+// dropStale forgets the candidates not seen again for candidateLife.
+func (m *Memory) dropStale(at time.Time) {
+	kept := m.state.Facts[:0]
+	for _, fact := range m.state.Facts {
+		seen := fact.Seen
+		if seen.IsZero() {
+			seen = fact.Since
+		}
+		if !fact.Sure() && fact.Current() && at.Sub(seen) > candidateLife {
+			m.known.remove(fact.ID)
+			continue
+		}
+		kept = append(kept, fact)
+	}
+	m.state.Facts = kept
+}
 
 type saved struct {
+	// Version is the rules the facts were kept by: 0 before a noticed
+	// fact needed keptAfter sightings (2 were enough).
+	Version int    `json:"version,omitempty"`
 	Facts   []Fact `json:"facts"`
 	Learned string `json:"learned,omitempty"` // the last record facts were drawn from
 	Style   Habits `json:"style"`
@@ -153,10 +194,29 @@ func Open(dir string) (*Memory, error) {
 	for _, record := range m.records {
 		m.index(record)
 	}
+	m.migrate()
 	for _, fact := range m.state.Facts {
 		m.known.set(fact.ID, fact.Text)
 	}
 	return m, nil
+}
+
+// factsVersion is the version of the rules facts are kept by.
+const factsVersion = 1
+
+// migrate keeps what was kept: a fact noticed twice was kept before
+// keptAfter; it stays kept (shown, used, never dropped as stale) rather
+// than becoming a candidate again.
+func (m *Memory) migrate() {
+	if m.state.Version >= factsVersion {
+		return
+	}
+	for i := range m.state.Facts {
+		if fact := &m.state.Facts[i]; fact.Times >= 2 && fact.Times < keptAfter {
+			fact.Times = keptAfter
+		}
+	}
+	m.state.Version = factsVersion
 }
 
 func (m *Memory) path(name string) string { return filepath.Join(m.dir, name) }
@@ -308,7 +368,10 @@ func (m *Memory) remember(fact Fact, replaces string) Fact {
 	fact.Kind = validKind(fact.Kind)
 	if at := m.same(fact.Text, replaces); at >= 0 {
 		known := &m.state.Facts[at]
-		known.Seen, known.Times = now(), known.Times+1
+		known.Seen, known.Times = fact.Seen, known.Times+1 // when the record that confirms it was said
+		if known.Seen.IsZero() {
+			known.Seen = now()
+		}
 		known.Said = known.Said || fact.Said
 		known.Pinned = known.Pinned || fact.Pinned
 		return *known
@@ -317,7 +380,9 @@ func (m *Memory) remember(fact Fact, replaces string) Fact {
 	if fact.Since.IsZero() {
 		fact.Since = now()
 	}
-	fact.Seen = now()
+	if fact.Seen.IsZero() {
+		fact.Seen = now()
+	}
 	if replaces != "" {
 		for i := range m.state.Facts {
 			if old := &m.state.Facts[i]; old.ID == replaces && old.Current() {
@@ -397,6 +462,20 @@ func (m *Memory) Erase(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.erase(id)
+}
+
+// EraseEvents forgets what Loopy did, as kept from the journal: the
+// events with this text at these times (a second either way).
+func (m *Memory) EraseEvents(match func(text string, at time.Time) bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var err error
+	for _, record := range slices.Clone(m.records) {
+		if !record.Gone && record.Event != "" && match(record.Event, record.Time) {
+			err = errors.Join(err, m.erase(record.ID))
+		}
+	}
+	return err
 }
 
 func (m *Memory) erase(id string) error {

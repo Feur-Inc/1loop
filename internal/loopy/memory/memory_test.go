@@ -350,3 +350,31 @@ func TestExcerptShowsWhatIsAskedAbout(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Facts kept under the old rule (noticed twice) stay kept: shown, used, and
+// never dropped as stale candidates.
+func TestFactsKeptBeforeStayKept(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"facts":[{"id":"a","text":"Works on 1loop","kind":"project","times":2,"since":"2026-01-02T10:00:00Z","seen":"2026-01-02T10:00:00Z"},{"id":"b","text":"Once seen","kind":"project","times":1,"since":"2026-01-02T10:00:00Z","seen":"2026-01-02T10:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "facts.json"), []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := m.Kept()
+	if len(kept) != 1 || kept[0].ID != "a" {
+		t.Fatalf("kept: %+v", kept)
+	}
+	m.mu.Lock()
+	m.dropStale(time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC))
+	ids := []string{}
+	for _, fact := range m.state.Facts {
+		ids = append(ids, fact.ID)
+	}
+	m.mu.Unlock()
+	if strings.Join(ids, ",") != "a" {
+		t.Errorf("after dropping stale candidates: %v", ids)
+	}
+}

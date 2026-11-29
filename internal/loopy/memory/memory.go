@@ -128,6 +128,9 @@ func (m *Memory) dropStale(at time.Time) {
 }
 
 type saved struct {
+	// Version is the rules the facts were kept by: 0 before a noticed
+	// fact needed keptAfter sightings (2 were enough).
+	Version int    `json:"version,omitempty"`
 	Facts   []Fact `json:"facts"`
 	Learned string `json:"learned,omitempty"` // the last record facts were drawn from
 	Style   Habits `json:"style"`
@@ -191,10 +194,29 @@ func Open(dir string) (*Memory, error) {
 	for _, record := range m.records {
 		m.index(record)
 	}
+	m.migrate()
 	for _, fact := range m.state.Facts {
 		m.known.set(fact.ID, fact.Text)
 	}
 	return m, nil
+}
+
+// factsVersion is the version of the rules facts are kept by.
+const factsVersion = 1
+
+// migrate keeps what was kept: a fact noticed twice was kept before
+// keptAfter; it stays kept (shown, used, never dropped as stale) rather
+// than becoming a candidate again.
+func (m *Memory) migrate() {
+	if m.state.Version >= factsVersion {
+		return
+	}
+	for i := range m.state.Facts {
+		if fact := &m.state.Facts[i]; fact.Times >= 2 && fact.Times < keptAfter {
+			fact.Times = keptAfter
+		}
+	}
+	m.state.Version = factsVersion
 }
 
 func (m *Memory) path(name string) string { return filepath.Join(m.dir, name) }
@@ -346,7 +368,10 @@ func (m *Memory) remember(fact Fact, replaces string) Fact {
 	fact.Kind = validKind(fact.Kind)
 	if at := m.same(fact.Text, replaces); at >= 0 {
 		known := &m.state.Facts[at]
-		known.Seen, known.Times = now(), known.Times+1
+		known.Seen, known.Times = fact.Seen, known.Times+1 // when the record that confirms it was said
+		if known.Seen.IsZero() {
+			known.Seen = now()
+		}
 		known.Said = known.Said || fact.Said
 		known.Pinned = known.Pinned || fact.Pinned
 		return *known

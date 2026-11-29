@@ -129,12 +129,12 @@ func (mode *loopyMode) memoryPage(page *fyne.Container, memory loopy.MemoryView)
 		page.Add(card(rows...))
 	}
 	if len(memory.Journal) > 0 {
-		clear := newRow("Clear the journal", nil, styleChip, func() {
+		clearAll := newRow("Clear the journal", nil, styleChip, func() {
 			mode.ui.confirm("Clear the journal?", "Every line of what Loopy did goes, from the journal and from its memory. What it remembers of you stays.", "Clear", func() {
 				mode.action(loopy.Action{Do: "journal.clear"}, nil)
 			})
 		})
-		page.Add(container.NewBorder(nil, nil, nil, padded(14, 4, 0, 2, clear), sectionTitle("Journal")))
+		page.Add(container.NewBorder(nil, nil, nil, padded(14, 4, 0, 2, clearAll), sectionTitle("Journal")))
 		var rows []fyne.CanvasObject
 		for i := len(memory.Journal) - 1; i >= 0; i-- {
 			entry := memory.Journal[i]

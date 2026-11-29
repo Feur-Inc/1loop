@@ -77,7 +77,7 @@ func (e *Engine) Do(ctx context.Context, a loopy.Action) error {
 		return e.SaveSecret(*a.Entry, a.Values)
 	case "vault.remove":
 		return e.RemoveSecret(a.ID)
-	case "link.on", "link.off", "link.ask", "link.allow", "link.run", "link.stop", "link.remove", "link.edit":
+	case "link.on", "link.off", "link.ask", "link.allow", "link.run", "link.stop", "link.remove", "link.edit", "link.undo":
 		return e.doLink(a)
 	case "vault.create":
 		return e.CreateVault(a.Values["master"])

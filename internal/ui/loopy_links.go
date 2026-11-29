@@ -192,6 +192,9 @@ func (ui *desktopUI) loopyLinkPage(mode *loopyMode, link loopy.AutoLink, draw fu
 			buttons.Add(newRow("Run now", nil, styleOutline, func() { mode.runLink(link) }))
 		}
 	}
+	if link.Undo { // Loopy changed its script by itself: the user can go back
+		buttons.Add(newRow("Undo Loopy's last change", nil, styleOutline, func() { act("link.undo", false) }))
+	}
 	buttons.Add(newRow("Script", iconCode, styleOutline, func() { mode.linkScript(link) }))
 	buttons.Add(newRow("Edit", iconPencil, styleOutline, func() { mode.editLink(link) }))
 	buttons.Add(newRow("Remove", nil, styleOutline, func() {

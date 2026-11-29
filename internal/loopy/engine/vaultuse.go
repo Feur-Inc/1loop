@@ -103,14 +103,29 @@ func (e *Engine) openVaultFor(ctx context.Context, why string) error {
 	if err != nil {
 		return err
 	}
-	if answer.Answer != "Unlock" {
+	if !strings.HasPrefix(answer.Answer, "Unlock") {
 		return errors.New("the user left the vault locked")
 	}
 	return nil
 }
 
 func unlockCard(why string) loopy.Card {
-	return loopy.Card{Kind: "unlock", Title: "Open your vault", Body: why, Subtitle: "Loopy never sees what you type here", Fields: []loopy.Field{{Label: "master"}}, Secret: true, Actions: []string{"Unlock", "Not now"}}
+	return loopy.Card{Kind: "unlock", Title: "Open your vault", Body: why, Subtitle: "Loopy never sees what you type here", Fields: []loopy.Field{{Label: "master"}}, Secret: true, Actions: []string{"Unlock", unlockStay, "Not now"}}
+}
+
+// unlockStay opens the vault and has this machine open it by itself from
+// then on: no master password at each start (Settings → Loopy → Vault
+// turns it off).
+const unlockStay = "Unlock, and keep it open here"
+
+// saveStay is the same choice on a vault form that opens (or makes) the
+// vault to save an entry: no master password again at the next start.
+const saveStay = "Save, and keep it open here"
+
+func saveAnswer(answer string) bool { return answer == "Save" || answer == saveStay }
+
+func unlockAnswer(answer string) bool {
+	return answer == "Unlock" || answer == unlockStay
 }
 
 // vaultAdd is loopy_vault_add: a form in the chat that puts an entry in
@@ -139,8 +154,10 @@ func (e *Engine) vaultAdd(ctx context.Context, args toolArgs) (string, error) {
 	case "none":
 		card.Body = strings.TrimSpace(card.Body + "\nYour vault is made with it: choose its master password, the one key to everything in it.")
 		card.Fields = append(card.Fields, loopy.Field{Label: "master"})
+		card.Actions = []string{"Save", saveStay, "Not now"}
 	case "locked":
 		card.Fields = append(card.Fields, loopy.Field{Label: "master"})
+		card.Actions = []string{"Save", saveStay, "Not now"}
 	}
 	if kind == "key" {
 		card.Fields = append(card.Fields, loopy.Field{Label: "key"})
@@ -151,7 +168,7 @@ func (e *Engine) vaultAdd(ctx context.Context, args toolArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if answer.Answer != "Save" {
+	if !saveAnswer(answer.Answer) {
 		return "The user did not save it. Do not ask again before their next message.", nil
 	}
 	entry := loopy.VaultEntry{Kind: kind, Name: name, Site: host}
@@ -190,7 +207,9 @@ func (e *Engine) signInValues(ctx context.Context, args toolArgs, host string) (
 		if len(entries) > 0 {
 			entry := entries[0]
 			if !e.rule("signin", host) {
-				answer, err := e.ask(ctx, loopy.Card{Kind: "approval", Title: "Sign in to " + host, Subtitle: "with your vault's " + entry.Name, Body: args.Why, Warning: "Filled directly on " + host + ": Loopy does not see it",
+				// Filled straight into the page, unseen by Loopy: said in the
+				// subtitle, not as a warning (nothing to fear).
+				answer, err := e.ask(ctx, loopy.Card{Kind: "approval", Title: "Sign in to " + host, Subtitle: "with your vault's " + entry.Name + " · filled directly, Loopy does not see it", Body: args.Why,
 					Actions: []string{"Allow once", "Always allow on " + host, "Deny"}})
 				if err != nil {
 					return nil, err

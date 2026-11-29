@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -225,7 +227,10 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 	if what.kind == "" && p.Aria != label {
 		what = riskOf(p.Aria)
 	}
-	if p.Password && (what.kind == "publish" || what.kind == "agree") { // signing in
+	if (what.kind == "send" || what.kind == "publish" || what.kind == "agree") && signingIn(page.Snapshot().URL, p.Password, what.kind) {
+		// A step of signing in ("Se connecter", a security question's
+		// "Envoyer ma réponse"): the user allowed the sign-in already, and
+		// nothing is sent in their name.
 		return nil
 	}
 	if what.kind == "" {
@@ -256,6 +261,44 @@ func (e *Engine) allowPress(ctx context.Context, page *browser.Page, args agent.
 		e.addRule("browser:"+what.kind, host)
 	}
 	return nil
+}
+
+// signInStep is a path segment of a sign-in or verification step.
+var signInStep = regexp.MustCompile(`(?i)^(login|log-in|signin|sign-in|connexion|auth|authenticate|verify|verification|challenge|2fa|mfa|otp)$`)
+
+// signInPage says whether an address is a sign-in or verification page: a
+// segment of its path is one, or of the route after # of an app that routes
+// there (kopilote.app/#/login: a path of / and a fragment starting with /).
+// The host, the query and any other fragment are not looked at:
+// auth.example.com/inbox, /compose?next=/login or /compose#login are not
+// sign-in pages, and Loopy, which chooses the address, cannot make one so.
+func signInPage(address string) bool {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	paths := []string{parsed.Path}
+	if (parsed.Path == "" || parsed.Path == "/") && strings.HasPrefix(parsed.Fragment, "/") {
+		route, _, _ := strings.Cut(parsed.Fragment, "?")
+		paths = append(paths, route)
+	}
+	for _, path := range paths {
+		for _, segment := range strings.Split(path, "/") {
+			if signInStep.MatchString(segment) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// signingIn says whether a button belongs to signing in: on a sign-in or
+// verification page (a security question comes in a box over the sign-in
+// page: EcoleDirecte's stays on /login), or, to publish or agree, in a form
+// with a password ("Se connecter"). A form asking for the password again to
+// send (a transfer, an address change) is not one: it still asks.
+func signingIn(address string, password bool, kind string) bool {
+	return signInPage(address) || password && kind != "send"
 }
 
 func (e *Engine) rule(kind, host string) bool {

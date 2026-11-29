@@ -39,7 +39,7 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	if card.Kind == "signin" && answer.Answer == card.Actions[0] && strings.TrimSpace(strings.Join(slices.Collect(maps.Values(answer.Values)), "")) == "" {
 		return errors.New("type them first")
 	}
-	if card.Kind == "vault" && answer.Answer == card.Actions[0] {
+	if card.Kind == "vault" && saveAnswer(answer.Answer) {
 		// Checked before anything is made or the card closes: what the
 		// user typed stays in the form until it can be saved.
 		for _, field := range card.Fields {
@@ -49,7 +49,7 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 			}
 		}
 	}
-	if card.Kind == "vault" && answer.Answer == card.Actions[0] && answer.Values["master"] != "" {
+	if card.Kind == "vault" && saveAnswer(answer.Answer) && answer.Values["master"] != "" {
 		// The vault's form: it makes the vault, or opens it, first.
 		var err error
 		if e.safe != nil && e.safe.State() == "none" {
@@ -60,10 +60,20 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 		if err != nil {
 			return err
 		}
+		if answer.Answer == saveStay {
+			if err := e.changeSafe(func(s *safe) error { return s.Stay(true, answer.Values["master"]) }); err != nil {
+				return err
+			}
+		}
 	}
-	if card.Kind == "unlock" && answer.Answer == card.Actions[0] {
+	if card.Kind == "unlock" && unlockAnswer(answer.Answer) {
 		if err := e.UnlockVault(answer.Values["master"]); err != nil {
 			return err
+		}
+		if answer.Answer == unlockStay {
+			if err := e.changeSafe(func(s *safe) error { return s.Stay(true, answer.Values["master"]) }); err != nil {
+				return err
+			}
 		}
 	}
 	answer.Values = withoutMaster(answer.Values)

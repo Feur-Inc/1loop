@@ -177,21 +177,37 @@ func TestLinkIsAllowedFirst(t *testing.T) {
 	if _, ok := cardWaiting(e, "autolink"); ok {
 		t.Error("a card for nothing")
 	}
+	// A fix of its script within what the user allowed applies at once,
+	// while they talk with Loopy: no card again (a line says so).
 	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"id": link.ID, "old": "* 2", "code": "* 3", "sites": []string{"api.example.com"}, "when": "every 1m"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cardWaiting(e, "autolink"); !ok {
-		t.Fatal("a new script without the user's yes")
+	if _, ok := cardWaiting(e, "autolink"); ok {
+		t.Fatal("a card again for a fix within what was allowed")
 	}
-	if got, _ := use(t, e, "loopy_autolink_run", m{"id": link.ID, "input_json": `{"n": 1}`}); !strings.Contains(got.Text, `"double": 2`) {
-		t.Error("the new script ran before the yes:", got.Text)
-	}
-	ended(e)
-	answer(t, e, "autolink", linkAuto)
-	until(t, "its turn", func() bool { return !e.Busy() })
-	running(e, "")
 	if got, _ := use(t, e, "loopy_autolink_run", m{"id": link.ID, "input_json": `{"n": 1}`}); !strings.Contains(got.Text, `"double": 3`) {
-		t.Error(got.Text)
+		t.Error("the fix did not apply:", got.Text)
+	}
+	// A second change in a row: the undo still goes back to the script the
+	// user allowed, not to Loopy's first change.
+	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"id": link.ID, "old": "* 3", "code": "* 4", "sites": []string{"api.example.com"}, "when": "every 1m"})); err != nil {
+		t.Fatal(err)
+	}
+	// The user can go back to the script before Loopy's changes.
+	if got, _ := e.link(link.ID); !got.Undo {
+		t.Error("Loopy's change cannot be undone")
+	}
+	if err := e.Do(context.Background(), loopy.Action{Do: "link.undo", ID: link.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.link(link.ID); got.Undo || !strings.Contains(e.linkCode(link.ID).Code, "* 2") {
+		t.Errorf("not undone: %+v %q", got, e.linkCode(link.ID).Code)
+	}
+	if err := e.Do(context.Background(), loopy.Action{Do: "link.undo", ID: link.ID}); err == nil {
+		t.Error("undone twice")
+	}
+	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"id": link.ID, "old": "* 2", "code": "* 3", "sites": []string{"api.example.com"}, "when": "every 1m"})); err != nil {
+		t.Fatal(err)
 	}
 	// A wider one does, and the old one still runs meanwhile.
 	if _, err := use(t, e, "loopy_autolink_save", linkArgs(m{"id": link.ID, "code": "print('wider')", "sites": []string{"*"}, "when": "every 1m"})); err != nil {

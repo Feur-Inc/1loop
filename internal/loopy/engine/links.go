@@ -285,11 +285,22 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 	if exists && old.Allowed {
 		more := wider(old, next)
 		changed := code != e.linkCode(old.ID).Code
-		// On its own run what Loopy was told comes from outside: a script
-		// that can do more than read does not change without the user.
-		// What a script does is the user's to see: a new script waits for
-		// their yes; only what is said of it changes without one.
-		if len(more) == 0 && !changed {
+		// The user's yes covers what the AutoLink may reach and use: while
+		// they talk with Loopy, a fix of its script within that goes
+		// through, with a line in the chat (asking again at each try was
+		// most of the cards). On a run of its own (a routine, an AutoLink
+		// waking it) what Loopy was told comes from outside: no script
+		// changes without the user then.
+		ownRun := r != nil && r.why != ""
+		if len(more) == 0 && (!changed || !ownRun) {
+			// The script before, for the user to go back to (link.undo): the
+			// one they allowed, kept through Loopy's next changes, so a
+			// harmless first change cannot hide a second one.
+			if changed && !old.Undo {
+				if err := e.writeLink(old.ID, "prev.py", e.linkCode(old.ID).Code); err != nil {
+					return "", err
+				}
+			}
 			if err := e.writeLink(old.ID, "main.py", code); err != nil {
 				return "", err
 			}
@@ -297,9 +308,14 @@ func (e *Engine) saveLink(ctx context.Context, r *run, args toolArgs) (string, e
 			e.changeLink(old.ID, func(l *loopy.AutoLink) {
 				l.Name, l.About, l.Input, l.Sites, l.Secrets, l.Rights, l.Libraries, l.When, l.Do = next.Name, next.About, next.Input, next.Sites, next.Secrets, next.Rights, next.Libraries, next.When, next.Do
 				l.Changed, l.Failed, l.Next = e.now(), 0, nil
+				l.Undo = l.Undo || changed
 			})
 			e.dropLinkCards(old.ID)
 			e.log("Changed the AutoLink " + next.Name + ".")
+			if changed {
+				e.add(loopy.Message{From: "loopy", Note: "AutoLink " + next.Name + " updated: same sites and vault entries as you allowed. Its page can undo it."})
+				return "Changed (id " + old.ID + "): what it may do is as the user allowed, so it applies at once. Test it now with loopy_autolink_run, and fix it again if it fails.", nil
+			}
 			return "Changed (id " + old.ID + "): what it may do is as the user allowed.", nil
 		}
 		if err := e.writeLink(old.ID, "next.py", code); err != nil {
@@ -429,6 +445,30 @@ func (e *Engine) answerLink(message loopy.Message, answer loopy.Answer) error {
 	return nil
 }
 
+// undoLink puts back the script Loopy changed by itself.
+func (e *Engine) undoLink(id string) error {
+	link, ok := e.link(id)
+	prev, err := os.ReadFile(filepath.Join(e.linkDir(id), "prev.py"))
+	if !ok || !link.Undo || err != nil {
+		return errors.New("there is no change to undo")
+	}
+	if err := e.writeLink(id, "main.py", string(prev)); err != nil {
+		return err
+	}
+	e.forgetUndo(id)
+	e.changeLink(id, func(l *loopy.AutoLink) { l.Changed, l.Failed = e.now(), 0 })
+	e.log("The user undid Loopy's change of the AutoLink " + link.Name + ".")
+	e.add(loopy.Message{From: "loopy", Note: "AutoLink " + link.Name + ": Loopy's last change undone, the script before is back."})
+	return nil
+}
+
+// forgetUndo drops the script kept to undo Loopy's change: the user
+// allowed or wrote another since.
+func (e *Engine) forgetUndo(id string) {
+	os.Remove(filepath.Join(e.linkDir(id), "prev.py"))
+	e.changeLink(id, func(l *loopy.AutoLink) { l.Undo = false })
+}
+
 // allowLink is the user's yes, to it or to the change that waits.
 func (e *Engine) allowLink(id string, ask bool) error {
 	link, ok := e.link(id)
@@ -444,6 +484,7 @@ func (e *Engine) allowLink(id string, ask bool) error {
 			return err
 		}
 		os.Remove(filepath.Join(e.linkDir(id), "next.py"))
+		e.forgetUndo(id)
 	}
 	e.changeLink(id, func(l *loopy.AutoLink) {
 		if n := l.Next; n != nil {
@@ -527,6 +568,7 @@ func (e *Engine) EditLink(link loopy.AutoLink, code string) error {
 		if err := e.writeLink(old.ID, "main.py", code); err != nil {
 			return err
 		}
+		e.forgetUndo(old.ID) // the user's own script: Loopy's change is not the last any more
 	}
 	e.changeLink(old.ID, func(l *loopy.AutoLink) {
 		if l.When != link.When {
@@ -575,6 +617,8 @@ func (e *Engine) doLink(a loopy.Action) error {
 		e.StopLink(link.ID)
 	case "link.remove":
 		return e.RemoveLink(link.ID)
+	case "link.undo":
+		return e.undoLink(link.ID)
 	case "link.edit":
 		if a.Link == nil {
 			return errors.New("nothing to change")

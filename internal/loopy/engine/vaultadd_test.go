@@ -64,3 +64,36 @@ func TestLinkFindsItsEntryBySite(t *testing.T) {
 		t.Error("an entry of another site answered")
 	}
 }
+
+// The vault form opens a locked vault to save an entry: "Save, and keep it
+// open here" also keeps it open on this machine, as the unlock card does.
+func TestVaultAddCanKeepTheVaultOpen(t *testing.T) {
+	e, _ := wake(t, t.TempDir(), func([]heard) any { return "ok" })
+	running(e, "")
+	if err := e.CreateVault(testMaster); err != nil {
+		t.Fatal(err)
+	}
+	e.LockVault()
+	got := make(chan string, 1)
+	go func() {
+		out, err := use(t, e, "loopy_vault_add", m{"name": "Kopilote", "site": "kopilote.app", "kind": "signin"})
+		if err != nil {
+			got <- "error: " + err.Error()
+			return
+		}
+		got <- out.Text
+	}()
+	card := waitingCard(t, e)
+	if card.Card.Kind != "vault" || len(card.Card.Actions) != 3 || card.Card.Actions[1] != saveStay {
+		t.Fatalf("%+v", card.Card)
+	}
+	if err := e.Answer(loopy.Answer{Message: card.ID, Answer: saveStay, Values: map[string]string{"master": testMaster, "user": "eleve", "password": "p"}}); err != nil {
+		t.Fatal(err)
+	}
+	if text := <-got; !strings.Contains(text, `"Kopilote"`) {
+		t.Fatalf("the model got: %s", text)
+	}
+	if e.safe.State() != "unlocked" || !e.safe.Stays() {
+		t.Errorf("state %s, stays %v", e.safe.State(), e.safe.Stays())
+	}
+}

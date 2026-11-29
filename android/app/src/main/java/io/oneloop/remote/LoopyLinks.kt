@@ -43,6 +43,8 @@ data class LoopyLink(val json: JSONObject) {
     val allowed get() = json.optBoolean("allowed")
     val on get() = json.optBoolean("on")
     val running get() = json.optBoolean("running")
+    /** Loopy changed its script by itself: the script before is kept, to go back to. */
+    val undo get() = json.optBoolean("undo")
     val waits: String get() = json.optString("waits")
     val failed get() = json.optInt("failed")
     val next get() = json.optJSONObject("next")?.let { LoopyLink(it) }
@@ -146,6 +148,7 @@ internal fun LinkPage(app: RemoteApp, id: String, onBack: () -> Unit) {
             if (link.running) Pill("Stop") { act("link.stop", false) }
             else Pill("Run now") { if (link.input.isEmpty()) loopy.change("link.run", id) else asking = true }
         }
+        if (link.undo) Pill("Undo Loopy's last change") { act("link.undo", false) }
         Pill("Script", icon = Icons.terminal) { script = true }
         Pill("Edit", icon = Icons.pencil) { editing = true }
         Pill("Remove") { removing = true }

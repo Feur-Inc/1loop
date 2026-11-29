@@ -126,9 +126,11 @@ func spaceIcon(loopy bool) fyne.Resource {
 		name = "space-loopy.png"
 		pose := faceStates["idle"].pose(1.5)
 		pose.blink = 1
-		// The face's ring is 0.3 of its picture in radius: the picture is
-		// drawn larger and cut to the ring, as big as 1loop's.
-		whole := px * 100 / 62
+		// The same ring as 1loop's icon, at the same size: the face's ring
+		// is 71% of its picture across (with its stroke, drawLoopy), the
+		// icon's 86% (assets/1loop-ring.png): the face is drawn 1.21 times
+		// as big and its middle kept; the eye on the ring stays inside.
+		whole := px * 121 / 100
 		face := frozenFace(pose, whole, "idle", false)
 		margin := (whole - px) / 2
 		cut := image.NewNRGBA(image.Rect(0, 0, px, px))

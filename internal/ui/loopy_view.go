@@ -50,6 +50,7 @@ type loopyMode struct {
 	status         *moodPill
 	sleepZ         *sleepZ
 	onScreen       bool
+	hourly         *time.Ticker // while on screen: Loopy falls asleep at 23:00, wakes at 07:00, with nothing else happening
 	waiting        *fyne.Container
 	tasks          *fyne.Container
 	routines       *fyne.Container
@@ -361,8 +362,26 @@ func (mode *loopyMode) shown(on bool) {
 			face.stop()
 		}
 	}
+	if mode.hourly != nil {
+		mode.hourly.Stop()
+		mode.hourly = nil
+	}
+	if on {
+		ticker := time.NewTicker(time.Minute)
+		mode.hourly = ticker
+		go func() {
+			for range ticker.C {
+				fyne.Do(func() {
+					if mode.hourly == ticker && mode.bigFace.state != "hello" {
+						mode.show()
+					}
+				})
+			}
+		}()
+	}
 	if on && !mode.view.Running {
-		mode.bigFace.set("hello") // it greets the user each time they come
+		mode.sleepZ.show(false, on) // it greets, eyes open: no zzZ meanwhile
+		mode.bigFace.set("hello")   // it greets the user each time they come
 		time.AfterFunc(3200*time.Millisecond, func() { fyne.Do(mode.show) })
 	}
 }

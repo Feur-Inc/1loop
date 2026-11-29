@@ -85,8 +85,8 @@ fun LoopyFace(size: Dp, state: String, modifier: Modifier = Modifier) {
     val asleep = state == "sleep"
     // At rest it only blinks, now and then: nothing is drawn in between.
     val blink = remember { Animatable(1f) }
-    LaunchedEffect(Motion.enabled, state == "still") {
-        while (Motion.enabled && state != "still") {
+    LaunchedEffect(Motion.enabled, state == "still", asleep) {
+        while (Motion.enabled && state != "still" && !asleep) { // asleep, its eyes stay shut
             delay(3500L + (Math.random() * 3500).toLong())
             blink.animateTo(0.1f, tween(70)); blink.animateTo(1f, tween(120))
         }

@@ -424,7 +424,10 @@ func (s *safe) named(name string) (secretEntry, error) {
 
 // forLink is the entry an AutoLink names: by its name, whatever the case;
 // else the one sign-in for one of its sites ("kopilot" saved for
-// kopilote.app serves an AutoLink that says "Kopilote").
+// kopilote.app serves an AutoLink that says "Kopilote"). An AutoLink saved
+// while the vault was locked keeps the name it was given, so the fallback
+// is looked up at each run: it may find an entry added since, but only one
+// for a site the user allowed it to reach, and only when it is the one.
 func (s *safe) forLink(name string, sites []string) (secretEntry, error) {
 	entry, err := s.named(name)
 	if err == nil || errors.Is(err, errLocked) || errors.Is(err, errNoSafe) {

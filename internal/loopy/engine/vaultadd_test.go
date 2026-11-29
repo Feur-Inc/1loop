@@ -28,6 +28,15 @@ func TestVaultAddMakesTheEntryInTheChat(t *testing.T) {
 	if card.Card.Kind != "vault" || len(card.Card.Fields) != 3 || card.Card.Fields[0].Label != "master" || !strings.Contains(card.Card.Subtitle, "kopilote.app") {
 		t.Fatalf("%+v", card.Card)
 	}
+	// Empty fields are refused, and the form stays open with what was typed.
+	for _, values := range []map[string]string{{"user": "eleve", "password": "x"}, {"master": testMaster, "user": "eleve"}} {
+		if err := e.Answer(loopy.Answer{Message: card.ID, Answer: "Save", Values: values}); err == nil || !strings.Contains(err.Error(), "first") {
+			t.Errorf("%v saved: %v", values, err)
+		}
+	}
+	if e.safe.State() != "none" {
+		t.Error("the vault was made from a form that was not filled")
+	}
 	if err := e.Answer(loopy.Answer{Message: card.ID, Answer: "Save", Values: map[string]string{"master": testMaster, "user": "eleve", "password": "tres-secret-42"}}); err != nil {
 		t.Fatal(err)
 	}

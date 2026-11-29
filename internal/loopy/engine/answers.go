@@ -39,6 +39,16 @@ func (e *Engine) Answer(answer loopy.Answer) error {
 	if card.Kind == "signin" && answer.Answer == card.Actions[0] && strings.TrimSpace(strings.Join(slices.Collect(maps.Values(answer.Values)), "")) == "" {
 		return errors.New("type them first")
 	}
+	if card.Kind == "vault" && answer.Answer == card.Actions[0] {
+		// Checked before anything is made or the card closes: what the
+		// user typed stays in the form until it can be saved.
+		for _, field := range card.Fields {
+			if field.Label != "user" && strings.TrimSpace(answer.Values[field.Label]) == "" {
+				what := map[string]string{"master": "the master password", "password": "the password", "key": "the key"}[field.Label]
+				return fmt.Errorf("type %s first", what)
+			}
+		}
+	}
 	if card.Kind == "vault" && answer.Answer == card.Actions[0] && answer.Values["master"] != "" {
 		// The vault's form: it makes the vault, or opens it, first.
 		var err error

@@ -107,6 +107,10 @@ func (e *Engine) Do(ctx context.Context, a loopy.Action) error {
 	case "browser.give":
 		e.TakeBrowser(false)
 		return nil
+	case "journal.remove":
+		return e.removeJournal(a.ID)
+	case "journal.clear":
+		return e.removeJournal("")
 	case "learn":
 		e.store.Lock()
 		settings := e.store.Settings
@@ -120,6 +124,9 @@ func (e *Engine) Do(ctx context.Context, a loopy.Action) error {
 func (e *Engine) Memory() loopy.MemoryView {
 	view := loopy.MemoryView{Records: len(e.memory.Records(1 << 30)), Waiting: e.memory.Due(), Habits: e.memory.Habits().Describe()}
 	for _, fact := range e.memory.Facts(true) {
+		if !fact.Sure() {
+			continue // a candidate, not kept yet: noticed fewer than three times
+		}
 		view.Facts = append(view.Facts, loopy.Fact{ID: fact.ID, Text: fact.Text, Kind: fact.Kind, Since: fact.Since, Until: fact.Until, Said: fact.Said, Sure: fact.Sure(), Times: fact.Times, Pinned: fact.Pinned, Quote: fact.Quote})
 	}
 	e.store.Lock()
@@ -127,6 +134,45 @@ func (e *Engine) Memory() loopy.MemoryView {
 	view.Journal = append(view.Journal, journal[max(0, len(journal)-100):]...)
 	e.store.Unlock()
 	return view
+}
+
+// removeJournal removes a line of the journal (its time, as RFC 3339), or
+// all of it (""), and what the memory kept of it.
+func (e *Engine) removeJournal(id string) error {
+	var at time.Time
+	if id != "" {
+		var err error
+		if at, err = time.Parse(time.RFC3339Nano, id); err != nil {
+			return errors.New("no such line in the journal")
+		}
+	}
+	near := func(t time.Time) bool { d := t.Sub(at); return d < time.Second && d > -time.Second }
+	e.store.Lock()
+	var gone []loopy.Entry
+	kept := e.store.Journal[:0]
+	for _, entry := range e.store.Journal {
+		if id == "" || entry.Time.Equal(at) {
+			gone = append(gone, entry)
+		} else {
+			kept = append(kept, entry)
+		}
+	}
+	e.store.Journal = kept
+	e.store.Unlock()
+	if len(gone) == 0 {
+		return errors.New("no such line in the journal")
+	}
+	err := e.memory.EraseEvents(func(text string, t time.Time) bool {
+		for _, entry := range gone {
+			if entry.Text == text && (near(t) || id == "") {
+				return true
+			}
+		}
+		return false
+	})
+	e.save()
+	e.tell(nil, nil, true)
+	return err
 }
 
 // maxUpload is the largest file a view may hand over.

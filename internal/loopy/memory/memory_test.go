@@ -200,18 +200,40 @@ func TestLearnKeepsOnlyTheUsersWords(t *testing.T) {
 	}
 }
 
+// What is only noticed is a candidate: not shown, not used, until it has
+// come back three times (the user's choice: told, or repeated).
 func TestNoticedOnceGuidesNothing(t *testing.T) {
 	m, _ := Open("")
 	add(t, m, "2026-11-01 10:00", "mets les prix dans un tableau", "")
 	m.Learn(context.Background(), answering(`{"changes":[{"do":"add","kind":"style","text":"Aime les prix en tableau","quote":"les prix dans un tableau","exchange":1}]}`), 10)
-	if strings.Contains(m.Profile(), "tableau") {
-		t.Error("noticed once, already a rule")
+	if strings.Contains(m.Profile(), "tableau") || len(m.Kept()) != 0 {
+		t.Error("noticed once, already kept")
 	}
 	fact := m.Facts(false)[0]
-	add(t, m, "2026-11-03 10:00", "encore les prix dans un tableau", "")
-	m.Learn(context.Background(), answering(`{"changes":[{"do":"confirm","id":"`+fact.ID+`","quote":"les prix dans un tableau","exchange":1}]}`), 10)
-	if !strings.Contains(m.Profile(), "tableau") {
-		t.Errorf("noticed twice, still nothing:\n%s", m.Profile())
+	for i, day := range []string{"2026-11-03 10:00", "2026-11-05 10:00"} {
+		add(t, m, day, "encore les prix dans un tableau", "")
+		m.Learn(context.Background(), answering(`{"changes":[{"do":"confirm","id":"`+fact.ID+`","quote":"les prix dans un tableau","exchange":1}]}`), 10)
+		if kept := strings.Contains(m.Profile(), "tableau"); kept != (i == 1) {
+			t.Errorf("seen %d times, kept %v:\n%s", i+2, kept, m.Profile())
+		}
+	}
+	if len(m.Kept()) != 1 {
+		t.Errorf("seen three times, %d kept", len(m.Kept()))
+	}
+}
+
+// A candidate that does not come back goes, after a while.
+func TestCandidatesDoNotStay(t *testing.T) {
+	m, _ := Open("")
+	add(t, m, "2026-09-01 10:00", "regarde mon emploi du temps sur ecoledirecte", "")
+	m.Learn(context.Background(), answering(`{"changes":[{"do":"add","kind":"habit","text":"Consulte son emploi du temps","quote":"regarde mon emploi du temps","exchange":1}]}`), 10)
+	if len(m.Facts(false)) != 1 {
+		t.Fatal("the candidate was not counted")
+	}
+	add(t, m, "2026-11-20 10:00", "bonjour", "")
+	m.Learn(context.Background(), answering(`{"changes":[]}`), 10)
+	if len(m.Facts(false)) != 0 {
+		t.Errorf("a candidate unseen for months stays: %+v", m.Facts(false))
 	}
 }
 
@@ -278,11 +300,11 @@ func TestRecallStaysOutOfPlace(t *testing.T) {
 	m.Remember(Fact{Text: "Préfère les trains avant 10 h", Kind: Preference, Said: true}, "")
 	m.Remember(Fact{Text: "A un chat nommé Pixel", Kind: Other, Said: true}, "")
 	add(t, m, "2026-11-01 10:00", "Trouve un vétérinaire pour Pixel", "Le cabinet du Parc, 04 00 00 00 00.")
-	m.Remember(Fact{Text: "Prend souvent le train du matin pour Paris", Kind: Habit}, "") // noticed once
+	m.Remember(Fact{Text: "Prend souvent le train du matin pour Paris", Kind: Habit}, "") // noticed once: a candidate
 	if profile := m.Profile(); !strings.Contains(profile, "avant 10 h") || !strings.Contains(profile, "chat") || strings.Contains(profile, "du matin") {
 		t.Errorf("profile:\n%s", profile)
 	}
-	if recall := m.Recall("réserve un train pour Paris demain", nil); !strings.Contains(recall, "train du matin") || strings.Contains(recall, "avant 10 h") || strings.Contains(recall, "Pixel") {
+	if recall := m.Recall("réserve un train pour Paris demain", nil); strings.Contains(recall, "train du matin") || strings.Contains(recall, "avant 10 h") || strings.Contains(recall, "Pixel") {
 		t.Errorf("train:\n%s", recall)
 	}
 	if recall := m.Recall("combien font 17 fois 23 ?", nil); recall != "" {

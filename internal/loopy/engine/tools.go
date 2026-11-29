@@ -209,8 +209,13 @@ func (e *Engine) tool(ctx context.Context, name string, arguments json.RawMessag
 	case "loopy_sign_in":
 		return e.signIn(ctx, args)
 	case "loopy_quiet":
+		// Nothing to tell. A routine or an AutoLink keeps what it checked in
+		// the journal (its next run reads it); a summary or a reply does not
+		// ("nothing to report" each morning was most of the journal).
 		r.quiet = true
-		e.log(args.Note)
+		if r.routine != "" || r.link != "" {
+			e.log(args.Note)
+		}
 		return "Good. End your turn without words.", nil
 	case "loopy_notify":
 		return e.notifyTool(r, args)

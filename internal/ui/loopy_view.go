@@ -48,6 +48,8 @@ type loopyMode struct {
 	browserBg      fyne.CanvasObject // blurred panel backdrop for the browser pane
 	bigFace        *loopyFace
 	status         *canvas.Text
+	feedRoom       *canvas.Rectangle // the composer's height at the feed's end
+	pageRoom       *canvas.Rectangle // the same at a page's end
 	waiting        *fyne.Container
 	tasks          *fyne.Container
 	routines       *fyne.Container
@@ -456,7 +458,11 @@ func (mode *loopyMode) openSettings() {
 func (mode *loopyMode) buildMain() {
 	ui := mode.ui
 	mode.feed = container.NewVBox()
-	mode.scroll = newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 18, 0, 0, mode.feed)))
+	// The composer floats over the conversation, which scrolls under it:
+	// a room as tall as the composer ends the feed (and a page), so the
+	// last message can come up above it (floatFooterLayout).
+	mode.feedRoom, mode.pageRoom = canvas.NewRectangle(color.Transparent), canvas.NewRectangle(color.Transparent)
+	mode.scroll = newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 0, 0, 0, container.NewVBox(mode.feed, mode.feedRoom))))
 	mode.typeFace = newLoopyFace(22, "idle", false, false)
 	mode.typeLabel = textLine("", 13, colMuted)
 	mode.typing = container.NewHBox(container.NewCenter(mode.typeFace.image), container.NewCenter(mode.typeLabel))
@@ -560,7 +566,7 @@ func (mode *loopyMode) buildMain() {
 	}
 	mode.browserPane = container.NewStack()
 	mode.browserPane.Hide()
-	conversation := container.NewBorder(nil, footer, nil, nil, mode.body)
+	conversation := container.New(&floatFooterLayout{mode: mode}, mode.body, footer)
 	mode.mainFill = canvas.NewRectangle(colBackground)
 	if shaderBehind {
 		mode.mainFill.FillColor = color.NRGBA{}
@@ -1033,6 +1039,45 @@ func (mode *loopyMode) openPR(ref string) {
 	}
 }
 
+// floatFooterLayout lays the composer over the conversation's bottom: the
+// conversation takes the whole height and scrolls under the composer, with
+// no band of its own behind it; the rooms at the end of the feed and of a
+// page are the composer's height, so the end comes up above it.
+type floatFooterLayout struct {
+	mode *loopyMode
+	room float32
+}
+
+func (layoutSpec *floatFooterLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	body, footer := objects[0].MinSize(), objects[1].MinSize()
+	return fyne.NewSize(fyne.Max(body.Width, footer.Width), footer.Height+60)
+}
+
+func (layoutSpec *floatFooterLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	footer := objects[1].MinSize().Height
+	objects[0].Move(fyne.Position{})
+	objects[0].Resize(size)
+	objects[1].Move(fyne.NewPos(0, size.Height-footer))
+	objects[1].Resize(fyne.NewSize(size.Width, footer))
+	if room := footer + 8; room != layoutSpec.room {
+		layoutSpec.room = room
+		mode := layoutSpec.mode
+		end := mode.atEnd()
+		for _, spacer := range []*canvas.Rectangle{mode.feedRoom, mode.pageRoom} {
+			spacer.SetMinSize(fyne.NewSize(1, room))
+		}
+		fyne.Do(func() { // after this layout: the scrolls take their new height
+			mode.scroll.Refresh()
+			if len(mode.body.Objects) == 2 {
+				mode.body.Objects[1].Refresh()
+			}
+			if end {
+				mode.scroll.ScrollToBottom() // a taller composer keeps the last message in view
+			}
+		})
+	}
+}
+
 // closePage takes a page off the conversation.
 func (mode *loopyMode) closePage() {
 	if mode.page == nil {
@@ -1059,7 +1104,7 @@ func (mode *loopyMode) putPage(content fyne.CanvasObject) {
 			offset = old.Offset
 		}
 	}
-	scroll := newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 24, 0, 0, content)))
+	scroll := newKineticVScroll(container.New(columnLayout{width: 720, inset: 24}, padded(18, 0, 0, 0, container.NewVBox(content, mode.pageRoom))))
 	mode.scroll.Hide()
 	mode.body.Objects = []fyne.CanvasObject{mode.scroll, scroll}
 	mode.body.Refresh()

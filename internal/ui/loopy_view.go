@@ -1296,7 +1296,7 @@ func (mode *loopyMode) sentPictures(names []string) fyne.CanvasObject {
 				return
 			}
 			if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-				thumb.Image = img
+				thumb.Image = thumbnail(img, 264) // twice the thumbnail's size: not a photo's thousands of pixels kept for each redraw
 				thumb.Refresh()
 			}
 		})

@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"testing"
@@ -47,5 +48,41 @@ func TestPicturesReachTheModel(t *testing.T) {
 	}
 	if strings.Count(last, "data:image/") != 1 || !strings.Contains(last, "/inbox/notes.txt") {
 		t.Errorf("the text file should stay a name: %.300s", last)
+	}
+}
+
+// A phone's photo is made fit for the model: at most pictureSide pixels
+// long and pictureBytes heavy; a small picture goes as it is; what is not a
+// picture does not go.
+func TestPicturesAreMadeFitForTheModel(t *testing.T) {
+	big := image.NewNRGBA(image.Rect(0, 0, 4000, 3000))
+	noise := rand.New(rand.NewPCG(1, 2)) // a photo does not compress much
+	for i := range big.Pix {
+		big.Pix[i] = byte(noise.UintN(256))
+		if i%4 == 3 {
+			big.Pix[i] = 255 // opaque
+		}
+	}
+	var data bytes.Buffer
+	png.Encode(&data, big)
+	if data.Len() <= pictureBytes {
+		t.Fatalf("the test picture is only %d bytes", data.Len())
+	}
+	out, mime, ok := forModel(data.Bytes())
+	if !ok || mime != "image/jpeg" || len(out) > pictureBytes {
+		t.Fatalf("%v %s %d bytes", ok, mime, len(out))
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil || max(config.Width, config.Height) > pictureSide || config.Width*3 != config.Height*4 {
+		t.Errorf("%+v %v", config, err)
+	}
+	small := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	data.Reset()
+	png.Encode(&data, small)
+	if out, mime, ok := forModel(data.Bytes()); !ok || mime != "image/png" || !bytes.Equal(out, data.Bytes()) {
+		t.Errorf("a small picture was changed: %v %s", ok, mime)
+	}
+	if _, _, ok := forModel([]byte("not a picture")); ok {
+		t.Error("text taken for a picture")
 	}
 }

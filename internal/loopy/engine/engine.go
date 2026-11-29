@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -1125,12 +1124,8 @@ func (e *Engine) log(text string) {
 	e.save()
 }
 
-// maxPictures is how many pictures of a message the model sees, and
-// maxPicture how big each may be.
-const (
-	maxPictures = 6
-	maxPicture  = 8 << 20
-)
+// maxPictures is how many pictures of a message the model sees.
+const maxPictures = 6
 
 // pictures are the images among the files the user sent, for the model's
 // own eyes: it sees them, not only their names.
@@ -1145,12 +1140,12 @@ func (e *Engine) pictures(files []string) []core.ImagePart {
 		default:
 			continue
 		}
-		data, err := e.folder.bytes(name, maxPicture)
+		data, err := e.folder.bytes(name, maxPictureFile)
 		if err != nil {
 			continue
 		}
-		mime := http.DetectContentType(data)
-		if !strings.HasPrefix(mime, "image/") {
+		data, mime, ok := forModel(data)
+		if !ok { // a picture it cannot read, or too big even made small: its name is still given
 			continue
 		}
 		out = append(out, core.ImagePart{Mime: mime, Data: base64.StdEncoding.EncodeToString(data)})

@@ -894,7 +894,7 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
                         }
                         "note" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                item.text, style = Type.caption, textAlign = TextAlign.Center,
+                                liveNote(item), style = Type.caption, textAlign = TextAlign.Center,
                                 // Another chat's report opens that chat.
                                 modifier = Modifier.fillMaxWidth().then(
                                     if (item.fromId.isEmpty()) Modifier else Modifier.clickable(onClickLabel = "Open the chat") { app.open(item.fromId) }

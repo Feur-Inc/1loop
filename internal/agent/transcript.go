@@ -27,6 +27,7 @@ type ChatItem struct {
 	Millis int64            `json:"millis,omitempty"` // tool rows: execution time
 	Failed string           `json:"failed,omitempty"` // tool rows: the error, when the call failed
 	From   *ChatSender      `json:"from,omitempty"`   // user and note rows: the chat that sent it (chats.go)
+	Until  int64            `json:"until,omitempty"`  // note rows: when the wait they tell of ends, in Unix ms (LiveNoteText)
 }
 
 // StoppedText is the error row of a turn the user stopped, on every engine

@@ -67,6 +67,7 @@ type Activity struct {
 	State  string
 	Tool   string
 	Detail string
+	Until  time.Time // "limit": when usage comes back
 }
 
 // callTarget pulls the path or command out of a tool call's arguments while

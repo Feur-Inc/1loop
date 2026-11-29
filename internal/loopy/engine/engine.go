@@ -758,7 +758,10 @@ func (e *Engine) event(r *run, kind string, data any) {
 			tool = activity.Tool
 		}
 		e.setCalling(state, label, tool)
-	case "context_note":
+	case "context_note", "wait_note":
+		if item, ok := data.(agent.ChatItem); ok {
+			data = item.Text
+		}
 		if text, ok := data.(string); ok && text != "" {
 			e.add(loopy.Message{From: "loopy", Note: text})
 			// The history no longer holds the earlier exchanges word for
@@ -842,6 +845,8 @@ func activityOf(activity agent.Activity) (state, label string) {
 		return "waiting", "Waiting for you"
 	case "compact":
 		return "thinking", "Tidying up my thoughts"
+	case "limit":
+		return "waiting", "Waiting for usage to come back"
 	case "call":
 		return toolActivity(activity.Tool, activity.Detail)
 	}

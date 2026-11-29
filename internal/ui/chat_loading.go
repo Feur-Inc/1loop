@@ -146,7 +146,7 @@ func (ui *desktopUI) advanceChatLoad() {
 // every item cost a long chat's opening more than drawing it.
 func sameItem(a, b agent.ChatItem) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Title == b.Title && a.Text == b.Text && a.Tool == b.Tool &&
-		a.Args == b.Args && a.Diff == b.Diff && a.Millis == b.Millis && a.Failed == b.Failed &&
+		a.Args == b.Args && a.Diff == b.Diff && a.Millis == b.Millis && a.Failed == b.Failed && a.Until == b.Until &&
 		slices.Equal(a.Images, b.Images) && slices.Equal(a.Files, b.Files) &&
 		(a.From == b.From || a.From != nil && b.From != nil && *a.From == *b.From)
 }

@@ -145,7 +145,11 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 					wait = time.Second
 				}
 				// A duration, not a clock time: the phone's engine runs in UTC.
-				emit("context_note", fmt.Sprintf("Rate limit reached on %s. Waiting %s before continuing.", cfg.Model, waitText(wait)))
+				// Each client counts it down (LiveNoteText), and the line
+				// under the chat says what it waits for (#758).
+				reset := time.Now().Add(wait)
+				emit("wait_note", ChatItem{Kind: "note", Text: limitNote(cfg.Model, wait), Until: reset.UnixMilli()})
+				emit("activity", Activity{State: "limit", Detail: cfg.Model, Until: reset})
 				if waitErr := sleepContext(ctx, wait); waitErr != nil {
 					return waitErr
 				}

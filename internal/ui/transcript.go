@@ -430,7 +430,9 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		if compactionNote(item) {
 			compare = newRow("Compare", nil, styleChip, func() { ui.compareCompaction(chat, item.Text) })
 		}
-		ui.place(container.NewBorder(nil, nil, container.NewCenter(icon), compare, newFlowText([]span{{text: item.Text}}, 12.5, colFaint)))
+		text := newFlowText([]span{{text: agent.LiveNoteText(item, time.Now())}}, 12.5, colFaint)
+		ui.countNoteDown(text, item)
+		ui.place(container.NewBorder(nil, nil, container.NewCenter(icon), compare, text))
 	case "tool":
 		if agent.WrapUpTool(item.Tool) {
 			return // drawn as the next-step card
@@ -1526,6 +1528,9 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 	case "context_note", "note":
 		ui.addItem(currentTurn.chat, agent.ChatItem{Kind: "note", Text: uiEventValue.data.(string)})
 		ui.save()
+	case "wait_note": // a usage limit wait, counted down where it is shown
+		ui.addItem(currentTurn.chat, uiEventValue.data.(agent.ChatItem))
+		ui.save()
 	case "todo":
 		ui.todoUpdated(currentTurn.chat)
 		ui.save()
@@ -1603,38 +1608,20 @@ func approvalSubject(p map[string]any) string {
 	return strings.TrimSuffix(title, "?")
 }
 
-var activityLabels = map[string]string{
-	"wait":    "Waiting for the model",
-	"think":   "Thinking",
-	"write":   "Writing",
-	"compact": "Compacting the conversation",
-}
-
-// show tells, under the conversation, what the agent is doing.
+// show tells, under the conversation, what the agent is doing, in the
+// words the server and the phone use too (agent.ActivityLabel).
 func (currentTurn *turn) show(activityValue agent.Activity) {
 	currentTurn.waiting++ // the command is over: no more counting
-	label := activityLabels[activityValue.State]
+	label := agent.ActivityLabel(activityValue, time.Now())
 	switch activityValue.State {
-	case "call":
-		label = agent.CallLabel(activityValue.Tool, activityValue.Detail)
-	case "question":
-		label = "Waiting for your answer"
-	case "approval":
-		label = "Waiting for your approval"
-		if activityValue.Detail != "" {
-			label += ": " + activityValue.Detail
-		}
 	case "background":
 		// The answer is written; the agent now waits for a task it left
 		// running (Claude Code's background commands and monitors).
-		what := "the background task"
-		if activityValue.Detail != "" {
-			what += " “" + agent.FirstLine(activityValue.Detail) + "”"
-		}
-		if strings.HasSuffix(activityValue.Detail, "background tasks") {
-			what = activityValue.Detail
-		}
-		currentTurn.countWait(what, 0)
+		currentTurn.countWait(label, "wait", 0)
+		return
+	case "limit":
+		// A usage limit: the time left, counted down to the second.
+		currentTurn.countDown(activityValue)
 		return
 	}
 	currentTurn.label, currentTurn.mark = label+"…", activityValue.State
@@ -1653,7 +1640,7 @@ func (currentTurn *turn) showRun(outcome agent.ToolOutcome) {
 	switch outcome.Name {
 	case "shell":
 		currentTurn.label, currentTurn.mark = "Running "+agent.FirstLine(command)+"…", "bash"
-		currentTurn.countWait(agent.FirstLine(command), longCommand)
+		currentTurn.countWait("Running "+agent.FirstLine(command), "bash", longCommand)
 	case "read_file":
 		currentTurn.label, currentTurn.mark = "Reading "+path+"…", "read"
 	case "list_directory":
@@ -1697,35 +1684,79 @@ func runState(chat *conversation, index int) string {
 	return chat.run.turn.state(chat, index)
 }
 
-// longCommand is how long a command runs before the ring shows that the
-// agent is waiting for it: the clock, with the time it has taken so far.
+// countNoteDown keeps a usage limit note's time left true, second by
+// second, then says when usage came back (agent.LiveNoteText).
+func (ui *desktopUI) countNoteDown(text *flowText, item agent.ChatItem) {
+	if item.Until == 0 || time.Now().UnixMilli() >= item.Until {
+		return
+	}
+	ctx := ui.ctx
+	var tick func()
+	tick = func() {
+		fyne.Do(func() {
+			// A row no longer on screen stops: showing the chat again
+			// draws it anew.
+			if ctx.Err() != nil || fyne.CurrentApp().Driver().CanvasForObject(text) == nil {
+				return
+			}
+			now := time.Now()
+			text.setSpans([]span{{text: agent.LiveNoteText(item, now)}})
+			if now.UnixMilli() < item.Until {
+				time.AfterFunc(time.Second, tick)
+			}
+		})
+	}
+	time.AfterFunc(time.Second, tick)
+}
+
+// longCommand is how long a command runs before the line under the chat
+// adds the time it has taken so far.
 const longCommand = 2 * time.Second
 
-// countWait shows the clock for something the agent waits for (a command
-// that lasts, a background task) from the given delay on, and counts the
-// time until any new activity.
-func (currentTurn *turn) countWait(what string, after time.Duration) {
+// countWait counts, after label, the time spent on something that lasts (a
+// command, a background task) from the given delay on, until any new
+// activity.
+func (currentTurn *turn) countWait(label, mark string, after time.Duration) {
+	started := time.Now()
+	currentTurn.every(mark, after, func(now time.Time) string {
+		seconds := int(now.Sub(started).Seconds())
+		spent := fmt.Sprintf("%d s", seconds)
+		if seconds >= 60 {
+			spent = fmt.Sprintf("%d min %02d s", seconds/60, seconds%60)
+		}
+		return label + "… " + spent
+	}, label+"…")
+}
+
+// countDown shows a usage limit wait with the time left, to the second.
+func (currentTurn *turn) countDown(activityValue agent.Activity) {
+	currentTurn.every("wait", 0, func(now time.Time) string {
+		return agent.ActivityLabel(activityValue, now) + "…"
+	}, "")
+}
+
+// every rewrites the line under the chat each second, from the given delay
+// on (at once when it is 0, from first, or the first rewrite when first is
+// empty), until any new activity.
+func (currentTurn *turn) every(mark string, after time.Duration, text func(time.Time) string, first string) {
 	currentTurn.waiting++
-	turn, started := currentTurn.waiting, time.Now()
+	turn := currentTurn.waiting
 	var tick func()
 	tick = func() {
 		fyne.Do(func() {
 			if currentTurn.waiting != turn || currentTurn.view().ctx.Err() != nil {
 				return
 			}
-			seconds := int(time.Since(started).Seconds())
-			spent := fmt.Sprintf("%d s", seconds)
-			if seconds >= 60 {
-				spent = fmt.Sprintf("%d min %02d s", seconds/60, seconds%60)
-			}
-			currentTurn.label = fmt.Sprintf("Waiting for %s… %s", what, spent)
-			currentTurn.mark = "wait"
+			currentTurn.label, currentTurn.mark = text(time.Now()), mark
 			currentTurn.view().applyActivity(currentTurn)
 			time.AfterFunc(time.Second, tick)
 		})
 	}
 	if after == 0 { // shown at once: the line must not keep saying "Writing"
-		currentTurn.label, currentTurn.mark = "Waiting for "+what+"…", "wait"
+		if first == "" {
+			first = text(time.Now())
+		}
+		currentTurn.label, currentTurn.mark = first, mark
 		currentTurn.view().applyActivity(currentTurn)
 		after = time.Second
 	}

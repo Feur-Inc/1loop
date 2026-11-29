@@ -304,10 +304,22 @@ func send(ctx context.Context, client *http.Client, build func() (*http.Request,
 			return nil, err
 		}
 		wait := retryWait(n, header)
+		// A usage limit is not a lost connection: it is waited out until
+		// its reset when that is near, and handed back at once when it is
+		// far (auto-resume, or the error, says so).
+		var limit *RateLimitError
+		limited := errors.As(failure, &limit)
+		if limited && !limit.Reset.IsZero() {
+			wait = max(wait, time.Until(limit.Reset))
+		}
 		if n >= requestRetries || wait > maxRetryAfter {
 			return nil, requestFailed{failure}
 		}
-		noticeRetry(ctx, fmt.Sprintf("Reconnecting (%d/%d)…", n+1, requestRetries))
+		if limited {
+			noticeRetry(ctx, fmt.Sprintf("Rate limited: trying again in %s (%d/%d)…", Countdown(wait), n+1, requestRetries))
+		} else {
+			noticeRetry(ctx, fmt.Sprintf("Reconnecting (%d/%d)…", n+1, requestRetries))
+		}
 		if err := sleepContext(ctx, wait); err != nil {
 			return nil, err
 		}

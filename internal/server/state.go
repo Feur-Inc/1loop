@@ -86,6 +86,7 @@ type serverRun struct {
 	tool         string // executing now, from tool_exec to its tool_result
 	approval     *remoteapi.Approval
 	question     *remoteapi.Question
+	limit        agent.Activity // a usage limit wait, counted down in label (countLimitDown)
 }
 
 type serverSettings struct {
@@ -789,6 +790,7 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 		Millis:   item.Millis,
 		Failed:   item.Failed,
 		From:     item.From,
+		Until:    item.Until,
 		State:    "done",
 	}
 	if chat.run != nil {
@@ -1159,6 +1161,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		return
 	}
 	index := -1
+	run.limit = agent.Activity{} // anything new ends the countdown
 	switch kind {
 	case "delta":
 		if run.index < 0 {
@@ -1182,12 +1185,19 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		chat.hops = agent.TurnHops(chat.hops, true, m)
 		index = server.addLocked(chat, agent.MessageItem("", m))
 	case "activity":
+		// In the desktop's words (agent.ActivityLabel), with its ring glyphs.
 		status := value.(agent.Activity)
-		run.mark = status.State
-		run.label = strings.TrimSpace(status.State + " " + status.Tool + " " + status.Detail)
-		if status.State == "call" {
+		run.mark, run.label = status.State, agent.ActivityLabel(status, time.Now())+"…"
+		switch status.State {
+		case "call":
 			run.mark = agent.CallMark(status.Tool)
-			run.label = agent.CallLabel(status.Tool, status.Detail) + "…"
+		case "question":
+			run.mark = "approval"
+		case "background":
+			run.mark = "wait"
+		case "limit":
+			run.mark, run.limit = "wait", status
+			go server.countLimitDown(chat, run, status)
 		}
 	case "tool":
 		outcome := value.(agent.ToolOutcome)
@@ -1226,6 +1236,14 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 			delete(run.states, index)
 		}
 		run.approval, run.question = nil, nil
+		// The model takes over once every call it sent has its result.
+		running := false
+		for _, state := range run.states {
+			running = running || state == "running"
+		}
+		if !running {
+			run.mark, run.label = "wait", agent.ActivityLabel(agent.Activity{State: "wait"}, time.Now())+"…"
+		}
 	case "question":
 		request := value.(agent.QuestionRequest)
 		run.question = &remoteapi.Question{Chat: chat.ID, ID: request.ID, Questions: request.Questions}
@@ -1236,6 +1254,8 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		run.mark, run.label = "approval", "Waiting for your approval"
 	case "context_note", "note":
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})
+	case "wait_note": // a usage limit wait: each client counts it down (agent.LiveNoteText)
+		index = server.addLocked(chat, value.(agent.ChatItem))
 	case "usage":
 		run.used = value.(int)
 		if chat.Config.Provider == "claudecode" { // its own count comes when the turn ends
@@ -1257,6 +1277,30 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 	}
 	server.loopyFollow(chat, run, kind)
 	server.changedLocked(chat, index)
+}
+
+// countLimitDown rewrites the line of a chat waiting for usage to come back
+// each second, so the phone shows the time left, until the wait is over.
+func (server *headlessServer) countLimitDown(chat *serverChat, run *serverRun, wait agent.Activity) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-run.ended:
+			return
+		case <-server.ctx.Done():
+			return
+		case now := <-tick.C:
+			server.mu.Lock()
+			if chat.run != run || run.limit != wait {
+				server.mu.Unlock()
+				return
+			}
+			run.label = agent.ActivityLabel(wait, now) + "…"
+			server.changedLocked(chat, -1)
+			server.mu.Unlock()
+		}
+	}
 }
 
 func (server *headlessServer) saveSettingsLocked() error {

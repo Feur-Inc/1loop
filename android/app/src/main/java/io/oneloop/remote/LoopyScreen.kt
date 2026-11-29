@@ -51,7 +51,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -293,14 +295,18 @@ private fun LoopyConversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: M
             }
             if (loopy.browser) RoundButton(Icons.globe, Color.Transparent, if (loopy.taken) Palette.amber else Palette.muted, description = "Loopy's browser", onClick = onBrowser)
         }
+        // The composer floats over the conversation, which scrolls under it:
+        // no band behind it; the list's end leaves its height free.
+        var composerHeight by remember { mutableStateOf(0.dp) }
+        val density = LocalDensity.current
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 !loopy.supported -> Centered("No Loopy here", "${app.server?.name ?: "This target"} runs a 1loop without Loopy: update it.")
-                loopy.loaded && loopy.messages.isEmpty() -> Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                loopy.loaded && loopy.messages.isEmpty() -> Column(Modifier.fillMaxSize().padding(16.dp).padding(bottom = composerHeight), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Bubble("Hi, I'm Loopy. I take care of the everyday things: mail, errands, reminders, and the coding tasks I can hand to an agent in your projects. I always ask before anything that matters.", false)
                     Bubble("Tell me what you need, and how you like things: I learn your ways as we talk.", false)
                 }
-                else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), list, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
+                else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), list, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 10.dp, bottom = composerHeight + 6.dp)) {
                     if (loopy.running) item("typing") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             LoopyFace(22.dp, loopy.state)
@@ -318,8 +324,8 @@ private fun LoopyConversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: M
                     if (loopy.more) item("earlier") { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Pill("Earlier messages") { loopy.earlier() } } }
                 }
             }
+            Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = with(density) { it.height.toDp() } }) { LoopyComposer(app) }
         }
-        LoopyComposer(app)
     }
 }
 

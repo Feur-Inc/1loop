@@ -552,7 +552,8 @@ private fun LoopyComposer(app: RemoteApp) {
             app.loopySend(said)
         }
     }
-    val ready = text.isNotBlank() || app.loopyFiles.isNotEmpty()
+    val staged = app.loopyStaged
+    val ready = staged.none { it.sending || it.problem != null } && (text.isNotBlank() || staged.isNotEmpty())
     fun send() {
         if (!ready || !app.connected) return
         app.loopySpeak = false
@@ -562,9 +563,11 @@ private fun LoopyComposer(app: RemoteApp) {
     }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp).padding(bottom = 10.dp)) {
         loopy.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), modifier = Modifier.padding(bottom = 6.dp)) }
-        if (app.loopyFiles.isNotEmpty()) Text("📎 " + app.loopyFiles.joinToString(", ") { it.substringAfterLast('/') }, style = Type.small, modifier = Modifier.padding(bottom = 6.dp).clickable(onClickLabel = "Remove the files") { app.loopyFiles.clear() })
+        Column(Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(22.dp)).border(1.dp, Palette.overlay.copy(alpha = 0.11f), RoundedCornerShape(22.dp)).padding(5.dp)) {
+        // As in 1loop's composer, inside the card: a preview for a picture, its name and size, × to leave it out.
+        if (staged.isNotEmpty()) Box(Modifier.padding(start = 4.dp, bottom = 4.dp)) { AttachmentTray(staged) { app.loopyRemove(it.key) } }
         Row(
-            Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(22.dp)).border(1.dp, Palette.overlay.copy(alpha = 0.11f), RoundedCornerShape(22.dp)).padding(5.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
         ) {
             Box {
@@ -595,6 +598,7 @@ private fun LoopyComposer(app: RemoteApp) {
                 }
             }
             if (ready) { Spacer(Modifier.width(6.dp)); RoundButton(Icons.send, Palette.amber, Palette.ink, description = "Send", size = 36.dp) { send() } }
+        }
         }
     }
 }

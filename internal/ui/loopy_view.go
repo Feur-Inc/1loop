@@ -77,8 +77,10 @@ type loopyMode struct {
 	typeLabel   *canvas.Text
 	problem     *fyne.Container
 	prompt      *chatEntry
-	files       []string // names in Loopy's folder, to send with the next message
+	files       []string               // names in Loopy's folder, to send with the next message
+	previews    map[string]image.Image // those that are pictures, shown as in 1loop's composer
 	fileRow     *fyne.Container
+	fileTray    *fyne.Container // fileRow in its strip, hidden with its margins when empty
 	sendBtn     *tapRow
 	stopBtn     *tapRow
 	modelChip   *tapRow
@@ -524,8 +526,11 @@ func (mode *loopyMode) buildMain() {
 	mode.stopBtn.Hide()
 	// The field has no fill of its own: the card is its only background.
 	input := container.NewThemeOverride(mode.prompt, bareInputTheme{loopTheme{theme.DefaultTheme()}})
-	mode.fileRow = container.NewHBox()
-	mode.fileRow.Hide()
+	// As 1loop's composer shows them: a picture as a tile, a file as a chip.
+	mode.fileRow = container.New(layout.NewCustomPaddedHBoxLayout(8))
+	_, tray := stripScroll(mode.fileRow)
+	mode.fileTray = padded(2, 4, 2, 0, tray)
+	mode.fileTray.Hide()
 	line := container.NewBorder(nil, nil, container.NewCenter(attach), container.NewHBox(container.NewCenter(mode.stopBtn), container.NewCenter(mode.sendBtn)), input)
 	card := canvas.NewRectangle(colSurface)
 	card.CornerRadius = rounded(18)
@@ -557,7 +562,7 @@ func (mode *loopyMode) buildMain() {
 			glow.refresh()
 		})
 	}
-	composerBody := container.NewStack(blurBehind("composer", card, &colSurface), padded(6, 6, 8, 8, container.NewVBox(mode.fileRow, line)))
+	composerBody := container.NewStack(blurBehind("composer", card, &colSurface), padded(6, 6, 8, 8, container.NewVBox(mode.fileTray, line)))
 	composer := container.New(&haloLayout{drop: drop, glow: glow, radius: 18}, append(append(drop.objects(), glow.objects()...), composerBody)...)
 	footer := container.New(columnLayout{width: 720, inset: 24}, container.NewVBox(mode.problem, padded(0, 6, 4, 0, mode.typing), padded(0, 16, 0, 0, composer)))
 
@@ -629,6 +634,11 @@ func (mode *loopyMode) submit() {
 		mode.bigFace.set("ack")
 	}
 	mode.do(func(ctx context.Context, client loopy.Client) error { return client.Send(ctx, text, files) }, func(err error) {
+		if err == nil {
+			for _, name := range files {
+				delete(mode.previews, name)
+			}
+		}
 		if err != nil { // nothing is lost
 			if mode.prompt.Text == "" {
 				mode.prompt.SetText(text)
@@ -671,15 +681,29 @@ func (mode *loopyMode) giveData(name string, data []byte) {
 		return err
 	}, func(err error) {
 		if err == nil {
+			mode.preview(at, data)
 			mode.files = append(mode.files, at)
 			mode.renderFiles()
 		}
 	})
 }
 
+// preview keeps a small copy of a picture given to Loopy, for its tile.
+func (mode *loopyMode) preview(at string, data []byte) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return
+	}
+	if mode.previews == nil {
+		mode.previews = map[string]image.Image{}
+	}
+	mode.previews[at] = img
+}
+
 func (mode *loopyMode) give(paths []string) {
 	for _, name := range paths {
 		var at string
+		var given []byte
 		mode.do(func(ctx context.Context, client loopy.Client) error {
 			info, err := os.Stat(name)
 			if err != nil {
@@ -693,9 +717,11 @@ func (mode *loopyMode) give(paths []string) {
 				return err
 			}
 			at, err = client.Write(ctx, "/inbox", filepath.Base(name), data)
+			given = data
 			return err
 		}, func(err error) {
 			if err == nil {
+				mode.preview(at, given)
 				mode.files = append(mode.files, at)
 				mode.renderFiles()
 			}
@@ -704,17 +730,26 @@ func (mode *loopyMode) give(paths []string) {
 }
 
 func (mode *loopyMode) renderFiles() {
-	mode.fileRow.Objects = nil
+	mode.fileRow.RemoveAll()
 	for _, name := range mode.files {
-		mode.fileRow.Add(newRow(path.Base(name)+"  ×", fileTypeIcon(name, false), styleChip, func() {
+		remove := func() {
 			mode.files = slices.DeleteFunc(mode.files, func(f string) bool { return f == name })
+			delete(mode.previews, name)
 			mode.renderFiles()
-		}))
+		}
+		if img := mode.previews[name]; img != nil { // its own shape, 64 high: the full picture opens in the viewer
+			bounds := img.Bounds()
+			size := fitPictureBox(bounds.Dx(), bounds.Dy(), composerPictureWidth, composerPictureHeight)
+			mode.fileRow.Add(newPictureTile(thumbnail(img, 2*composerPictureWidth), size, func() { mode.ui.openImage(path.Base(name), img) }, remove))
+			continue
+		}
+		label := textLine(fitText(path.Base(name), 12.5, fyne.TextStyle{}, 180), 12.5, colText)
+		mode.fileRow.Add(surface(container.NewHBox(label, newRow("", iconClose, styleWindow, remove)), colCode, colBorderSoft, 8, 6))
 	}
 	if len(mode.files) > 0 {
-		mode.fileRow.Show()
+		mode.fileTray.Show()
 	} else {
-		mode.fileRow.Hide()
+		mode.fileTray.Hide()
 	}
 	mode.main.Refresh()
 }

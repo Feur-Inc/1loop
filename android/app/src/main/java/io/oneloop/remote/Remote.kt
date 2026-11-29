@@ -1004,7 +1004,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         questionsOpen.clear()
         questionDrafts.clear()
         loopy.reset()
-        loopyFiles.clear()
+        loopyStaged.clear()
         prefs.edit { putString("last", target.key) }
         screen = Screen.Chat
         readTargetsNow() // the target open before is read as the others now
@@ -2035,7 +2035,10 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var loopyShow by mutableStateOf<String?>(null) // the message to bring on screen
     var loopyDraft by mutableStateOf<String?>(null) // a text shared to Loopy
     var loopySpeak by mutableStateOf(false) // asked aloud: answered aloud
-    val loopyFiles = mutableStateListOf<String>() // in Loopy's folder, for the next message
+    // The files for the next message to Loopy, shown as 1loop's composer shows its own
+    // (AttachmentTray): ready once copied into Loopy's folder, the path in ready.
+    val loopyStaged = mutableStateListOf<Attachment>()
+    val loopyFiles get() = loopyStaged.mapNotNull { it.ready?.optString("path")?.takeIf(String::isNotEmpty) }
 
     /** The target the user's Loopy lives on; null: the one open. */
     var loopyHome by mutableStateOf(prefs.getString("loopyAt", null))
@@ -2072,13 +2075,14 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** Sends what is written, with the files given since the last message. */
     fun loopySend(text: String) {
-        val files = loopyFiles.toList()
-        loopyFiles.clear()
+        val files = loopyFiles
+        val staged = loopyStaged.toList()
+        loopyStaged.clear()
         loopy.act {
             try {
                 loopyCall { it.post("/api/loopy/send", JSONObject().put("text", text.trim()).put("files", JSONArray(files))) }
             } catch (failure: Exception) {
-                if (failure !is CancellationException) { loopyDraft = text; loopyFiles.addAll(files) } // back in the composer
+                if (failure !is CancellationException) { loopyDraft = text; loopyStaged.addAll(0, staged) } // back in the composer
                 throw failure
             }
         }
@@ -2107,7 +2111,43 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** Files for the next message to Loopy. */
     fun loopyGive(uris: List<android.net.Uri>) {
-        if (uris.isNotEmpty()) loopyUpload(uris, "/inbox") { loopyFiles.addAll(it) }
+        for (uri in uris) {
+            var name = "file"
+            var size = -1L
+            runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { name = cursor.getString(it) ?: name }
+                        cursor.getColumnIndex(android.provider.OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }?.let { size = cursor.getLong(it) }
+                    }
+                }
+            }
+            val image = context.contentResolver.getType(uri)?.startsWith("image/") == true
+            val key = "loopy:" + java.util.UUID.randomUUID()
+            loopyStaged.add(Attachment(key, uri, name, size, image, "/inbox", "loopy"))
+            fun settle(change: (Attachment) -> Attachment) {
+                val at = loopyStaged.indexOfFirst { it.key == key }
+                if (at >= 0) loopyStaged[at] = change(loopyStaged[at])
+            }
+            scope.launch {
+                try {
+                    fun encode(part: String) = java.net.URLEncoder.encode(part, "UTF-8")
+                    val path = loopyCall { api ->
+                        context.contentResolver.openInputStream(uri)?.use { api.upload("/api/loopy/file?dir=${encode("/inbox")}&name=${encode(name)}", it, size) } ?: throw ApiError("Cannot read this file.")
+                    }.optString("path")
+                    settle { it.copy(ready = JSONObject().put("path", path)) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    settle { it.copy(problem = failure.message ?: "Could not send it") }
+                }
+            }
+        }
+    }
+
+    /** Takes it out of the next message to Loopy (the copy in its folder stays). */
+    fun loopyRemove(key: String) {
+        loopyStaged.removeAll { it.key == key }
     }
 
     /** A delegated task's chat, in 1loop's space. */

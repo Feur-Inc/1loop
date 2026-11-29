@@ -254,3 +254,29 @@ func TestRunAntigravityACPDeniesInSession(t *testing.T) {
 		t.Fatalf("expected deny reply, log:\n%s", logText)
 	}
 }
+
+func TestAntigravityMCPToolListHasNoDuplicates(t *testing.T) {
+	cfg := Config{
+		Provider:    "antigravity",
+		Todo:        &TodoState{},
+		Goal:        &GoalState{},
+		Preferences: func(context.Context, func(string) (string, error)) error { return nil },
+		Subchats:    &SubchatAccess{},
+		Chats:       &ChatAccess{},
+		Settings:    &SettingsAccess{},
+	}
+	tools := claudeMCPToolList(claudeMCPDefinitions(cfg))
+	seen := map[string]bool{}
+	for _, raw := range tools {
+		name := raw.(map[string]any)["name"].(string)
+		if seen[name] {
+			t.Fatalf("duplicate MCP tool %q in Antigravity tools/list", name)
+		}
+		seen[name] = true
+	}
+	for _, want := range []string{"update_todo", "memory", "subchat", "chats"} {
+		if !seen[want] {
+			t.Fatalf("expected %q in Antigravity MCP tools/list, got %v", want, seen)
+		}
+	}
+}

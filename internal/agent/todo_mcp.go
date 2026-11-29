@@ -353,7 +353,12 @@ func claudeMCPDefinitions(cfg Config) []map[string]any {
 		definitions = append(definitions, goalToolDefinitions()...)
 	}
 	for _, group := range builtinToolGroups(cfg) {
-		definitions = append(definitions, group.tools()...)
+		for _, definition := range group.tools() {
+			name, _ := definition["function"].(map[string]any)["name"].(string)
+			if !hasTool(definitions, name) {
+				definitions = append(definitions, definition)
+			}
+		}
 	}
 	return definitions
 }

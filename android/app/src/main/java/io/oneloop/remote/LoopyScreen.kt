@@ -97,7 +97,9 @@ fun LoopyFace(size: Dp, state: String, modifier: Modifier = Modifier) {
         val unit = this.size.minDimension / 120f
         val turn = sin((sway?.value ?: 0f) * 2 * PI).toFloat()
         rotate(turn * 9f) {
-            drawArc(ring, -34f, 308f, false, Offset(20 * unit, 20 * unit), Size(80 * unit, 80 * unit), style = Stroke(15 * unit, cap = StrokeCap.Round))
+            // From -12° the long way round to -108°, as the desktop draws it
+            // (drawLoopy): the gap leaves the eye on the ring room to breathe.
+            drawArc(ring, -12f, 264f, false, Offset(20 * unit, 20 * unit), Size(80 * unit, 80 * unit), style = Stroke(15 * unit, cap = StrokeCap.Round))
             val open = if (asleep) 0.15f else blink.value // asleep: the eyes shut
             fun eye(x: Float, y: Float, color: Color) = drawOval(color, Offset((x - 10) * unit, (y - 10 * open) * unit), Size(20 * unit, 20 * open * unit))
             val look = if (busy) turn * 3 else 0f

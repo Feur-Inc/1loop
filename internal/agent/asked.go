@@ -66,7 +66,7 @@ func AskedQuestions(item ChatItem) (questions []AskedQuestion, ok bool) {
 	for i, question := range args.Questions {
 		asked := AskedQuestion{Header: question.Header, Question: question.Question, Options: question.Options, MultiSelect: question.MultiSelect, Answered: given[i]}
 		if given[i] {
-			asked.Picked, asked.Own = pickedOptions(answers[i], question.Options)
+			asked.Picked, asked.Own = pickedOptions(answers[i], question.Options, question.MultiSelect)
 		}
 		questions = append(questions, asked)
 	}
@@ -118,8 +118,9 @@ func claudeAnswers(output string, questions []string) ([]string, []bool) {
 
 // pickedOptions splits an answer into the options it chose and the user's
 // own words: a multi-select's labels come joined by ", ", own words among
-// them; an "Other: " answer is the user's own.
-func pickedOptions(answer string, options []QuestionOption) (picked []string, own string) {
+// them; a single choice is one label or the user's own words, whole ("Rien,
+// merci" is not the option "Rien"); an "Other: " answer is the user's own.
+func pickedOptions(answer string, options []QuestionOption, multi bool) (picked []string, own string) {
 	answer = strings.TrimSpace(answer)
 	if rest, ok := strings.CutPrefix(answer, OtherAnswer); ok {
 		return nil, strings.TrimSpace(rest)
@@ -130,6 +131,9 @@ func pickedOptions(answer string, options []QuestionOption) (picked []string, ow
 	}
 	if slices.Contains(labels, answer) {
 		return []string{answer}, ""
+	}
+	if !multi {
+		return nil, answer
 	}
 	// The longest labels first: one may hold another.
 	slices.SortFunc(labels, func(a, b string) int { return len(b) - len(a) })

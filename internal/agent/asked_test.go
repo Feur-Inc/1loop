@@ -39,6 +39,12 @@ func TestAskedQuestionsReadsClaudeCodesAnswers(t *testing.T) {
 	if len(got[2].Picked) != 0 || got[2].Own != "arrête-toi et donne la commande" {
 		t.Errorf("own words: %+v", got[2])
 	}
+	// A single choice is not split: "Rien, merci" is the user's own words.
+	none := Question{Question: "Autre chose ?", Options: []QuestionOption{{Label: "Rien"}, {Label: "Tout"}}}
+	item.Args, item.Text = askArgs(t, none), `The user answered: "Autre chose ?"="Rien, merci". Read the answers carefully.`
+	if got, _ := AskedQuestions(item); len(got[0].Picked) != 0 || got[0].Own != "Rien, merci" {
+		t.Errorf("single choice: %+v", got[0])
+	}
 	// The other wording of the same text.
 	item.Args, item.Text = askArgs(t, free), `Your questions have been answered: "Tu préfères ?"="C'est fait". You can now continue with these answers in mind.`
 	if got, _ := AskedQuestions(item); !slices.Equal(got[0].Picked, []string{"C'est fait"}) {

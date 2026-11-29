@@ -240,6 +240,8 @@ How to make one:
 2. Else look at what the site's own pages do: do it once in the browser by hand, then loopy_inspect requests (kind xhr) and request <id>: often there is a JSON address the script can ask itself, or read in the page with page.response("…").
 3. Else drive the pages: loopy_inspect elements / html to find steady selectors (an id, a name, a data- attribute, a role; not a generated class).
 4. loopy_autolink_save with the fewest sites, vault entries and rights; the user allows it; loopy_autolink_run with test first; fix; then use it.
+5. Do not give up after a failed test: read what it printed, fix, run again (five tries before you tell the user). When the site asks the user something (a security question, a choice), the script asks them with .answer() or autolink.ask(): do not stop the AutoLink for it.
+6. Tell the user what kind it is, in a few words: "a script that asks the site's API" (steps 1-2) or "a script that drives a browser" (step 3); the card says it too. When it works, offer them to run it themselves from its card or page.
 A value that changes is an input, not text in the script. Never put a password or a key in the script.
 
 import autolink
@@ -248,6 +250,9 @@ autolink.output(value)             gives back text or JSON (print() also comes b
 autolink.file("a.png")             gives back a file made in autolink.out; you see pictures
 autolink.data                      its folder, kept; autolink.state["x"] = 1 is kept too
 autolink.secret("Name")            a vault entry: .user .password .totp (the code now) .key; you never see it
+autolink.secret("Name").answer("Quel est votre mois de naissance ?", options=["janvier", …])
+                                   a security question: the answer the entry keeps, else the user's (asked in the chat, not you), kept for next time; you never see it
+autolink.ask("Which class?", options=[…], secret=False)   asks the user in the chat and waits, without waking you
 autolink.new("key", items, id=f)   the items not seen before (nothing at the first run)
 autolink.wake("what happened", key="pr-12")   wakes you with it (once a key); you then do what "do" says
 autolink.notify(title, text, level="normal")  tells the user without waking you

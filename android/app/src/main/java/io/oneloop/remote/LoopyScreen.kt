@@ -2,6 +2,13 @@
 
 package io.oneloop.remote
 
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.MediaType
+import androidx.activity.result.PickVisualMediaRequest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.speech.RecognizerIntent
@@ -352,7 +359,12 @@ private fun MessageView(app: RemoteApp, message: LoopyMessage) {
             if (message.memoryId.isNotEmpty()) Text("Forget", style = Type.small.copy(color = Palette.textSoft), modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { loopy.change("fact.forget", message.memoryId) }.padding(8.dp))
         }
         message.note.isNotEmpty() -> Text(message.note, style = Type.caption, modifier = Modifier.padding(vertical = 2.dp))
-        message.mine -> Bubble((listOf(message.text) + message.files.map { "📎 " + it.substringAfterLast('/') }).filter { it.isNotEmpty() }.joinToString("\n"), true, message.pending, message.reaction)
+        message.mine -> Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
+            val pictures = message.files.filter { isPicture(it) }
+            if (pictures.isNotEmpty()) SentPictures(app, pictures)
+            val text = (listOf(message.text) + (message.files - pictures.toSet()).map { "📎 " + it.substringAfterLast('/') }).filter { it.isNotEmpty() }.joinToString("\n")
+            if (text.isNotEmpty()) Bubble(text, true, message.pending, message.reaction)
+        }
         else -> Box {
             if (loopyMarkup(message.text)) Markdown(message.text, Modifier.padding(vertical = 4.dp))
             else Bubble(message.text, false, reaction = message.reaction) { reacting = true }
@@ -501,6 +513,7 @@ internal fun TextBox(value: String, onChange: (String) -> Unit, placeholder: Str
     )
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class) // contentReceiver: a picture the keyboard inserts
 @Composable
 private fun LoopyComposer(app: RemoteApp) {
     val loopy = app.loopy
@@ -510,6 +523,8 @@ private fun LoopyComposer(app: RemoteApp) {
     // What is shared to Loopy from another app joins the message being written.
     LaunchedEffect(app.loopyDraft) { app.loopyDraft?.let { text = (text + "\n" + it).trim(); app.loopyDraft = null } }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> app.loopyGive(uris) }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris -> app.loopyGive(uris) }
+    var adding by remember { mutableStateOf(false) }
     val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val said = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
         if (said.isNotBlank()) {
@@ -532,9 +547,23 @@ private fun LoopyComposer(app: RemoteApp) {
             Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(22.dp)).border(1.dp, Palette.overlay.copy(alpha = 0.11f), RoundedCornerShape(22.dp)).padding(5.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            RoundButton(Icons.plus, Palette.raised, Palette.muted, description = "Give Loopy a file", size = 36.dp) { pick.launch(arrayOf("*/*")) }
+            Box {
+                RoundButton(Icons.plus, Palette.raised, Palette.muted, description = "Give Loopy a file", size = 36.dp) { adding = true }
+                DropdownMenu(adding, { adding = false }, containerColor = Palette.popover) {
+                    DropdownMenuItem({ Text("Photos", style = Type.body) }, { adding = false; photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                    DropdownMenuItem({ Text("Files", style = Type.body) }, { adding = false; pick.launch(arrayOf("*/*")) })
+                }
+            }
             BasicTextField(
-                text, { text = it }, Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), textStyle = Type.body, cursorBrush = SolidColor(Palette.amber), maxLines = 6,
+                text, { text = it },
+                // A picture the keyboard inserts (its clipboard, a sticker) joins the message.
+                Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp).contentReceiver { content ->
+                    if (!content.hasMediaType(MediaType.Image)) return@contentReceiver content
+                    val uris = (0 until content.clipEntry.clipData.itemCount).mapNotNull { content.clipEntry.clipData.getItemAt(it).uri }
+                    app.loopyGive(uris)
+                    null
+                },
+                textStyle = Type.body, cursorBrush = SolidColor(Palette.amber), maxLines = 6,
                 decorationBox = { inner -> Box { if (text.isEmpty()) Text("Message Loopy…", style = Type.body.copy(color = Palette.faint)); inner() } },
             )
             if (loopy.running) RoundButton(Icons.close, Palette.text, Palette.background, description = "Stop Loopy", size = 36.dp, iconSize = 17.dp) { loopy.post("stop", JSONObject()) }
@@ -568,6 +597,29 @@ private fun SpeakAnswers(app: RemoteApp) {
             if (message.mine || message.text.isBlank() || !said.add(message.id)) continue
             voice.language = Locale.getDefault()
             voice.speak(message.text.replace(Regex("[*_`#|]"), ""), TextToSpeech.QUEUE_ADD, null, message.id)
+        }
+    }
+}
+
+
+/** Whether a file of Loopy's folder is a picture, by its name. */
+fun isPicture(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "gif", "webp")
+
+/** The pictures of a message the user sent, as thumbnails read from Loopy's folder. */
+@Composable
+private fun SentPictures(app: RemoteApp, names: List<String>) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+        for (name in names.take(4)) {
+            var picture by remember(name) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+            LaunchedEffect(name, app.connected) {
+                if (picture == null && app.connected) app.loopy.act {
+                    val data = app.loopyCall { it.bytes("/api/loopy/file?path=" + java.net.URLEncoder.encode(name, "UTF-8")) }
+                    android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)?.let { picture = it.asImageBitmap() }
+                }
+            }
+            Box(Modifier.size(120.dp, 90.dp).clip(RoundedCornerShape(12.dp)).background(Palette.raised)) {
+                picture?.let { Image(it, name.substringAfterLast('/'), Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            }
         }
     }
 }

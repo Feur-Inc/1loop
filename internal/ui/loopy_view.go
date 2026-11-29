@@ -13,9 +13,13 @@ package ui
 // in loopy_face.go, its pages in loopy_pages.go.
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
 	"image/color"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -32,6 +36,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/browser"
+	"1loop/internal/core"
 	"1loop/internal/loopy"
 	"1loop/internal/remoteapi"
 )
@@ -466,7 +471,9 @@ func (mode *loopyMode) buildMain() {
 	mode.prompt = newChatEntry()
 	mode.prompt.SetPlaceHolder("Message Loopy…")
 	mode.prompt.send = mode.submit
-	mode.prompt.paste = func() bool { return false } // the entry pastes text itself
+	// A picture in the clipboard joins the message, as in 1loop's composer;
+	// text, the entry pastes itself.
+	mode.prompt.paste = mode.pastePicture
 	mode.prompt.resized = func() {
 		if mode.main != nil {
 			mode.main.Refresh()
@@ -609,6 +616,39 @@ func (mode *loopyMode) attach() {
 	mode.ui.pick(pickRequest{title: "Give files to Loopy", multiple: true}, func(paths []string) { mode.give(paths) })
 }
 
+// pastePicture attaches the picture in the clipboard, if there is one.
+func (mode *loopyMode) pastePicture() bool {
+	raw, err := imageClipboardData()
+	if err != nil {
+		return false
+	}
+	ext := ".png"
+	switch http.DetectContentType(raw) {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/gif":
+		ext = ".gif"
+	case "image/webp":
+		ext = ".webp"
+	}
+	mode.giveData("pasted-"+time.Now().Format("2006-01-02-150405")+ext, raw)
+	return true
+}
+
+// giveData puts a file made here (a pasted picture) in Loopy's inbox.
+func (mode *loopyMode) giveData(name string, data []byte) {
+	var at string
+	mode.do(func(ctx context.Context, client loopy.Client) (err error) {
+		at, err = client.Write(ctx, "/inbox", name, data)
+		return err
+	}, func(err error) {
+		if err == nil {
+			mode.files = append(mode.files, at)
+			mode.renderFiles()
+		}
+	})
+}
+
 func (mode *loopyMode) give(paths []string) {
 	for _, name := range paths {
 		var at string
@@ -638,7 +678,7 @@ func (mode *loopyMode) give(paths []string) {
 func (mode *loopyMode) renderFiles() {
 	mode.fileRow.Objects = nil
 	for _, name := range mode.files {
-		mode.fileRow.Add(newRow(path.Base(name)+"  ×", iconFolder, styleChip, func() {
+		mode.fileRow.Add(newRow(path.Base(name)+"  ×", fileTypeIcon(name, false), styleChip, func() {
 			mode.files = slices.DeleteFunc(mode.files, func(f string) bool { return f == name })
 			mode.renderFiles()
 		}))
@@ -824,14 +864,25 @@ func (mode *loopyMode) draw(row *loopyRow, message loopy.Message) {
 		row.object = padded(2, 6, 34, 0, plainFlow(message.Note, 12, colMuted))
 	case message.From == "me":
 		text := message.Text
+		var pictures []string
 		for _, name := range message.Files {
+			if isPicture(name) {
+				pictures = append(pictures, name)
+				continue
+			}
 			text = strings.TrimSpace(text + "\n📎 " + path.Base(name))
+		}
+		if text == "" && len(pictures) > 0 {
+			text = "📷 " + path.Base(pictures[0])
 		}
 		row.bubble = newLoopyBubble(text, true, message.Reaction)
 		if message.Pending {
 			row.bubble.dim()
 		}
 		row.object = padded(3, 3, 0, 0, row.bubble.row)
+		if len(pictures) > 0 { // what was sent shows, not only its name
+			row.object = container.NewVBox(mode.sentPictures(pictures), row.object)
+		}
 	case loopyMarkup(message.Text):
 		fill := canvas.NewRectangle(colSurface)
 		fill.CornerRadius = rounded(16)
@@ -1215,4 +1266,46 @@ func (s *loopySplit) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 	objects[0].Resize(fyne.NewSize(width, size.Height))
 	objects[0].Move(fyne.NewPos(0, 0))
+}
+
+// isPicture says whether a file of Loopy's folder is an image, by its name.
+func isPicture(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	}
+	return false
+}
+
+// sentPictures are the pictures of a message the user sent, as small
+// thumbnails on the right, read from Loopy's folder; a click opens one.
+func (mode *loopyMode) sentPictures(names []string) fyne.CanvasObject {
+	row := container.NewHBox(layout.NewSpacer())
+	for _, name := range names {
+		thumb := canvas.NewImageFromImage(nil)
+		thumb.FillMode = canvas.ImageFillContain
+		thumb.ScaleMode = canvas.ImageScaleSmooth
+		thumb.CornerRadius = rounded(10)
+		thumb.SetMinSize(fyne.NewSize(132, 96))
+		var data []byte
+		mode.do(func(ctx context.Context, client loopy.Client) (err error) {
+			data, err = client.Read(ctx, name)
+			return err
+		}, func(err error) {
+			if err != nil {
+				return
+			}
+			if img, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+				thumb.Image = img
+				thumb.Refresh()
+			}
+		})
+		open := newTapArea(func() {
+			if len(data) > 0 {
+				mode.ui.openPicture(path.Base(name), core.ImagePart{Mime: http.DetectContentType(data), Data: base64.StdEncoding.EncodeToString(data)})
+			}
+		})
+		row.Add(container.NewStack(thumb, open))
+	}
+	return padded(3, 0, 0, 0, row)
 }

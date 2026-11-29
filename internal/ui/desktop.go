@@ -499,6 +499,10 @@ func runDesktop(backend *agent.App, root, asked string) {
 				files = append(files, uri.Path())
 			}
 		}
+		if ui.inLoopy && ui.loopy != nil { // dropped on Loopy: for Loopy
+			ui.loopy.give(files)
+			return
+		}
 		ui.paneAt(at).attachFiles(files)
 	})
 	ui.prompt.switchDraft(ui.draftKey())

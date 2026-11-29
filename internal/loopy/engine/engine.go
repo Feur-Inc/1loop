@@ -10,11 +10,14 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +26,7 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/browser"
+	"1loop/internal/core"
 	"1loop/internal/loopy"
 	"1loop/internal/loopy/box"
 	"1loop/internal/loopy/memory"
@@ -623,7 +627,7 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 			e.store.Unlock()
 		}
 	}
-	history = append(history, agent.Message{Role: "user", Content: content, Internal: q.message == ""})
+	history = append(history, agent.Message{Role: "user", Content: content, Internal: q.message == "", Images: e.pictures(files)})
 
 	cfg.ToolAllowed = allowed
 	cfg.Assistant = &agent.AssistantTools{Prompt: e.prompt(r), Definitions: tools(e), Run: e.toolRun}
@@ -696,7 +700,7 @@ func (e *Engine) takeSteer(r *run) []agent.Message {
 			content += "\n\n[Files they sent, in your folder: " + strings.Join(message.Files, ", ") + "]"
 		}
 		e.memory.Add(memory.Record{User: message.Text})
-		out = append(out, agent.Message{Role: "user", Content: content})
+		out = append(out, agent.Message{Role: "user", Content: content, Images: e.pictures(message.Files)})
 	}
 	return out
 }
@@ -1119,4 +1123,37 @@ func (e *Engine) log(text string) {
 		e.memory.Add(memory.Record{Event: text})
 	}
 	e.save()
+}
+
+// maxPictures is how many pictures of a message the model sees, and
+// maxPicture how big each may be.
+const (
+	maxPictures = 6
+	maxPicture  = 8 << 20
+)
+
+// pictures are the images among the files the user sent, for the model's
+// own eyes: it sees them, not only their names.
+func (e *Engine) pictures(files []string) []core.ImagePart {
+	var out []core.ImagePart
+	for _, name := range files {
+		if len(out) == maxPictures {
+			break
+		}
+		switch strings.ToLower(path.Ext(name)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		default:
+			continue
+		}
+		data, err := e.folder.bytes(name, maxPicture)
+		if err != nil {
+			continue
+		}
+		mime := http.DetectContentType(data)
+		if !strings.HasPrefix(mime, "image/") {
+			continue
+		}
+		out = append(out, core.ImagePart{Mime: mime, Data: base64.StdEncoding.EncodeToString(data)})
+	}
+	return out
 }

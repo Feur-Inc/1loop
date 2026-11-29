@@ -96,6 +96,8 @@ data class Item(
     val fromId: String = "", val fromTitle: String = "",
     // A question call's questions and answers, read by the server: shown instead of the JSON.
     val questions: List<AskedQuestion> = emptyList(),
+    // A usage limit wait's note: when the wait ends, Unix ms, to count it down (liveNoteText).
+    val until: Long = 0,
 ) {
     companion object {
         fun from(o: JSONObject) = Item(
@@ -107,6 +109,7 @@ data class Item(
             o.optJSONArray("files")?.let { names -> List(names.length()) { names.optString(it) } } ?: emptyList(),
             o.optJSONObject("from")?.optString("id").orEmpty(), o.optJSONObject("from")?.optString("title").orEmpty(),
             AskedQuestion.list(o.optJSONArray("questions")),
+            o.optLong("until"),
         )
     }
 }

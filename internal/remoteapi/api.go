@@ -94,6 +94,9 @@ type Item struct {
 	// From: user and note rows another chat sent (agent/chats.go), shown
 	// under its title rather than as the user's.
 	From *agent.ChatSender `json:"from,omitempty"`
+	// Until: a note telling of a usage limit wait, counted down by the
+	// client until then, in Unix ms (agent.LiveNoteText).
+	Until int64 `json:"until,omitempty"`
 }
 
 type Meta struct {

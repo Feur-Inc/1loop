@@ -42,7 +42,7 @@ const discordArt = "https://raw.githubusercontent.com/Feur-Inc/1loop/6cb9b3c9a5b
 var discordActivities = map[string]string{
 	"think":    "Thinking",
 	"write":    "Writing the answer",
-	"wait":     "Waiting for a command", // one that lasts, or left in the background
+	"wait":     "Waiting", // for the model, a background task or usage to come back
 	"call":     "Using a tool",
 	"read":     "Reading files",
 	"list":     "Looking through folders",

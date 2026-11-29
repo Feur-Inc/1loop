@@ -998,7 +998,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		idle = false
 		messages = append(messages, messageValue)
 		emit("injected", messageValue)
-		status.set(Activity{State: "wait"})
+		if len(calls) == 0 { // a command still running keeps its line: Claude Code reads the message after it
+			status.set(Activity{State: "wait"})
+		}
 		preface := ""
 		if todo := todoSnapshot(cfg); todo != todoSent {
 			preface, todoSent = "[1loop TODO list now]"+todo+"\n[End of the TODO list]\n\n", todo

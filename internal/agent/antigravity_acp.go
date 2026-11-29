@@ -390,6 +390,27 @@ func acpToolInput(rawInput, args json.RawMessage) json.RawMessage {
 	return args
 }
 
+// acpAutoApproveMCP reports whether name is one of 1loop's own 1loop_todo MCP
+// tools (including Loopy's AssistantTools) that should run without an extra
+// harness permission prompt (matching claudecode.go).
+func acpAutoApproveMCP(cfg Config, name string) bool {
+	tool, ok := strings.CutPrefix(name, "mcp_1loop_todo_")
+	if !ok {
+		tool, ok = strings.CutPrefix(name, "mcp__1loop_todo__")
+	}
+	if !ok {
+		return false
+	}
+	if cfg.Assistant != nil && cfg.Assistant.has(tool) {
+		return true
+	}
+	switch tool {
+	case "update_todo", "wrap_up", "memory", "settings", "subchat", "chats", "change_directory", "request_directory":
+		return true
+	}
+	return isGoalTool(tool) || strings.HasPrefix(tool, "browser_")
+}
+
 // runAntigravityACP runs one task in `agy acp`: establishes an ACP v1 stdio
 // session, streams thoughts/deltas/tool calls, handles in-session permission
 // prompts without restarting the process, and supports steering and queued
@@ -431,12 +452,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	processCtx, stopProcess := context.WithCancel(ctx)
 	defer stopProcess()
 
+	cwd := cfg.Workspace
+	if cwd == "" {
+		cwd = os.TempDir()
+	}
+
 	args := agyACPArgs(cfg, len(mcpServers) > 0)
-	cmd, err := agyACPCommand(processCtx, cfg.Workspace, args...)
+	cmd, err := agyACPCommand(processCtx, cwd, args...)
 	if err != nil {
 		return err
 	}
-	platform.Devf("agy", "start acp in %s: %s", cfg.Workspace, strings.Join(cmd.Args, " "))
+	platform.Devf("agy", "start acp in %s: %s", cwd, strings.Join(cmd.Args, " "))
 	conn, err := startACPConn(processCtx, cmd)
 	if err != nil {
 		return err
@@ -476,6 +502,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	session := HarnessSession(cfg)
 	budget := RecapBudget(cfg)
 
+	systemAppend := ""
+	if cfg.Assistant != nil {
+		systemAppend = cfg.Assistant.Prompt + "\n\nYou are not a coding agent in this session: what the prompt above says of software tasks does not apply. Your tools are the mcp_1loop_todo_ ones."
+	} else if strings.TrimSpace(cfg.UserInstructions) != "" {
+		systemAppend = cfg.UserInstructions
+	}
+
 	buildPreface := func(resumed bool) string {
 		preface := ""
 		if !resumed && len(messages) > 1 {
@@ -493,20 +526,20 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 			}
 		}
-		if !supportsSystemAppend && strings.TrimSpace(cfg.UserInstructions) != "" {
-			preface = "[The user's preferences: they supplement your instructions]\n" + cfg.UserInstructions + "\n[End of the user's preferences]\n\n" + preface
+		if !supportsSystemAppend && systemAppend != "" {
+			preface = "[The user's preferences: they supplement your instructions]\n" + systemAppend + "\n[End of the user's preferences]\n\n" + preface
 		}
 		return preface
 	}
 
 	sessionParams := map[string]any{
-		"cwd":        cfg.Workspace,
+		"cwd":        cwd,
 		"mcpServers": mcpServers,
 	}
-	if supportsSystemAppend && strings.TrimSpace(cfg.UserInstructions) != "" {
+	if supportsSystemAppend && systemAppend != "" {
 		sessionParams["_meta"] = map[string]any{
 			"antigravity": map[string]any{
-				"systemPrompt": map[string]any{"append": cfg.UserInstructions},
+				"systemPrompt": map[string]any{"append": systemAppend},
 			},
 		}
 	}
@@ -516,7 +549,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	if session != "" {
 		resumeParams := map[string]any{
 			"sessionId":  session,
-			"cwd":        cfg.Workspace,
+			"cwd":        cwd,
 			"mcpServers": mcpServers,
 		}
 		if meta, ok := sessionParams["_meta"]; ok {
@@ -715,12 +748,12 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 			}
 		}
-		if cfg.ApprovalMode == "yolo" {
+		name := cmp.Or(req.ToolCall.Name, req.ToolCall.Title, "action")
+		if cfg.ApprovalMode == "yolo" || acpAutoApproveMCP(cfg, name) {
 			conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": allowOpt}})
 			return
 		}
 		input := acpToolInput(req.ToolCall.RawInput, req.ToolCall.Args)
-		name := cmp.Or(req.ToolCall.Name, req.ToolCall.Title, "action")
 		tool, toolArgs := agyTool(cfg.Workspace, name, input)
 		var title, preview string
 		if tool == "shell" {

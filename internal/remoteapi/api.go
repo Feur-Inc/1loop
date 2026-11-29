@@ -88,6 +88,9 @@ type Item struct {
 	Diff     string    `json:"diff,omitempty"`
 	Millis   int64     `json:"millis,omitempty"`
 	Failed   string    `json:"failed,omitempty"`
+	// Questions: a question call's questions and answers, read for the
+	// phone (agent.AskedQuestions), which shows them instead of the JSON.
+	Questions []agent.AskedQuestion `json:"questions,omitempty"`
 	// From: user and note rows another chat sent (agent/chats.go), shown
 	// under its title rather than as the user's.
 	From *agent.ChatSender `json:"from,omitempty"`

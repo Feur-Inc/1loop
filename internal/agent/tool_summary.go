@@ -417,7 +417,7 @@ func otherAction(tool, raw string) (action, bool) {
 		return action{"Extracted the APK of", "Extracting the APK of", args.Package, false}, true
 	case "install_packages":
 		return action{"Installed", "Installing", strings.Join(args.Packages, ", "), false}, true
-	case "request_user_input":
+	case "request_user_input", "AskUserQuestion":
 		if len(args.Questions) == 1 {
 			return action{"Asked:", "Asking:", FirstLine(args.Questions[0].Question), false}, true
 		}
@@ -527,7 +527,7 @@ func toolNoun(tool string) string {
 		return "the task list"
 	case "wrap_up":
 		return "the turn's wrap-up"
-	case "request_user_input":
+	case "request_user_input", "AskUserQuestion":
 		return "a question"
 	case "request_permissions":
 		return "a permission request"

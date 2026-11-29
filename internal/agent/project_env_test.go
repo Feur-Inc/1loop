@@ -72,12 +72,12 @@ func TestProjectEnvReachesAntigravityProcess(t *testing.T) {
 	t.Setenv("ONELOOP_FLATPAK", "")
 
 	ctx := platform.WithProjectEnv(context.Background(), map[string]string{"TEST1LOOP": "hello-env"})
-	cmd, err := agyCommand(ctx, t.TempDir())
+	cmd, err := agyACPCommand(ctx, t.TempDir())
 	if err != nil {
-		t.Fatalf("agyCommand: %v", err)
+		t.Fatalf("agyACPCommand: %v", err)
 	}
 	if !slices.Contains(cmd.Env, "TEST1LOOP=hello-env") {
-		t.Fatalf("agyCommand env missing TEST1LOOP=hello-env")
+		t.Fatalf("agyACPCommand env missing TEST1LOOP=hello-env")
 	}
 }
 

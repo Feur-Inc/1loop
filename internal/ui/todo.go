@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"strings"
 	"time"
 
@@ -138,7 +139,7 @@ func drawTaskList(box *fyne.Container, items []agent.TodoItem, live func() bool,
 		clock := textLine(taskElapsed(item, time.Now()), 11.5, colMuted)
 		times[item.ID] = clock
 		// The clock keeps one width while it counts: the text's line breaks stay put.
-		slot := container.NewStack(spacer(56, 0), container.NewHBox(layout.NewSpacer(), clock))
+		slot := container.NewStack(spacer(taskClockWidth(), 0), container.NewHBox(layout.NewSpacer(), clock))
 		box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(slot), padded(1, 0, 12, 8, text))))
 	}
 	return marks
@@ -335,6 +336,21 @@ func (renderer *taskMarkRenderer) Objects() []fyne.CanvasObject {
 }
 
 func (renderer *taskMarkRenderer) Destroy() { renderer.taskMark.stop() }
+
+// taskClockWidth is the room of a task's clock: as wide as the widest
+// clock it can show. Its digits are not all as wide ("3 min 07 s" is wider
+// than "3 min 02 s"): a room fit to one of them moved the task's text at
+// each second, and its line breaks with it.
+func taskClockWidth() float32 {
+	widest := float32(0)
+	for digit := '0'; digit <= '9'; digit++ {
+		d := string(digit)
+		for _, text := range []string{d + d + " min " + d + d + " s", d + d + " h " + d + d + " min"} {
+			widest = max(widest, textSize(text, 11.5, fyne.TextStyle{}).Width)
+		}
+	}
+	return float32(math.Ceil(float64(widest)))
+}
 
 func taskElapsed(item agent.TodoItem, now time.Time) string {
 	if item.StartedAt == nil {

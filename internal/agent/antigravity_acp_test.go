@@ -280,3 +280,24 @@ func TestAntigravityMCPToolListHasNoDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityACPAssistantSupport(t *testing.T) {
+	cfg := Config{
+		Provider: "antigravity",
+		Assistant: &AssistantTools{
+			Prompt: "You are Loopy.",
+			Definitions: []map[string]any{
+				{"type": "function", "function": map[string]any{"name": "loopy_note", "description": "note", "parameters": map[string]any{"type": "object"}}},
+			},
+		},
+	}
+	if !acpAutoApproveMCP(cfg, "mcp_1loop_todo_loopy_note") {
+		t.Fatal("expected Loopy assistant MCP tool to be auto-approved")
+	}
+	if !acpAutoApproveMCP(cfg, "mcp_1loop_todo_subchat") {
+		t.Fatal("expected 1loop_todo subchat MCP tool to be auto-approved")
+	}
+	if acpAutoApproveMCP(cfg, "run_command") {
+		t.Fatal("run_command must not be auto-approved by acpAutoApproveMCP")
+	}
+}

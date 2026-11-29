@@ -865,7 +865,10 @@ func TestErrorsAreSaid(t *testing.T) {
 	if note := e.View().Messages[1].Note; !strings.HasPrefix(note, "Something went wrong") {
 		t.Errorf("%q", note)
 	}
-	host.cfg.Provider = "antigravity"
+	if err := usable(agent.Config{Provider: "antigravity", Model: "gemini-4-neon"}); err != nil {
+		t.Fatalf("antigravity should be usable via ACP: %v", err)
+	}
+	host.cfg.Provider = "chatgptweb"
 	e.Send("hi", nil)
 	until(t, "refused", func() bool { return e.idle() && len(said(e)) == 1 })
 	if !strings.Contains(said(e)[0], "Choose another model") {

@@ -876,6 +876,43 @@ func TestErrorsAreSaid(t *testing.T) {
 	}
 }
 
+func TestLoopyToolSchemasHaveNoEmptyEnum(t *testing.T) {
+	e, _ := wake(t, t.TempDir(), func([]heard) any { return "ok" })
+	var check func(path string, v any)
+	check = func(path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if enum, ok := x["enum"]; ok {
+				switch vals := enum.(type) {
+				case []string:
+					for i, s := range vals {
+						if s == "" {
+							t.Errorf("%s.enum[%d] is empty (rejected by Gemini API)", path, i)
+						}
+					}
+				case []any:
+					for i, item := range vals {
+						if s, ok := item.(string); ok && s == "" {
+							t.Errorf("%s.enum[%d] is empty (rejected by Gemini API)", path, i)
+						}
+					}
+				}
+			}
+			for k, val := range x {
+				check(path+"."+k, val)
+			}
+		case []any:
+			for i, item := range x {
+				check(fmt.Sprintf("%s[%d]", path, i), item)
+			}
+		}
+	}
+	for _, def := range tools(e) {
+		name, _ := def["function"].(map[string]any)["name"].(string)
+		check(name, def)
+	}
+}
+
 func TestOverHTTP(t *testing.T) {
 	e, _ := wake(t, t.TempDir(), func([]heard) any { return "par le réseau" })
 	mux := http.NewServeMux()

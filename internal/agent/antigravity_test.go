@@ -1,12 +1,8 @@
 package agent
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -30,14 +26,8 @@ func TestParseAgyModels(t *testing.T) {
 	}
 }
 
-func TestAgyRuleAndTool(t *testing.T) {
+func TestAgyTool(t *testing.T) {
 	input := []byte(`{"CommandLine":"echo hi > c.txt && cat c.txt"}`)
-	if rule := agyRule("command", input); rule != "command(echo hi > c.txt && cat c.txt)" {
-		t.Fatalf("rule %q", rule)
-	}
-	if rule := agyRule("command", []byte(`{}`)); rule != "" {
-		t.Fatalf("a call without a target must not become a rule: %q", rule)
-	}
 	tool, args := agyTool("/work", "run_command", input)
 	if tool != "shell" || !strings.Contains(args, "cat c.txt") {
 		t.Fatalf("run_command: %s %s", tool, args)
@@ -61,107 +51,13 @@ func TestHarnessSession(t *testing.T) {
 	}
 }
 
-func TestAgyArgs(t *testing.T) {
-	args := agyArgs(Config{Model: "gemini-3.8-flash", Effort: "low"}, "conv", []string{"command(ls)"})
-	want := []string{"--model", "gemini-3.8-flash", "--effort", "low", "--conversation", "conv",
-		"--settings", `{"permissions":{"allow":["command(ls)"]}}`}
-	if !reflect.DeepEqual(args, want) {
-		t.Fatalf("got %q", args)
+func TestAgyACPArgs(t *testing.T) {
+	if args := agyACPArgs(Config{}, false); len(args) != 0 {
+		t.Fatalf("default args = %q, want empty", args)
 	}
-	yolo := agyArgs(Config{ApprovalMode: "yolo"}, "", []string{"command(ls)"})
-	if !reflect.DeepEqual(yolo, []string{"--dangerously-skip-permissions"}) {
-		t.Fatalf("yolo: %q", yolo)
-	}
-}
-
-// fakeAgy puts on PATH an agy that answers like agy 1.4.12: a refused
-// command the first time, the command's output once --settings allows it.
-func fakeAgy(t *testing.T) string {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script")
-	}
-	bin := t.TempDir()
-	log := filepath.Join(bin, "calls")
-	script := `#!/bin/sh
-echo "$@" >> "` + log + `"
-read line
-echo '{"event":"init","conversation_id":"c1","init":{"model":"m"}}'
-echo '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}'
-echo '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"}}}}'
-case "$*" in
-*--settings*)
-  echo '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"},"output":"a.txt"}}}'
-  echo '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Found a.txt"}}'
-  echo '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":10}}}'
-  echo '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"Found a.txt"}}'
-  ;;
-*)
-  echo '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"}}}}'
-  echo '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"RunCommand"}]}}'
-  ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("ONELOOP_FLATPAK", "")
-	return log
-}
-
-func TestRunAntigravityApprovesRefusedCommand(t *testing.T) {
-	log := fakeAgy(t)
-	backend := &App{Approvals: map[string]chan ApprovalAnswer{}}
-	var events []string
-	var session string
-	emit := func(kind string, value any) {
-		events = append(events, kind)
-		switch kind {
-		case "approval":
-			go backend.Approve(value.(map[string]any)["id"].(string), true)
-		case "session":
-			session = value.(string)
-		}
-	}
-	cfg := Config{Provider: "antigravity", Model: "gemini-3.8-flash", Effort: "low", Workspace: t.TempDir()}
-	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
-	err := backend.runAntigravityHeadless(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if session != "agy:c1" {
-		t.Fatalf("session %q", session)
-	}
-	calls, _ := os.ReadFile(log)
-	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
-	if len(lines) != 2 || strings.Contains(lines[0], "--settings") ||
-		!strings.Contains(lines[1], "--conversation c1") || !strings.Contains(lines[1], `command(ls)`) {
-		t.Fatalf("agy runs:\n%s", calls)
-	}
-	joined := strings.Join(events, " ")
-	for _, want := range []string{"approval", "tool_result", "delta", "message_end"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("no %s event in %s", want, joined)
-		}
-	}
-}
-
-func TestRunAntigravityDeniedCommandStops(t *testing.T) {
-	log := fakeAgy(t)
-	backend := &App{Approvals: map[string]chan ApprovalAnswer{}}
-	emit := func(kind string, value any) {
-		if kind == "approval" {
-			go backend.Approve(value.(map[string]any)["id"].(string), false)
-		}
-	}
-	cfg := Config{Provider: "antigravity", Workspace: t.TempDir()}
-	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
-	if err := backend.runAntigravityHeadless(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit); err != nil {
-		t.Fatal(err)
-	}
-	calls, _ := os.ReadFile(log)
-	if n := strings.Count(string(calls), "\n"); n != 1 {
-		t.Fatalf("a denied command must not start agy again: %d runs", n)
+	want := []string{"--dangerously-skip-permissions", "--process-per-session"}
+	if got := agyACPArgs(Config{ApprovalMode: "yolo"}, true); !reflect.DeepEqual(got, want) {
+		t.Fatalf("yolo+mcp args = %q, want %q", got, want)
 	}
 }
 

@@ -812,3 +812,120 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 	return ctx.Err()
 }
+
+// agyHandoffNote asks agy for a handoff summary or chat name over ACP, in its
+// conversation when the chat has one, in plan mode so it changes nothing.
+func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, error) {
+	dir := cfg.Workspace
+	if cfg.MachineID != "" || dir == "" {
+		dir = os.TempDir()
+	}
+	cmd, err := agyACPCommand(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	conn, err := startACPConn(ctx, cmd)
+	if err != nil {
+		return "", err
+	}
+	defer conn.close(ctx.Err() != nil)
+
+	if _, err := conn.call(ctx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": map[string]any{},
+		"clientInfo":         map[string]any{"name": "1loop", "version": "1"},
+	}); err != nil {
+		return "", err
+	}
+
+	session := HarnessSession(cfg)
+	var sessRaw json.RawMessage
+	if session != "" {
+		if raw, rerr := conn.call(ctx, "session/resume", map[string]any{
+			"sessionId":  session,
+			"cwd":        dir,
+			"mcpServers": []map[string]any{},
+		}); rerr == nil {
+			sessRaw = raw
+		}
+	}
+	if len(sessRaw) == 0 {
+		sessRaw, err = conn.call(ctx, "session/new", map[string]any{
+			"cwd":        dir,
+			"mcpServers": []map[string]any{},
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	var sessResp struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(sessRaw, &sessResp); err != nil || sessResp.SessionID == "" {
+		return "", fmt.Errorf("Antigravity did not return a session id")
+	}
+	session = sessResp.SessionID
+
+	_, _ = conn.call(ctx, "session/set_mode", map[string]any{"sessionId": session, "modeId": "plan"})
+	if cfg.Model != "" && cfg.Model != "default" {
+		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": session, "configId": "model", "value": cfg.Model,
+		}); err != nil {
+			_, _ = conn.call(ctx, "session/set_model", map[string]any{
+				"sessionId": session, "modelId": cfg.Model,
+			})
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, perr := conn.call(ctx, "session/prompt", map[string]any{
+			"sessionId": session,
+			"prompt":    acpPromptBlocks(Message{Role: "user", Content: prompt}, ""),
+		})
+		done <- perr
+	}()
+
+	var out strings.Builder
+	collect := func(raw json.RawMessage) {
+		var envelope struct {
+			Update acpSessionUpdate `json:"update"`
+		}
+		if json.Unmarshal(raw, &envelope) != nil {
+			return
+		}
+		if envelope.Update.SessionUpdate == "agent_message_chunk" {
+			out.WriteString(acpTextContent(envelope.Update.Content))
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			conn.notify("session/cancel", map[string]any{"sessionId": session})
+			return "", ctx.Err()
+		case upd := <-conn.updates:
+			collect(upd.Params)
+		case req := <-conn.requests:
+			// Plan mode should not ask to run tools; deny any unexpected request.
+			conn.reply(req.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+		case perr := <-done:
+		drain:
+			for {
+				select {
+				case upd := <-conn.updates:
+					collect(upd.Params)
+				default:
+					break drain
+				}
+			}
+			if perr != nil {
+				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(perr.Error(), 300))
+			}
+			if strings.TrimSpace(out.String()) == "" {
+				return "", fmt.Errorf("Antigravity ended without an answer")
+			}
+			return out.String(), nil
+		}
+	}
+}

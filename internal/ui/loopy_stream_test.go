@@ -25,7 +25,7 @@ func shownText(objects []fyne.CanvasObject) string {
 
 func TestLoopyBubbleGrowsAsItStreams(t *testing.T) {
 	test.NewTempApp(t)
-	bubble := newLoopyBubble("Ça ro", false, "")
+	bubble := newLoopyBubble(nil, "Ça ro", false, "")
 	bubble.row.Resize(fyne.NewSize(672, bubble.row.MinSize().Height))
 	before := bubble.box.Size()
 	long := "Ça roule, merci ! Je suis prêt à t'aider pour ce que tu veux aujourd'hui."

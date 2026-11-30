@@ -83,8 +83,8 @@ func TestLoopyBubblesThemeAndLiveSwitch(t *testing.T) {
 	setColours(palette.Dark, purple)
 	roundness, paintedRoundness = 0.5, 0.5
 
-	loopyMsg := newLoopyBubble("Hello from Loopy", false, "")
-	userMsg := newLoopyBubble("Hello from me", true, "")
+	loopyMsg := newLoopyBubble(nil, "Hello from Loopy", false, "")
+	userMsg := newLoopyBubble(nil, "Hello from me", true, "")
 
 	if corner := color.NRGBAModel.Convert(loopyMsg.avatar.image.Image.At(0, 0)).(color.NRGBA); corner.A != 0 {
 		t.Fatalf("loopy message avatar corner alpha = %d, want 0 (transparent background)", corner.A)
@@ -175,7 +175,7 @@ func TestLoopyResponseGlassSyncsBlurAndTint(t *testing.T) {
 	}()
 
 	setColours(palette.Dark, palette.AccentColor(""))
-	bubble := newLoopyBubble("Translucent bubble", false, "")
+	bubble := newLoopyBubble(nil, "Translucent bubble", false, "")
 	if bubble.glass == nil {
 		t.Fatal("expected Loopy bubble to have a loopyResponseGlass")
 	}
@@ -221,7 +221,7 @@ func TestLoopyDimmedBubbleFollowsAccent(t *testing.T) {
 	test.NewTempApp(t)
 	defer setColours(palette.Dark, palette.AccentColor(""))
 	setColours(palette.Dark, palette.AccentColor(""))
-	bubble := newLoopyBubble("Waiting", true, "")
+	bubble := newLoopyBubble(nil, "Waiting", true, "")
 	bubble.dim()
 	teal := color.NRGBA{R: 0x2f, G: 0xc2, B: 0xa4, A: 0xff}
 	repaint(recolour(setColours(palette.Dark, teal)), false)

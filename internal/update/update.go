@@ -39,6 +39,10 @@ var Packaged = ""
 // it, to test a release before publishing it.
 const ManifestURL = "https://feur-inc.github.io/1loop/updates/latest.json"
 
+// BetaManifestURL is the betas' manifest: the newest beta, or the stable
+// release once it is out (release.sh copies it there).
+const BetaManifestURL = "https://feur-inc.github.io/1loop/updates/beta.json"
+
 // publicKey verifies the manifest's signature: only the holder of the
 // matching private key (kept off the repository) can publish an update.
 const publicKey = `-----BEGIN PUBLIC KEY-----
@@ -55,12 +59,13 @@ type File struct {
 
 // Manifest is the latest release.
 type Manifest struct {
-	Version string          `json:"version"`
-	Code    int             `json:"code"`
-	Date    string          `json:"date"`
-	Notes   string          `json:"notes"`
-	Page    string          `json:"page"` // where to download by hand
-	Files   map[string]File `json:"files"`
+	Version     string          `json:"version"`
+	Code        int             `json:"code"`
+	AndroidCode int             `json:"androidCode,omitempty"` // the phone's versionCode; apps before 0.4 read Code
+	Date        string          `json:"date"`
+	Notes       string          `json:"notes"`
+	Page        string          `json:"page"` // where to download by hand
+	Files       map[string]File `json:"files"`
 }
 
 // signed is the manifest as published: the exact bytes that were signed,
@@ -70,8 +75,8 @@ type signed struct {
 	Signature string `json:"signature"`
 }
 
-// Code orders versions: "1.2.3" is 10203, and an alpha built after it,
-// "1.2.3-alpha.199.a2e2d63", has the same code. Anything else is 0.
+// Code orders versions: "1.2.3" is 10203, and its alphas and betas,
+// "1.2.3-alpha.4" or "1.2.3-beta.2", have the same code. Anything else is 0.
 func Code(version string) int {
 	version, _, _ = strings.Cut(strings.TrimPrefix(strings.TrimSpace(version), "v"), "-")
 	parts := strings.Split(version, ".")
@@ -89,6 +94,45 @@ func Code(version string) int {
 	return code
 }
 
+// Rank orders the builds of one Code: N for the beta "1.2.3-beta.N" (1 to
+// 998), 999 for the stable release, 0 for an alpha or any other build.
+func Rank(version string) int {
+	_, suffix, prerelease := strings.Cut(strings.TrimSpace(version), "-")
+	if !prerelease {
+		return 999
+	}
+	number, found := strings.CutPrefix(suffix, "beta.")
+	n, err := strconv.Atoi(number)
+	if !found || err != nil || n < 1 {
+		return 0
+	}
+	return min(n, 998)
+}
+
+// Newer reports whether version is an update for current: a higher Code, or
+// for a beta, the next beta or the stable release of the same Code.
+func Newer(version, current string) bool {
+	if code, now := Code(version), Code(current); code != now {
+		return code > now
+	}
+	return isBeta(current) && Rank(version) > Rank(current)
+}
+
+func isBeta(version string) bool {
+	rank := Rank(version)
+	return rank > 0 && rank < 999
+}
+
+// AndroidCode is the phone app's versionCode, Code×1000 + Rank: "1.2.3-beta.2"
+// is 10203002 and "1.2.3" 10203999, so a beta updates to the next beta, then
+// to the stable release (android/app/build.gradle.kts computes the same).
+func AndroidCode(version string) int {
+	if Code(version) == 0 {
+		return 0
+	}
+	return Code(version)*1000 + Rank(version)
+}
+
 // Platform names this binary's file in the manifest: "desktop" or
 // "server", then the system and architecture.
 func Platform(kind string) string {
@@ -98,6 +142,9 @@ func Platform(kind string) string {
 func manifestURL() string {
 	if url := os.Getenv("ONELOOP_UPDATE_URL"); url != "" {
 		return url
+	}
+	if isBeta(Version) {
+		return BetaManifestURL
 	}
 	return ManifestURL
 }
@@ -157,7 +204,8 @@ func Verify(data []byte, keyPEM string) (Manifest, error) {
 	if err := json.Unmarshal(payload, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("Invalid update manifest")
 	}
-	if manifest.Code != Code(manifest.Version) || manifest.Code == 0 {
+	if manifest.Code != Code(manifest.Version) || manifest.Code == 0 ||
+		manifest.AndroidCode != 0 && manifest.AndroidCode != AndroidCode(manifest.Version) {
 		return Manifest{}, fmt.Errorf("Invalid update version")
 	}
 	return manifest, nil
@@ -183,7 +231,7 @@ func Check(ctx context.Context, kind string) (Status, Manifest) {
 		return status, manifest
 	}
 	status.Latest, status.Notes, status.Page = manifest.Version, manifest.Notes, manifest.Page
-	status.Available = manifest.Code > Code(Version)
+	status.Available = Newer(manifest.Version, Version)
 	if _, ok := manifest.Files[Platform(kind)]; !ok {
 		status.Problem = "No download for " + Platform(kind) + " in this release: download it from the release page."
 		return status, manifest

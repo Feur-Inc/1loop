@@ -53,6 +53,48 @@ func TestCode(t *testing.T) {
 	}
 }
 
+func TestRankAndAndroidCode(t *testing.T) {
+	for version, want := range map[string][2]int{"0.4.0": {999, 400999}, "0.4.0-beta.1": {1, 400001}, "0.4.0-beta.12": {12, 400012},
+		"0.4.0-beta.5000": {998, 400998}, "0.4.0-alpha.3": {0, 400000}, "0.3.2-alpha.199.a2e2d63": {0, 302000},
+		"0.4.0-beta.0": {0, 400000}, "0.4.0-beta.x": {0, 400000}, "dev": {999, 0}} {
+		if rank, code := Rank(version), AndroidCode(version); rank != want[0] || code != want[1] {
+			t.Errorf("%q: Rank %d, AndroidCode %d, want %v", version, rank, code, want)
+		}
+	}
+}
+
+func TestNewer(t *testing.T) {
+	for _, c := range []struct {
+		version, current string
+		newer            bool
+	}{
+		{"0.4.0", "0.3.2", true},
+		{"0.3.2", "0.4.0-beta.1", false},
+		{"0.4.0-beta.2", "0.4.0-beta.1", true}, // the next beta
+		{"0.4.0", "0.4.0-beta.2", true},        // then the stable release
+		{"0.4.1", "0.4.0-beta.2", true},
+		{"0.4.0-beta.1", "0.4.0-beta.2", false},
+		{"0.4.0-beta.1", "0.4.0", false},
+		{"0.4.0", "0.4.0", false},
+		{"0.4.0", "0.4.0-alpha.3", false}, // alphas only move with the code, as before
+		{"0.3.2", "0.3.2-alpha.199.a2e2d63", false},
+	} {
+		if Newer(c.version, c.current) != c.newer {
+			t.Errorf("Newer(%q, %q) = %v, want %v", c.version, c.current, !c.newer, c.newer)
+		}
+	}
+}
+
+func TestBetasReadTheBetaManifest(t *testing.T) {
+	t.Setenv("ONELOOP_UPDATE_URL", "")
+	defer func(version string) { Version = version }(Version)
+	for version, url := range map[string]string{"0.4.0-beta.1": BetaManifestURL, "0.4.0": ManifestURL, "0.4.0-alpha.2": ManifestURL} {
+		if Version = version; manifestURL() != url {
+			t.Errorf("%s reads %s, want %s", version, manifestURL(), url)
+		}
+	}
+}
+
 func TestVerify(t *testing.T) {
 	key, public := testKey(t)
 	manifest := Manifest{Version: "0.2.1", Code: 201, Files: map[string]File{"android": {URL: "https://x/a.apk", SHA256: "00", Size: 1}}}
@@ -77,6 +119,12 @@ func TestVerify(t *testing.T) {
 	}
 	if _, err := Verify(sign(t, key, Manifest{Version: "0.2.1", Code: 999}), public); err == nil {
 		t.Fatal("a code that does not match the version is refused")
+	}
+	if _, err := Verify(sign(t, key, Manifest{Version: "0.4.0-beta.1", Code: 400, AndroidCode: 400999}), public); err == nil {
+		t.Fatal("an Android code that does not match the version is refused")
+	}
+	if got, err := Verify(sign(t, key, Manifest{Version: "0.4.0-beta.1", Code: 400, AndroidCode: 400001}), public); err != nil || got.AndroidCode != 400001 {
+		t.Fatalf("a beta's manifest verifies: %v %+v", err, got)
 	}
 }
 

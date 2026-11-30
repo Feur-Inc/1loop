@@ -181,10 +181,11 @@ Two keys, never mixed:
 
 ## CI secrets
 
-- `ANDROID_SIGNING_BUNDLE`: the release keystore, stored for a future
-  release workflow and **not used by the CI**, which never builds a release
-  APK. It is base64 of a gzip tar holding exactly `1loop-release.p12` and
-  `release.properties`. GitHub never gives a secret back: it is not a backup.
+- `ANDROID_SIGNING_BUNDLE`: the release keystore. The CI uses it only for a
+  beta, whose release APK installed release apps update to; pull requests
+  never receive it. It is base64 of a gzip tar holding exactly
+  `1loop-release.p12` and `release.properties`. GitHub never gives a secret
+  back: it is not a backup.
 
   ```bash
   tar -C android/signing -czf - 1loop-release.p12 release.properties | base64 -w0 |
@@ -193,8 +194,9 @@ Two keys, never mixed:
 
 - `RELEASE_KEY`: `release-key.pem`, the key whose public half is
   `.github/release-key.pub` (and the update key of `internal/update`). The
-  CI's release job uses it to sign the alpha's or beta's `SHA256SUMS`; pull
-  requests never receive it:
+  CI's release job uses it to sign the alpha's or beta's `SHA256SUMS`, and a
+  beta's in-app update manifest, `updates/beta.json`; pull requests never
+  receive it:
 
   ```bash
   gh secret set RELEASE_KEY --repo Feur-Inc/1loop < release-key.pem

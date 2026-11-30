@@ -45,11 +45,13 @@ plugins:
       releaseNameTemplate: 1loop <%= nextRelease.version %>
       releaseBodyTemplate: |-
         <%= nextRelease.notes %>
+        <!-- end of the in-app notes -->
 
         Downloads: Linux (.tar.gz, .deb, AppImage, Flatpak), Windows (desktop setup
         and exe, with the software renderer), both servers, and the Android debug APK
         ("1loop debug", installed beside the release app, debuggable: anyone with ADB
-        access to the phone can read its data) with its native sources.
+        access to the phone can read its data) with its native sources. A beta also has
+        the release app, 1loop-VERSION.apk, which installed betas update to.
 
         Check the downloads with release-key.pub:
 

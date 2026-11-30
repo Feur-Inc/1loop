@@ -70,6 +70,9 @@ fi
 mkdir -p "$pages/updates/$version"
 cp "$out"/1loop-* "$pages/updates/$version/"
 cp "$out/latest.json" "$pages/updates/latest.json"
+# Installed betas read beta.json (internal/update.BetaManifestURL): they
+# update to the stable release too.
+cp "$out/latest.json" "$pages/updates/beta.json"
 touch "$pages/.nojekyll"
 sed -e "s|{{VERSION}}|$version|g" -e "s|{{DATE}}|$(date -u +%Y-%m-%d)|g" docs/site/index.html > "$pages/index.html"
 cp assets/1loop-logo.png assets/1loop-ring-on-black.png "$pages/"

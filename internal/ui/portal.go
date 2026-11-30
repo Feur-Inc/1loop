@@ -8,6 +8,7 @@ package ui
 // browser client has none (portal_js.go).
 
 import (
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -26,6 +27,9 @@ func portalHandle(window fyne.Window) string {
 		native.RunNative(func(context any) {
 			if x, ok := context.(driver.X11WindowContext); ok && x.WindowHandle != 0 {
 				handle = portal.FormatX11WindowHandle(x.WindowHandle)
+			}
+			if win, ok := context.(driver.WindowsWindowContext); ok && win.HWND != 0 {
+				handle = strconv.FormatUint(uint64(win.HWND), 10) // the owner of Explorer's dialog (filepicker_windows.go)
 			}
 		})
 	}

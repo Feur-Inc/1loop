@@ -58,10 +58,8 @@ func (ui *desktopUI) pick(pickRequestValue pickRequest, done func([]string)) {
 
 func nativePick(handle string, pickRequestValue pickRequest) ([]string, error) {
 	switch {
-	case runtime.GOOS == "windows" && pickRequestValue.save:
-		return windowsSavePick(pickRequestValue)
-	case runtime.GOOS == "windows":
-		return nil, errNoNativePicker
+	case runtime.GOOS == "windows": // Explorer's own dialogs (#725)
+		return windowsPick(handle, pickRequestValue)
 	case runtime.GOOS == "darwin" && pickRequestValue.save:
 		return macSavePick(pickRequestValue)
 	}

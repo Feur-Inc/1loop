@@ -54,7 +54,9 @@ func (ui *desktopUI) keepProjectModel(target projectTarget, project string, mode
 }
 
 // useProjectModel puts the new chat about to start on its project's
-// default model, when the project has one that is still offered.
+// default model, when the project has one that is still offered. A project
+// without one gets back the model the user chose last: a default never
+// becomes the next project's.
 func (ui *desktopUI) useProjectModel() {
 	if ui.server != nil || ui.cfg.InScratch() || ui.cfg.Workspace == "" {
 		return // a server's new chats take theirs there
@@ -65,23 +67,68 @@ func (ui *desktopUI) useProjectModel() {
 	} else if owner := ui.worktrees[project]; owner != "" {
 		project = owner
 	}
+	label, choice, ok := ui.projectModelChoice(target, project)
+	if !ok {
+		ui.restoreChosenModel()
+		return
+	}
+	if ui.chosenModel == nil { // the user's own choice, before a project's default took its place
+		ui.chosenModel = &chosenModel{label: ui.model.Selected, effort: ui.cfg.Effort}
+	}
+	model, _ := ui.projectModelOf(target, project)
+	ui.selectChosen(label, choice, model.Effort)
+	ui.chosenModel.applied = projectModelMark{label: ui.model.Selected, effort: ui.cfg.Effort}
+}
+
+// chosenModel is the model the user chose last, kept while project
+// defaults are on screen, and the default last put in its place.
+type chosenModel struct {
+	label, effort string
+	applied       projectModelMark
+}
+
+type projectModelMark struct{ label, effort string }
+
+// restoreChosenModel puts back the user's own choice when a project's
+// default is still selected; a model the user picked since stays.
+func (ui *desktopUI) restoreChosenModel() {
+	chosen := ui.chosenModel
+	if chosen == nil {
+		return
+	}
+	ui.chosenModel = nil
+	if (projectModelMark{label: ui.model.Selected, effort: ui.cfg.Effort}) != chosen.applied {
+		return // the user changed the model since: that is the last chosen
+	}
+	if choice, ok := ui.choices[chosen.label]; ok {
+		ui.selectChosen(chosen.label, choice, chosen.effort)
+	}
+}
+
+// projectModelChoice is a project's default model as the picker names it.
+func (ui *desktopUI) projectModelChoice(target projectTarget, project string) (string, agent.ModelChoice, bool) {
 	model, ok := ui.projectModelOf(target, project)
 	if !ok {
-		return
+		return "", agent.ModelChoice{}, false
 	}
 	for label, choice := range ui.choices {
-		if choice.Connection.ID != model.Account || choice.ID != model.Model {
-			continue
+		if choice.Connection.ID == model.Account && choice.ID == model.Model {
+			return label, choice, true
 		}
-		if model.Effort != "" && agent.Contains(choice.Efforts, model.Effort) {
-			ui.cfg.Effort = model.Effort // selectModel keeps it: the model offers it
-		}
-		ui.model.Selected = label
-		ui.selectModel(choice)
-		ui.cfg.ClearSessions()
-		ui.cfg.RanWith = nil
-		return
 	}
+	return "", agent.ModelChoice{}, false // the account or the model is gone: the usual choice
+}
+
+// selectChosen selects a model and, when it offers it, an effort, for the
+// new chat about to start.
+func (ui *desktopUI) selectChosen(label string, choice agent.ModelChoice, effort string) {
+	if effort != "" && agent.Contains(choice.Efforts, effort) {
+		ui.cfg.Effort = effort // selectModel keeps it: the model offers it
+	}
+	ui.model.Selected = label
+	ui.selectModel(choice)
+	ui.cfg.ClearSessions()
+	ui.cfg.RanWith = nil
 }
 
 // projectModelAction is the project menu's "Default model…".

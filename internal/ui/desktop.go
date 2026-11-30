@@ -358,6 +358,7 @@ type desktopApp struct {
 	projectEnv map[string]map[string]string
 	// Projects' default models for their new chats, by projectEnvKey (project_model.go).
 	projectModels     map[string]remoteapi.ProjectModel
+	chosenModel       *chosenModel       // the user's own model while a project's default is selected (project_model.go)
 	classicCompaction bool               // settings: dynamic context compaction turned off
 	memoryOff         bool               // settings: the agent's memory tool turned off
 	wrapUpOff         bool               // settings: the next-step card (wrap_up tool) turned off

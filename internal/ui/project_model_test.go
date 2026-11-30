@@ -22,11 +22,11 @@ func TestNewChatTakesTheProjectModel(t *testing.T) {
 	project, other, worktree := t.TempDir(), t.TempDir(), t.TempDir()
 	ui.projects = []string{project, other}
 	ui.worktrees = map[string]string{worktree: project}
+	ui.model.Selected = "small · Local"
 	ui.selectModel(ui.choices["small · Local"])
 	ui.keepProjectModel(localTarget, project, remoteapi.ProjectModel{Account: "local", Model: "big", Effort: "high"})
 
 	newChat := func(folder string) agent.Config {
-		ui.selectModel(ui.choices["small · Local"]) // the model last chosen
 		ui.cfg.Workspace, ui.cfg.Scratch = folder, ""
 		ui.useProjectModel() // what startNew does for the new chat (desktop.go)
 		return ui.cfg
@@ -37,9 +37,21 @@ func TestNewChatTakesTheProjectModel(t *testing.T) {
 	if cfg := newChat(worktree); cfg.Model != "big" || cfg.Workspace != worktree {
 		t.Errorf("a new chat of its worktree: model %q in %q", cfg.Model, cfg.Workspace)
 	}
+	// Right after the project's default: the other project gets back the
+	// user's own choice, not the default.
 	if cfg := newChat(other); cfg.Model != "small" {
 		t.Errorf("another project's new chat: model %q, want the one last chosen", cfg.Model)
 	}
+	// A model the user picks on a project's new chat is the last chosen.
+	newChat(project)
+	ui.model.Selected = "big · Local"
+	ui.cfg.Effort = "low"
+	ui.selectModel(ui.choices["big · Local"])
+	if cfg := newChat(other); cfg.Model != "big" || cfg.Effort != "low" {
+		t.Errorf("after the user chose big (low) themselves: model %q effort %q", cfg.Model, cfg.Effort)
+	}
+	ui.model.Selected = "small · Local"
+	ui.selectModel(ui.choices["small · Local"])
 	ui.keepProjectModel(localTarget, project, remoteapi.ProjectModel{})
 	if _, ok := ui.projectModelOf(localTarget, project); ok {
 		t.Fatal("the default was not forgotten")

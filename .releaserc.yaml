@@ -1,0 +1,58 @@
+# semantic-release (CONTRIBUTING.md): the CI (.github/workflows/ci.yml)
+# reads the commits merged since the last tag, picks the next version,
+# tags it and publishes the GitHub release with the downloads it built.
+
+# The tags keep their format: v0.3.2 is the last one, the next follow it.
+tagFormat: v${version}
+
+# semantic-release wants at least one stable branch, and drops from this
+# list the branches that don't exist on GitHub. "release" is that stable
+# branch while main publishes betas: it starts at v0.3.2 and nobody pushes
+# to it. To make main the stable branch, replace main's line by
+#   - main
+# in a pull request into dev, then delete the release branch and merge dev
+# into main (CONTRIBUTING.md, in this order).
+branches:
+  - release
+  - { name: main, prerelease: beta, channel: beta }
+  - { name: dev, prerelease: alpha, channel: alpha }
+
+plugins:
+  # GitHub merge commits read "Merge pull request #N from …", then the pull
+  # request's title: the title is the commit read here.
+  - - "@semantic-release/commit-analyzer"
+    - preset: conventionalcommits
+      parserOpts: &merges
+        mergePattern: "^Merge pull request #(\\d+) from (.*)$"
+        mergeCorrespondence: [id, source]
+  - - "@semantic-release/release-notes-generator"
+    - preset: conventionalcommits
+      parserOpts: *merges
+  # Every build reads VERSION (Go -ldflags, Android versionName and
+  # versionCode, package names): the version job writes the next version
+  # there before the builds, the release job checks it is still the one
+  # they were built with.
+  - - "@semantic-release/exec"
+    - verifyReleaseCmd: >-
+        test -z "$EXPECTED_VERSION" || test "$EXPECTED_VERSION" = "${nextRelease.version}" || exit 1;
+        echo "${nextRelease.version}" > VERSION
+  # Only contents: write: no comments on the pull requests and issues of
+  # the release, no issue when it fails (the run is red).
+  - - "@semantic-release/github"
+    - assets: [{ path: "dist/*" }]
+      releaseNameTemplate: 1loop <%= nextRelease.version %>
+      releaseBodyTemplate: |-
+        <%= nextRelease.notes %>
+
+        Downloads: Linux (.tar.gz, .deb, AppImage, Flatpak), Windows (desktop setup
+        and exe, with the software renderer), both servers, and the Android debug APK
+        ("1loop debug", installed beside the release app, debuggable: anyone with ADB
+        access to the phone can read its data) with its native sources.
+
+        Check the downloads with release-key.pub:
+
+            openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS
+            sha256sum --check SHA256SUMS
+      successComment: false
+      failComment: false
+      releasedLabels: false

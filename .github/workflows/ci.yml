@@ -1,10 +1,13 @@
-name: CI and alpha releases
+name: CI and releases
 
 # Every push and pull request on dev and main builds and checks Linux,
-# Windows, Android, Flatpak and Nix. A push on dev also publishes downloads as an alpha
-# prerelease: they go to a draft release (no Actions artifacts), which is
-# signed and published only once all five build jobs succeeded. Only the
-# three newest alpha-N prereleases are kept; stable releases are untouched.
+# Windows, Android, Flatpak and Nix. On a push, semantic-release
+# (.releaserc.yaml, CONTRIBUTING.md) reads what was merged since the last
+# tag: after a feat or a fix, the builds carry the next version,
+# 0.4.0-alpha.3 on dev or 0.4.0-beta.1 on main, and once all five build jobs
+# succeeded it tags it and publishes the prerelease with the signed
+# downloads, and the server image. Only the three newest alphas are kept;
+# betas and stable releases are untouched.
 # The commands are the same as for a manual build: see docs/BUILD.md.
 
 on:
@@ -23,35 +26,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+  # semantic-release and its plugins, at exact versions.
+  SEMANTIC_RELEASE: >-
+    npx --yes -p semantic-release@25.0.9 -p @semantic-release/exec@7.1.0
+    -p conventional-changelog-conventionalcommits@9.3.1 semantic-release
 
 jobs:
-  draft:
-    name: Prepare the alpha draft
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+  # semantic-release's dry run: the next release's version, or nothing when
+  # no feat, fix or breaking change was merged since the last tag. It checks
+  # that it could push the tag, hence contents: write.
+  version:
+    name: Next version
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
-      tag: ${{ steps.draft.outputs.tag }}
+      version: ${{ steps.next.outputs.version }}
     steps:
-      - name: Create or reuse this run's draft
-        id: draft
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Ask semantic-release
+        id: next
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="alpha-$GITHUB_RUN_NUMBER"
-          if release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
-            # A rerun of this workflow run: its own draft, never a published release.
-            test "$(jq -r .isDraft <<< "$release")" = true
-            test "$(jq -r .targetCommitish <<< "$release")" = "$GITHUB_SHA"
-          else
-            gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" \
-              --title "Alpha $GITHUB_RUN_NUMBER" --notes "Test builds of $GITHUB_SHA."
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          $SEMANTIC_RELEASE --dry-run
+          # .releaserc.yaml writes the next version in VERSION.
+          git diff --quiet -- VERSION || echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
 
   # The browser client (cmd/1loop-web) is the desktop's remote mode built for
   # GOOS=js: the Linux job's vet and tests never compile those files. This
@@ -82,9 +93,10 @@ jobs:
 
   build:
     name: Build ${{ matrix.platform }}
-    needs: draft
-    # Runs on pull requests too, where the draft job is skipped.
-    if: ${{ !cancelled() && needs.draft.result != 'failure' }}
+    needs: version
+    # Runs on pull requests too, where the version job is skipped, and
+    # when it failed: then nothing is released, the checks still run.
+    if: ${{ !cancelled() }}
     # Pushes and manual runs build Linux and Windows on the org's
     # self-hosted runner mopi, whose image has their packages and
     # passwordless sudo (TPM28_RUNNER asks for a password and the build waits
@@ -96,7 +108,7 @@ jobs:
     runs-on: ${{ (contains(fromJSON('["linux","windows"]'), matrix.platform) && github.event_name != 'pull_request') && fromJSON('["self-hosted","Linux","X64","dietpi"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -106,13 +118,19 @@ jobs:
         with:
           persist-credentials: false
 
-      # Alphas and pull request builds say which build and commit they are,
-      # 0.3.2-alpha.199.a2e2d63; a push on main keeps the plain version.
-      - name: Stamp the alpha version
-        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      # A release's builds carry its version, 0.4.0-alpha.3 or 0.4.0-beta.1.
+      # The others say which build and commit they are,
+      # 0.3.2-alpha.199.a2e2d63.
+      - name: Stamp the version
         env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: echo "$(cat VERSION)-alpha.$GITHUB_RUN_NUMBER.${COMMIT::7}" > VERSION
+        run: |
+          if [ -n "$RELEASE_VERSION" ]; then
+            echo "$RELEASE_VERSION" > VERSION
+          else
+            echo "$(cat VERSION)-alpha.$GITHUB_RUN_NUMBER.${COMMIT::7}" > VERSION
+          fi
 
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         if: matrix.platform != 'flatpak' && matrix.platform != 'nix'
@@ -257,18 +275,21 @@ jobs:
             --warning-mode fail --console=plain
           packaging/android/build.sh debug
 
-      - name: Upload to the alpha draft
-        if: env.PUBLISH == 'true' && matrix.platform != 'nix'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.draft.outputs.tag }}
-        run: gh release upload "$TAG" dist/* --clobber
+      # Kept a day, for the release job.
+      - name: Keep the downloads for the release
+        if: needs.version.outputs.version != '' && matrix.platform != 'nix'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
 
+  # A stable release's image comes from docker.yml.
   image:
-    name: Publish the alpha server image
-    needs: [draft, build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    name: Publish the prerelease server image
+    needs: [version, release]
+    if: contains(needs.version.outputs.version, '-')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -279,9 +300,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # The alpha's version and number: 0.3.2-alpha.N.commit, image alpha-N.
-      - name: Stamp the alpha version
-        run: echo "$(cat VERSION)-alpha.$GITHUB_RUN_NUMBER.${GITHUB_SHA::7}" > VERSION
+      # 0.4.0-alpha.3: images 0.4.0-alpha.3 and alpha.
+      - name: Stamp the version
+        id: stamp
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          echo "$RELEASE_VERSION" > VERSION
+          channel=${RELEASE_VERSION#*-}
+          echo "channel=${channel%%.*}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -297,8 +324,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/feur-inc/1loop-server:alpha
-            ghcr.io/feur-inc/1loop-server:alpha-${{ github.run_number }}
+            ghcr.io/feur-inc/1loop-server:${{ steps.stamp.outputs.channel }}
+            ghcr.io/feur-inc/1loop-server:${{ needs.version.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -314,100 +341,92 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/feur-inc/1loop-server:alpha-slim
-            ghcr.io/feur-inc/1loop-server:alpha-slim-${{ github.run_number }}
+            ghcr.io/feur-inc/1loop-server:${{ steps.stamp.outputs.channel }}-slim
+            ghcr.io/feur-inc/1loop-server:${{ needs.version.outputs.version }}-slim
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
 
-  publish:
-    name: Sign and publish the alpha
-    needs: [draft, build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+  release:
+    name: Tag and publish the release
+    needs: [version, build]
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      # Alphas and pull request builds say which build and commit they are,
-      # 0.3.2-alpha.199.a2e2d63; a push on main keeps the plain version.
-      - name: Stamp the alpha version
-        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-        env:
-          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: echo "$(cat VERSION)-alpha.$GITHUB_RUN_NUMBER.${COMMIT::7}" > VERSION
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
 
-      - name: Sign, publish and keep the three newest alphas
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Sign the downloads
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.draft.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
           RELEASE_KEY_PEM: ${{ secrets.RELEASE_KEY }}
         run: |
           set -euo pipefail
           test -n "$RELEASE_KEY_PEM" || { echo 'The RELEASE_KEY secret is missing' >&2; exit 1; }
-          version=$(cat VERSION)
-          work=$(mktemp -d)
-          key=$work/release-key.pem
+          key=$(mktemp)
           trap 'rm -f -- "$key"' EXIT
           umask 077
           printf '%s\n' "$RELEASE_KEY_PEM" > "$key"
           openssl pkey -in "$key" -pubout | cmp - .github/release-key.pub
 
           assets=(
-            "1loop-$version-linux-amd64.tar.gz"
-            "1loop-$version-amd64.deb"
-            "1loop-$version-x86_64.AppImage"
-            "1loop-$version.flatpak"
-            "1loop-server-$version-linux-amd64"
-            "1loop-$version-windows-amd64-setup.exe"
-            "1loop-$version-windows-amd64.exe"
-            "1loop-server-$version-windows-amd64.exe"
-            "1loop-$version-debug.apk"
-            "1loop-$version-android-native-sources.zip"
+            "1loop-$VERSION-linux-amd64.tar.gz"
+            "1loop-$VERSION-amd64.deb"
+            "1loop-$VERSION-x86_64.AppImage"
+            "1loop-$VERSION.flatpak"
+            "1loop-server-$VERSION-linux-amd64"
+            "1loop-$VERSION-windows-amd64-setup.exe"
+            "1loop-$VERSION-windows-amd64.exe"
+            "1loop-server-$VERSION-windows-amd64.exe"
+            "1loop-$VERSION-debug.apk"
+            "1loop-$VERSION-android-native-sources.zip"
           )
           # Only the expected files may be published: none unsigned beside them.
-          unexpected=$(gh release view "$TAG" --json assets --jq '.assets[].name' |
-            grep -vxF -e SHA256SUMS -e SHA256SUMS.sig -e release-key.pub "${assets[@]/#/-e}" || true)
-          if [ -n "$unexpected" ]; then printf 'Unexpected files in the draft:\n%s\n' "$unexpected" >&2; exit 1; fi
-          mkdir "$work/assets"
-          gh release download "$TAG" --dir "$work/assets"
-          for asset in "${assets[@]}"; do test -s "$work/assets/$asset"; done
-          (cd "$work/assets" && sha256sum "${assets[@]}") > "$work/SHA256SUMS"
-          openssl dgst -sha256 -sign "$key" -out "$work/SHA256SUMS.sig" "$work/SHA256SUMS"
-          openssl dgst -sha256 -verify .github/release-key.pub -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS"
-          gh release upload "$TAG" "$work/SHA256SUMS" "$work/SHA256SUMS.sig" .github/release-key.pub --clobber
+          unexpected=$(ls dist | grep -vxF "${assets[@]/#/-e}" || true)
+          if [ -n "$unexpected" ]; then printf 'Unexpected files in the downloads:\n%s\n' "$unexpected" >&2; exit 1; fi
+          for asset in "${assets[@]}"; do test -s "dist/$asset"; done
+          (cd dist && sha256sum "${assets[@]}") > dist/SHA256SUMS
+          openssl dgst -sha256 -sign "$key" -out dist/SHA256SUMS.sig dist/SHA256SUMS
+          openssl dgst -sha256 -verify .github/release-key.pub -signature dist/SHA256SUMS.sig dist/SHA256SUMS
+          cp .github/release-key.pub dist/
 
-          cat > "$work/notes.md" <<NOTES
-          Test builds of 1loop $version from $GITHUB_SHA: Linux (.tar.gz, .deb, AppImage, Flatpak),
-          Windows (desktop setup and exe, with the software renderer), both servers, and the Android debug
-          APK ("1loop debug", installed beside the release app, debuggable: anyone with ADB
-          access to the phone can read its data) with its native sources. Linux, Windows,
-          Android, Flatpak and Nix checks passed; Windows is
-          cross-compiled, its tests are not run here.
+      # The tag, the notes and the release with everything in dist/.
+      - name: Release with semantic-release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # .releaserc.yaml stops if the version is no longer the downloads'.
+          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
+        run: $SEMANTIC_RELEASE
 
-          Check the downloads with release-key.pub:
-
-              openssl dgst -sha256 -verify release-key.pub -signature SHA256SUMS.sig SHA256SUMS
-              sha256sum --check SHA256SUMS
-          NOTES
-          gh release edit "$TAG" --draft=false --prerelease --latest=false --notes-file "$work/notes.md"
-
-          # Drafts of earlier runs whose builds failed are no longer needed.
+      # Only alpha prereleases count: the former alpha-N and the
+      # v0.4.0-alpha.N. Their tags stay: semantic-release numbers the next
+      # alpha from them.
+      - name: Keep the three newest alphas
+        if: github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
           gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
-            jq -r --arg tag "$TAG" '.[][] | select(.draft == true and (.tag_name | test("^alpha-[0-9]+$")) and .tag_name != $tag) | .tag_name' |
-            while IFS= read -r draft; do
-              gh release delete "$draft" --yes
-            done
-
-          # Only published alpha-N prereleases count; stable releases stay.
-          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
-            jq -r '[.[][] | select(.draft == false and .prerelease == true and (.tag_name | test("^alpha-[0-9]+$")))]
+            jq -r '[.[][] | select(.draft == false and .prerelease == true and (.tag_name | test("^alpha-[0-9]+$|-alpha\\.[0-9]+$")))]
               | sort_by(.published_at) | reverse | .[3:][] | .tag_name' |
             while IFS= read -r old; do
-              gh release delete "$old" --cleanup-tag --yes
+              gh release delete "$old" --yes
             done

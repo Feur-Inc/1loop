@@ -5,11 +5,12 @@ or Ubuntu (x86-64). They write their files in `dist/` (`DIST=folder` to
 change it). The CI (`.github/workflows/ci.yml`) runs the same scripts after
 the checks below; `release.sh` uses them too. Go comes from `go.mod`.
 
-The CI stamps its builds with their run and commit: `VERSION` becomes
-`0.3.2-alpha.199.a2e2d63` before anything is built, so an alpha says in
-Settings → Updates, in its file names and in its package version which commit
-it was built from. Update checks only read the `0.3.2`. A push on `main`
-keeps the plain version.
+The CI writes the version in `VERSION` before anything is built: a
+release's, `0.4.0-alpha.3` on `dev` or `0.4.0-beta.1` on `main`, chosen by
+semantic-release ([CONTRIBUTING.md](../CONTRIBUTING.md)); otherwise one that
+says which run and commit it was built from, `0.3.2-alpha.199.a2e2d63`. It
+shows in Settings → Updates, in the file names and in the package version.
+Update checks only read the `0.4.0`.
 
 | Script | Downloads in `dist/` |
 |---|---|
@@ -191,9 +192,9 @@ Two keys, never mixed:
   ```
 
 - `RELEASE_KEY`: `release-key.pem`, the key whose public half is
-  `.github/release-key.pub` (and the update key of `internal/update`). A
-  push on `dev` uses it to sign the alpha's `SHA256SUMS`; pull requests
-  never receive it:
+  `.github/release-key.pub` (and the update key of `internal/update`). The
+  CI's release job uses it to sign the alpha's or beta's `SHA256SUMS`; pull
+  requests never receive it:
 
   ```bash
   gh secret set RELEASE_KEY --repo Feur-Inc/1loop < release-key.pem

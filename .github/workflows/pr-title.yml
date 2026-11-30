@@ -1,0 +1,42 @@
+name: Pull request title
+
+# A pull request's title is the commit semantic-release reads for it: a
+# merge commit's message is "Merge pull request #N from …" then the title
+# (.releaserc.yaml). It must follow Conventional Commits, "type(scope):
+# subject", for the release to have the right version and notes
+# (CONTRIBUTING.md). The scope is free: loopy, ui, android, agent… or
+# several, "loopy,agent".
+
+on:
+  pull_request:
+    branches: [dev, main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Check the title (Conventional Commits)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6.1.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            docs
+            test
+            build
+            ci
+            chore
+            revert

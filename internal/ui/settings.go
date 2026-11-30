@@ -152,7 +152,9 @@ func (ui *desktopUI) buildSettings() {
 	back := newRow("Back to 1loop", iconChevronLeft, styleNav, view.close)
 	view.leave = back
 	nav := container.New(layout.NewCustomPaddedVBoxLayout(1))
-	nav.Add(settingsGroup(false)) // 1loop's sections, then Loopy's pages (settings_spaces.go)
+	if !browserClient { // 1loop's sections, then Loopy's pages (settings_spaces.go)
+		nav.Add(settingsGroup(false))
+	}
 	for _, section := range registry.Sections() {
 		name := section.Title
 		if !settingsSectionShown(name) {
@@ -167,12 +169,19 @@ func (ui *desktopUI) buildSettings() {
 			nav.Add(usage)
 		}
 	}
-	nav.Add(settingsGroup(true))
-	for _, p := range loopyPages {
-		page := p.page
-		row := newRow(p.label, map[string]fyne.Resource{loopySettingsPage: iconSliders, loopyLinksPage: iconBolt, loopyVaultPage: iconShield}[page], styleNav, func() { view.show(page) })
-		view.rows[page] = row
-		nav.Add(row)
+	// The browser has no Loopy pages: browserSettings would show the
+	// server's General page in their place.
+	if !browserClient {
+		nav.Add(settingsGroup(true))
+		for _, p := range loopyPages {
+			page := p.page
+			row := newRow(p.label, p.icon, styleNav, func() {
+				ui.loopyLink = "" // AutoLinks opens on their list, not on the one open last
+				view.show(page)
+			})
+			view.rows[page] = row
+			nav.Add(row)
+		}
 	}
 	view.search = widget.NewEntry()
 	view.search.SetPlaceHolder("Search settings")
@@ -222,7 +231,7 @@ func (view *settingsView) openOn(page string) {
 		view.sideScroll.fit()
 		ui.paneArea().Hide()
 		view.view.Show()
-		ui.header.SetText("Settings")
+		ui.header.SetText(view.headerText())
 	}
 	view.show(page)
 }

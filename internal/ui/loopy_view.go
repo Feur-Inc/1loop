@@ -163,7 +163,7 @@ func (ui *desktopUI) spaceSwitch(mark fyne.CanvasObject) fyne.CanvasObject {
 	row := container.New(layout.NewCustomPaddedHBoxLayout(6), container.NewCenter(mark), container.NewCenter(chevron))
 	var anchor fyne.CanvasObject
 	tap := newTapArea(func() {
-		if ui.prefs != nil && ui.prefs.open { // the settings: which space's are shown (settings_spaces.go)
+		if ui.prefs != nil && ui.prefs.open && !browserClient { // the settings: which space's are shown (settings_spaces.go)
 			showMenu(ui.window, anchor, ui.settingsSpaceMenu())
 			return
 		}

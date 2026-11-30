@@ -27,17 +27,24 @@ const (
 	loopyVaultPage    = "Loopy Vault"
 )
 
-// loopyPages are Loopy's settings pages, with their tab and the name their
-// row shows under the group's "Loopy".
-var loopyPages = []struct{ page, tab, label string }{
-	{loopySettingsPage, loopyTabGeneral, "General"},
-	{loopyLinksPage, loopyTabLinks, "AutoLinks"},
-	{loopyVaultPage, loopyTabVault, "Vault"},
+// loopyPageInfo is one of Loopy's settings pages: the tab it shows, and the
+// name and icon of its row under the group's "Loopy", the name and note of
+// its title.
+type loopyPageInfo struct {
+	page, tab, label string
+	icon             fyne.Resource
+	about            string
+}
+
+var loopyPages = []loopyPageInfo{
+	{loopySettingsPage, loopyTabGeneral, "General", iconSliders, "Loopy is the personal agent you reach from the logo at the top of the sidebar: one conversation apart from your projects, for mail, errands, routines and the coding tasks it hands to an agent in a project."},
+	{loopyLinksPage, loopyTabLinks, "AutoLinks", iconBolt, "The small programs Loopy runs for you on the sites you allowed: when they run, what they may reach, their script."},
+	{loopyVaultPage, loopyTabVault, "Vault", iconShield, "The sign-ins and keys Loopy uses for you, kept encrypted on this computer: Loopy never sees what they hold."},
 }
 
 // loopyPage tells whether a settings page is one of Loopy's.
 func loopyPage(page string) bool {
-	return slices.ContainsFunc(loopyPages, func(p struct{ page, tab, label string }) bool { return p.page == page })
+	return slices.ContainsFunc(loopyPages, func(p loopyPageInfo) bool { return p.page == page })
 }
 
 // loopyPageOf is the settings page of one of Loopy's tabs.
@@ -56,26 +63,22 @@ func (ui *desktopUI) loopySettings(page string) fyne.CanvasObject {
 		ui.loopy = newLoopyMode(ui)
 	}
 	mode := ui.loopy
-	title := "General"
+	info := loopyPages[0]
 	for _, p := range loopyPages {
 		if p.page == page {
-			ui.loopyTab, title = p.tab, p.label
+			info = p
 		}
 	}
-	page_ := container.NewVBox()
+	ui.loopyTab = info.tab
+	rows := container.NewVBox()
 	draw := func() {
-		page_.Objects = ui.loopySettingsRows(mode)
-		page_.Refresh()
+		rows.Objects = ui.loopySettingsRows(mode)
+		rows.Refresh()
 	}
 	ui.loopySettingsShown = draw
 	draw()
 	mode.reload()
-	about := map[string]string{
-		loopySettingsPage: "Loopy is the personal agent you reach from the logo at the top of the sidebar: one conversation apart from your projects, for mail, errands, routines and the coding tasks it hands to an agent in a project.",
-		loopyLinksPage:    "The small programs Loopy runs for you on the sites you allowed: when they run, what they may reach, their script.",
-		loopyVaultPage:    "The sign-ins and keys Loopy uses for you, kept encrypted on this computer: Loopy never sees what they hold.",
-	}[page]
-	return container.NewVBox(view.pageTitle(title, "", nil), note(about), page_)
+	return container.NewVBox(view.pageTitle(info.label, "", nil), note(info.about), rows)
 }
 
 // choice is a row whose control picks one of the values.

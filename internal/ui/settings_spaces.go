@@ -35,18 +35,27 @@ func settingsGroup(loopySpace bool) fyne.CanvasObject {
 // loopyShown tells whether the page shown is one of Loopy's.
 func (view *settingsView) loopyShown() bool { return loopyPage(view.page) }
 
+// headerText is the header while the settings are open: whose they are.
+// updateHeader shows it too, so that a chat's new title or the focus moving
+// to another pane does not take it back to plain "Settings".
+func (view *settingsView) headerText() string {
+	if browserClient { // one space there
+		return "Settings"
+	}
+	if view.loopyShown() {
+		return "Settings · Loopy"
+	}
+	return "Settings · 1loop"
+}
+
 // syncSpace makes the logo and the header say whose settings are shown.
 func (view *settingsView) syncSpace() {
 	ui := view.ui
 	if !view.open {
 		return
 	}
-	space := "1loop"
-	if view.loopyShown() {
-		space = "Loopy"
-	}
 	if ui.header != nil {
-		ui.header.SetText("Settings · " + space)
+		ui.header.SetText(view.headerText())
 	}
 	ui.showBrand(view.loopyShown())
 }

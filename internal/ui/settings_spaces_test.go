@@ -4,12 +4,15 @@ package ui
 
 import (
 	"testing"
+
+	"fyne.io/fyne/v2"
 )
 
 // 1loop's settings and Loopy's are two groups of one sidebar: the logo
 // switches between them and leaves the settings open, the header and the
-// logo say whose settings are shown, a search finds Loopy's tab pages, and
-// closing goes back to the space the settings came from.
+// logo say whose settings are shown (a chat's new title does not take the
+// header back), a search finds Loopy's tab pages, AutoLinks' row opens on
+// their list, and closing goes back to the space the settings came from.
 func TestSettingsOfBothSpaces(t *testing.T) {
 	off := animationsOff
 	animationsOff = true
@@ -32,6 +35,15 @@ func TestSettingsOfBothSpaces(t *testing.T) {
 	menu[1].run()
 	if !view.open || view.page != loopySettingsPage || !ui.brand.inLoopy || ui.header.text != "Settings · Loopy" || ui.inLoopy {
 		t.Fatalf("after Loopy in the logo's menu: open %v page %q Loopy logo %v header %q space Loopy %v", view.open, view.page, ui.brand.inLoopy, ui.header.text, ui.inLoopy)
+	}
+	ui.updateHeader() // a chat's new title, the focus in another pane
+	if ui.header.text != "Settings · Loopy" {
+		t.Errorf("after updateHeader, the header reads %q", ui.header.text)
+	}
+	ui.loopyLink = "an-autolink" // its details, opened from the list
+	view.rows[loopyLinksPage].Tapped(&fyne.PointEvent{})
+	if view.page != loopyLinksPage || ui.loopyLink != "" {
+		t.Errorf("AutoLinks' row: page %q, AutoLink shown %q (want their list)", view.page, ui.loopyLink)
 	}
 	ui.settingsSpaceMenu()[0].run()
 	if view.page != "Updates" || ui.brand.inLoopy {

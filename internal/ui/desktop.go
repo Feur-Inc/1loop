@@ -1268,7 +1268,7 @@ func (ui *desktopUI) updateHeader() {
 		return // the title bar shows the pane with the focus (panes.go)
 	}
 	if ui.prefs != nil && ui.prefs.open {
-		title = "Settings"
+		title = ui.prefs.headerText()
 	}
 	ui.header.SetText(title)
 	ui.showParentLink()

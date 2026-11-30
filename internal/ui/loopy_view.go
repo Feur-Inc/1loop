@@ -163,6 +163,10 @@ func (ui *desktopUI) spaceSwitch(mark fyne.CanvasObject) fyne.CanvasObject {
 	row := container.New(layout.NewCustomPaddedHBoxLayout(6), container.NewCenter(mark), container.NewCenter(chevron))
 	var anchor fyne.CanvasObject
 	tap := newTapArea(func() {
+		if ui.prefs != nil && ui.prefs.open && !browserClient { // the settings: which space's are shown (settings_spaces.go)
+			showMenu(ui.window, anchor, ui.settingsSpaceMenu())
+			return
+		}
 		inLoopy := ui.inLoopy
 		showMenu(ui.window, anchor, []menuAction{
 			{label: "1loop", detail: "Build, debug and ship in your projects", icon: spaceIcon(false), checked: !inLoopy, run: func() { ui.showSpace(false) }},
@@ -302,7 +306,7 @@ func (mode *loopyMode) reload() {
 				mode.page()
 			}
 			for _, window := range mode.ui.windows { // Settings → Loopy
-				if window.prefs != nil && window.prefs.page == loopySettingsPage && window == mode.ui && window.loopySettingsShown != nil {
+				if window.prefs != nil && loopyPage(window.prefs.page) && window == mode.ui && window.loopySettingsShown != nil {
 					window.loopySettingsShown()
 				}
 			}

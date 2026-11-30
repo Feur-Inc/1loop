@@ -129,8 +129,8 @@ func (view *settingsView) jump(key string) {
 		page = setting.Page
 	}
 	view.confirmLeave(0, func() {
-		if page == loopySettingsPage {
-			view.ui.loopyTab, view.ui.loopyLink = loopyTabOf(key), ""
+		if page == loopySettingsPage { // its tab's page of the sidebar's Loopy group
+			page, view.ui.loopyLink = loopyPageOf(loopyTabOf(key)), ""
 		}
 		view.showNow(page)
 		anchor := view.anchors[key]

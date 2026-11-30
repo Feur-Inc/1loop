@@ -2,9 +2,10 @@
 
 package ui
 
-// Loopy's settings page, under Agent & approvals: where it lives, its
-// model, its summary and night, its memory, its accounts, its vault and
-// what the user always allows (loopy_view.go).
+// Loopy's settings: a group of their own in the settings' sidebar, beside
+// 1loop's (settings_spaces.go): General (where it lives, its model, its
+// summary and night, its memory, its accounts, what the user always
+// allows), AutoLinks and Vault (loopy_view.go).
 
 import (
 	"context"
@@ -18,24 +19,66 @@ import (
 	"1loop/internal/loopy"
 )
 
-const loopySettingsPage = "Loopy"
+// Loopy's pages in the settings' sidebar: one for each of what were the
+// page's tabs. "Loopy" stays its General page's name (links, search).
+const (
+	loopySettingsPage = "Loopy"
+	loopyLinksPage    = "Loopy AutoLinks"
+	loopyVaultPage    = "Loopy Vault"
+)
 
-func (ui *desktopUI) loopySettings() fyne.CanvasObject {
+// loopyPageInfo is one of Loopy's settings pages: the tab it shows, and the
+// name and icon of its row under the group's "Loopy", the name and note of
+// its title.
+type loopyPageInfo struct {
+	page, tab, label string
+	icon             fyne.Resource
+	about            string
+}
+
+var loopyPages = []loopyPageInfo{
+	{loopySettingsPage, loopyTabGeneral, "General", iconSliders, "Loopy is the personal agent you reach from the logo at the top of the sidebar: one conversation apart from your projects, for mail, errands, routines and the coding tasks it hands to an agent in a project."},
+	{loopyLinksPage, loopyTabLinks, "AutoLinks", iconBolt, "The small programs Loopy runs for you on the sites you allowed: when they run, what they may reach, their script."},
+	{loopyVaultPage, loopyTabVault, "Vault", iconShield, "The sign-ins and keys Loopy uses for you, kept encrypted on this computer: Loopy never sees what they hold."},
+}
+
+// loopyPage tells whether a settings page is one of Loopy's.
+func loopyPage(page string) bool {
+	return slices.ContainsFunc(loopyPages, func(p loopyPageInfo) bool { return p.page == page })
+}
+
+// loopyPageOf is the settings page of one of Loopy's tabs.
+func loopyPageOf(tab string) string {
+	for _, p := range loopyPages {
+		if p.tab == tab {
+			return p.page
+		}
+	}
+	return loopySettingsPage
+}
+
+func (ui *desktopUI) loopySettings(page string) fyne.CanvasObject {
 	view := ui.prefs
 	if ui.loopy == nil {
 		ui.loopy = newLoopyMode(ui)
 	}
 	mode := ui.loopy
-	page := container.NewVBox()
+	info := loopyPages[0]
+	for _, p := range loopyPages {
+		if p.page == page {
+			info = p
+		}
+	}
+	ui.loopyTab = info.tab
+	rows := container.NewVBox()
 	draw := func() {
-		page.Objects = ui.loopySettingsRows(mode)
-		page.Refresh()
+		rows.Objects = ui.loopySettingsRows(mode)
+		rows.Refresh()
 	}
 	ui.loopySettingsShown = draw
 	draw()
 	mode.reload()
-	return container.NewVBox(view.pageTitle("Loopy", "Agent & approvals", nil),
-		note("Loopy is the personal agent you reach from the logo at the top of the sidebar: one conversation apart from your projects, for mail, errands, routines and the coding tasks it hands to an agent in a project."), page)
+	return container.NewVBox(view.pageTitle(info.label, "", nil), note(info.about), rows)
 }
 
 // choice is a row whose control picks one of the values.
@@ -61,12 +104,12 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 	if !slices.Contains(loopyTabs, ui.loopyTab) {
 		ui.loopyTab = loopyTabGeneral
 	}
-	bar := ui.loopyTabBar(ui.loopySettingsShown)
+	// Each tab is a page of the settings' sidebar (Loopy's group).
 	switch ui.loopyTab {
 	case loopyTabLinks:
-		return append([]fyne.CanvasObject{bar}, ui.loopyLinkRows(mode, ui.loopySettingsShown)...)
+		return ui.loopyLinkRows(mode, ui.loopySettingsShown)
 	case loopyTabVault:
-		return append([]fyne.CanvasObject{bar}, ui.loopyVaultRows(mode)...)
+		return ui.loopyVaultRows(mode)
 	}
 	settings := mode.view.Settings
 	change := func(edit func(*loopy.Settings)) {
@@ -218,7 +261,6 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 		newRow("Mail", iconPlus, styleChip, func() { mode.addAccount("mail") }), newRow("Calendar", iconPlus, styleChip, func() { mode.addAccount("calendar") }))))
 
 	out := []fyne.CanvasObject{
-		bar,
 		sectionTitle("Home"), card(view.mark("loopy.home", home)),
 		sectionTitle("Model"), card(models...),
 		sectionTitle("Every day"), card(day...),

@@ -113,6 +113,8 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		"POST /api/projects/{action}":                  server.changeProject,
 		"GET /api/projects/env":                        server.readProjectEnv,
 		"POST /api/projects/env":                       server.saveProjectEnv,
+		"GET /api/projects/model":                      server.readProjectModel,
+		"POST /api/projects/model":                     server.saveProjectModel,
 		"GET /api/state":                               server.state,
 		"POST /api/install/{what}":                     server.install,
 		"GET /api/limits":                              server.limits,
@@ -653,6 +655,9 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.ClearSessions()
 		cfg.RanWith = nil
+		if !scratch {
+			cfg = server.withProjectModelLocked(cfg) // the project's default model, if it has one
+		}
 		chat = server.panelHomes["home:"+workspace]
 		if chat == nil {
 			chat = &serverChat{Todo: &agent.TodoState{}, Cache: &agent.ContextCache{}}

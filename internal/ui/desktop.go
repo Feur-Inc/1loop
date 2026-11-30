@@ -355,7 +355,10 @@ type desktopApp struct {
 	updates          updateState       // the release page's latest version (updates.go)
 	panelWidth       float32           // last width chosen by dragging, independent of window size
 	// Projects' environment variables, by projectEnvKey (project_env.go).
-	projectEnv        map[string]map[string]string
+	projectEnv map[string]map[string]string
+	// Projects' default models for their new chats, by projectEnvKey (project_model.go).
+	projectModels     map[string]remoteapi.ProjectModel
+	chosenModel       *chosenModel       // the user's own model while a project's default is selected (project_model.go)
 	classicCompaction bool               // settings: dynamic context compaction turned off
 	memoryOff         bool               // settings: the agent's memory tool turned off
 	wrapUpOff         bool               // settings: the next-step card (wrap_up tool) turned off
@@ -1297,6 +1300,7 @@ func (ui *desktopUI) startNew() {
 	ui.cfg.ClearSessions()
 	ui.cfg.RanWith = nil
 	ui.leaveScratch()
+	ui.useProjectModel() // the project's default model, if it has one (project_model.go)
 	ui.prompt.switchDraft(ui.draftKey())
 	ui.scroll.rest() // what the wheel still owed the last chat
 	ui.followTail = true
@@ -2425,6 +2429,9 @@ type savedState struct {
 	// The connections that had an API key, kept in the secret store
 	// (connection_keys.go): never the keys themselves.
 	KeyedConnections []string `json:"keyedConnections,omitempty"`
+	// Projects' default models for their new chats (#771), by target and
+	// folder (projectEnvKey); a server's projects keep theirs on the server.
+	ProjectModels map[string]remoteapi.ProjectModel `json:"projectModels,omitempty"`
 }
 
 // save writes the state shortly after the last change, so bursts of
@@ -2529,6 +2536,7 @@ func (ui *desktopUI) persist(wait bool) {
 		ui.sideRank,
 		ui.pinned,
 		ui.keyedList(),
+		ui.projectModels,
 	})
 	for _, view := range ui.allPanes() {
 		if view.panel != nil {
@@ -2689,6 +2697,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	ui.worktrees, ui.worktreeSort = state.Worktrees, state.WorktreeSort
 	ui.serverProjects = state.ServerProjects
 	ui.projectEnv = state.ProjectEnv
+	ui.projectModels = state.ProjectModels
 	ui.theme = themeChoice{theme: state.Theme, accent: state.Accent}
 	ui.projectThemes = state.ProjectThemes
 	ui.sideRank, ui.pinned = state.SidebarRank, state.Pinned

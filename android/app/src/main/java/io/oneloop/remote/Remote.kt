@@ -1567,6 +1567,20 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         onConnection(target, connectionGeneration) { it.post("/api/projects/env", JSONObject().put("path", path).put("env", env)) }
     }
 
+    /** A project's default model for its new chats (GET /api/projects/model): account, model and effort, the model "" for none. */
+    suspend fun projectModel(path: String): JSONObject {
+        val target = server ?: error("Connect first.")
+        return onConnection(target, connectionGeneration) { it.get("/api/projects/model?path=" + java.net.URLEncoder.encode(path, "UTF-8")) }
+    }
+
+    /** Sets a project's default model; an empty model forgets it. */
+    suspend fun saveProjectModel(path: String, account: String, model: String, effort: String) {
+        val target = server ?: error("Connect first.")
+        onConnection(target, connectionGeneration) {
+            it.post("/api/projects/model", JSONObject().put("path", path).put("account", account).put("model", model).put("effort", effort))
+        }
+    }
+
     /** A project's AGENTS.md, its project memory (#694): its text, and whether the file exists. */
     suspend fun projectMemory(path: String): Pair<String, Boolean> {
         val target = server ?: error("Connect first.")

@@ -110,4 +110,13 @@ func (server *headlessServer) moveProjectEnvLocked(path, destination string) {
 			server.projectEnv[remoteapi.MovedProject(path, destination, project)] = env
 		}
 	}
+	for project, model := range server.projectModels { // their default models too (project_model.go)
+		if !remoteapi.ProjectWithin(path, project) {
+			continue
+		}
+		delete(server.projectModels, project)
+		if destination != "" {
+			server.projectModels[remoteapi.MovedProject(path, destination, project)] = model
+		}
+	}
 }

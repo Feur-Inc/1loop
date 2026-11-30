@@ -221,6 +221,8 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["POST /api/projects/memory"] = server.projectFiles(remoteapi.SaveProjectMemory)
 	routes["GET /api/projects/env"] = server.readProjectEnv
 	routes["POST /api/projects/env"] = server.saveProjectEnv
+	routes["GET /api/projects/model"] = server.readProjectModel
+	routes["POST /api/projects/model"] = server.saveProjectModel
 	routes["POST /api/naming-model"] = server.setNamingModel
 	routes["GET /api/devices"] = server.pairedDevices
 	routes["POST /api/devices/{id}/revoke"] = server.revokePairedDevice

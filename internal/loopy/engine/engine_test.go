@@ -1046,3 +1046,45 @@ func TestTheUserTakesTheBrowser(t *testing.T) {
 		t.Errorf("heard %q", heardText)
 	}
 }
+
+func TestReactQuietAndWithReply(t *testing.T) {
+	e, _ := wake(t, t.TempDir(), func(m []heard) any {
+		if last(m).Role == "tool" {
+			if strings.Contains(lastUser(m), "merci") {
+				return "De rien !"
+			}
+			// Even if the model emits filler text after a quiet reaction, it must not be shown.
+			return "Reacted."
+		}
+		if strings.Contains(lastUser(m), "merci") {
+			return call{name: "loopy_react", args: map[string]any{"reaction": "heart", "quiet": false}}
+		}
+		return call{name: "loopy_react", args: map[string]any{"reaction": "thumbs_up", "quiet": true}}
+	})
+
+	// Quiet reaction: reaction is set, no Loopy bubble is added.
+	e.Send("ok", nil)
+	until(t, "quiet react done", e.idle)
+	msgs := e.View().Messages
+	if len(msgs) != 1 || msgs[0].From != "me" || msgs[0].Reaction != "thumbs_up" {
+		t.Fatalf("quiet react: got %+v, want only user message with thumbs_up", msgs)
+	}
+
+	// Non-quiet reaction: reaction is set AND Loopy's reply bubble is shown.
+	e.Send("merci !", nil)
+	until(t, "reply react done", e.idle)
+	msgs = e.View().Messages
+	if len(msgs) != 3 || msgs[1].From != "me" || msgs[1].Reaction != "heart" || msgs[2].From != "loopy" || msgs[2].Text != "De rien !" {
+		t.Fatalf("reply react: got %+v", msgs)
+	}
+
+	// Empty answer after a reaction must not surface as an error note.
+	r := &run{reacted: true}
+	e.mu.Lock()
+	e.run = r
+	e.mu.Unlock()
+	e.finish(t.Context(), r, agent.ErrEmptyAnswer)
+	if len(e.View().Messages) != 3 {
+		t.Fatalf("empty answer after react added unexpected message: %+v", e.View().Messages)
+	}
+}

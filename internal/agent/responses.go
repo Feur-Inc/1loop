@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -13,6 +14,10 @@ import (
 	"1loop/internal/sse"
 	"1loop/internal/usage"
 )
+
+// ErrEmptyAnswer is returned when a model finishes a response with neither text
+// nor tool calls.
+var ErrEmptyAnswer = errors.New("The model answered with nothing. Send your message again.")
 
 // responsesInput converts stored messages into Responses API input items.
 func responsesInput(messages []Message) []any {
@@ -287,7 +292,7 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 			if out.Content == "" && len(out.ToolCalls) == 0 {
 				// Nothing to show and nothing to run: say so rather than
 				// end the turn in silence.
-				return fmt.Errorf("The model answered with nothing. Send your message again.")
+				return ErrEmptyAnswer
 			}
 		}
 		return nil

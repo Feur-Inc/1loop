@@ -376,6 +376,9 @@ func currentRowInks() rowInks {
 // refreshed only when something shows differently. menu, when given, is the
 // row's ⋯ (withMore); wrap places the row in the list.
 func (ui *desktopUI) reuseRow(key string, fresh *tapRow, wrap func(fyne.CanvasObject) fyne.CanvasObject, menu func(anchor fyne.CanvasObject) *sheet) fyne.CanvasObject {
+	if menu != nil { // what withMore gives a row: kept rows take it from the fresh one (#726)
+		fresh.endInset, fresh.tips = moreButtonInset(), ui.tips
+	}
 	if kept := ui.sideRows[key]; kept != nil && kept.row != nil && (kept.menu == nil) == (menu == nil) && kept.row.style == fresh.style {
 		row := kept.row
 		changed := row.text != fresh.text || row.icon != fresh.icon || row.selected != fresh.selected ||

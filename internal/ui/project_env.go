@@ -73,6 +73,16 @@ func (ui *desktopUI) moveProjectEnv(path, destination string) {
 			ui.projectEnv[prefix+remoteapi.MovedProject(path, destination, project)] = env
 		}
 	}
+	for key, model := range ui.projectModels { // their default models too (project_model.go)
+		project, ok := strings.CutPrefix(key, prefix)
+		if !ok || !remoteapi.ProjectWithin(path, project) {
+			continue
+		}
+		delete(ui.projectModels, key)
+		if destination != "" {
+			ui.projectModels[prefix+remoteapi.MovedProject(path, destination, project)] = model
+		}
+	}
 }
 
 // runEnv is the variables of the project a chat of this computer or of an

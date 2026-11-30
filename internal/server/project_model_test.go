@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,6 +46,18 @@ func TestServerProjectModel(t *testing.T) {
 	if code, body := call("GET", "/api/projects/model?path="+project, nil, true); code != 200 || !strings.Contains(body, `"model":"big"`) || !strings.Contains(body, `"effort":"high"`) {
 		t.Fatalf("read back: %d %s", code, body)
 	}
+	// It follows the project renamed (before its chats run: a rename waits for them).
+	if code, body := call("POST", "/api/projects/rename", map[string]any{"path": project, "name": "renamed"}, true); code != 200 {
+		t.Fatalf("rename: %d %s", code, body)
+	}
+	renamed := filepath.Join(filepath.Dir(project), "renamed")
+	server.mu.Lock()
+	moved, left := server.projectModels[renamed], server.projectModels[project]
+	server.mu.Unlock()
+	if moved.Model != "big" || left.Model != "" {
+		t.Fatalf("after a rename: %+v at the new path, %+v at the old one", moved, left)
+	}
+	project = renamed
 	newChat := func(workspace string) agent.Config {
 		code, body := call("POST", "/api/send", map[string]any{"text": "hi", "workspace": workspace}, true)
 		if code != 200 {

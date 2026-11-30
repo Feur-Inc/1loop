@@ -233,10 +233,13 @@ silently install it on users' devices.
      bash release.sh
    ```
 
-   `release.sh` builds all the downloads (the scripts above), signs
-   the manifest, pushes the files to `gh-pages`, and creates the matching
-   GitHub release. The results are also kept locally in `dist/VERSION/`.
-   Do not reuse a version already published.
+   Run it on the stable tag the CI created (`git fetch --tags`, then
+   `git checkout v0.4.0`): the CI's semantic-release creates the tag and the
+   GitHub release ([CONTRIBUTING.md](../CONTRIBUTING.md)), `release.sh`
+   never does. It builds all the downloads (the scripts above) with the
+   tag's version, signs the manifest, pushes the files to `gh-pages`, and
+   adds the release APK to the GitHub release. The results are also kept
+   locally in `dist/VERSION/`.
 5. **Wait for Pages to deploy, then verify.** Open the release page and
    [`updates/latest.json`](https://feur-inc.github.io/1loop/updates/latest.json). The manifest is a signed envelope, rather
    than plain release notes; let an installed app verify it with

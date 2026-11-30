@@ -1,8 +1,9 @@
 name: Pull request title
 
-# A pull request's title is the commit semantic-release reads for it: a
-# merge commit's message is "Merge pull request #N from …" then the title
-# (.releaserc.yaml). It must follow Conventional Commits, "type(scope):
+# A pull request's title is the commit semantic-release reads for it: the
+# squashed commit of a pull request into dev, or the message of a merge
+# commit, "Merge pull request #N from …" then the title (.releaserc.yaml).
+# It must follow Conventional Commits, "type(scope):
 # subject", for the release to have the right version and notes
 # (CONTRIBUTING.md). The scope is free: loopy, ui, android, agent… or
 # several, "loopy,agent".

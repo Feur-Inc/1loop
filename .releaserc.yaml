@@ -18,8 +18,9 @@ branches:
   - { name: dev, prerelease: alpha, channel: alpha }
 
 plugins:
-  # GitHub merge commits read "Merge pull request #N from …", then the pull
-  # request's title: the title is the commit read here.
+  # Pull requests into dev are squashed: their commit is their title. The
+  # merge commit of dev into main reads "Merge pull request #N from …", then
+  # the pull request's title: the title is the commit read here.
   - - "@semantic-release/commit-analyzer"
     - preset: conventionalcommits
       parserOpts: &merges

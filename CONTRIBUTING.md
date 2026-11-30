@@ -1,105 +1,99 @@
-# Contribuer : titres de PR et versions
+# Contributing: pull request titles and versions
 
-Les versions de 1loop sortent toutes seules : à chaque push sur `dev` ou
-`main`, la CI ([`ci.yml`](.github/workflows/ci.yml)) lance
-[semantic-release](https://semantic-release.org), qui lit ce qui a été fusionné
-depuis le dernier tag, choisit la version suivante, crée le tag (`v0.4.0-alpha.3`),
-publie la release GitHub avec les téléchargements signés et écrit ses notes.
-La configuration est dans [`.releaserc.yaml`](.releaserc.yaml).
+1loop's versions are released by the CI. On every push on `dev` or `main`,
+[`ci.yml`](.github/workflows/ci.yml) runs
+[semantic-release](https://semantic-release.org): it reads what was merged
+since the last tag, picks the next version, tags it (`v0.4.0-alpha.3`),
+publishes the GitHub release with the signed downloads and writes its notes.
+Its configuration is [`.releaserc.yaml`](.releaserc.yaml).
 
-| Branche   | Publie                         | Exemple          |
-|-----------|--------------------------------|------------------|
-| `dev`     | des alphas                     | `0.4.0-alpha.3`  |
-| `main`    | des bêtas (plus tard : stable) | `0.4.0-beta.1`   |
-| `release` | rien pour l'instant (voir plus bas) | `0.3.2`     |
+| Branch    | Publishes                       | Example         |
+|-----------|---------------------------------|-----------------|
+| `dev`     | alphas                          | `0.4.0-alpha.3` |
+| `main`    | betas (later: stable releases)  | `0.4.0-beta.1`  |
+| `release` | nothing for now (see below)     | `0.3.2`         |
 
-## Le titre de la PR
+## The pull request title
 
-Le titre d'une PR est ce que semantic-release lit pour elle : GitHub écrit le
-message du merge commit `Merge pull request #N from …` suivi du titre. Il suit
-[Conventional Commits](https://www.conventionalcommits.org/fr/) :
+A pull request's title is what semantic-release reads for it, so it follows
+[Conventional Commits](https://www.conventionalcommits.org/):
 
-    type(portée): sujet
+    type(scope): subject
 
-La vérification **Pull request title** le contrôle sur chaque PR
-([`pr-title.yml`](.github/workflows/pr-title.yml)). La portée est facultative
-et libre : `loopy`, `ui`, `android`, `agent`, `server`, `web`… ou plusieurs,
+The **Pull request title** check verifies it on every pull request
+([`pr-title.yml`](.github/workflows/pr-title.yml)). The scope is optional and
+free: `loopy`, `ui`, `android`, `agent`, `server`, `web`… or several,
 `loopy,agent`.
 
-| Titre réel                                                              | Titre Conventional Commits |
-|-------------------------------------------------------------------------|----------------------------|
-| #734 Loopy: pictures pasted, dropped or picked reach the model; sent ones show | `feat(loopy): les images collées, déposées ou choisies arrivent au modèle` |
-| #718 Phone: Usage as the desktop's: in the drawer, a tab per account   | `feat(android): l'usage comme sur le bureau, un onglet par compte` |
-| #761 Prompt editor: no jump at each new line when expanded              | `fix(ui): l'éditeur agrandi ne saute plus à chaque nouvelle ligne` |
-| #744 Loopy: quiet runs say nothing, "needs you" cards close…            | `fix(loopy): les exécutions sans rien à dire restent muettes` |
-| #736 Browser: Chrome has 60 s to start, not chromedp's 20 (flaky CI test) | `fix(browser): Chrome a 60 s pour démarrer, pas 20` |
-| #757 TODO check: going on is the rule…                                  | `fix(agent): la vérification des TODO continue par défaut` |
-| cette PR                                                                | `ci: release automatique avec semantic-release` |
+| Title as merged                                                           | Conventional Commits title |
+|---------------------------------------------------------------------------|----------------------------|
+| #734 Loopy: pictures pasted, dropped or picked reach the model; sent ones show | `feat(loopy): pasted, dropped or picked pictures reach the model` |
+| #718 Phone: Usage as the desktop's: in the drawer, a tab per account       | `feat(android): usage as on the desktop, a tab per account` |
+| #761 Prompt editor: no jump at each new line when expanded                  | `fix(ui): no jump at each new line in the expanded prompt editor` |
+| #744 Loopy: quiet runs say nothing, "needs you" cards close…                | `fix(loopy): quiet runs say nothing` |
+| #736 Browser: Chrome has 60 s to start, not chromedp's 20 (flaky CI test)   | `fix(browser): give Chrome 60 s to start, not 20` |
+| #757 TODO check: going on is the rule…                                      | `fix(agent): the TODO check goes on by default` |
+| this pull request                                                           | `ci: automatic releases with semantic-release` |
 
-## Quelle version ?
+## Which version?
 
-| Le titre commence par                         | Version | Exemple après `0.4.2` |
-|-----------------------------------------------|---------|-----------------------|
-| `feat:`                                       | mineure | `0.5.0`               |
-| `fix:`, `perf:`                               | patch   | `0.4.3`               |
-| `refactor:`, `docs:`, `test:`, `build:`, `ci:`, `chore:`, `revert:` | aucune | pas de release |
-| un `!` avant les `:` (`feat(server)!: …`), ou `BREAKING CHANGE:` dans la description | majeure | `1.0.0` |
+| The title starts with                         | Version | After `0.4.2` |
+|-----------------------------------------------|---------|---------------|
+| `feat:`                                       | minor   | `0.5.0`       |
+| `fix:`, `perf:`                               | patch   | `0.4.3`       |
+| `refactor:`, `docs:`, `test:`, `build:`, `ci:`, `chore:`, `revert:` | none | no release |
+| a `!` before the `:` (`feat(server)!: …`), or `BREAKING CHANGE:` in the description | major | `1.0.0` |
 
-Attention au `!` : même en `0.x`, il fait passer à `1.0.0`.
+Mind the `!`: even from `0.x`, it goes to `1.0.0`.
 
-Sur `dev` et `main`, le numéro du dessus est celui de la prochaine version
-stable, et le dernier chiffre compte les alphas ou les bêtas :
-`0.4.0-alpha.1`, `0.4.0-alpha.2`… Un push qui n'apporte que des `chore`,
-`docs`, `ci`… ne publie rien ; la CI vérifie et construit quand même.
+On `dev` and `main`, the numbers are those of the next stable version, and
+the last one counts the alphas or betas: `0.4.0-alpha.1`, `0.4.0-alpha.2`… A
+push that brings only `chore`, `docs`, `ci`… publishes nothing; the CI still
+checks and builds it.
 
-## Fusionner
+## Merging
 
-- **PR vers `dev` : « Create a merge commit »**, comme aujourd'hui. Seul le
-  titre de la PR compte ; les commits de la branche peuvent être écrits
-  librement. S'ils suivent eux aussi Conventional Commits, ils comptent aussi
-  et apparaissent une deuxième fois dans les notes.
-- Avec **« Squash and merge »**, le titre de la PR devient le message du commit,
-  sauf pour une PR d'un seul commit : GitHub reprend alors le message de ce
-  commit (réglage actuel du dépôt). Il faut le corriger à la main s'il ne suit
-  pas le format.
-- **`dev` → `main` : toujours un merge commit, jamais de squash**, pour que
-  `main` garde chaque PR et que la bêta ait la bonne version et des notes
-  complètes. Titre : `chore(release): bêta 0.4.0` ; `chore` ne compte pas
-  pour la version.
+- **Pull requests into `dev`: "Squash and merge".** The squashed commit takes
+  the pull request's title ("Default commit message: Pull request title"), so
+  the commits of the branch can be written freely and each pull request is
+  one line in the notes.
+- **`dev` into `main`: always "Create a merge commit", never a squash**, so
+  that `main` keeps each pull request: the beta gets the right version and
+  complete notes. Title: `chore(release): beta 0.4.0`; `chore` does not count
+  for the version. semantic-release reads the title in the merge commit's
+  message too (`Merge pull request #N from …`, then the title).
 
-## Une alpha, une bêta
+## An alpha, a beta
 
-- **Alpha** : fusionner dans `dev` une PR `feat` ou `fix`. Une fois les cinq
-  builds réussis, la CI publie `v0.4.0-alpha.N` (prerelease), avec les
-  téléchargements et l'image `ghcr.io/feur-inc/1loop-server:alpha` (et
-  `:0.4.0-alpha.N`, `-slim`). Seules les trois dernières releases alpha restent
-  sur GitHub ; leurs tags restent.
-- **Bêta** : ouvrir la PR `dev` → `main` et la fusionner par merge commit. La
-  CI publie `v0.4.0-beta.N`, image `:beta`.
-- Les builds reçoivent la version par le fichier `VERSION`, que la CI remplit
-  avant de construire (binaires Go avec `-ldflags`, `versionName` et
-  `versionCode` Android, noms des paquets). Le `VERSION` du dépôt n'est plus
-  mis à jour : il sert aux builds locaux et aux builds de PR
+- **Alpha**: squash a `feat` or `fix` pull request into `dev`. Once the five
+  builds succeeded, the CI publishes the prerelease `v0.4.0-alpha.N` with the
+  downloads, and the image `ghcr.io/feur-inc/1loop-server:alpha` (and
+  `:0.4.0-alpha.N`, `-slim`). Only the three newest alpha releases stay on
+  GitHub; their tags stay.
+- **Beta**: open the pull request from `dev` into `main` and merge it with a
+  merge commit. The CI publishes `v0.4.0-beta.N`, image `:beta`.
+- The builds get the version through the `VERSION` file, which the CI fills
+  in before building (Go binaries through `-ldflags`, Android `versionName`
+  and `versionCode`, package names). The repository's `VERSION` is not updated:
+  it is the version of local builds and of pull request builds
   (`0.3.2-alpha.199.a2e2d63`).
 
-## La branche `release` et le passage de `main` en stable
+## The `release` branch, and making `main` the stable branch
 
-semantic-release veut au moins une branche stable, et ignore celles qui
-n'existent pas sur GitHub. Tant que `main` publie des bêtas, cette branche est
-`release` : elle part de `v0.3.2` et personne n'y pousse.
+semantic-release needs at least one stable branch, and ignores those that do
+not exist on GitHub. While `main` publishes betas, that branch is `release`:
+it starts at `v0.3.2` and nobody pushes to it.
 
-    git push origin 'v0.3.2^{commit}:refs/heads/release'
+To make `main` publish the stable releases, in this order:
 
-Pour que `main` publie les versions stables, dans cet ordre :
-
-1. Une PR vers `dev`, `chore(release): main publie les versions stables`, qui
-   remplace dans `.releaserc.yaml` la ligne de `main` par `- main`.
-2. Supprimer la branche `release` sur GitHub.
-3. Fusionner `dev` dans `main` (merge commit) : la CI publie `v0.4.0`.
-4. Fusionner `main` dans `dev`, pour que les alphas suivantes partent de
-   `0.4.0` (`0.5.0-alpha.1`) et non plus de `0.3.2`.
-
-Aujourd'hui, une version stable se publie encore avec `release.sh`
-([docs/BUILD.md](docs/BUILD.md#publishing-a-release)) : APK signé avec la clé de
-release, manifeste de mise à jour sur GitHub Pages. Avant l'étape 1, la CI
-doit savoir le faire, sinon `release.sh` trouvera le tag `v0.4.0` déjà pris.
+1. A pull request into `dev`, `chore(release): main publishes the stable
+   releases`, that replaces `main`'s line in `.releaserc.yaml` by `- main`.
+2. Delete the `release` branch on GitHub.
+3. Merge `dev` into `main` (merge commit): the CI publishes `v0.4.0`.
+4. Merge `main` into `dev`, so that the next alphas start from `0.4.0`
+   (`0.5.0-alpha.1`), no longer from `0.3.2`.
+5. Publish the in-app update with `release.sh`
+   ([docs/BUILD.md](docs/BUILD.md#publishing-a-release)): from the `v0.4.0`
+   tag, it builds and signs the release APK and the update manifest, publishes
+   them on GitHub Pages, and adds the APK to the release. It no longer creates
+   the tag nor the release.

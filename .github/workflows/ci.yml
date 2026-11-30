@@ -25,12 +25,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # semantic-release and its plugins, at exact versions.
-  SEMANTIC_RELEASE: >-
-    npx --yes -p semantic-release@25.0.9 -p @semantic-release/exec@7.1.0
-    -p conventional-changelog-conventionalcommits@9.3.1 semantic-release
-
 jobs:
   # semantic-release's dry run: the next release's version, or nothing when
   # no feat, fix or breaking change was merged since the last tag. It checks
@@ -54,13 +48,16 @@ jobs:
         with:
           node-version: '24'
 
+      # semantic-release and its plugins, as package-lock.json pins them.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Ask semantic-release
         id: next
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          $SEMANTIC_RELEASE --dry-run
+          npx --no semantic-release --dry-run
           # .releaserc.yaml writes the next version in VERSION.
           git diff --quiet -- VERSION || echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
 
@@ -366,6 +363,8 @@ jobs:
         with:
           node-version: '24'
 
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
@@ -412,7 +411,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # .releaserc.yaml stops if the version is no longer the downloads'.
           EXPECTED_VERSION: ${{ needs.version.outputs.version }}
-        run: $SEMANTIC_RELEASE
+        run: npx --no semantic-release
 
       # Only alpha prereleases count: the former alpha-N and the
       # v0.4.0-alpha.N. Their tags stay: semantic-release numbers the next

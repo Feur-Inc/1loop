@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "description": "The release tools of the CI (.releaserc.yaml, CONTRIBUTING.md): npm ci, then npx semantic-release.",
+  "devDependencies": {
+    "@semantic-release/exec": "7.1.0",
+    "conventional-changelog-conventionalcommits": "9.3.1",
+    "semantic-release": "25.0.9"
+  }
+}

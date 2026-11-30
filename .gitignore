@@ -18,6 +18,8 @@
 /dist/
 # nix build (make nix).
 /result
+# The CI's release tools (package.json).
+/node_modules/
 
 # The maintainer's own notes, design drafts and AI agent settings: kept
 # locally only.

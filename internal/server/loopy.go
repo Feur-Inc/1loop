@@ -215,7 +215,7 @@ func loopyModels(choices map[string]agent.ModelChoice, connections []agent.Conne
 	}
 	out := []loopy.Model{}
 	for label, choice := range choices {
-		if enabled[choice.Connection.ID] && choice.Connection.Provider != "antigravity" && choice.Connection.Provider != "chatgptweb" {
+		if enabled[choice.Connection.ID] && choice.Connection.Provider != "chatgptweb" {
 			out = append(out, loopy.Model{Connection: choice.Connection.ID, ID: choice.ID, Label: label, Efforts: choice.Efforts})
 		}
 	}

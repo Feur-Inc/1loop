@@ -25,7 +25,7 @@ import (
 // tabFamily is a tab's family: its rank in the strip and its name.
 func tabFamily(tab panelTab) (int, string) {
 	switch strings.TrimPrefix(tab.kind, "server:") {
-	case "todo":
+	case "todo", "commands":
 		return 0, "Tasks"
 	case "review":
 		return 1, "Review"

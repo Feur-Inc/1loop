@@ -43,29 +43,57 @@ func moodOf(state, label string) loopyMood {
 	return loopyMood{label, colLink} // thinking, reading, typing…
 }
 
-// moodPill is the dot and the word under the face.
+// moodPill is the dot and the word under the face. A long word (a browser
+// action's address) is cut with "…" at the sidebar's width: it never makes
+// the sidebar wider, which pushed the face out of sight.
 type moodPill struct {
 	dot  *canvas.Circle
 	text *canvas.Text
+	word string // what text shows whole, when it fits
 	box  fyne.CanvasObject
 }
 
 func newMoodPill() *moodPill {
 	pill := &moodPill{dot: canvas.NewCircle(colAdded), text: textLine("", 13, colMuted)}
-	dot := container.NewGridWrap(fyne.NewSquareSize(8), pill.dot)
-	pill.box = container.NewCenter(container.NewHBox(container.NewCenter(dot), pill.text))
+	pill.box = container.New(moodPillLayout{pill}, pill.dot, pill.text)
 	return pill
 }
 
 func (pill *moodPill) set(mood loopyMood) {
-	if pill.text.Text != mood.word {
-		pill.text.Text = mood.word
-		pill.text.Refresh()
+	if pill.word != mood.word {
+		pill.word = mood.word
+		pill.box.Refresh() // laid out again: the word is cut at the room it has
 	}
 	if pill.dot.FillColor != color.Color(mood.dot) {
 		pill.dot.FillColor = mood.dot
 		pill.dot.Refresh()
 	}
+}
+
+// moodPillLayout centres the dot and the word, the word cut to the width.
+type moodPillLayout struct{ pill *moodPill }
+
+const moodDot, moodGap = 8, 6
+
+func (layoutSpec moodPillLayout) MinSize([]fyne.CanvasObject) fyne.Size {
+	text := layoutSpec.pill.text
+	// As narrow as a dot and "…": the sidebar's width decides the rest.
+	return fyne.NewSize(moodDot+moodGap+textSize("…", text.TextSize, text.TextStyle).Width, textSize("Ag", text.TextSize, text.TextStyle).Height)
+}
+
+func (layoutSpec moodPillLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
+	pill := layoutSpec.pill
+	shown := fitText(pill.word, pill.text.TextSize, pill.text.TextStyle, size.Width-moodDot-moodGap)
+	if pill.text.Text != shown {
+		pill.text.Text = shown
+		pill.text.Refresh()
+	}
+	width := moodDot + moodGap + textSize(shown, pill.text.TextSize, pill.text.TextStyle).Width
+	left := fyne.Max(0, (size.Width-width)/2)
+	pill.dot.Resize(fyne.NewSquareSize(moodDot))
+	pill.dot.Move(fyne.NewPos(left, (size.Height-moodDot)/2))
+	pill.text.Resize(fyne.NewSize(width-moodDot-moodGap, size.Height))
+	pill.text.Move(fyne.NewPos(left+moodDot+moodGap, (size.Height-pill.text.MinSize().Height)/2))
 }
 
 // sleepZ are the "zzZ" rising from the face while Loopy sleeps: three

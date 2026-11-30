@@ -860,7 +860,7 @@ func (mode *loopyMode) welcome() []fyne.CanvasObject {
 	var out []fyne.CanvasObject
 	for _, text := range []string{"Hi, I'm Loopy. I take care of the everyday things: mail, errands, reminders, and the coding tasks I can hand to an agent in your projects. I always ask before anything that matters.",
 		"Tell me what you need, and how you like things: I learn your ways as we talk."} {
-		bubble := newLoopyBubble(text, false, "")
+		bubble := newLoopyBubble(mode.ui, text, false, "")
 		mode.welcomeBubbles = append(mode.welcomeBubbles, bubble)
 		out = append(out, padded(3, 3, 0, 0, bubble.row))
 	}
@@ -958,7 +958,7 @@ func (mode *loopyMode) draw(row *loopyRow, message loopy.Message) {
 		if text == "" && len(pictures) > 0 {
 			text = "📷 " + path.Base(pictures[0])
 		}
-		row.bubble = newLoopyBubble(text, true, message.Reaction)
+		row.bubble = newLoopyBubble(mode.ui, text, true, message.Reaction)
 		if message.Pending {
 			row.bubble.dim()
 		}
@@ -972,9 +972,11 @@ func (mode *loopyMode) draw(row *loopyRow, message loopy.Message) {
 		fill.StrokeColor = colBorderSoft
 		fill.StrokeWidth = 1
 		row.glass = newLoopyResponseGlass(fill)
-		row.object = padded(3, 3, 34, 0, container.NewStack(row.glass.object(), padded(10, 10, 14, 14, newMarkdownView(message.Text).box)))
+		view := newMarkdownView(message.Text)
+		view.layer = newSelectLayer(mode.ui, view.box) // selected as an answer is
+		row.object = padded(3, 3, 34, 0, container.NewStack(row.glass.object(), padded(10, 10, 14, 14, container.NewStack(view.box, view.layer))))
 	default:
-		row.bubble = newLoopyBubble(message.Text, false, message.Reaction)
+		row.bubble = newLoopyBubble(mode.ui, message.Text, false, message.Reaction)
 		row.bubble.onMenu = func() { mode.reactMenu(message, row.bubble) }
 		row.object = padded(3, 3, 0, 0, row.bubble.row)
 	}

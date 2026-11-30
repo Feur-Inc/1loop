@@ -144,12 +144,15 @@ func (l loopyGlassLayout) MinSize([]fyne.CanvasObject) fyne.Size {
 // ---------------------------------------------------------------------------
 // Bubbles.
 
-// loopyBubble is one message in a bubble.
+// loopyBubble is one message in a bubble. Its text can be selected, as an
+// answer's (selection.go), across the bubbles too (chatSelection).
 type loopyBubble struct {
 	id       string
+	ui       *desktopUI
 	row      *fyne.Container
 	box      *fyne.Container
 	text     *flowText
+	layer    *selectLayer
 	fill     *canvas.Rectangle
 	glass    *loopyResponseGlass
 	avatar   *loopyFace
@@ -161,8 +164,8 @@ type loopyBubble struct {
 
 const loopyBubbleMax = 460
 
-func newLoopyBubble(text string, mine bool, reaction string) *loopyBubble {
-	bubble := &loopyBubble{mine: mine, reaction: reaction}
+func newLoopyBubble(ui *desktopUI, text string, mine bool, reaction string) *loopyBubble {
+	bubble := &loopyBubble{ui: ui, mine: mine, reaction: reaction}
 	ink := colText
 	fill := colSurface
 	if mine {
@@ -178,9 +181,12 @@ func newLoopyBubble(text string, mine bool, reaction string) *loopyBubble {
 		bubble.glass = newLoopyResponseGlass(bubble.fill)
 		bg = bubble.glass.object()
 	}
+	bubble.layer = newSelectLayer(ui, bubble.text)
+	// The tap lies over the layer for the right click only: the layer
+	// below still takes the presses, drags and hovering.
 	tap := &bubbleTap{bubble: bubble}
 	tap.ExtendBaseWidget(tap)
-	bubble.box = container.NewStack(bg, padded(8, 8, 13, 13, bubble.text), tap)
+	bubble.box = container.NewStack(bg, padded(8, 8, 13, 13, container.NewStack(bubble.text, bubble.layer)), tap)
 	var avatar fyne.CanvasObject = spacer(0, 0)
 	if !mine {
 		bubble.avatar = newLoopyFace(26, "idle", false, true)
@@ -246,7 +252,8 @@ func (bubble *loopyBubble) dim() {
 	bubble.fill.FillColor = withAlpha(colAmber, 0.5)
 }
 
-// bubbleTap opens a bubble's reactions on a right click.
+// bubbleTap opens a bubble's reactions on a right click, unless text is
+// selected: the selection's menu opens then (selectionMenu).
 type bubbleTap struct {
 	widget.BaseWidget
 	bubble *loopyBubble
@@ -255,6 +262,9 @@ type bubbleTap struct {
 func (tap *bubbleTap) CreateRenderer() fyne.WidgetRenderer { return emptyRenderer{} }
 func (tap *bubbleTap) Tapped(*fyne.PointEvent)             {}
 func (tap *bubbleTap) TappedSecondary(*fyne.PointEvent) {
+	if ui := tap.bubble.ui; ui != nil && ui.selected != nil && ui.selected.selectedText() != "" {
+		return
+	}
 	if tap.bubble.onMenu != nil {
 		tap.bubble.onMenu()
 	}

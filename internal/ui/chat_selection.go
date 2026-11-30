@@ -70,7 +70,7 @@ type placed struct {
 }
 
 // layers are the conversation's selection layers, in reading order, those
-// out of sight too.
+// out of sight too: Loopy's while it is shown (loopy_cards.go).
 func (chatSel *chatSelection) layers() []placed {
 	var found []placed
 	var walk func(fyne.CanvasObject, bool)
@@ -88,8 +88,10 @@ func (chatSel *chatSelection) layers() []placed {
 			}
 		}
 	}
-	if chatSel.ui.transcript != nil {
-		walk(chatSel.ui.transcript, true)
+	if ui := chatSel.ui; ui.inLoopy && ui.loopy != nil && ui.loopy.feed != nil {
+		walk(ui.loopy.feed, true)
+	} else if ui.transcript != nil {
+		walk(ui.transcript, true)
 	}
 	if app := fyne.CurrentApp(); app != nil {
 		driver := app.Driver()

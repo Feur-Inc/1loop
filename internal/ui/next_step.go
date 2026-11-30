@@ -118,8 +118,11 @@ func (ui *desktopUI) sendReply(chat *conversation, text string) {
 	if chat != ui.current {
 		return
 	}
-	if ui.server != nil {
-		ui.server.post(ui.server.current, text, "send", nil, nil, "sending:"+core.Identifier()+"|"+ui.server.draftKey(ui.server.current))
+	if chat.server != nil {
+		if chat.server.sending(sendKey(chat.serverID)) {
+			return
+		}
+		chat.server.post(chat.serverID, text, "send", nil, nil, "sending:"+core.Identifier()+"|"+chat.server.draftKey(chat.serverID))
 		return
 	}
 	message := agent.PromptMessage(text, nil, nil)

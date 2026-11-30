@@ -238,7 +238,7 @@ func (host loopyDesktop) config(settings loopy.Settings, workspace string) (agen
 func (host loopyDesktop) Models() (out []loopy.Model) {
 	host.on(func() {
 		for label, choice := range host.ui.choices {
-			if choice.Connection.Enabled && choice.Connection.Provider != "antigravity" && choice.Connection.Provider != "chatgptweb" {
+			if choice.Connection.Enabled && choice.Connection.Provider != "chatgptweb" {
 				out = append(out, loopy.Model{Connection: choice.Connection.ID, ID: choice.ID, Label: label, Efforts: choice.Efforts})
 			}
 		}

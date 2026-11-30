@@ -263,9 +263,8 @@ jobs:
           "$sdkmanager" --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370' >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
-      # The CI builds only the debug app, signed with the shared debug key of
-      # the repository. The release key (secret ANDROID_SIGNING_BUNDLE) is kept
-      # for later but never used here: releases are built and signed locally.
+      # Every build makes the debug app, signed with the shared debug key of
+      # the repository; a beta also makes the release app (next step).
       - name: Android — unit tests, lint, debug APK and native sources
         if: matrix.platform == 'android'
         run: |
@@ -273,6 +272,21 @@ jobs:
           ./android/gradlew -p android --no-daemon :app:testDebugUnitTest :app:lintDebug \
             --warning-mode fail --console=plain
           packaging/android/build.sh debug
+
+      # A beta is also the release app, signed with the release key (secret
+      # ANDROID_SIGNING_BUNDLE, docs/BUILD.md): installed release apps update
+      # to it, then to the next beta and the stable release.
+      - name: Android — release APK of a beta
+        if: matrix.platform == 'android' && contains(needs.version.outputs.version, '-beta.')
+        env:
+          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_SIGNING_BUNDLE" || { echo 'The ANDROID_SIGNING_BUNDLE secret is missing' >&2; exit 1; }
+          trap 'rm -rf android/signing' EXIT
+          (umask 077 && mkdir -p android/signing &&
+            base64 -d <<< "$ANDROID_SIGNING_BUNDLE" | tar -xz -C android/signing 1loop-release.p12 release.properties)
+          packaging/android/build.sh release
 
       # Kept a day, for the release job.
       - name: Keep the downloads for the release
@@ -398,6 +412,8 @@ jobs:
             "1loop-$VERSION-debug.apk"
             "1loop-$VERSION-android-native-sources.zip"
           )
+          # A beta also has the release app.
+          [[ $VERSION != *-beta.* ]] || assets+=("1loop-$VERSION.apk")
           # Only the expected files may be published: none unsigned beside them.
           unexpected=$(ls dist | grep -vxF "${assets[@]/#/-e}" || true)
           if [ -n "$unexpected" ]; then printf 'Unexpected files in the downloads:\n%s\n' "$unexpected" >&2; exit 1; fi
@@ -414,6 +430,47 @@ jobs:
           # .releaserc.yaml stops if the version is no longer the downloads'.
           EXPECTED_VERSION: ${{ needs.version.outputs.version }}
         run: npx --no -- semantic-release
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        if: contains(needs.version.outputs.version, '-beta.')
+        with:
+          go-version-file: go.mod
+
+      # Installed betas read updates/beta.json on the release page
+      # (internal/update.BetaManifestURL, Updates.kt). It is signed like
+      # latest.json and points at this release's files; release.sh replaces
+      # it with the stable release's manifest.
+      - name: Publish the beta's in-app update
+        if: contains(needs.version.outputs.version, '-beta.')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_KEY_PEM: ${{ secrets.RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          (umask 077 && printf '%s\n' "$RELEASE_KEY_PEM" > "$work/release-key.pem")
+          gh release view "v$VERSION" --json body --jq .body > "$work/notes.md"
+          releases="https://github.com/$GH_REPO/releases"
+          go run ./cmd/1loop-release manifest -key "$work/release-key.pem" -version "$VERSION" \
+            -base "$releases/download/v$VERSION" -page "$releases/tag/v$VERSION" -notes "$work/notes.md" \
+            "desktop-linux-amd64=dist/1loop-$VERSION-linux-amd64.tar.gz" \
+            "server-linux-amd64=dist/1loop-server-$VERSION-linux-amd64" \
+            "desktop-windows-amd64=dist/1loop-$VERSION-windows-amd64.exe" \
+            "server-windows-amd64=dist/1loop-server-$VERSION-windows-amd64.exe" \
+            "android=dist/1loop-$VERSION.apk" > "$work/beta.json"
+
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" fetch -q origin gh-pages
+          git worktree add -q --detach "$work/pages" FETCH_HEAD
+          mkdir -p "$work/pages/updates"
+          cp "$work/beta.json" "$work/pages/updates/beta.json"
+          git -C "$work/pages" add updates/beta.json
+          git -C "$work/pages" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Beta $VERSION"
+          git -C "$work/pages" -c http.extraHeader="$auth" push -q origin HEAD:gh-pages
 
       # Only alpha prereleases count: the former alpha-N and the
       # v0.4.0-alpha.N. Their tags stay: semantic-release numbers the next

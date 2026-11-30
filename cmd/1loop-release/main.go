@@ -127,8 +127,8 @@ func manifest(args []string) {
 		notes, _, _ = strings.Cut(string(raw), inAppEnd)
 		notes = strings.TrimSpace(notes)
 	}
-	out := update.Manifest{Version: *version, Code: update.Code(*version), Date: time.Now().UTC().Format("2006-01-02"),
-		Notes: notes, Page: *page, Files: map[string]update.File{}}
+	out := update.Manifest{Version: *version, Code: update.Code(*version), AndroidCode: update.AndroidCode(*version),
+		Date: time.Now().UTC().Format("2006-01-02"), Notes: notes, Page: *page, Files: map[string]update.File{}}
 	for _, argument := range flags.Args() {
 		platform, path, found := strings.Cut(argument, "=")
 		if !found {

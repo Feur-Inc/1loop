@@ -33,6 +33,10 @@ import java.security.spec.X509EncodedKeySpec
 
 private const val MANIFEST_URL = "https://feur-inc.github.io/1loop/updates/latest.json"
 
+// A beta reads the betas' manifest: the next beta, then the stable release
+// (internal/update.BetaManifestURL).
+private const val BETA_MANIFEST_URL = "https://feur-inc.github.io/1loop/updates/beta.json"
+
 // The release key's public half (internal/update/update.go has the same).
 private const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET3kQmwcR+o8F/efaAYkwc78WcTV1tO/sbBPxLH32uNqtzGn3WqfliMODCiLFoCT2dL0IrHJdBAiXQ+BXn5eSTw=="
 
@@ -51,6 +55,7 @@ class Updates(private val context: Context) {
 
     val currentVersion: String = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     private val currentCode: Long = PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
+    private val manifestUrl = if (Regex("-beta\\.[0-9]+$").containsMatchIn(currentVersion)) BETA_MANIFEST_URL else MANIFEST_URL
 
     val available get() = latest?.let { it.code > currentCode } == true
 
@@ -65,7 +70,7 @@ class Updates(private val context: Context) {
     /** Reads the release page; returns the release when it is newer than this app. */
     suspend fun check(): Release? = withContext(Dispatchers.IO) {
         try {
-            val connection = (URL(MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+            val connection = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
                 readTimeout = 20000
                 useCaches = false
@@ -111,7 +116,10 @@ class Updates(private val context: Context) {
         if (!verifier.verify(signature)) throw SecurityException("The update manifest is not signed by 1loop's release key.")
         val manifest = JSONObject(String(payload))
         val apk = manifest.getJSONObject("files").optJSONObject("android") ?: throw IllegalStateException("This release has no Android app.")
-        return Release(manifest.getString("version"), manifest.getInt("code"), manifest.optString("notes"), apk.getString("url"), apk.getString("sha256"), apk.getLong("size"))
+        // androidCode is the versionCode (internal/update.AndroidCode); a
+        // manifest from before 0.4 has only code, its stable version's.
+        val code = manifest.optInt("androidCode", manifest.getInt("code") * 1000 + 999)
+        return Release(manifest.getString("version"), code, manifest.optString("notes"), apk.getString("url"), apk.getString("sha256"), apk.getLong("size"))
     }
 
     /** Android asks once whether 1loop may install apps: its update. */

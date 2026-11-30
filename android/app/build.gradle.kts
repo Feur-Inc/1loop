@@ -13,10 +13,15 @@ abstract class LocalRuntimeBuild : Exec() {
 }
 
 // One version for every part of 1loop (the repository's VERSION file):
-// versionCode follows internal/update.Code, "1.2.3" being 10203, with an
-// alpha's "-alpha.N.commit" left out of it.
+// versionCode follows internal/update.AndroidCode, Code×1000 + Rank:
+// "1.2.3-beta.2" is 10203002 and "1.2.3" 10203999, so a beta updates to the
+// next beta, then to the stable release; an alpha's rank is 0.
 val oneloopVersion = rootProject.file("../VERSION").readText().trim()
-val oneloopVersionCode = oneloopVersion.substringBefore("-").split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+val oneloopVersionRank = when {
+    "-" !in oneloopVersion -> 999
+    else -> Regex("-beta\\.([0-9]+)$").find(oneloopVersion)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it >= 1 }?.coerceAtMost(998) ?: 0
+}
+val oneloopVersionCode = oneloopVersion.substringBefore("-").split(".").fold(0) { code, part -> code * 100 + part.toInt() } * 1000 + oneloopVersionRank
 
 // The release key stays private: android/signing/release.properties on the
 // machine that publishes. Without it, the release APK is unsigned.

@@ -73,7 +73,11 @@ checks and builds it.
   `:0.4.0-alpha.N`, `-slim`). Only the three newest alpha releases stay on
   GitHub; their tags stay.
 - **Beta**: open the pull request from `dev` into `main` and merge it with a
-  merge commit. The CI publishes `v0.4.0-beta.N`, image `:beta`.
+  merge commit. The CI publishes `v0.4.0-beta.N`, image `:beta`, with the
+  release app (`1loop-0.4.0-beta.N.apk`, signed with the release key) and the
+  signed in-app update manifest of the betas, `updates/beta.json` on GitHub
+  Pages. Installed betas, desktop and phone, update to the next beta, then
+  to the stable release: `release.sh` writes its manifest there too.
 - The builds get the version through the `VERSION` file, which the CI fills
   in before building (Go binaries through `-ldflags`, Android `versionName`
   and `versionCode`, package names). The repository's `VERSION` is not updated:

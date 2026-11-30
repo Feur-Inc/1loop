@@ -73,9 +73,7 @@ cp "$out/latest.json" "$pages/updates/latest.json"
 # Installed betas read beta.json (internal/update.BetaManifestURL): they
 # update to the stable release too.
 cp "$out/latest.json" "$pages/updates/beta.json"
-touch "$pages/.nojekyll"
-sed -e "s|{{VERSION}}|$version|g" -e "s|{{DATE}}|$(date -u +%Y-%m-%d)|g" docs/site/index.html > "$pages/index.html"
-cp assets/1loop-logo.png assets/1loop-ring-on-black.png "$pages/"
+docs/site/render.sh "$pages" "$version" "$(date -u +%Y-%m-%d)"
 git -C "$pages" add -A
 git -C "$pages" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -q -m "Release $version"
 git -C "$pages" -c http.extraHeader="$auth" push -q origin gh-pages

@@ -3,89 +3,232 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>1loop · Download</title>
+<title>1loop · a coding agent on your own machine</title>
+<meta name="description" content="1loop is a coding agent that runs on your own machine, with the models you pick. It reads and edits files, runs commands and asks for your approval as it goes. Linux, Windows, Android and a headless server. Open source.">
+<meta name="theme-color" content="#121212">
+<meta property="og:title" content="1loop · a coding agent on your own machine">
+<meta property="og:description" content="A coding agent that runs on your own machine, with the models you pick. Linux, Windows, Android, open source.">
+<meta property="og:image" content="1loop-logo.png">
 <link rel="icon" href="1loop-ring-on-black.png">
-<style>
-  :root { --bg: #111; --surface: #1a1a1a; --border: #2a2a2a; --text: #f2f2f2; --muted: #9a9a9a; --amber: #ffb000; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 860px; margin: 0 auto; padding: 48px 20px 64px; }
-  header { text-align: center; margin-bottom: 40px; }
-  header img { width: min(320px, 70%); }
-  header p { color: var(--muted); margin: 8px 0 0; }
-  .version { display: inline-block; margin-top: 14px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 14px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
-  .card h2 { margin: 0; font-size: 18px; }
-  .card p { margin: 0; color: var(--muted); font-size: 14px; flex: 1; }
-  a.button { display: inline-block; text-align: center; background: var(--amber); color: #111; text-decoration: none; font-weight: 600; padding: 10px 14px; border-radius: 10px; }
-  a.secondary { color: var(--text); font-size: 14px; }
-  .warning { margin-top: 28px; background: #2a2210; border: 1px solid #5a4410; border-radius: 14px; padding: 16px 18px; font-size: 15px; }
-  .warning b { color: var(--amber); }
-  h3 { margin: 36px 0 8px; font-size: 18px; }
-  ol { padding-left: 22px; color: #d0d0d0; }
-  code { background: #222; padding: 1px 6px; border-radius: 6px; font-size: 14px; }
-  footer { margin-top: 40px; color: var(--muted); font-size: 14px; text-align: center; }
-  footer a { color: var(--muted); }
-</style>
+<link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
-<main>
-  <header>
-    <img src="1loop-logo.png" alt="1loop">
-    <p>Your project. Your model. One loop.</p>
-    <span class="version">Version {{VERSION}} · {{DATE}}</span>
-  </header>
+<a class="skip" href="#download">Skip to the downloads</a>
 
-  <div class="grid">
-    <div class="card">
-      <h2>Linux</h2>
-      <p>Desktop app for x86-64, X11 and Wayland. Extract and run <code>./1loop</code>, or install the <code>.deb</code>.</p>
-      <a class="button" href="updates/{{VERSION}}/1loop-{{VERSION}}-linux-amd64.tar.gz">Download for Linux</a>
-      <a class="secondary" href="updates/{{VERSION}}/1loop-{{VERSION}}-amd64.deb">Debian / Ubuntu (.deb)</a>
-      <a class="secondary" href="updates/{{VERSION}}/1loop-{{VERSION}}-x86_64.AppImage">AppImage</a>
+<nav class="nav" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="1loop"><img src="1loop-logo.png" alt="1loop" width="75" height="26"></a>
+    <ul>
+      <li><a href="#loopy">Loopy</a></li>
+      <li><a href="https://github.com/Feur-Inc/1loop/blob/main/docs/USAGE.md">Guide</a></li>
+      <li><a href="https://github.com/Feur-Inc/1loop">GitHub</a></li>
+      <li><a href="#download">Download</a></li>
+    </ul>
+  </div>
+</nav>
+
+<main id="top">
+
+<header class="hero">
+  <div class="wrap hero-text">
+    <h1>A coding agent that runs on your own machine</h1>
+    <p class="lede">Point it at a project folder, with the model you already pay for. It reads and edits files, runs commands and keeps a task list, and asks before it acts.</p>
+    <div class="actions">
+      <a class="button" id="hero-download" href="#download">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+        <span id="hero-label">Download 1loop</span>
+      </a>
+      <a class="link" href="https://github.com/Feur-Inc/1loop">Source on GitHub</a>
     </div>
-    <div class="card">
-      <h2>Windows</h2>
-      <p>Windows 10 1809 or newer, x64. For you alone, no administrator rights.</p>
-      <a class="button" href="updates/{{VERSION}}/1loop-{{VERSION}}-windows-amd64-setup.exe">Download for Windows</a>
-      <a class="secondary" href="updates/{{VERSION}}/1loop-{{VERSION}}-windows-amd64.exe">Without installing (.exe)</a>
-    </div>
-    <div class="card">
-      <h2>Android</h2>
-      <p>Android 8 or newer. Drive your desktop or server, or run the agent on the phone.</p>
-      <a class="button" href="updates/{{VERSION}}/1loop-{{VERSION}}.apk">Download the APK</a>
-    </div>
-    <div class="card">
-      <h2>Server</h2>
-      <p>Headless engine for a VM or a home server, used from the desktop and the phone.</p>
-      <a class="button" href="updates/{{VERSION}}/1loop-server-{{VERSION}}-linux-amd64">Linux server</a>
-      <a class="secondary" href="updates/{{VERSION}}/1loop-server-{{VERSION}}-windows-amd64.exe">Windows server</a>
-    </div>
+    <p class="small" id="hero-meta">Linux, Windows, Android and a headless server. Open source, MPL-2.0.</p>
   </div>
 
-  <div class="warning">
-    <b>Android may say 1loop is harmful.</b> 1loop is installed from outside the Play Store and can run a Debian
-    environment, run commands and control the phone when you allow it, which Google Play Protect treats as risky.
-    Its code is open. To install it, choose <i>Install anyway</i> (or <i>More details → Install anyway</i>).
-    Windows SmartScreen may also ask: choose <i>More info → Run anyway</i>.
+  <!-- The app, as it is: a session replayed with its tool rows and its work ring. -->
+  <div class="wrap stage">
+    <div class="window" id="window">
+      <!-- Loopy's face, drawn as in the app (internal/ui/loopy_face.go). -->
+      <svg class="peek" viewBox="0 0 120 120" aria-hidden="true"><g class="body"><path class="ring" d="M99.13 51.68 A40 40 0 1 1 47.64 21.96" fill="none" stroke-width="15" stroke-linecap="round"/><g class="eyes"><ellipse class="eye e1" cx="50" cy="47" rx="10" ry="10"/><ellipse class="eye e2" cx="80" cy="25.36" rx="10" ry="10"/></g></g></svg>
+      <aside class="w-side" aria-hidden="true">
+        <img src="1loop-logo.png" alt="" class="w-logo">
+        <div class="w-nav"><span>New chat</span><span>Search</span><span>Add project</span></div>
+        <div class="w-proj">app</div>
+        <div class="w-chat on">Fix the flaky cache test <i class="busy"></i></div>
+        <div class="w-chat">Release notes for 0.4</div>
+        <div class="w-chat">Dark mode for settings</div>
+      </aside>
+      <figure class="w-main" id="session" role="img" aria-label="A 1loop session: it finds a data race, fixes it and runs the tests">
+        <div class="w-title">Fix the flaky cache test</div>
+        <div class="feed">
+          <div class="msg-user" data-step>The cache test is flaky under <code>-race</code>. Find out why and fix it.</div>
+          <div class="row-tool" data-step><svg viewBox="0 0 16 16"><path d="M4 2.5h5.5L12 5v8.5H4z M9.5 2.5V5H12 M6 8h4M6 10.5h4"/></svg><span>Read</span> <b>internal/cache/lru.go</b></div>
+          <div class="row-tool" data-step><svg viewBox="0 0 16 16"><path d="M3 4.5 6.5 8 3 11.5M8 12h5"/></svg><span>Ran</span> <code>go test -race -count=20 ./internal/cache</code> <span class="meta">6.4 s</span></div>
+          <div class="msg-agent" data-step><code>Get</code> reads <code>c.items</code> before it takes the lock, while <code>Put</code> may resize it. I'll hold the read lock for the whole lookup.</div>
+          <div class="row-tool" data-step><svg viewBox="0 0 16 16"><path d="M3.5 12.5 4 10 10.5 3.5l2 2L6 12z"/></svg><span>Edited</span> <b>internal/cache/lru.go</b> <span class="add">+2</span> <span class="del">−1</span></div>
+          <div class="row-tool" data-step><svg viewBox="0 0 16 16"><path d="M3 4.5 6.5 8 3 11.5M8 12h5"/></svg><span>Ran</span> <code>go test -race -count=50 ./internal/cache</code> <span class="meta">4.1 s</span></div>
+          <div class="msg-agent" data-step><strong>Fixed.</strong> <code>LRU.Get</code> holds the read lock for the whole lookup. The race test passes 50 times out of 50; it failed 1 run in 6 before.</div>
+        </div>
+        <div class="activity" aria-hidden="true">
+          <svg class="ring" id="ring" viewBox="0 0 120 120" fill="none">
+            <g class="arc"><path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/><circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/></g>
+            <circle class="full" cx="60" cy="60" r="46" stroke="#FFB000" stroke-width="12" opacity="0"/>
+            <g class="glyph" data-glyph="think"><circle cx="46" cy="60" r="5" fill="#F4F4F4" stroke="none"/><circle cx="60" cy="60" r="5" fill="#F4F4F4" stroke="none"/><circle cx="74" cy="60" r="5" fill="#F4F4F4" stroke="none"/></g>
+            <g class="glyph" data-glyph="read" stroke-width="8" opacity="0"><path d="M44 49 H76 M44 60 H76 M44 71 H64"/></g>
+            <g class="glyph" data-glyph="bash" stroke-width="8" opacity="0"><path d="M44 48 L55 59 L44 70 M60 72 H76"/></g>
+            <g class="glyph" data-glyph="edit" stroke-width="7" opacity="0"><path d="M46 75 L48.5 64.5 L67 46 L75 54 L56.5 72.5 Z M63 50 L71 58"/></g>
+            <g class="glyph" data-glyph="write" stroke-width="8" opacity="0"><path d="M49 40 C55.5 40 60 42.5 60 48 C60 42.5 64.5 40 71 40 M60 48 V72 M49 80 C55.5 80 60 77.5 60 72 C60 77.5 64.5 80 71 80"/></g>
+            <g class="glyph" data-glyph="done" stroke-width="9" opacity="0"><path stroke="#FFB000" d="M45 61 L55 71 L76 50"/></g>
+          </svg>
+          <span class="label" id="activity">Thinking…</span>
+        </div>
+        <div class="composer" aria-hidden="true"><span>Describe what you want to build…</span><span class="chips"><i>Approval required</i><i>qwen3-coder</i></span><b class="send">↑</b></div>
+      </figure>
+    </div>
   </div>
+</header>
 
-  <h3>Install</h3>
-  <ol>
-    <li><b>Linux:</b> <code>tar -xzf 1loop-{{VERSION}}-linux-amd64.tar.gz -C ~/Applications/1loop</code>, then run <code>~/Applications/1loop/1loop</code> (<code>install.sh</code> beside it adds it to the applications menu). Keep the folder writable so updates can install. On Debian or Ubuntu: <code>sudo apt install ./1loop-{{VERSION}}-amd64.deb</code>.</li>
-    <li><b>Windows:</b> put the exe in a folder you own and run it: it updates itself there. Without an OpenGL driver it draws on the CPU by itself.</li>
-    <li><b>Android:</b> open the APK on the phone and allow the install. Then pair with your desktop (QR code in <i>Settings → Phone remote</i>), add a server, or choose <i>Local phone</i>.</li>
-    <li><b>Server:</b> make the file executable and follow the server guide.</li>
-  </ol>
+<section id="approval" class="split">
+  <div class="wrap">
+    <div class="text">
+      <h2>You decide what it runs</h2>
+      <p>Choose how much the agent may do on its own, per project. Change it at any time from the box you type in.</p>
+      <div class="tabs" role="tablist" aria-label="Approval mode">
+        <button role="tab" aria-selected="true" aria-controls="mode-card" data-mode="approval">Approval required</button>
+        <button role="tab" aria-selected="false" aria-controls="mode-card" data-mode="auto">Auto</button>
+        <button role="tab" aria-selected="false" aria-controls="mode-card" data-mode="yolo">Off</button>
+      </div>
+      <p class="mode-text" id="mode-text" aria-live="polite">Every command and every edit waits for your yes. You see the command, or the edit with its diff, and you can change an edit before it is written.</p>
+    </div>
+    <div class="shot" aria-hidden="true">
+      <div class="slice">
+        <div class="row-tool"><svg viewBox="0 0 16 16"><path d="M3 4.5 6.5 8 3 11.5M8 12h5"/></svg><span>Ran</span> <code>go test -race -count=50 ./internal/cache</code> <span class="meta">4.1 s</span></div>
+        <div class="msg-agent">The tests pass. I'll push the fix to its branch.</div>
+        <div class="ask" id="mode-card">
+          <div class="ask-title"><svg viewBox="0 0 20 20" fill="none" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2.5 16 5v4.6c0 3.7-2.4 6.3-6 7.9-3.6-1.6-6-4.2-6-7.9V5z"/></svg><span>Run this command?</span></div>
+          <pre>git push --force-with-lease origin fix/cache-race</pre>
+          <div class="ask-buttons" id="mode-buttons"><span class="pill">Deny</span><span class="pill go">Allow</span></div>
+          <div class="ask-state" id="mode-state" hidden></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
 
-  <h3>Updates</h3>
-  <p style="color:#d0d0d0">Installed apps check this page and offer new versions themselves: <i>Settings → Updates</i>. Every release is signed, and each download is checked before it is installed.</p>
+<section id="models" class="models">
+  <div class="wrap">
+    <h2>With the model you already pay for</h2>
+    <p>Sign in with your ChatGPT or Claude account, or point it at any OpenAI-compatible API. Use several accounts and switch models in the middle of a conversation.</p>
+    <ul class="providers">
+      <li><img src="assets/providers/provider-chatgptweb.svg" alt="" width="28" height="28">ChatGPT</li>
+      <li><img src="assets/providers/provider-claudecode.svg" alt="" width="28" height="28">Claude Code</li>
+      <li><img src="assets/providers/provider-antigravity.svg" alt="" width="28" height="28">Antigravity CLI</li>
+      <li><img src="assets/providers/provider-openrouter.svg" alt="" width="28" height="28">OpenRouter</li>
+      <li><img src="assets/providers/provider-vllm.svg" alt="" width="28" height="28">vLLM</li>
+    </ul>
+  </div>
+</section>
 
-  <footer>
-    <a href="updates/latest.json">Update manifest</a> ·
-    <a href="https://github.com/tpm28/1loop">Source code</a>
-  </footer>
+<section id="anywhere" class="split">
+  <div class="wrap">
+    <div class="text">
+      <h2>On your desk, your server and your phone</h2>
+      <dl class="facts">
+        <div><dt>The phone drives it</dt><dd>Pair with a QR code to follow and steer a task from anywhere, or run the agent on the phone itself.</dd></div>
+        <div><dt>A server for long tasks</dt><dd>The headless server keeps working on a VM or a home box while your laptop sleeps.</dd></div>
+        <div><dt>A panel beside the chat</dt><dd>Terminals, a browser the agent can drive, your files and Git changes.</dd></div>
+        <div><dt>Signed updates</dt><dd>The apps update themselves and check each download's signature first.</dd></div>
+      </dl>
+    </div>
+    <div class="phone">
+      <img src="assets/shots/phone.webp" width="540" height="887" loading="lazy" decoding="async" alt="The 1loop Android app showing a chat">
+    </div>
+  </div>
+</section>
+
+<section id="loopy" class="split loopy">
+  <div class="wrap">
+    <div class="face-stage">
+      <svg class="loopy-face" id="loopy-face" viewBox="0 0 120 120" role="img" aria-label="Loopy's face"><g class="body"><path class="ring" d="M99.13 51.68 A40 40 0 1 1 47.64 21.96" fill="none" stroke-width="15" stroke-linecap="round"/><g class="eyes"><ellipse class="eye e1" cx="50" cy="47" rx="10" ry="10"/><ellipse class="eye e2" cx="80" cy="25.36" rx="10" ry="10"/></g></g></svg>
+      <div class="zzz" aria-hidden="true"><span>z</span><span>z</span><span>Z</span></div>
+      <p class="mood" id="mood" aria-live="polite">Waiting for you</p>
+    </div>
+    <div class="text">
+      <h2>Loopy, for everything that isn't code</h2>
+      <p>Loopy is a personal agent in the same app, in one conversation apart from your projects. It sorts your mail, runs errands in its own browser, keeps routines, and hands coding tasks to an agent in the right project.</p>
+      <div class="tabs" role="tablist" aria-label="What Loopy is doing">
+        <button role="tab" aria-selected="true" data-mood="idle">Waiting</button>
+        <button role="tab" aria-selected="false" data-mood="reading">Reading</button>
+        <button role="tab" aria-selected="false" data-mood="thinking">Thinking</button>
+        <button role="tab" aria-selected="false" data-mood="happy">Done</button>
+        <button role="tab" aria-selected="false" data-mood="sleep">Asleep</button>
+      </div>
+      <dl class="facts">
+        <div><dt>Mail and calendar</dt><dd>It drafts replies; nothing is sent without you.</dd></div>
+        <div><dt>AutoLinks</dt><dd>Small programs it writes for the sites you allow, to do the same job in one step next time.</dd></div>
+        <div><dt>A vault</dt><dd>Your sign-ins stay encrypted on your machine, out of Loopy's sight.</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section id="download" class="download">
+  <div class="wrap">
+    <h2>Download 1loop</h2>
+    <div class="dl-top">
+      <div class="tabs" role="tablist" aria-label="Release channel" id="channels">
+        <button role="tab" aria-selected="false" data-channel="stable">Stable</button>
+        <button role="tab" aria-selected="true" data-channel="beta">Beta</button>
+        <button role="tab" aria-selected="false" data-channel="alpha">Alpha</button>
+      </div>
+      <p class="release" id="release" aria-live="polite">Version <b>{{VERSION}}</b> · {{DATE}}</p>
+    </div>
+
+    <div class="platforms" id="platforms">
+      <div class="platform" data-os="linux">
+        <div><h3>Linux</h3><p>x86-64, X11 and Wayland.</p></div>
+        <div class="files" data-files="linux"><a class="file main" href="updates/{{VERSION}}/1loop-{{VERSION}}-linux-amd64.tar.gz"><b>Archive</b><span>.tar.gz</span></a></div>
+      </div>
+      <div class="platform" data-os="windows">
+        <div><h3>Windows</h3><p>Windows 10 1809 or newer, x64. No administrator rights.</p></div>
+        <div class="files" data-files="windows"><a class="file main" href="updates/{{VERSION}}/1loop-{{VERSION}}-windows-amd64.zip"><b>Windows</b><span>.zip</span></a></div>
+      </div>
+      <div class="platform" data-os="android">
+        <div><h3>Android</h3><p>Android 8 or newer.</p></div>
+        <div class="files" data-files="android"><a class="file main" href="updates/{{VERSION}}/1loop-{{VERSION}}.apk"><b>APK</b><span>.apk</span></a></div>
+      </div>
+      <div class="platform" data-os="server">
+        <div><h3>Server</h3><p>Headless, for a VM or a home server. <a href="https://github.com/Feur-Inc/1loop/blob/main/docs/SERVER.md">Server guide</a></p></div>
+        <div class="files" data-files="server">
+          <a class="file" href="updates/{{VERSION}}/1loop-server-{{VERSION}}-linux-amd64"><b>Linux</b><span>binary</span></a>
+          <a class="file" href="updates/{{VERSION}}/1loop-server-{{VERSION}}-windows-amd64.exe"><b>Windows</b><span>.exe</span></a>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes">
+      <p><b>Android may call it harmful.</b> It is installed outside the Play Store and can run commands and drive the phone when you allow it, which Play Protect flags: choose <i>Install anyway</i>. Windows SmartScreen may ask too: <i>More info</i>, then <i>Run anyway</i>.</p>
+      <p><b>Check what you download.</b> Each release lists <code>SHA256SUMS</code>, signed with the key in <code>release-key.pub</code>, and the apps check every update against it before installing. <a href="https://github.com/Feur-Inc/1loop/blob/main/docs/INSTALL.md">Install guide</a></p>
+    </div>
+  </div>
+</section>
+
 </main>
+
+<footer>
+  <div class="wrap">
+    <img src="1loop-logo.png" alt="1loop" width="58" height="20">
+    <nav aria-label="Footer">
+      <a href="https://github.com/Feur-Inc/1loop">GitHub</a>
+      <a href="https://github.com/Feur-Inc/1loop/releases">All releases</a>
+      <a href="updates/latest.json">Update manifest</a>
+      <a href="https://github.com/Feur-Inc/1loop/blob/main/LICENSE">MPL-2.0</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/vendor/gsap.min.js" defer></script>
+<script src="assets/site.js" defer></script>
 </body>
 </html>

@@ -1,0 +1,72 @@
+# The release page, https://feur-inc.github.io/1loop/, is served from the
+# gh-pages branch. Each push to main that changes it (docs/site, the logos)
+# writes it there again with docs/site/render.sh, for the newest stable
+# release; updates/ stays as release.sh and the beta's job left it. The page
+# reads the betas and alphas from GitHub Releases by itself.
+name: Release page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/site/**
+      - assets/1loop-logo.png
+      - assets/1loop-ring-on-black.png
+      - .github/workflows/site.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-page
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the release page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Write the page on gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The newest stable release: the page's fallback links point at its
+          # files under updates/.
+          read -r tag published < <(gh release list --exclude-pre-releases --exclude-drafts --limit 1 \
+            --json tagName,publishedAt --jq '.[0] | "\(.tagName) \(.publishedAt)"')
+          version=${tag#v}
+          date=${published%%T*}
+          echo "Stable release: $version ($date)"
+
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          git -c http.extraHeader="$auth" fetch -q origin gh-pages
+          git worktree add -q --detach "$work/pages" FETCH_HEAD
+          test -d "$work/pages/updates/$version" || { echo "updates/$version is missing on gh-pages"; exit 1; }
+          docs/site/render.sh "$work/pages" "$version" "$date"
+
+          git -C "$work/pages" add -A
+          if git -C "$work/pages" diff --cached --quiet; then
+            echo "The page is already up to date"
+            exit 0
+          fi
+          git -C "$work/pages" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Release page from ${GITHUB_SHA::8}"
+          # The beta's job may have pushed meanwhile: it only writes
+          # updates/beta.json, so a rebase never conflicts.
+          for try in 1 2 3; do
+            git -C "$work/pages" -c http.extraHeader="$auth" push -q origin HEAD:gh-pages && exit 0
+            git -C "$work/pages" -c http.extraHeader="$auth" pull -q --rebase origin gh-pages
+          done
+          exit 1

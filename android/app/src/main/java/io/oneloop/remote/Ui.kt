@@ -913,8 +913,11 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
         }
         // The turn's next-step card, under its last message until the user answers.
         val live = WrapUp.live(items)
+        val liveChat = app.current
         if (live != null) item {
-            Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) { NextStepCard(live, onReply = { app.send(it) }) }
+            Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                NextStepCard(live, onReply = { if (liveChat != null) app.reply(liveChat, it) else app.send(it) })
+            }
         }
         item {
             AnimatedVisibility(

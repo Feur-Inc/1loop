@@ -8,6 +8,7 @@ package ui
 // written, the card stays above their message, answered, with no buttons.
 
 import (
+	"fmt"
 	"image/color"
 	"strings"
 
@@ -97,7 +98,10 @@ func (ui *desktopUI) syncNextStep() {
 	if chat != nil && ui.loadingChat == nil {
 		var index int
 		if wrap, index = liveWrapUp(chat.Items); index >= 0 {
-			key = chat.ID + "/" + chat.Items[index].ID
+			// The chat itself, not only its ID: a card kept for a chat
+			// replaced by another of the same ID (a server's chat read
+			// again, a chat moved) answered nothing when clicked.
+			key = fmt.Sprintf("%s/%s/%d/%p", chat.ID, chat.Items[index].ID, index, chat)
 		}
 	}
 	if key == ui.nextStepKey {
@@ -119,7 +123,8 @@ func (ui *desktopUI) sendReply(chat *conversation, text string) {
 		return
 	}
 	if ui.server != nil {
-		ui.server.post(ui.server.current, text, "send", nil, nil, "sending:"+core.Identifier()+"|"+ui.server.draftKey(ui.server.current))
+		id := ui.server.replyChat(chat)
+		ui.server.post(id, text, "send", nil, nil, "sending:"+core.Identifier()+"|"+ui.server.draftKey(id))
 		return
 	}
 	message := agent.PromptMessage(text, nil, nil)
@@ -136,3 +141,13 @@ func (ui *desktopUI) sendReply(chat *conversation, text string) {
 // iconWaiting marks a chat in the sidebar whose wrap-up waits on the user:
 // a ring, where a running chat has a dot.
 var iconWaiting = lineIcon("waiting", `<circle cx="8" cy="8" r="3.4"/>`)
+
+// replyChat is the server chat a card's reply goes to: the card's own, as
+// the one the window shows may have changed since the card was drawn (the
+// reply went there).
+func (remote *remoteDesktop) replyChat(chat *conversation) string {
+	if chat != nil && chat.serverID != "" {
+		return chat.serverID
+	}
+	return remote.current
+}

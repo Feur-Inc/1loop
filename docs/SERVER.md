@@ -116,14 +116,16 @@ with Docker Compose. A bind-mounted projects folder must be writable by uid
 [How much of the host the agent reaches](#how-much-of-the-host-the-agent-reaches).
 
 Tags: `latest` and the version (`0.3.3`) for a stable release, `alpha` and
-`alpha-N` for the newest builds of `dev`. The server does not update itself
+the version (`0.4.0-alpha.3`) for the alphas of `dev`, `beta` and the
+version for the betas of `main`. The server does not update itself
 in a container: pull the new image and recreate the container, and the
 volumes keep everything. To build it yourself: `docker build -t 1loop-server .`
 from the repository root.
 
 The slim image, without Chromium or Claude Code, is a much smaller download
 for a server that needs neither Browser Use nor Claude Code connections: tags
-`slim` and `0.3.3-slim`, `alpha-slim` and `alpha-slim-N`, or
+`slim` and `0.3.3-slim`, `alpha-slim` and `0.4.0-alpha.3-slim`, the same for
+`beta`, or
 `docker build --target slim -t 1loop-server:slim .`. `/api/state` says what
 the server has: `"browser"` and `"claudeCode"` are `false` there. It sets `ONELOOP_BROWSER=none`: browser tabs do not open, and
 the agent's browser tools answer that this server has no browser instead of

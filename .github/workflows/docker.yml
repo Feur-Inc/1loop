@@ -4,8 +4,8 @@ name: Server Docker image
 # ghcr.io/feur-inc/1loop-server: "latest" and the version for a stable
 # release, for amd64 and arm64, and the slim image without Chromium as
 # "slim" and the version with -slim. A pull request that changes the image
-# only builds both. The alphas' tags come from ci.yml, with the alpha
-# release of the same run.
+# only builds both. The prereleases' tags (alpha, beta) come from ci.yml,
+# with the release of the same run.
 
 on:
   pull_request:

@@ -32,7 +32,7 @@ func WebMain() {
 	ctx, cancel := context.WithCancel(context.Background())
 	backend := &agent.App{Approvals: make(map[string]chan agent.ApprovalAnswer)}
 	ui := &desktopUI{desktopApp: &desktopApp{backend: backend, ctx: ctx, shutdown: cancel, keys: make(map[string]string), keyed: map[string]bool{},
-		home: js.Global().Get("location").Get("origin").String(), serverProjects: loadWebProjects()},
+		home: js.Global().Get("location").Get("origin").String(), loopyAt: loadWebLoopyAt(), serverProjects: loadWebProjects()},
 		cfg: agent.Config{Provider: "compatible"}}
 	ui.windows = []*desktopUI{ui}
 	ui.window = a.NewWindow("1loop")

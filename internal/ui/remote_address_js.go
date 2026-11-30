@@ -58,6 +58,8 @@ func store(key string, value any) error {
 	return nil
 }
 
+const webLoopyAtKey = "1loop.loopy-at"
+
 func loadWebProjects() map[string][]string {
 	projects := map[string][]string{}
 	loadStored(webProjectsKey, &projects)
@@ -65,3 +67,11 @@ func loadWebProjects() map[string][]string {
 }
 
 func saveWebProjects(projects map[string][]string) { store(webProjectsKey, projects) }
+
+func loadWebLoopyAt() string {
+	var at string
+	loadStored(webLoopyAtKey, &at)
+	return at
+}
+
+func saveWebLoopyAt(at string) { store(webLoopyAtKey, at) }

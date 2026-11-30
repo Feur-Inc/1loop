@@ -124,6 +124,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 			return
 		}
 		showMenu(ui.window, add, []menuAction{
+			{label: "Background", icon: toolGlyph("shell"), run: func() { panel.openBackground(ui.current, "") }},
 			{label: "Browser", icon: iconBrowser, run: panel.openBrowser},
 			{label: "Terminal", icon: toolGlyph("shell"), run: panel.openTerminal},
 			{label: "Git changes", icon: toolGlyph("edit_file"), run: panel.openChanges},

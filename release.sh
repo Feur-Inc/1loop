@@ -76,6 +76,7 @@ cp "$out/latest.json" "$pages/updates/beta.json"
 touch "$pages/.nojekyll"
 sed -e "s|{{VERSION}}|$version|g" -e "s|{{DATE}}|$(date -u +%Y-%m-%d)|g" docs/site/index.html > "$pages/index.html"
 cp assets/1loop-logo.png assets/1loop-ring-on-black.png "$pages/"
+rm -rf "$pages/assets" && cp -r docs/site/assets "$pages/assets" # the page's style, script, fonts and pictures
 git -C "$pages" add -A
 git -C "$pages" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -q -m "Release $version"
 git -C "$pages" -c http.extraHeader="$auth" push -q origin gh-pages

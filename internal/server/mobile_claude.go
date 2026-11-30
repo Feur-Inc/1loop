@@ -1,52 +1,45 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
+	"fmt"
 	"net/http"
-	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
+	"1loop/internal/agent"
 	"1loop/internal/core"
-	"1loop/internal/platform"
 )
 
-func mobileClaudeSignedIn() bool {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false
+// claudeLoginConnectionLocked is the Claude Code connection a sign-in is
+// for: the saved one named, or for a connection not saved yet the system
+// login, when no other connection uses it (claude_accounts.go).
+func (server *headlessServer) claudeLoginConnectionLocked(id string) (agent.Connection, error) {
+	if id == "" {
+		if agent.NewClaudeLogin(server.connections, "") == agent.ClaudeOwnLogin {
+			return agent.Connection{}, fmt.Errorf("Save this connection first: it gets its own Claude login")
+		}
+		return agent.Connection{Provider: "claudecode"}, nil
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json"))
-	if err != nil {
-		return false
+	connection, found := server.connectionLocked(id)
+	if !found || connection.Provider != "claudecode" {
+		return agent.Connection{}, fmt.Errorf("Connection not found")
 	}
-	var credentials struct {
-		OAuth struct {
-			Access  string `json:"accessToken"`
-			Refresh string `json:"refreshToken"`
-		} `json:"claudeAiOauth"`
-	}
-	if json.Unmarshal(data, &credentials) != nil {
-		return false
-	}
-	return credentials.OAuth.Access != "" || credentials.OAuth.Refresh != ""
+	return connection, nil
 }
 
 func (server *headlessServer) claudeLoginState(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	if server.claudeLogin != nil {
+	id := r.URL.Query().Get("connection")
+	if server.claudeLogin != nil && server.claudeLogin.connection == id {
 		core.WriteJSON(w, 200, server.claudeLogin)
 		return
 	}
 	state := "idle"
-	if mobileClaudeSignedIn() {
+	if connection, err := server.claudeLoginConnectionLocked(id); err == nil && agent.ClaudeSignedIn(connection) {
 		state = "connected"
 	}
 	core.WriteJSON(w, 200, map[string]string{"state": state})
@@ -54,8 +47,9 @@ func (server *headlessServer) claudeLoginState(w http.ResponseWriter, r *http.Re
 
 func (server *headlessServer) beginClaudeLogin(w http.ResponseWriter, r *http.Request) {
 	var args struct {
-		Code   string `json:"code"`
-		Cancel bool   `json:"cancel"`
+		Connection string `json:"connection"`
+		Code       string `json:"code"`
+		Cancel     bool   `json:"cancel"`
 	}
 	if core.ReadJSON(r, &args) != nil {
 		core.Fail(w, 400, "Invalid sign-in request")
@@ -70,6 +64,10 @@ func (server *headlessServer) beginClaudeLogin(w http.ResponseWriter, r *http.Re
 		}
 		server.claudeLogin = nil
 		core.WriteJSON(w, 200, map[string]string{"state": "idle"})
+		return
+	}
+	if current != nil && current.State == "pending" && current.connection != args.Connection {
+		core.Fail(w, 409, "Another Claude sign-in is in progress")
 		return
 	}
 	if current != nil && current.State == "pending" {
@@ -90,64 +88,41 @@ func (server *headlessServer) beginClaudeLogin(w http.ResponseWriter, r *http.Re
 		core.Fail(w, 409, "Start sign-in before submitting its code")
 		return
 	}
-	path, err := exec.LookPath("claude")
-	if err != nil {
+	if _, err := agent.ClaudeExecutable(); err != nil {
 		core.Fail(w, 409, "Install Claude Code first")
 		return
 	}
+	connection, err := server.claudeLoginConnectionLocked(args.Connection)
+	if err != nil {
+		core.Fail(w, 409, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(server.ctx, 5*time.Minute)
-	command := exec.CommandContext(ctx, path, "auth", "login", "--claudeai")
-	command.Dir = server.dir
-	command.Env = append(os.Environ(), "BROWSER=/usr/local/libexec/1loop-open-url")
-	platform.PrepareProcess(command)
-	command.WaitDelay = time.Second
-	input, err := command.StdinPipe()
+	login := &mobileLogin{State: "pending", cancel: cancel, connection: args.Connection}
+	process, err := agent.StartClaudeSignIn(ctx, connection, server.dir, "/usr/local/libexec/1loop-open-url", func(link string) {
+		server.mu.Lock()
+		if server.claudeLogin == login {
+			login.URL = link
+		}
+		server.mu.Unlock()
+	})
 	if err != nil {
-		cancel()
-		core.Fail(w, 500, "Unable to start sign-in")
-		return
-	}
-	output, err := command.StdoutPipe()
-	if err != nil {
-		cancel()
-		core.Fail(w, 500, "Unable to start sign-in")
-		return
-	}
-	command.Stderr = command.Stdout
-	if err := command.Start(); err != nil {
 		cancel()
 		core.Fail(w, 500, err.Error())
 		return
 	}
-	login := &mobileLogin{State: "pending", cancel: cancel, input: input}
+	login.input = process.Input
 	server.claudeLogin = login
 	go func() {
 		defer cancel()
-		defer input.Close()
-		links := regexp.MustCompile(`https://[^\s\x1b]+`)
-		scanner := bufio.NewScanner(output)
-		scanner.Buffer(make([]byte, 4096), 64<<10)
-		for scanner.Scan() {
-			for _, candidate := range links.FindAllString(scanner.Text(), -1) {
-				parsed, err := url.Parse(candidate)
-				if err != nil || !claudeAuthorizationURL(parsed) {
-					continue
-				}
-				server.mu.Lock()
-				if server.claudeLogin == login {
-					login.URL = candidate
-				}
-				server.mu.Unlock()
-			}
-		}
-		err := command.Wait()
+		err := <-process.Done
 		server.mu.Lock()
 		if server.claudeLogin != login {
 			server.mu.Unlock()
 			return
 		}
 		login.URL, login.State = "", "connected"
-		if err != nil || !mobileClaudeSignedIn() {
+		if err != nil || !agent.ClaudeSignedIn(connection) {
 			login.State, login.Problem = "failed", "Claude Code sign-in did not complete. Try again."
 		}
 		server.mu.Unlock()
@@ -156,14 +131,4 @@ func (server *headlessServer) beginClaudeLogin(w http.ResponseWriter, r *http.Re
 		}
 	}()
 	core.WriteJSON(w, 200, login)
-}
-
-func claudeAuthorizationURL(link *url.URL) bool {
-	if link.Scheme != "https" || link.User != nil || link.Port() != "" {
-		return false
-	}
-	if link.Hostname() == "claude.com" {
-		return link.Path == "/cai/oauth/authorize"
-	}
-	return link.Path == "/oauth/authorize" && (link.Hostname() == "claude.ai" || link.Hostname() == "platform.claude.com" || link.Hostname() == "console.anthropic.com")
 }

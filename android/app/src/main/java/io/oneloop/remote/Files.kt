@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import android.graphics.BitmapFactory
@@ -71,6 +73,14 @@ fun FilesView(app: RemoteApp, workspace: String) {
     var folder by remember(workspace) { mutableStateOf("") }
     var entries by remember(workspace) { mutableStateOf<List<ProjectFile>?>(null) }
     var open by remember(workspace) { mutableStateOf<ProjectFile?>(null) }
+    var cited by remember(workspace) { mutableStateOf<IntRange?>(null) }
+    LaunchedEffect(app.fileFocus) {
+        val citation = app.fileFocus ?: return@LaunchedEffect
+        app.fileFocus = null
+        folder = citation.path.substringBeforeLast('/', "")
+        open = ProjectFile(citation.path.substringAfterLast('/'), citation.path, false, 0)
+        cited = if (citation.start > 0) citation.start..citation.end else null // a whole file: nothing to mark
+    }
     var status by remember { mutableStateOf<String?>(null) }
     var round by remember { mutableIntStateOf(0) }
     var copying by remember { mutableStateOf(false) }
@@ -92,7 +102,7 @@ fun FilesView(app: RemoteApp, workspace: String) {
         entries = try { app.listFiles(workspace, folder) } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { status = failure.message; emptyList() }
     }
     open?.let { file ->
-        FilePreview(app, workspace, file, onBack = { open = null }) { status = it }
+        FilePreview(app, workspace, file, cited, onBack = { open = null; cited = null }) { status = it }
         return
     }
     BackHandler(enabled = folder.isNotEmpty()) { folder = folder.substringBeforeLast('/', "") }
@@ -133,8 +143,8 @@ fun FilesView(app: RemoteApp, workspace: String) {
 }
 
 @Composable
-private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, onBack: () -> Unit, onStatus: (String?) -> Unit) {
-    BackHandler(onBack = onBack)
+private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, cited: IntRange?, onBack: () -> Unit, onStatus: (String?) -> Unit) {
+    val back = predictiveBack(onBack = onBack)
     val scope = rememberCoroutineScope()
     var preview by remember(file) { mutableStateOf<JSONObject?>(null) }
     var picture by remember(file) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -152,7 +162,7 @@ private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, on
             preview = loaded
         } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { problem = failure.message }
     }
-    Column(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = {}) }) {
+    Column(back.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = {}) }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundButton(Icons.back, Color.Transparent, Palette.muted, size = 36.dp, description = "Back to the folder", onClick = onBack)
             Text(file.name, style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
@@ -178,10 +188,13 @@ private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, on
                 shown == null -> WorkRing("wait", 30.dp)
                 picture != null -> Image(picture!!.asImageBitmap(), file.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 shown.optBoolean("binary") || shown.optBoolean("image") -> Text("Binary file · ${byteSize(file.size)}. Download it to open it.", style = Type.small)
-                else -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                    var text = shown.optString("text")
-                    if (shown.optBoolean("truncated")) text += "\n… (the preview shows the first ${byteSize(text.length.toLong())} of ${byteSize(file.size)})"
-                    FileCode(text, file.name)
+                else -> {
+                    val scroll = rememberScrollState()
+                    Column(Modifier.verticalScroll(scroll)) {
+                        var text = shown.optString("text")
+                        if (shown.optBoolean("truncated")) text += "\n… (the preview shows the first ${byteSize(text.length.toLong())} of ${byteSize(file.size)})"
+                        FileCode(text, file.name, cited) { top -> scope.launch { scroll.scrollTo(top) } }
+                    }
                 }
             }
         }
@@ -196,9 +209,10 @@ fun SharedFilesDialog(app: RemoteApp) {
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject ?: app.workspace
+    GlassBackdrop()
     AlertDialog(
         onDismissRequest = { if (!busy) app.shared.clear() },
-        containerColor = Palette.surface,
+        containerColor = GlassSurface, modifier = GlassDialogEdge,
         title = { Text("${app.shared.size} file(s) shared to 1loop", style = Type.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -218,9 +232,16 @@ fun SharedFilesDialog(app: RemoteApp) {
             }
         },
         dismissButton = {
-            Pill("Attach to message", enabled = !busy && app.connected) {
-                app.attach(app.shared.toList(), null)
-                app.shared.clear()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Attach to message", enabled = !busy && app.connected) {
+                    app.attach(app.shared.toList(), null)
+                    app.shared.clear()
+                }
+                Pill("Give Loopy", enabled = !busy && app.connected) {
+                    app.loopyGive(app.shared.toList())
+                    app.shared.clear()
+                    app.openLoopy()
+                }
             }
         },
     )
@@ -263,9 +284,10 @@ private fun CopyProjectDialog(app: RemoteApp, workspace: String, onDone: () -> U
             } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { status = failure.message } finally { busy = false }
         }
     }
+    GlassBackdrop()
     AlertDialog(
         onDismissRequest = { if (!busy) onDone() },
-        containerColor = Palette.surface,
+        containerColor = GlassSurface, modifier = GlassDialogEdge,
         title = { Text("Copy “$name”", style = Type.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -299,12 +321,23 @@ private fun SendFileDialog(app: RemoteApp, workspace: String, file: ProjectFile,
     var destination by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    GlassBackdrop()
     AlertDialog(
-        onDismissRequest = { if (!busy) close() }, containerColor = Palette.surface,
+        onDismissRequest = { if (!busy) close() }, containerColor = GlassSurface, modifier = GlassDialogEdge,
         title = { Text("Send “${file.name}”", style = Type.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Copies this file to a paired device. Existing names get a number.", style = Type.small)
+                Text("Sends this file to another app on this phone, or copies it to a paired device. Existing names get a number there.", style = Type.small)
+                Pill("Another app…", icon = Icons.send, enabled = !busy) {
+                    busy = true
+                    scope.launch {
+                        try { app.shareWithApp(workspace, file); close() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) { status = failure.message }
+                        finally { busy = false }
+                    }
+                }
+                Text("Paired devices", style = Type.small.copy(color = Palette.muted))
                 if (peers.isEmpty()) Text("Pair a destination first, or start Local phone to copy here.", style = Type.small)
                 peers.forEach { peer -> Pill(peer.name, primary = selected?.key == peer.key, enabled = !busy) { selected = peer } }
                 Field(destination, { destination = it }, "Destination project folder (empty: current project)", KeyboardType.Text)
@@ -328,13 +361,15 @@ private fun SendFileDialog(app: RemoteApp, workspace: String, file: ProjectFile,
 }
 
 @Composable
-private fun FileCode(text: String, name: String) {
+private fun FileCode(text: String, name: String, cited: IntRange? = null, onCitedTop: (Int) -> Unit = {}) {
     val colored = remember(text) {
         val token = Regex(""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|#[^\n]*|\b(?:func|fun|def|class|package|import|from|return|if|else|for|while|val|var|const|let|true|false|null|nil|public|private|void|int|string|bool)\b""")
         buildAnnotatedString {
             text.trimEnd('\n').lines().forEachIndexed { index, line ->
                 if (index > 0) append('\n')
-                withStyle(SpanStyle(color = Palette.faint)) { append("${index + 1}  ") }
+                val marked = cited != null && index + 1 in cited
+                if (marked) pushStyle(SpanStyle(background = Palette.raised))
+                withStyle(SpanStyle(color = if (marked) Palette.amber else Palette.faint)) { append("${index + 1}  ") }
                 var position = 0
                 token.findAll(line).forEach { match ->
                     append(line.substring(position, match.range.first))
@@ -343,14 +378,28 @@ private fun FileCode(text: String, name: String) {
                     position = match.range.last + 1
                 }
                 append(line.substring(position))
+                if (marked) pop()
             }
         }
     }
+    var scrolled by remember(text, cited) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(name, style = Type.caption, modifier = Modifier.weight(1f))
             CopyChip { text }
         }
-        Text(colored, style = Type.mono, softWrap = false, modifier = Modifier.horizontalScroll(rememberScrollState()))
+        Text(colored, style = Type.mono, softWrap = false, modifier = Modifier.horizontalScroll(rememberScrollState()), onTextLayout = { layout ->
+            // The cited lines in view, a few lines above them too.
+            if (cited != null && !scrolled && cited.first - 1 < layout.lineCount) {
+                scrolled = true
+                onCitedTop(layout.getLineTop(maxOf(cited.first - 4, 0)).toInt())
+            }
+        })
     }
 }
+
+/** A citation of the model's answer (<cite file lines/>): the file and its lines, 0 for a whole file. */
+data class Citation(val path: String, val start: Int, val end: Int)
+
+/** Second FileProvider of the app (Android wants one class per provider): cited files opened in another app. */
+class OpenedFiles : androidx.core.content.FileProvider()

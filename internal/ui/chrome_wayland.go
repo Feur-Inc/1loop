@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //go:build linux && wayland && cgo
 
 package ui
@@ -275,14 +277,15 @@ static void loop_minimize(uintptr_t handle) {
 import "C"
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"unsafe"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver"
+	"github.com/go-gl/glfw/v3.3/glfw"
 
 	"1loop/internal/platform"
 )
@@ -310,21 +313,38 @@ func chromeReady() { C.loop_setup() }
 // Wayland scales through the buffer scale, no Xft.dpi involved.
 func systemScale() float32 { return 0 }
 
-// switchBackend hands over to the X11 build when no Wayland display exists.
-func switchBackend() {
-	if os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("ONELOOP_BACKEND") != "x11" {
-		useSystemCursor()
-		return
+// builtBackend is this build's display, see switchBackend.
+const builtBackend = backendWayland
+
+func backendReady() {
+	useSystemCursor()
+	C.loop_disable_libdecor()
+	fallbackDisplay(initializeWayland)
+}
+
+// Only the short-lived display probe calls this, before loading app state.
+func initializeWayland() (err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			err = fmt.Errorf("GLFW initialization: %v", failure)
+		}
+	}()
+	if err := glfw.Init(); err != nil {
+		return err
 	}
-	exe, err := os.Executable()
-	if err != nil || !strings.HasSuffix(exe, "-wayland") {
-		return
+	glfw.WindowHint(glfw.Visible, glfw.False)
+	glfw.WindowHint(glfw.ContextVersionMajor, 2)
+	glfw.WindowHint(glfw.ContextVersionMinor, 1)
+	window, err := glfw.CreateWindow(1, 1, "1loop", nil, nil)
+	if err != nil {
+		return err
 	}
-	target := strings.TrimSuffix(exe, "-wayland")
-	if _, err := os.Stat(target); err == nil {
-		os.Setenv("ONELOOP_BACKEND", "x11")
-		syscall.Exec(target, append([]string{target}, os.Args[1:]...), os.Environ())
+	if window == nil {
+		return fmt.Errorf("GLFW did not create a context")
 	}
+	window.Destroy()
+	glfw.Terminate()
+	return nil
 }
 
 // useSystemCursor gives GLFW the desktop's cursor theme and size: without
@@ -373,7 +393,7 @@ func windowMoveResize(window fyne.Window, direction int) {
 }
 
 // windowIdentity gives the window its application id, which the desktop
-// matches with the launcher entry of the same name (see installLauncher).
+// matches with the launcher entry of the same name (see appID).
 func windowIdentity(window fyne.Window) {
 	withSurface(window, func(s C.uintptr_t) {
 		id := C.CString(appID)
@@ -439,6 +459,12 @@ func framePaceWait(painted bool) {
 // just left it. ok is false where the display does not say.
 func scrollGesture() (finger, released, ok bool) {
 	return C.loop_scroll_finger() == 1, C.loop_take_release() == 1, C.loop_listening() == 1
+}
+
+// scrollFinger tells, without taking the release, whether the scroll events
+// come from fingers on a touchpad (ok: the display says).
+func scrollFinger() (finger, ok bool) {
+	return C.loop_scroll_finger() == 1, C.loop_listening() == 1
 }
 
 // scrollEventTime is when the last scroll event happened, in milliseconds

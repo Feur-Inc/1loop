@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -24,6 +27,10 @@ type VersionSnapshot struct {
 	Config  Config     `json:"config"`
 	History []Message  `json:"history"`
 	Items   []ChatItem `json:"items"`
+	// In a saved file only (CompactVersions): how many leading messages and
+	// items are the active conversation's, left out of History and Items.
+	SharedHistory int `json:"sharedHistory,omitempty"`
+	SharedItems   int `json:"sharedItems,omitempty"`
 }
 
 type ChatVersion struct {
@@ -129,7 +136,7 @@ func (chat *VersionState) historyBefore(index int) []Message {
 		found := -1
 		for j := cursor - 1; j >= 0; j-- {
 			messageValue := chat.History[j]
-			if messageValue.Role == "user" && messageValue.Content == item.Text && slices.Equal(messageValue.Images, item.Images) {
+			if messageValue.Role == "user" && messageValue.Content == AttachmentText(item.Text, item.Files) && slices.Equal(messageValue.Images, item.Images) {
 				found = j
 				break
 			}
@@ -147,7 +154,9 @@ func (chat *VersionState) historyBefore(index int) []Message {
 	var history []Message
 	for i, item := range chat.Items[:index] {
 		switch item.Kind {
-		case "user", "assistant":
+		case "user":
+			history = append(history, PromptMessage(item.Text, item.Images, item.Files))
+		case "assistant":
 			history = append(history, Message{Role: item.Kind, Content: item.Text, Images: item.Images})
 		case "tool":
 			call := ToolCall{ID: fmt.Sprintf("earlier-%d", i), Type: "function"}
@@ -182,7 +191,7 @@ func (chat *VersionState) ForkMessage(index int, response bool) string {
 	chat.History = chat.historyBefore(index)
 	id := chat.Items[index].ID
 	chat.Items = append([]ChatItem{}, chat.Items[:index]...)
-	chat.Config.Session = "" // Claude must not resume a session containing the discarded future.
+	chat.Config.ClearSessions() // Claude must not resume a session containing the discarded future.
 	return id
 }
 
@@ -219,4 +228,48 @@ func CopyVersions(versions []ChatVersion) []ChatVersion {
 		}
 	}
 	return copy
+}
+
+// CompactVersions is versions as they are saved: each snapshot without the
+// leading messages and items it shares with the active conversation (history
+// and items), which a long chat otherwise repeated in full for every edit.
+// The snapshots of versions are new ones: the live ones are not changed.
+func CompactVersions(versions []ChatVersion, history []Message, items []ChatItem) []ChatVersion {
+	out := CopyVersions(versions)
+	for i, version := range out {
+		snapshot := version.Snapshot
+		if snapshot == nil || snapshot.SharedHistory > 0 || snapshot.SharedItems > 0 {
+			continue
+		}
+		messages := sharedPrefix(snapshot.History, history)
+		rows := sharedPrefix(snapshot.Items, items)
+		out[i].Snapshot = &VersionSnapshot{Config: snapshot.Config, History: snapshot.History[messages:], Items: snapshot.Items[rows:],
+			SharedHistory: messages, SharedItems: rows}
+	}
+	return out
+}
+
+// ExpandVersions undoes CompactVersions once a chat is loaded: the shared
+// part comes back from the active conversation, whose strings it shares.
+func ExpandVersions(versions []ChatVersion, history []Message, items []ChatItem) []ChatVersion {
+	for i := range versions {
+		snapshot := versions[i].Snapshot
+		if snapshot == nil || (snapshot.SharedHistory == 0 && snapshot.SharedItems == 0) {
+			continue
+		}
+		messages, rows := min(snapshot.SharedHistory, len(history)), min(snapshot.SharedItems, len(items))
+		versions[i].Snapshot = &VersionSnapshot{Config: snapshot.Config,
+			History: append(append([]Message{}, history[:messages]...), snapshot.History...),
+			Items:   append(append([]ChatItem{}, items[:rows]...), snapshot.Items...)}
+	}
+	return versions
+}
+
+// sharedPrefix is how many leading elements of a and b are equal.
+func sharedPrefix[T any](a, b []T) int {
+	n := 0
+	for n < len(a) && n < len(b) && reflect.DeepEqual(a[n], b[n]) {
+		n++
+	}
+	return n
 }

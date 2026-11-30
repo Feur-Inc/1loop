@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -11,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"1loop/assets"
@@ -39,6 +42,198 @@ func brandImage(name string, width, height float32) *canvas.Image {
 	return image
 }
 
+// brandHex is the brand's amber. Outside the app (window and tray icons,
+// the Discord status) the artwork keeps it; inside, it takes the accent.
+const brandHex = "#FFB000"
+
+// accentHex is the accent colour as the SVG markup writes it.
+func accentHex() string {
+	return fmt.Sprintf("#%02X%02X%02X", colAmber.R, colAmber.G, colAmber.B)
+}
+
+// inkedArtwork redraws the artwork's white (the wordmark's letters) in the
+// theme's text colour: dark letters on the light theme. Its amber takes the
+// accent colour.
+func inkedArtwork(art image.Image) *image.NRGBA { return currentArtInk().draw(art) }
+
+// accentedArtwork copies the artwork with its amber in the accent colour.
+// An amber pixel keeps its brightness against the brand's amber, so the
+// antialiased edges, dark or blended, stay smooth.
+func accentedArtwork(art image.Image) *image.NRGBA {
+	ink := currentArtInk()
+	ink.dark = true // the white stays white
+	return ink.draw(art)
+}
+
+// artInk is what inkedArtwork paints with, read on the UI thread so the
+// painting itself can run on another goroutine.
+type artInk struct {
+	accent  color.NRGBA
+	branded bool // the accent is the brand's amber: nothing to change
+	dark    bool // the white stays white
+	text    color.NRGBA
+}
+
+func currentArtInk() artInk {
+	return artInk{accent: colAmber, branded: accentHex() == brandHex, dark: themeTokens.Dark, text: colText}
+}
+
+func (ink artInk) key() string {
+	return fmt.Sprintf("%v%v%v%v", ink.accent, ink.branded, ink.dark, ink.text)
+}
+
+func (ink artInk) draw(art image.Image) *image.NRGBA {
+	b := art.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Draw(out, out.Rect, art, b.Min, xdraw.Src)
+	if !ink.branded {
+		accent := ink.accent
+		for i := 0; i < len(out.Pix); i += 4 {
+			r, g, bl := int(out.Pix[i]), int(out.Pix[i+1]), int(out.Pix[i+2])
+			// Amber: red highest, blue well below green (white and grey are not).
+			if r == 0 || r < g || r-bl < 0x40 || g < bl {
+				continue
+			}
+			level := float64(r) / 0xFF
+			out.Pix[i] = uint8(float64(accent.R)*level + 0.5)
+			out.Pix[i+1] = uint8(float64(accent.G)*level + 0.5)
+			out.Pix[i+2] = uint8(float64(accent.B)*level + 0.5)
+		}
+	}
+	if ink.dark {
+		return out
+	}
+	for i := 0; i < len(out.Pix); i += 4 {
+		r, g, bl := out.Pix[i], out.Pix[i+1], out.Pix[i+2]
+		if min(r, g, bl) > 0xc0 && max(r, g, bl)-min(r, g, bl) < 0x20 { // white, or its antialiased edge
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2] = ink.text.R, ink.text.G, ink.text.B
+		}
+	}
+	return out
+}
+
+// brandLogo is the logo with its letters in the theme's text colour, drawn
+// again when the theme changes.
+func brandLogo(width, height float32) *canvas.Image {
+	return inkedBrand("1loop-logo.png", width, height)
+}
+
+// inkedBrand is a logo's artwork with its letters in the theme's text
+// colour, drawn again when the theme changes.
+func inkedBrand(name string, width, height float32) *canvas.Image {
+	return inkedBrandPart(name, width, height, logoPart{})
+}
+
+// logoPart is a band of a logo's columns, in its artwork's pixels: kept
+// (only it shows) or cut (all but it shows). Zero: the whole logo.
+type logoPart struct {
+	from, to int
+	keep     bool
+}
+
+func (part logoPart) key() string {
+	if part.to == 0 {
+		return ""
+	}
+	return fmt.Sprintf("/%d-%d-%v", part.from, part.to, part.keep)
+}
+
+// apply clears the columns the part leaves out of a logo drawn from an
+// artwork artWidth wide.
+func (part logoPart) apply(img image.Image, artWidth int) image.Image {
+	if part.to == 0 || img == nil {
+		return img
+	}
+	b := img.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Draw(out, out.Rect, img, b.Min, xdraw.Src)
+	scale := float64(b.Dx()) / float64(artWidth)
+	from, to := int(float64(part.from)*scale+0.5), int(float64(part.to)*scale+0.5)
+	for y := 0; y < b.Dy(); y++ {
+		row := out.Pix[y*out.Stride:]
+		for x := 0; x < b.Dx(); x++ {
+			if inside := x >= from && x < to; inside != part.keep {
+				row[4*x+3] = 0
+				row[4*x], row[4*x+1], row[4*x+2] = 0, 0, 0
+			}
+		}
+	}
+	return out
+}
+
+// inkedBrandPart is inkedBrand showing only part of the logo.
+func inkedBrandPart(name string, width, height float32, part logoPart) *canvas.Image {
+	logo := canvas.NewImageFromImage(nil)
+	logo.FillMode = canvas.ImageFillContain
+	logo.SetMinSize(fyne.NewSize(width, height))
+	// Decoding, inking and resampling a 1483 px logo takes tens of ms:
+	// done once per ink, off the UI thread, and shared by the windows
+	// (#475). The logo shows as soon as it is ready.
+	show := func() {
+		ink := currentArtInk()
+		key := fmt.Sprintf("%s/%s/%.0fx%.0f%s", name, ink.key(), width, height, part.key())
+		if inked := logosInked[key]; inked != nil {
+			if logo.Image != inked { // the same ink: nothing to draw
+				logo.Image = inked
+				logo.Refresh()
+			}
+			return
+		}
+		brandRingWait.Add(1)
+		go func() {
+			defer brandRingWait.Done()
+			inked := inkedLogo(name, ink, width, height)
+			if art := logoArt(name); art != nil && inked != nil {
+				inked = part.apply(inked, art.Bounds().Dx())
+			}
+			fyne.Do(func() {
+				if inked == nil { // never with the embedded artwork
+					logo.Resource = brandResource(name)
+					logo.Refresh()
+					return
+				}
+				if len(logosInked) > 16 {
+					clear(logosInked)
+				}
+				logosInked[key] = inked
+				if currentArtInk().key() == ink.key() {
+					logo.Image = inked
+					logo.Refresh()
+				}
+			})
+		}()
+	}
+	show()
+	onRepaint = append(onRepaint, show)
+	return logo
+}
+
+var (
+	logoArts sync.Map // the logos' artwork, decoded once, by name
+	// logosInked are the logos by name, ink and size, shared by the
+	// windows. UI thread only.
+	logosInked = map[string]image.Image{}
+)
+
+func logoArt(name string) image.Image {
+	decode, _ := logoArts.LoadOrStore(name, sync.OnceValue(func() image.Image {
+		art, _ := png.Decode(bytes.NewReader(brandResource(name).Content()))
+		return art
+	}))
+	return decode.(func() image.Image)()
+}
+
+// inkedLogo is a logo in an ink, resampled to three times its size:
+// sharp up to a scale of 3, and small enough that the painter's own
+// resampling for the screen costs nothing. Any goroutine.
+func inkedLogo(name string, ink artInk, width, height float32) image.Image {
+	art := logoArt(name)
+	if art == nil {
+		return nil
+	}
+	return scaleTo(ink.draw(art), int(3*width+0.5), int(3*height+0.5))
+}
+
 // The intro sheet is an 8×8 grid of 144 px cells. It is decoded only when it
 // is first shown, and the full-size sheet is dropped again once every frame
 // has been resampled for the screen (see loopMark.frame), so the large pixel
@@ -57,6 +252,10 @@ func introFrame(index int) image.Image {
 		source := sheet.(interface {
 			SubImage(image.Rectangle) image.Image
 		})
+		sheet = inkedArtwork(sheet) // its white "1" in the text colour on a light theme
+		source = sheet.(interface {
+			SubImage(image.Rectangle) image.Image
+		})
 		introSheet = make([]image.Image, introFrames)
 		for i := range introSheet {
 			x, y := (i%8)*144, (i/8)*144
@@ -66,19 +265,55 @@ func introFrame(index int) image.Image {
 	return introSheet[index]
 }
 
-var brandRingImage image.Image
+// introDrawn are the intro's frames resampled for one ink and size, shared
+// by the marks and kept from one intro to the next (each new chat plays
+// it): the sheet is decoded and inked once per ink, not at every intro
+// (#475). UI thread only.
+var introDrawn struct {
+	key    string
+	frames []image.Image
+}
 
-func brandRing() image.Image {
-	if brandRingImage == nil {
+// introFrameAt is an intro frame in the theme's ink, px pixels square.
+func introFrameAt(index, px int) image.Image {
+	key := fmt.Sprintf("%s/%d", currentArtInk().key(), px)
+	if introDrawn.key != key {
+		if introDrawn.key != "" {
+			introSheet = nil // inked for another accent or theme
+		}
+		introDrawn.key, introDrawn.frames = key, make([]image.Image, introFrames)
+	}
+	if introDrawn.frames[index] == nil {
+		introDrawn.frames[index] = scaleTo(introFrame(index), px, px)
+	}
+	return introDrawn.frames[index]
+}
+
+var (
+	brandRingOnce  sync.Once
+	brandRingImage image.Image
+	// brandRings are the ring drawn for loopMark.showBrand, by ink and size
+	// in pixels, shared by every mark; brandRingJobs the ones being drawn,
+	// with the marks waiting for them. UI thread only.
+	brandRings    = map[string]image.Image{}
+	brandRingJobs = map[string][]*loopMark{}
+	brandRingWait sync.WaitGroup // the rings being drawn, for tests
+)
+
+func brandRingArt() image.Image {
+	brandRingOnce.Do(func() {
 		data, _ := assets.Artwork.ReadFile("1loop-ring.png")
 		img, err := png.Decode(bytes.NewReader(data))
 		if err != nil {
 			panic(err)
 		}
 		brandRingImage = img
-	}
+	})
 	return brandRingImage
 }
+
+// brandRing is the ring in the accent and the theme's ink, full size.
+func brandRing() image.Image { return currentArtInk().draw(brandRingArt()) }
 
 // scaleTo resamples once with a high quality filter; Fyne then uploads the
 // pixels as they are instead of resampling the full-size art every frame.
@@ -102,19 +337,40 @@ func devicePixels(canvas fyne.Canvas, length float32) int {
 // and rests on the brand artwork; under a working chat it is the work ring
 // of the design draft, with the same layers and transitions.
 type loopMark struct {
-	image   *canvas.Image
-	size    float32
-	state   string // "brand", "intro" or a work state
-	anim    *fyne.Animation
-	px      int
-	brand   image.Image
-	introAt []image.Image // the intro frames, resampled for the screen
+	image *canvas.Image
+	size  float32
+	state string // "brand", "intro" or a work state
+	anim  *fyne.Animation
+	px    int
+	brand image.Image
 
 	work workRing
 }
 
 func newLoopMark(size float32) *loopMark {
-	return &loopMark{image: brandImage("1loop-ring.png", size, size), state: "brand", size: size}
+	mark := &loopMark{image: brandImage("1loop-ring.png", size, size), state: "brand", size: size}
+	// The raw artwork is in the brand's amber: drawn now in the accent,
+	// which a saved one has already set by the time the window is built.
+	mark.showBrand()
+	onRepaint = append(onRepaint, mark.recolour)
+	return mark
+}
+
+// recolour draws the mark again in a new accent colour.
+func (mark *loopMark) recolour() {
+	mark.brand = nil
+	switch mark.state {
+	case "brand":
+		mark.showBrand()
+	case "intro":
+		if mark.anim == nil { // stopped before its end: it would keep the old accent
+			mark.state = "brand"
+			mark.showBrand()
+		}
+	default:
+		mark.work.drawn = time.Time{}
+		mark.tick()
+	}
 }
 
 // pixels is the mark's size on screen; before it is attached to a window,
@@ -125,8 +381,8 @@ func (mark *loopMark) pixels() int {
 		px = int(2 * mark.size)
 	}
 	if px != mark.px {
-		mark.px, mark.brand, mark.introAt = px, nil, nil
-		mark.work.art = newRingArt(px)
+		mark.px, mark.brand = px, nil
+		mark.work.art = ringArtFor(px)
 	}
 	return px
 }
@@ -161,10 +417,43 @@ func (mark *loopMark) stop() {
 
 func (mark *loopMark) showBrand() {
 	px := mark.pixels()
-	if mark.brand == nil {
-		mark.brand = scaleTo(brandRing(), px, px)
+	if mark.brand != nil {
+		mark.show(mark.brand)
+		return
 	}
-	mark.show(mark.brand)
+	// Decoding, inking and resampling the 512 px ring takes tens of ms:
+	// done once per ink and size, off the UI thread, and shared by the
+	// marks (#475). The mark shows it as soon as it is ready.
+	ink := currentArtInk()
+	key := fmt.Sprintf("%s/%d", ink.key(), px)
+	if ring := brandRings[key]; ring != nil {
+		mark.brand = ring
+		mark.show(ring)
+		return
+	}
+	waiting, busy := brandRingJobs[key]
+	brandRingJobs[key] = append(waiting, mark)
+	if busy {
+		return
+	}
+	brandRingWait.Add(1)
+	go func() {
+		defer brandRingWait.Done()
+		ring := scaleTo(ink.draw(brandRingArt()), px, px)
+		fyne.Do(func() {
+			if len(brandRings) > 16 {
+				clear(brandRings)
+			}
+			brandRings[key] = ring
+			for _, waiter := range brandRingJobs[key] {
+				if waiter.state == "brand" && waiter.px == px && waiter.brand == nil {
+					waiter.brand = ring
+					waiter.show(ring)
+				}
+			}
+			delete(brandRingJobs, key)
+		})
+	}()
 }
 
 // intro draws the ring, the "1" and the dot once (DA intro, 1.24 s), then
@@ -172,29 +461,18 @@ func (mark *loopMark) showBrand() {
 func (mark *loopMark) intro() {
 	mark.stop()
 	mark.state = "intro"
-	mark.anim = fyne.NewAnimation(1240*time.Millisecond, func(progress float32) {
+	mark.anim = motion(1240*time.Millisecond, fyne.AnimationLinear, func(progress float32) {
 		if mark.state != "intro" {
 			return
 		}
 		if progress >= 1 {
 			mark.state = "brand"
-			mark.introAt = nil
-			introSheet = nil
+			introSheet = nil // the frames drawn stay (introDrawn); the next intro draws those it skipped
 			mark.showBrand()
 			return
 		}
-		px := mark.pixels()
-		if mark.introAt == nil {
-			mark.introAt = make([]image.Image, introFrames)
-		}
-		index := int(progress * float32(introFrames-1))
-		if mark.introAt[index] == nil {
-			mark.introAt[index] = scaleTo(introFrame(index), px, px)
-		}
-		mark.show(mark.introAt[index])
+		mark.show(introFrameAt(int(progress*float32(introFrames-1)), mark.pixels()))
 	})
-	mark.anim.Curve = fyne.AnimationLinear
-	mark.anim.Start()
 }
 
 // setState moves the ring to a work state ("brand" puts the artwork back).
@@ -246,7 +524,7 @@ func (mark *loopMark) tick() {
 // workGlyphs are the states with a centre icon, drawn from the page's paths.
 var workGlyphs = map[string]bool{
 	"think": true, "write": true, "wait": true, "call": true, "read": true, "list": true,
-	"edit": true, "bash": true, "approval": true, "compact": true, "done": true, "stopped": true,
+	"edit": true, "bash": true, "approval": true, "compact": true, "phone": true, "done": true, "stopped": true,
 }
 
 const glyphStyle = `stroke="#F4F4F4" stroke-linecap="round" stroke-linejoin="round" fill="none"`
@@ -274,6 +552,8 @@ func glyphMarkup(state string) string {
 		return `<path stroke-width="8" d="M60 39.7 L75.95 46.23 V58.55 C75.95 68.41 69.57 75.37 60 79.58 C50.43 75.37 44.05 68.41 44.05 58.55 V46.23 Z"/>`
 	case "compact":
 		return `<path stroke-width="8" d="M60 37 V52 M52.5 45 L60 52 L67.5 45 M60 83 V68 M52.5 75 L60 68 L67.5 75 M42 60 H78"/>`
+	case "phone":
+		return `<path stroke-width="7" d="M54 38 H66 C69.31 38 72 40.69 72 44 V76 C72 79.31 69.31 82 66 82 H54 C50.69 82 48 79.31 48 76 V44 C48 40.69 50.69 38 54 38 Z M56.5 72 H63.5"/>`
 	case "done":
 		return `<path stroke="#FFB000" stroke-width="9" d="M45 61 L55 71 L76 50"/>`
 	case "stopped":
@@ -310,25 +590,59 @@ func drawLayer(markup string, px int, scale float64) image.Image {
 // ringArt caches the layers drawn for one screen size.
 type ringArt struct {
 	px     int
+	brand  bool          // keeps the brand's amber (the Discord status)
+	ink    string        // the amber the layers below were drawn in
 	spin   []image.Image // the open ring, every 5 degrees
 	dots   []image.Image // its dot, which the page shows and hides without a fade
 	closed map[string]image.Image
 	icons  map[string]image.Image // by state and scale
+	steady map[string][]*image.RGBA
 }
 
 const spinSteps = 72
 
+// ringArts are the marks' layers by size in pixels, shared by every mark of
+// that size: the welcome screen's, each pane's work ring, the loading
+// screen's. UI thread only.
+var ringArts = map[int]*ringArt{}
+
+func ringArtFor(px int) *ringArt {
+	if ringArts[px] == nil {
+		if len(ringArts) > 8 {
+			clear(ringArts)
+		}
+		ringArts[px] = newRingArt(px)
+	}
+	return ringArts[px]
+}
+
 func newRingArt(px int) *ringArt {
 	return &ringArt{
 		px:     px,
+		ink:    accentHex(),
 		spin:   make([]image.Image, spinSteps),
 		dots:   make([]image.Image, spinSteps),
 		closed: map[string]image.Image{},
 		icons:  map[string]image.Image{},
+		steady: map[string][]*image.RGBA{},
 	}
 }
 
 // open and dot draw the page's .spin group at a rotation.
+// inked drops the layers when the accent changed, and returns markup's
+// amber in the accent (or the brand's, for a brand ring).
+func (art *ringArt) inked(markup string) string {
+	ink := brandHex
+	if !art.brand {
+		ink = accentHex()
+	}
+	if ink != art.ink {
+		fresh := newRingArt(art.px)
+		art.spin, art.dots, art.closed, art.icons, art.steady, art.ink = fresh.spin, fresh.dots, fresh.closed, fresh.icons, fresh.steady, ink
+	}
+	return strings.ReplaceAll(markup, brandHex, ink)
+}
+
 func (art *ringArt) open(angle float64) image.Image {
 	return art.turned(art.spin, angle, `<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`)
 }
@@ -338,6 +652,7 @@ func (art *ringArt) dot(angle float64) image.Image {
 }
 
 func (art *ringArt) turned(cache []image.Image, angle float64, markup string) image.Image {
+	markup = art.inked(markup)
 	step := int(math.Round(angle/360*spinSteps)) % spinSteps
 	if cache[step] == nil {
 		cache[step] = drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, float64(step)*360/spinSteps, markup), art.px, 1)
@@ -346,6 +661,7 @@ func (art *ringArt) turned(cache []image.Image, angle float64, markup string) im
 }
 
 func (art *ringArt) full(color string) image.Image {
+	color = art.inked(color)
 	if art.closed[color] == nil {
 		art.closed[color] = drawLayer(`<circle cx="60" cy="60" r="46" stroke="`+color+`" stroke-width="12"/>`, art.px, 1)
 	}
@@ -357,12 +673,13 @@ func (art *ringArt) full(color string) image.Image {
 func (art *ringArt) icon(name string, scale float64) image.Image {
 	scale = math.Round(scale*100) / 100
 	key := fmt.Sprintf("%s@%.2f", name, scale)
+	art.inked("")
 	if art.icons[key] == nil {
 		markup := glyphMarkup(name)
 		if strings.HasPrefix(name, "dot") { // one of the three thinking dots
 			markup = fmt.Sprintf(`<circle cx="%s" cy="60" r="5" fill="#F4F4F4"/>`, strings.TrimPrefix(name, "dot"))
 		}
-		art.icons[key] = drawLayer(`<g `+glyphStyle+`>`+markup+`</g>`, art.px, scale)
+		art.icons[key] = drawLayer(art.inked(`<g `+glyphStyle+`>`+markup+`</g>`), art.px, scale)
 	}
 	return art.icons[key]
 }
@@ -430,6 +747,22 @@ type workRing struct {
 	fullColor   string
 	glyphs      []glyphLayer
 	thinkOrigin time.Time
+	scratch     [2]*image.RGBA // reused for transitions and "think"
+	buf         int
+}
+
+// nextBuffer returns a cleared RGBA buffer of px×px, alternating between two
+// so the image handed to canvas.Image is not overwritten before upload.
+func (ring *workRing) nextBuffer(px int) *image.RGBA {
+	ring.buf ^= 1
+	img := ring.scratch[ring.buf]
+	if img == nil || img.Bounds().Dx() != px || img.Bounds().Dy() != px {
+		img = image.NewRGBA(image.Rect(0, 0, px, px))
+		ring.scratch[ring.buf] = img
+	} else {
+		clear(img.Pix)
+	}
+	return img
 }
 
 // change starts the page's transitions towards a new state.
@@ -449,7 +782,7 @@ func (ring *workRing) change(state string, fresh bool, now time.Time) {
 		ring.open = fade{from: ring.open.value(now), to: target(!closed), at: now, length: 250 * time.Millisecond}
 		ring.full = fade{from: ring.full.value(now), to: target(closed), at: now, length: 250 * time.Millisecond}
 	}
-	ring.fullColor = "#FFB000"
+	ring.fullColor = brandHex // drawn in the accent
 	if state == "stopped" {
 		ring.fullColor = "#5C5C5C"
 	}
@@ -473,14 +806,51 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		ring.angle = math.Mod(ring.angle+float64(now.Sub(ring.last))/float64(1100*time.Millisecond)*360, 360)
 	}
 	ring.last = now
-	if now.Sub(ring.drawn) < 28*time.Millisecond { // ~33 frames a second is smooth
+	if now.Sub(ring.drawn) < 50*time.Millisecond { // 20 fps is smooth for a 20 px ring and keeps frames retained
 		return nil, false
 	}
 	ring.drawn = now
 	px := ring.art.px
-	out := image.NewNRGBA(image.Rect(0, 0, px, px))
+	settled := ring.open.settled(now) && ring.full.settled(now)
+	kept := ring.glyphs[:0]
+	for _, glyphLayer := range ring.glyphs {
+		elapsed := float64(now.Sub(glyphLayer.at))
+		if glyphLayer.leaving && elapsed >= float64(320*time.Millisecond) {
+			continue // gone
+		}
+		if elapsed < float64(320*time.Millisecond) {
+			settled = false
+		}
+		kept = append(kept, glyphLayer)
+	}
+	ring.glyphs = kept
+	// Steady spinning state (e.g. "write", "bash", "read"): cache the composed
+	// RGBA frame per rotation step so each tick does zero compositing and zero
+	// allocations, and GL uploads RGBA directly without NRGBA conversion.
+	if !closed && settled && len(kept) == 1 && !kept[0].leaving && kept[0].state != "think" {
+		ring.art.inked("")
+		step := int(math.Round(ring.angle/360*spinSteps)) % spinSteps
+		frames := ring.art.steady[kept[0].state]
+		if frames == nil {
+			frames = make([]*image.RGBA, spinSteps)
+			ring.art.steady[kept[0].state] = frames
+		}
+		if frames[step] == nil {
+			out := image.NewRGBA(image.Rect(0, 0, px, px))
+			draw.Draw(out, out.Bounds(), ring.art.open(ring.angle), image.Point{}, draw.Over)
+			draw.Draw(out, out.Bounds(), ring.art.dot(ring.angle), image.Point{}, draw.Over)
+			draw.Draw(out, out.Bounds(), ring.art.icon(kept[0].state, 1), image.Point{}, draw.Over)
+			frames[step] = out
+		}
+		return frames[step], false
+	}
+	out := ring.nextBuffer(px)
 	layer := func(src image.Image, opacity float64) {
 		if opacity <= 0.004 {
+			return
+		}
+		if opacity >= 0.996 {
+			draw.Draw(out, out.Bounds(), src, image.Point{}, draw.Over)
 			return
 		}
 		mask := image.NewUniform(color.Alpha{A: uint8(math.Min(1, opacity)*255 + 0.5)})
@@ -491,8 +861,6 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		layer(ring.art.dot(ring.angle), 1)
 	}
 	layer(ring.art.full(ring.fullColor), ring.full.value(now))
-	settled := ring.open.settled(now) && ring.full.settled(now)
-	kept := ring.glyphs[:0]
 	for _, glyphLayer := range ring.glyphs {
 		elapsed := float64(now.Sub(glyphLayer.at))
 		opacity := cssEase(elapsed / float64(220*time.Millisecond))
@@ -500,13 +868,6 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		if glyphLayer.leaving {
 			opacity, scale = 1-opacity, 1.7-scale
 		}
-		if glyphLayer.leaving && elapsed >= float64(320*time.Millisecond) {
-			continue // gone
-		}
-		if elapsed < float64(320*time.Millisecond) {
-			settled = false
-		}
-		kept = append(kept, glyphLayer)
 		if glyphLayer.state == "think" {
 			// The page's think keyframes: each dot breathes over 1.2 s,
 			// the next ones 0.15 s and 0.3 s later.
@@ -518,7 +879,6 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		}
 		layer(ring.art.icon(glyphLayer.state, scale), opacity)
 	}
-	ring.glyphs = kept
 	return out, closed && settled
 }
 
@@ -575,7 +935,11 @@ type launchScreen struct {
 }
 
 const (
-	launchLength = 2200
+	launchLength = 2200 // the sequence's own timeline, in milliseconds, as the DA times it
+	// launchPlay is how long it plays: about as long as 1loop takes to load,
+	// not longer, so the intro never keeps the user waiting. The whole
+	// timeline plays faster, in the same proportions.
+	launchPlay   = 1300 * time.Millisecond
 	launchHeight = 132 // display height of the wordmark
 )
 
@@ -586,6 +950,7 @@ func newLaunchScreen(canvasValue fyne.Canvas, done func()) *launchScreen {
 	if err != nil {
 		panic(err)
 	}
+	sheet = inkedArtwork(sheet)
 	src := sheet.(interface {
 		SubImage(image.Rectangle) image.Image
 	})
@@ -612,15 +977,13 @@ func (screen *launchScreen) show() {
 }
 
 func (screen *launchScreen) play() {
-	screen.anim = fyne.NewAnimation(launchLength*time.Millisecond, func(p float32) {
+	screen.anim = motion(launchPlay, fyne.AnimationLinear, func(p float32) {
 		screen.t = p * launchLength
 		screen.Refresh()
 		if p >= 1 {
 			screen.finish()
 		}
 	})
-	screen.anim.Curve = fyne.AnimationLinear
-	screen.anim.Start()
 }
 
 func (screen *launchScreen) Tapped(*fyne.PointEvent) { screen.finish() }
@@ -690,8 +1053,10 @@ func (renderer *launchRenderer) Layout(size fyne.Size) {
 		if i == 2 {
 			width *= easeInOut((t - 280) / 700) // loop drawn left to right
 		}
-		// A zero-sized image cannot be painted, so keep it hidden until it has width.
-		if width*settle < 1 {
+		// A zero-sized image cannot be painted, so keep it hidden until it
+		// has width; a transparent one is not drawn either (the first frame,
+		// before the sequence plays: four textures of the full artwork).
+		if width*settle < 1 || part.Translucency >= 1 {
 			part.Hide()
 			continue
 		}

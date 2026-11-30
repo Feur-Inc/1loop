@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -12,7 +14,6 @@ import (
 	"1loop/internal/agent"
 )
 
-type chatSnapshot = agent.VersionSnapshot
 type chatVersion = agent.ChatVersion
 
 func (chat *conversation) branching() agent.VersionState {
@@ -79,7 +80,7 @@ func (ui *desktopUI) startVersion(chat *conversation, index int, messageValue ag
 }
 
 func (ui *desktopUI) editMessage(chat *conversation, index int) {
-	if !ui.versionReady(chat) {
+	if chat.server == nil && !ui.versionReady(chat) {
 		return
 	}
 	item := chat.Items[index]
@@ -91,30 +92,47 @@ func (ui *desktopUI) editMessage(chat *conversation, index int) {
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
 	send := newRow("Save & send", nil, stylePrimary, func() {
 		text := strings.TrimSpace(entry.Text)
-		if text == "" && len(item.Images) == 0 {
+		if text == "" && len(item.Images) == 0 && len(item.Files) == 0 {
 			return
 		}
-		if ui.startVersion(chat, index, agent.Message{Role: "user", Content: text, Images: item.Images}, false) {
+		if chat.server != nil {
+			chat.server.action("/api/chats/"+chat.serverID+"/message", map[string]any{"index": index, "action": "edit", "text": text})
+			dialog.Hide()
+			return
+		}
+		if ui.startVersion(chat, index, agent.PromptMessage(text, item.Images, item.Files), false) {
 			dialog.Hide()
 		}
 	})
-	dialog = ui.modal("Edit message", container.NewVBox(entry, note("A new version will start here. The previous conversation remains available with the version arrows.")), 600, nil, cancel, send)
+	dialog = ui.modal("Edit message", container.NewVBox(entry, note("A new version starts here. Earlier ones stay, see the arrows.")), 600, nil, cancel, send)
 	ui.window.Canvas().Focus(entry)
 }
 
 func (ui *desktopUI) retryMessage(chat *conversation, index int) {
+	if chat.server != nil {
+		chat.server.action("/api/chats/"+chat.serverID+"/message", map[string]any{"index": index, "action": "retry"})
+		return
+	}
 	if at := userItemBefore(chat, index); at >= 0 {
 		item := chat.Items[at]
-		ui.startVersion(chat, at, agent.Message{Role: "user", Content: item.Text, Images: item.Images}, true)
+		ui.startVersion(chat, at, agent.PromptMessage(item.Text, item.Images, item.Files), true)
 	}
 }
 
 func (ui *desktopUI) versionControls(chat *conversation, anchor string) fyne.CanvasObject {
 	family, selected := chat.versionFamily(anchor)
+	if chat.server != nil { // the server keeps the versions: it sends where this one stands
+		version := chat.versions[anchor]
+		family, selected = make([]int, version.Total), version.Current-1
+	}
 	if len(family) < 2 {
 		return spacer(0, 0)
 	}
 	move := func(delta int) {
+		if chat.server != nil {
+			chat.server.action("/api/chats/"+chat.serverID+"/version", map[string]any{"anchor": anchor, "delta": delta})
+			return
+		}
 		if !ui.versionReady(chat) {
 			return
 		}

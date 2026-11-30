@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 // The headless server's side panel API: a chat's tabs, terminal screens,
@@ -19,16 +21,50 @@ import (
 	"1loop/internal/remoteapi"
 )
 
+// Home panels are scoped to an authorized project, without creating a conversation.
+func (server *headlessServer) panelChatLocked(id string) *serverChat {
+	if id == loopyChat && !server.closing {
+		return server.loopyChatLocked()
+	}
+	if !strings.HasPrefix(id, "home:") {
+		return server.chatLocked(id)
+	}
+	workspace, err := server.workspaceLocked(strings.TrimPrefix(id, "home:"))
+	if err != nil || server.closing {
+		return nil
+	}
+	if home := server.panelHomes[id]; home != nil {
+		return home
+	}
+	if server.panelHomes == nil {
+		server.panelHomes = map[string]*serverChat{}
+	}
+	config := server.cfg
+	config.Workspace, config.RanWith, config.MachineID = workspace, nil, server.projectMachines[workspace]
+	config.ClearSessions()
+	home := &serverChat{ID: id, Config: config, Todo: &agent.TodoState{}, Cache: &agent.ContextCache{}}
+	server.panelHomes[id] = home
+	return home
+}
+
+func (server *headlessServer) panelContextsLocked() []*serverChat {
+	contexts := append([]*serverChat{}, server.chats...)
+	for _, home := range server.panelHomes {
+		contexts = append(contexts, home)
+	}
+	return contexts
+}
+
 func (server *headlessServer) findTab(req *http.Request) (*serverChat, *serverTab) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	chat := server.chatLocked(req.PathValue("id"))
+	chat := server.panelChatLocked(req.PathValue("id"))
 	if chat == nil {
 		return nil, nil
 	}
 	server.ensureTabsLocked(chat)
 	for _, tab := range chat.tabs {
-		if tab.key() == req.PathValue("key") {
+		if tab.key() == req.PathValue("key") && (tab.terminal == nil || !tab.terminal.root || server.phoneApp(req)) {
 			return chat, tab
 		}
 	}
@@ -38,13 +74,20 @@ func (server *headlessServer) findTab(req *http.Request) (*serverChat, *serverTa
 func (server *headlessServer) panelTabs(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	chat := server.chatLocked(r.PathValue("id"))
+	chat := server.panelChatLocked(r.PathValue("id"))
 	if chat == nil {
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
 	server.ensureTabsLocked(chat)
-	tabs := []remoteapi.Tab{{Key: "todo", Kind: "todo", Title: "Tasks"}, {Key: "changes", Kind: "changes", Title: "Changes"}}
+	tabs := []remoteapi.Tab{}
+	if !strings.HasPrefix(chat.ID, "home:") {
+		tabs = append(tabs, remoteapi.Tab{Key: "todo", Kind: "todo", Title: "Tasks"})
+	}
+	tabs = append(tabs, remoteapi.Tab{Key: "changes", Kind: "changes", Title: "Changes"})
+	if server.bridge != nil && chat.Config.Provider == "chatgptweb" && !strings.HasPrefix(chat.ID, "home:") {
+		tabs = append(tabs, remoteapi.Tab{Key: "chatgptweb", Kind: "chatgptweb", Title: "ChatGPT"})
+	}
 	for _, tab := range chat.tabs {
 		item := remoteapi.Tab{Key: tab.key()}
 		if tab.browser != nil {
@@ -53,6 +96,11 @@ func (server *headlessServer) panelTabs(w http.ResponseWriter, r *http.Request) 
 			if item.Title == "" {
 				item.Title = "Browser"
 			}
+		} else if tab.terminal.root {
+			if !server.phoneApp(r) { // the phone's own: devices it is shared with never see it
+				continue
+			}
+			item.Kind, item.Title = "terminal", "Debian"
 		} else {
 			item.Kind, item.Title = "terminal", "Terminal"
 		}
@@ -71,7 +119,16 @@ func (server *headlessServer) panelTab(w http.ResponseWriter, r *http.Request) {
 	if key == "changes" {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		output, err := agent.WorkspaceDiff(ctx, chat.Config.Workspace, r.URL.Query().Get("staged") == "1")
+		server.mu.Lock()
+		machine := server.machineLocked(chat.Config.MachineID)
+		server.mu.Unlock()
+		var output string
+		var err error
+		if machine != nil {
+			output, err = agent.MachineDiff(ctx, machine, chat.Config.Workspace, r.URL.Query().Get("staged") == "1")
+		} else {
+			output, err = agent.WorkspaceDiff(ctx, chat.Config.Workspace, r.URL.Query().Get("staged") == "1")
+		}
 		if err != nil {
 			core.Fail(w, 400, err.Error())
 			return
@@ -103,8 +160,8 @@ func (server *headlessServer) panelTab(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, 200, tab.terminal.read(offset, 8192))
 		return
 	}
+	output := tab.terminal.text()
 	tab.terminal.mu.Lock()
-	output := remoteapi.PlainTerminal(tab.terminal.output)
 	exited := tab.terminal.exit != nil
 	tab.terminal.mu.Unlock()
 	core.WriteJSON(w, 200, map[string]any{"output": output, "cwd": tab.terminal.dir, "exited": exited})
@@ -137,11 +194,8 @@ func (server *headlessServer) panelStream(w http.ResponseWriter, r *http.Request
 		core.Fail(w, 404, "Browser closed")
 		return
 	}
-	revoked := make(chan struct{})
-	server.mu.Lock()
-	server.streams[revoked] = true
-	server.mu.Unlock()
-	defer func() { server.mu.Lock(); delete(server.streams, revoked); server.mu.Unlock() }()
+	revoked, release := server.hub.Stream()
+	defer release()
 	browser.ServeBrowserStream(w, r, tab.browser, revoked)
 }
 

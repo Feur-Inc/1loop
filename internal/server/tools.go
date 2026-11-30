@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 // The headless server's panel tools: browser tabs and terminals that run on
@@ -8,12 +10,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
 	"io"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -66,7 +71,7 @@ func (server *headlessServer) detachTabLocked(chat *serverChat, index int) *serv
 	}
 	// Closing the last browser tab cancels its session. The next tab needs
 	// a fresh session, without restoring the tabs the user just closed.
-	chat.session = browser.NewBrowserSession(server.engine)
+	chat.session = browser.NewBrowserSession(server.engineOf(chat))
 	return tab
 }
 
@@ -74,7 +79,7 @@ func (server *headlessServer) ensureTabsLocked(chat *serverChat) {
 	if chat.session != nil {
 		return
 	}
-	chat.session = browser.NewBrowserSession(server.engine)
+	chat.session = browser.NewBrowserSession(server.engineOf(chat))
 	for _, info := range chat.Browsers {
 		server.addBrowserLocked(chat, info, "")
 	}
@@ -83,11 +88,14 @@ func (server *headlessServer) ensureTabsLocked(chat *serverChat) {
 func (server *headlessServer) addBrowserLocked(chat *serverChat, info browser.Info, attachTarget target.ID) *browser.Page {
 	page := browser.NewBrowserPage(chat.session, info)
 	page.AttachTarget = attachTarget
+	if chat.ID == loopyChat {
+		page.Record() // for its inspector and its scripts
+	}
 	chat.tabs = append(chat.tabs, &serverTab{browser: page})
 	page.OnPopup = func(id target.ID, address string) {
 		server.mu.Lock()
 		defer server.mu.Unlock()
-		if server.ctx.Err() != nil || server.chatLocked(chat.ID) != chat {
+		if server.ctx.Err() != nil || server.panelChatLocked(chat.ID) != chat {
 			return
 		}
 		server.addBrowserLocked(chat, browser.Info{URL: address, Width: 1280, Height: 800, Adaptive: true}, id)
@@ -98,6 +106,41 @@ func (server *headlessServer) addBrowserLocked(chat *serverChat, info browser.In
 	return page
 }
 
+// engineOf is the browser a chat works in: Browser Use's, or Loopy's own,
+// another process with another profile.
+func (server *headlessServer) engineOf(chat *serverChat) *browser.Engine {
+	if chat.ID != loopyChat {
+		return server.engine
+	}
+	if server.loopyBrowser == nil {
+		server.loopyBrowser = browser.NewBrowserEngine(server.ctx)
+		server.loopyBrowser.Profile = filepath.Join(server.loopyDir(), "browser")
+		if native, ok := server.engine.Native.(*mobileBrowser); ok {
+			server.loopyBrowser.Native = &mobileBrowser{bridge: native.bridge, profile: "loopy"}
+		}
+	}
+	return server.loopyBrowser
+}
+
+// hasBrowser says whether Browser Use can start a browser: its own, or
+// one a paired client lends (lent_browser.go).
+func (server *headlessServer) hasBrowser() bool {
+	return server.ownBrowser() || server.lenders.current() != nil
+}
+
+// ownBrowser says whether the server has a browser of its own: the phone's
+// WebView, or a Chromium unless ONELOOP_BROWSER=none (the slim image).
+func (server *headlessServer) ownBrowser() bool {
+	return server.engine.Native != nil || !browser.Disabled()
+}
+
+// hasClaudeCode says whether Claude Code connections can start its CLI here
+// (not in the slim image).
+func hasClaudeCode() bool {
+	_, err := agent.ClaudeExecutable()
+	return err == nil
+}
+
 func (server *headlessServer) browserTools(chat *serverChat) agent.PanelToolHandler {
 	return func(ctx context.Context, name string, raw json.RawMessage) (agent.PanelToolResult, error) {
 		var args agent.BrowserToolArgs
@@ -106,8 +149,11 @@ func (server *headlessServer) browserTools(chat *serverChat) agent.PanelToolHand
 		if err := decoder.Decode(&args); err != nil {
 			return agent.PanelToolResult{}, err
 		}
+		if !server.hasBrowser() {
+			return agent.PanelToolResult{}, errors.New(browser.NoBrowserProblem)
+		}
 		server.mu.Lock()
-		if server.chatLocked(chat.ID) != chat {
+		if server.panelChatLocked(chat.ID) != chat {
 			server.mu.Unlock()
 			return agent.PanelToolResult{}, fmt.Errorf("Chat not found")
 		}
@@ -159,14 +205,29 @@ func (server *headlessServer) browserTools(chat *serverChat) agent.PanelToolHand
 		if page == nil {
 			return agent.PanelToolResult{}, fmt.Errorf("Open a browser tab with browser_tabs first")
 		}
-		if err := page.Run(ctx); err != nil {
-			return agent.PanelToolResult{}, err
+		var lender *browserLender
+		if !server.ownBrowser() {
+			lender = server.lenders.current()
 		}
-		if name == "browser_tabs" {
-			data, _ := json.Marshal(page.Snapshot())
-			return agent.PanelToolResult{Text: string(data)}, nil
+		result, err := func() (agent.PanelToolResult, error) {
+			if err := page.Run(ctx); err != nil {
+				return agent.PanelToolResult{}, err
+			}
+			if name == "browser_tabs" {
+				data, _ := json.Marshal(page.Snapshot())
+				return agent.PanelToolResult{Text: string(data)}, nil
+			}
+			return agent.ExecuteBrowserTool(ctx, page, name, args)
+		}()
+		if err != nil && lender != nil && lender.left() {
+			return result, fmt.Errorf("The browser %s lent went away during this call, which did not finish: %s stopped lending it (%v). The tabs open again when a paired desktop app lends its browser", lender.device, lender.device, err)
 		}
-		return agent.ExecuteBrowserTool(ctx, page, name, args)
+		if err != nil && lender != nil && !page.Started() {
+			// The lent browser did not start: the next call tries again
+			// in a new one, rather than failing as this one did.
+			server.reopenBrowsers()
+		}
+		return result, err
 	}
 }
 
@@ -181,11 +242,20 @@ type serverTerminal struct {
 	output  []byte
 	total   int64
 	screen  vt10x.Terminal
+	root    bool // the phone's Debian terminal (openDebianTerminal)
 }
 
 func newServerTerminal(parent context.Context, dir string, host terminal.NativeHost) (*serverTerminal, error) {
+	return startServerTerminal(parent, dir, func(ctx context.Context) (terminal.Process, error) {
+		return terminal.NewTerminalProcess(ctx, dir, host)
+	})
+}
+
+// startServerTerminal keeps a terminal process start opened: the server's
+// own shell, or an SSH machine's.
+func startServerTerminal(parent context.Context, dir string, start func(context.Context) (terminal.Process, error)) (*serverTerminal, error) {
 	ctx, cancel := context.WithCancel(parent)
-	file, err := terminal.NewTerminalProcess(ctx, dir, host)
+	file, err := start(ctx)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -200,10 +270,12 @@ func newServerTerminal(parent context.Context, dir string, host terminal.NativeH
 	}
 	go func() {
 		buffer := make([]byte, 8192)
+		var pending []byte
 		for {
 			count, err := file.Read(buffer)
 			if count > 0 {
-				terminal.screen.Write(buffer[:count])
+				pending = append(pending, buffer[:count]...)
+				pending = writeTerminalScreen(terminal.screen, pending)
 				terminal.mu.Lock()
 				terminal.output = append(terminal.output, buffer[:count]...)
 				terminal.total += int64(count)
@@ -231,6 +303,55 @@ func newServerTerminal(parent context.Context, dir string, host terminal.NativeH
 	return terminal, nil
 }
 
+// vt10x predates Kitty keyboard modes: its parser mistakes CSI < u for
+// cursor restoration. Ignore unsupported private CSI, retaining split escapes.
+func writeTerminalScreen(screen vt10x.Terminal, pending []byte) []byte {
+	clean := make([]byte, 0, len(pending))
+	cursor := 0
+	for cursor < len(pending) {
+		if pending[cursor] != 0x1b {
+			if !utf8.FullRune(pending[cursor:]) {
+				break
+			}
+			_, size := utf8.DecodeRune(pending[cursor:])
+			clean = append(clean, pending[cursor:cursor+size]...)
+			cursor += size
+			continue
+		}
+		if cursor+1 == len(pending) {
+			break
+		}
+		if pending[cursor+1] != '[' {
+			clean = append(clean, pending[cursor])
+			cursor++
+			continue
+		}
+		end := cursor + 2
+		for end < len(pending) && end-cursor < 256 && (pending[end] < 0x40 || pending[end] > 0x7e) {
+			end++
+		}
+		if end == len(pending) {
+			break
+		}
+		prefix := pending[cursor+2]
+		if prefix != '<' && prefix != '=' && prefix != '>' && !(prefix == '?' && pending[end] == 'u') {
+			clean = append(clean, pending[cursor:end+1]...)
+		}
+		cursor = end + 1
+	}
+	written, _ := screen.Write(clean)
+	return append(clean[written:], pending[cursor:]...)
+}
+
+// Text comes from the live emulator, not a replay of the output log.
+func (terminal *serverTerminal) text() string {
+	lines := strings.Split(terminal.screen.String(), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \x00")
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
 func (terminal *serverTerminal) close() { terminal.cancel(); terminal.file.Close() }
 func (terminal *serverTerminal) write(text string) error {
 	terminal.writeMu.Lock()
@@ -243,24 +364,7 @@ func (terminal *serverTerminal) read(offset, limit int64) map[string]any {
 	terminal.mu.Lock()
 	defer terminal.mu.Unlock()
 	first := terminal.total - int64(len(terminal.output))
-	offset = max(first, min(offset, terminal.total))
-	for offset < terminal.total && !utf8.RuneStart(terminal.output[offset-first]) {
-		offset++
-	}
-	end := min(terminal.total, offset+limit)
-	// JSON text must not split a multibyte character between offset pages.
-	for end < terminal.total && end > offset && !utf8.RuneStart(terminal.output[end-first]) {
-		end--
-	}
-	if end > offset {
-		start := end - 1
-		for start > offset && !utf8.RuneStart(terminal.output[start-first]) {
-			start--
-		}
-		if !utf8.FullRune(terminal.output[start-first : end-first]) {
-			end = start
-		}
-	}
+	offset, end := agent.TerminalSpan(terminal.output, terminal.total, offset, limit)
 	return map[string]any{
 		"session_id":     terminal.id,
 		"cwd":            terminal.dir,
@@ -270,6 +374,26 @@ func (terminal *serverTerminal) read(offset, limit int64) map[string]any {
 		"total":          terminal.total,
 		"exit_code":      terminal.exit,
 	}
+}
+
+// command is terminal_command's result: what the shell wrote since offset,
+// when command was sent.
+func (terminal *serverTerminal) command(command string, offset int64) map[string]any {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	first := terminal.total - int64(len(terminal.output))
+	offset = max(first, offset)
+	result := agent.TerminalCommandResult(command, terminal.output[offset-first:], offset)
+	result["session_id"], result["cwd"], result["exit_code"], result["total"], result["available_from"] = terminal.id, terminal.dir, terminal.exit, terminal.total, first
+	return result
+}
+
+// since is what the shell wrote from offset on.
+func (terminal *serverTerminal) since(offset int64) []byte {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	first := terminal.total - int64(len(terminal.output))
+	return append([]byte(nil), terminal.output[max(first, offset)-first:]...)
 }
 
 func terminalColor(value vt10x.Color, background bool) color.Color {
@@ -365,16 +489,18 @@ func (server *headlessServer) terminalTools(chat *serverChat) agent.PanelToolHan
 			return agent.PanelToolResult{}, err
 		}
 		server.mu.Lock()
-		if server.chatLocked(chat.ID) != chat {
+		if server.panelChatLocked(chat.ID) != chat {
 			server.mu.Unlock()
 			return agent.PanelToolResult{}, fmt.Errorf("Chat not found")
 		}
 		var terminal *serverTerminal
 		list := []map[string]string{}
+		var ids []string
 		index := -1
 		for i, tab := range chat.tabs {
 			if tab.terminal != nil {
 				list = append(list, map[string]string{"session_id": tab.terminal.id, "cwd": tab.terminal.dir})
+				ids = append(ids, tab.terminal.id)
 				if args.SessionID == "" || args.SessionID == tab.terminal.id {
 					terminal = tab.terminal
 					index = i
@@ -390,23 +516,34 @@ func (server *headlessServer) terminalTools(chat *serverChat) agent.PanelToolHan
 			case "open":
 				dir, revision := chat.Config.Workspace, server.terminalRevision
 				parent := platform.WithWorkspaceMode(server.ctx, server.approvalMode == "yolo")
+				parent = platform.WithProjectEnv(parent, server.projectEnvLocked(chat.Config.Workspace))
 				host := mobileTerminalHost(server.bridge, ctx)
+				machine := server.machineLocked(chat.Config.MachineID)
 				server.mu.Unlock()
 				var err error
-				if args.Cwd != "" {
-					dir, err = agent.WorkspacePath(dir, args.Cwd)
+				if machine == nil && chat.Config.MachineID != "" {
+					err = fmt.Errorf("This project's SSH machine is no longer on the server")
+				}
+				if err == nil {
+					var on agent.Machine
+					if machine != nil {
+						on = machine
+					}
+					dir, err = agent.TerminalDir(ctx, on, dir, args.Cwd)
 				}
 				if err == nil {
 					err = ctx.Err()
 				}
-				if err == nil {
+				if err == nil && machine != nil {
+					terminal, err = machineTerminal(parent, machine, dir)
+				} else if err == nil {
 					terminal, err = newServerTerminal(parent, dir, host)
 				}
 				if err != nil {
 					return agent.PanelToolResult{}, err
 				}
 				server.mu.Lock()
-				if server.closing || server.ctx.Err() != nil || ctx.Err() != nil || revision != server.terminalRevision || server.chatLocked(chat.ID) != chat {
+				if server.closing || server.ctx.Err() != nil || ctx.Err() != nil || revision != server.terminalRevision || server.panelChatLocked(chat.ID) != chat {
 					server.mu.Unlock()
 					terminal.close()
 					return agent.PanelToolResult{}, fmt.Errorf("Terminal startup was cancelled or permissions changed")
@@ -416,7 +553,7 @@ func (server *headlessServer) terminalTools(chat *serverChat) agent.PanelToolHan
 			case "close":
 				if terminal == nil {
 					server.mu.Unlock()
-					return agent.PanelToolResult{}, fmt.Errorf("Unknown terminal")
+					return agent.PanelToolResult{}, agent.NoTerminal(args.SessionID, ids)
 				}
 				server.detachTabLocked(chat, index)
 				server.mu.Unlock()
@@ -429,16 +566,23 @@ func (server *headlessServer) terminalTools(chat *serverChat) agent.PanelToolHan
 		}
 		server.mu.Unlock()
 		if terminal == nil {
-			return agent.PanelToolResult{}, fmt.Errorf("Open a terminal with terminal_tabs first")
+			return agent.PanelToolResult{}, agent.NoTerminal(args.SessionID, ids)
 		}
 		var err error
+		terminal.mu.Lock()
+		offset := terminal.total
+		terminal.mu.Unlock()
 		switch name {
 		case "terminal_command":
 			err = terminal.write(args.Command + "\r")
-		case "terminal_write":
-			err = terminal.write(args.Text)
-		case "terminal_keys":
+		case "terminal_write", "terminal_keys": // terminal_write's text, then its keys (terminal_keys in chats before #447)
+			if args.Text != "" {
+				err = terminal.write(args.Text)
+			}
 			for _, name := range args.Keys {
+				if err != nil {
+					break
+				}
 				var key string
 				key, err = agent.TerminalKey(name)
 				if err != nil {
@@ -458,6 +602,14 @@ func (server *headlessServer) terminalTools(chat *serverChat) agent.PanelToolHan
 		if err != nil {
 			return agent.PanelToolResult{}, err
 		}
+		if name == "terminal_command" {
+			agent.WaitForCommand(ctx, args.WaitMS, func() bool { return agent.CommandFinished(args.Command, terminal.since(offset)) }, terminal.done)
+			if ctx.Err() != nil {
+				return agent.PanelToolResult{}, ctx.Err()
+			}
+			data, _ := json.Marshal(terminal.command(args.Command, offset))
+			return agent.PanelToolResult{Text: string(data)}, nil
+		}
 		if name == "terminal_read" {
 			agent.WaitForOutput(ctx, args.WaitMS, func() bool {
 				terminal.mu.Lock()
@@ -474,7 +626,11 @@ func (server *headlessServer) terminalTools(chat *serverChat) agent.PanelToolHan
 			case <-terminal.done:
 			}
 		}
-		data, _ := json.Marshal(terminal.read(args.Offset, agent.TerminalReadLimit(args.MaxBytes)))
+		from := args.Offset
+		if name == "terminal_write" || name == "terminal_keys" {
+			from = offset // what they caused, not the output from the start
+		}
+		data, _ := json.Marshal(terminal.read(from, agent.TerminalReadLimit(args.MaxBytes)))
 		return agent.PanelToolResult{Text: string(data)}, nil
 	}
 }

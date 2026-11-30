@@ -19,6 +19,7 @@ const (
 	float                 = gl.FLOAT
 	fragmentShader        = gl.FRAGMENT_SHADER
 	front                 = gl.FRONT
+	back                  = gl.BACK
 	glFalse               = gl.FALSE
 	linkStatus            = gl.LINK_STATUS
 	one                   = gl.ONE
@@ -344,3 +345,5 @@ func toLEByteOrder(values ...float32) []byte {
 	}
 	return b
 }
+
+const userShaderHeader, userFragmentPrecision = "#version 100\n", "precision mediump float;\n"

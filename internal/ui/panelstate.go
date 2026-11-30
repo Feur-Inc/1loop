@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
 	"1loop/internal/browser"
+	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
 )
 
@@ -17,6 +20,42 @@ type panelState struct {
 	active int
 	open   bool
 	width  float32 // 0: the default width
+	// The browser tab and terminal the model used last: what an empty ID
+	// means when the tab on show is of the other kind.
+	lastBrowser, lastTerminal string
+}
+
+// toolTab is the tab a browser or terminal call with an empty ID acts on:
+// the tab on show when it is of that kind (id gives a tab's ID, "" for
+// another kind), else the one the model used last, else the newest.
+func toolTab(tabs []panelTab, active int, last string, id func(panelTab) string) int {
+	if active >= 0 && active < len(tabs) && id(tabs[active]) != "" {
+		return active
+	}
+	newest := -1
+	for i, tab := range tabs {
+		switch tabID := id(tab); {
+		case tabID != "" && tabID == last:
+			return i
+		case tabID != "":
+			newest = i
+		}
+	}
+	return newest
+}
+
+func browserID(tab panelTab) string {
+	if tab.browser == nil {
+		return ""
+	}
+	return tab.browser.Snapshot().ID
+}
+
+func terminalID(tab panelTab) string {
+	if tab.terminal == nil {
+		return ""
+	}
+	return tab.terminal.id
 }
 
 // savedPanel is what is written with the chat.
@@ -28,9 +67,10 @@ type savedPanel struct {
 }
 
 type savedTab struct {
-	Kind    string        `json:"kind"` // "tool", "todo", "changes", "terminal" or "browser"
+	Kind    string        `json:"kind"` // "tool", "todo", "changes", "terminal", "browser" or "github"
 	Browser *browser.Info `json:"browser,omitempty"`
 	Index   int           `json:"index,omitempty"` // tool: the call's item in the conversation
+	Ref     string        `json:"ref,omitempty"`   // github: owner/name#N
 }
 
 // saved describes a state for the chat's file. A new value each time: the
@@ -40,8 +80,14 @@ func (state *panelState) saved() *savedPanel {
 		return nil
 	}
 	out := &savedPanel{Open: state.open, Width: state.width, Active: state.active}
-	for _, tab := range state.tabs {
-		saved := savedTab{Kind: tab.kind, Index: tab.index}
+	for i, tab := range state.tabs {
+		if tab.review != nil { // ends with its run
+			if state.active >= i {
+				out.Active--
+			}
+			continue
+		}
+		saved := savedTab{Kind: tab.kind, Index: tab.index, Ref: tab.ref}
 		if tab.browser != nil {
 			info := tab.browser.Snapshot()
 			saved.Browser = &info
@@ -74,10 +120,18 @@ func (panel *toolPanel) stateOf(chat *conversation) *panelState {
 			opened = panelTab{kind: "tool", chat: chat, index: tab.Index}
 		case "todo":
 			opened = panel.todoTab(chat)
+		case "commands":
+			opened = panel.backgroundTab(chat)
 		case "changes":
-			opened = panel.changesTab(chat.Config.Workspace)
+			opened = panel.changesTab(chat.Config.Workspace, chat.Config.MachineID)
 		case "files":
-			opened = panel.filesTab(chat.Config.Workspace)
+			opened = panel.filesTab(chat.Config.Workspace, chat.Config.MachineID)
+		case "github":
+			ref, ok := gitrepo.ParseRef(tab.Ref)
+			if !ok || ref.Owner == "" {
+				continue
+			}
+			opened = panel.referenceTab(ref, panel.ui.projectOf(chat.Config.Workspace))
 		case "browser":
 			info := browser.Info{Adaptive: true}
 			if tab.Browser != nil {
@@ -85,7 +139,7 @@ func (panel *toolPanel) stateOf(chat *conversation) *panelState {
 			}
 			opened = panel.browserTab(chat, info, state.tabs)
 		case "terminal": // a new shell in the chat's folder: the old one ended with 1loop
-			terminal, err := panel.terminalTab(chat.Config.Workspace)
+			terminal, err := panel.terminalTab(chat.Config.Workspace, chat.Config.MachineID)
 			if err != nil {
 				continue
 			}
@@ -114,6 +168,15 @@ func (panel *toolPanel) stash() {
 // same width, open if it was. Nothing slides: the panel is simply the
 // other chat's.
 func (panel *toolPanel) switchTo(chat *conversation) {
+	// Hold the destination account while the old view is released, so
+	// switching between Web chats does not restart the shared browser.
+	if panel.ui.cfg.Provider == "chatgptweb" {
+		if bridge, err := panel.ui.backend.WebAccount(panel.ui.cfg); err == nil {
+			release := bridge.Retain()
+			defer release()
+		}
+	}
+	panel.ui.releaseWebTabs()
 	panel.stash()
 	if chat == nil { // the start screen keeps what belongs to the folder it shows
 		kept := panel.home.tabs[:0]
@@ -152,6 +215,9 @@ func (panel *toolPanel) switchTo(chat *conversation) {
 	}
 	panel.ui.panelToggle.SetSelected(state.open)
 	panel.todoChanged(chat)
+	if panel.ui.cfg.Provider == "chatgptweb" {
+		panel.ui.ensureWebTab()
+	}
 	panel.render()
 	relayout(panel.ui.split)
 }
@@ -186,7 +252,11 @@ func (chat *conversation) disposePanel() {
 // showTodo opens the panel of a chat on its task list. A chat that is not
 // on screen finds it that way when it is opened.
 func (panel *toolPanel) showTodo(chat *conversation) {
+	panel = panel.of(chat)
 	if chat == panel.owner {
+		if panel.ui.split != nil && panel.target == 0 && panelCovers(panel.ui.split.Size().Width) {
+			return // it would cover the chat the user reads: they open it
+		}
 		panel.openTodo()
 		return
 	}

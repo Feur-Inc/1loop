@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -78,12 +80,10 @@ func (slider *stepSlider) glide(to float32) {
 		slider.anim.Stop()
 	}
 	from := slider.pos
-	slider.anim = fyne.NewAnimation(240*time.Millisecond, func(p float32) {
+	slider.anim = motion(200*time.Millisecond, easeOutQuint, func(p float32) {
 		slider.pos = from + (to-from)*p
 		slider.Refresh()
 	})
-	slider.anim.Curve = easeOutQuint
-	slider.anim.Start()
 }
 
 func (slider *stepSlider) Tapped(e *fyne.PointEvent) {
@@ -128,11 +128,10 @@ func (slider *stepSlider) fadeHover(to float32) {
 		slider.hoverAnim.Stop()
 	}
 	from := slider.hover
-	slider.hoverAnim = fyne.NewAnimation(140*time.Millisecond, func(p float32) {
+	slider.hoverAnim = motion(140*time.Millisecond, fyne.AnimationEaseInOut, func(p float32) {
 		slider.hover = from + (to-from)*p
 		slider.Refresh()
 	})
-	slider.hoverAnim.Start()
 }
 
 // key handles the arrow keys of the popover that holds the slider.
@@ -153,8 +152,8 @@ func (slider *stepSlider) key(e *fyne.KeyEvent) bool {
 }
 
 func (slider *stepSlider) CreateRenderer() fyne.WidgetRenderer {
-	renderer := &stepSliderRenderer{slider: slider, track: canvas.NewRectangle(color.NRGBA{R: 0x33, G: 0x33, B: 0x33, A: 0xff}),
-		fill: canvas.NewRectangle(colAmber), thumb: canvas.NewCircle(colText), shadow: canvas.NewCircle(color.NRGBA{A: 0x33})}
+	renderer := &stepSliderRenderer{slider: slider, track: canvas.NewRectangle(colTrack),
+		fill: canvas.NewRectangle(colAmber), thumb: canvas.NewCircle(colText), shadow: canvas.NewCircle(color.NRGBA{B: 1, A: 0x33})} // shadowInk
 	renderer.track.CornerRadius = sliderWidth / 2
 	renderer.fill.CornerRadius = sliderWidth / 2
 	for i := 0; i < slider.steps; i++ {
@@ -185,15 +184,32 @@ func (renderer *stepSliderRenderer) Layout(size fyne.Size) {
 		dot.Move(fyne.NewPos(size.Width/2-sliderDot/2, slider.stopY(float32(i))-sliderDot/2))
 		dot.Resize(fyne.NewSquareSize(sliderDot))
 	}
+	// The thumb sits inside the amber ring, the fill's round top. Fyne snaps
+	// each object's position and size to device pixels on their own, so a
+	// thumb that is a fraction of a pixel smaller than the ring on each side
+	// (hovered, dragged, at a 1.25 scale) lands up to a pixel off its centre.
+	// Its inset from the ring is kept to whole pixels, so both snap alike.
+	scale := slider.pixelScale()
 	thumb := sliderThumb + slider.hover
 	if slider.dragging {
 		thumb = sliderThumb + 1.5
 	}
-	at := fyne.NewPos(size.Width/2-thumb/2, y-thumb/2)
+	inset := float32(math.Round(float64((sliderWidth-thumb)/2*scale))) / scale
+	at := renderer.fill.Position().AddXY(inset, inset)
+	thumb = sliderWidth - 2*inset
 	renderer.thumb.Move(at)
 	renderer.thumb.Resize(fyne.NewSquareSize(thumb))
-	renderer.shadow.Move(at.AddXY(0, 2))
+	renderer.shadow.Move(at.AddXY(0, float32(math.Round(float64(2*scale)))/scale))
 	renderer.shadow.Resize(fyne.NewSquareSize(thumb))
+}
+
+// pixelScale is the number of device pixels per point where the slider is
+// shown, 1 before it is.
+func (slider *stepSlider) pixelScale() float32 {
+	if c := fyne.CurrentApp().Driver().CanvasForObject(slider); c != nil && c.Scale() > 0 {
+		return c.Scale()
+	}
+	return 1
 }
 
 func (renderer *stepSliderRenderer) Refresh() {
@@ -203,7 +219,7 @@ func (renderer *stepSliderRenderer) Refresh() {
 	renderer.thumb.FillColor = colText
 	renderer.shadow.Hidden = slider.disabled
 	if slider.disabled {
-		renderer.thumb.FillColor = color.NRGBA{R: 0x77, G: 0x77, B: 0x77, A: 0xff}
+		renderer.thumb.FillColor = colKnobOff
 	}
 	for i, dot := range renderer.dots {
 		// Dots under the amber part read as darker amber, the others as
@@ -211,7 +227,7 @@ func (renderer *stepSliderRenderer) Refresh() {
 		if !slider.disabled && float32(i) <= slider.pos+0.01 {
 			dot.FillColor = withAlpha(colInk, 0.35)
 		} else {
-			dot.FillColor = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x55}
+			dot.FillColor = overlay(0x55)
 		}
 		dot.Refresh()
 	}

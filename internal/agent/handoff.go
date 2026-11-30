@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 // A conversation that continues with another provider, account or model:
@@ -30,7 +32,7 @@ type RunIdentity struct {
 
 func IdentityOf(cfg Config) RunIdentity {
 	identity := RunIdentity{Provider: cfg.Provider, ConnectionID: cfg.ConnectionID, AuthProfile: cfg.AuthProfile, Model: cfg.Model}
-	if cfg.Provider == "claudecode" {
+	if CLIHarness(cfg.Provider) {
 		identity.Model = ""
 	}
 	return identity
@@ -39,7 +41,15 @@ func IdentityOf(cfg Config) RunIdentity {
 // HandoffNeeded reports whether the next turn starts with another provider,
 // account or model than the conversation's last one.
 func HandoffNeeded(cfg Config, history []Message) bool {
-	if cfg.RanWith == nil || *cfg.RanWith == IdentityOf(cfg) {
+	if cfg.RanWith == nil {
+		return false
+	}
+	previous, next := *cfg.RanWith, IdentityOf(cfg)
+	if next.Provider == "chatgptweb" && previous.Provider == next.Provider {
+		// The same Web account keeps the conversation when its model changes.
+		previous.Model = next.Model
+	}
+	if previous == next {
 		return false
 	}
 	for _, message := range history {
@@ -98,6 +108,48 @@ type HandoffPlan struct {
 	Recommended HandoffChoice       `json:"recommended"`
 	Reason      string              `json:"reason"`
 	configs     map[string]Config
+	models      map[string]string // summarizer ID → sameModel key
+}
+
+// sameModel is what makes two summarizers the same model to the user, on
+// whichever account: the model ID without case or vendor prefix. The CLI
+// harnesses are told apart by their sessions, not their models.
+func sameModel(provider, model string) string {
+	if model == "" || CLIHarness(provider) {
+		return ""
+	}
+	return strings.ToLower(model[strings.LastIndex(model, "/")+1:])
+}
+
+// MergeSameModels shows each model once: of the summarizers that are the
+// same model, it keeps the one that can run, then the one that holds the
+// conversation, then the first listed. Call it once their availability is
+// known, before RecommendAvailable.
+func (plan *HandoffPlan) MergeSameModels() {
+	kept := map[string]int{} // model key → index in out
+	var out []HandoffSummarizer
+	renamed := map[string]string{}
+	for _, entry := range plan.Summarizers {
+		key := plan.models[entry.ID]
+		at, seen := kept[key]
+		if key == "" || !seen {
+			if key != "" {
+				kept[key] = len(out)
+			}
+			out = append(out, entry)
+			continue
+		}
+		if better := out[at]; entry.Problem == "" && better.Problem != "" || (entry.Problem == "") == (better.Problem == "") && entry.Cached && !better.Cached {
+			renamed[better.ID] = entry.ID
+			out[at] = entry
+		} else {
+			renamed[entry.ID] = better.ID
+		}
+	}
+	plan.Summarizers = out
+	for id, ok := renamed[plan.Recommended.Summarizer]; ok; id, ok = renamed[id] {
+		plan.Recommended.Summarizer = id
+	}
 }
 
 // LevelFits tells whether a summarizer without cache can read a level: its
@@ -122,7 +174,7 @@ func (plan HandoffPlan) Problem(choice HandoffChoice) string {
 		for _, level := range plan.Levels {
 			if level.ID == choice.Level {
 				if !LevelFits(summarizer.Window, level.Tokens) {
-					return fmt.Sprintf("%s cannot read ~%s tokens: its window is %s.", summarizer.Name, Tokens(level.Tokens), Tokens(summarizer.Window))
+					return fmt.Sprintf("%s cannot read ~%s tokens: its window is %s.", summarizer.Name, core.CompactCount(level.Tokens), core.CompactCount(summarizer.Window))
 				}
 				return ""
 			}
@@ -135,7 +187,7 @@ func (plan HandoffPlan) Problem(choice HandoffChoice) string {
 // handoffResumes is a return to Claude Code with its session: it only reads
 // what happened meanwhile.
 func handoffResumes(next Config) bool {
-	return next.Provider == "claudecode" && next.Session != "" && next.SessionMark > 0
+	return CLIHarness(next.Provider) && HarnessSession(next) != "" && HarnessMark(next) > 0
 }
 
 // PlanHandoff lists the choices and the recommended one. previous is nil
@@ -146,18 +198,18 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 	clean := forProvider(history, next)
 	if handoffResumes(next) {
 		end := len(items)
-		if next.SessionMark < end {
-			plan.AsIsTokens = len(itemsText(items[next.SessionMark:end]))/4 + 1
+		if HarnessMark(next) < end {
+			plan.AsIsTokens = len(itemsText(items[HarnessMark(next):end]))/4 + 1
 		}
-		plan.AsIsNote = fmt.Sprintf("%s resumes its own session and reads only what happened meanwhile (~%s tokens).", to, Tokens(plan.AsIsTokens))
+		plan.AsIsNote = fmt.Sprintf("%s resumes its own session and reads only what happened meanwhile (~%s tokens).", to, core.CompactCount(plan.AsIsTokens))
 		if plan.AsIsTokens > window*4/10 {
 			plan.AsIsProblem = "The exchanges since this session last ran are too large: choose a summary."
 		}
 	} else {
 		plan.AsIsTokens = HistoryEstimate(clean) + ContextOverhead(next)
-		plan.AsIsNote = fmt.Sprintf("Sends the whole conversation (~%s tokens) to %s, which has none of it in cache: its first request reads all of it at full price.", Tokens(plan.AsIsTokens), to)
+		plan.AsIsNote = fmt.Sprintf("Sends the whole conversation (~%s tokens) to %s, which has none of it in cache: its first request reads all of it at full price.", core.CompactCount(plan.AsIsTokens), to)
 		if plan.AsIsTokens > contextThreshold(next, .9) {
-			plan.AsIsProblem = fmt.Sprintf("This conversation (~%s tokens) does not fit in %s's %s window: choose a summary.", Tokens(plan.AsIsTokens), to, Tokens(window))
+			plan.AsIsProblem = fmt.Sprintf("This conversation (~%s tokens) does not fit in %s's %s window: choose a summary.", core.CompactCount(plan.AsIsTokens), to, core.CompactCount(window))
 		}
 	}
 	plan.Levels = handoffLevels(clean, window)
@@ -165,7 +217,7 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 	switch {
 	case previous == nil:
 		previousEntry.Problem = from + " is not available any more."
-	case previous.Provider == "claudecode" && previous.Session == "":
+	case CLIHarness(previous.Provider) && HarnessSession(*previous) == "":
 		previousEntry.Problem = from + " has no session for this conversation."
 	default:
 		previousEntry.Window = ModelContextWindow(*previous)
@@ -175,7 +227,7 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 			previousEntry.Cached = !last.IsZero() && time.Since(last) < time.Hour
 		}
 		previousEntry.Tokens = HistoryEstimate(history)
-		if previous.Provider == "claudecode" {
+		if CLIHarness(previous.Provider) {
 			previousEntry.Cached = true // Its session retains the input; provider cache billing is not guaranteed.
 			previousEntry.Note = "Writes in its retained session. Provider cache availability and billing may vary."
 		} else if previousEntry.Cached {
@@ -186,6 +238,12 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 	}
 	nextEntry := HandoffSummarizer{ID: "next", Name: to, Window: window, Note: "Has no cache for this conversation: reads the chosen level at full price."}
 	plan.Summarizers = []HandoffSummarizer{previousEntry, nextEntry}
+	plan.models = map[string]string{"next": sameModel(next.Provider, next.Model)}
+	if previous != nil {
+		plan.models["previous"] = sameModel(previous.Provider, previous.Model)
+	} else if ran := next.RanWith; ran != nil {
+		plan.models["previous"] = sameModel(ran.Provider, ran.Model)
+	}
 
 	small := plan.AsIsTokens <= min(window*25/100, 60000)
 	switch {
@@ -193,7 +251,7 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 		plan.Recommended, plan.Reason = HandoffChoice{Mode: "as_is"}, plan.AsIsNote
 	case small && plan.AsIsProblem == "":
 		plan.Recommended = HandoffChoice{Mode: "as_is"}
-		plan.Reason = fmt.Sprintf("The conversation is small (~%s tokens): sending it as is costs little and keeps every detail.", Tokens(plan.AsIsTokens))
+		plan.Reason = fmt.Sprintf("The conversation is small (~%s tokens): sending it as is costs little and keeps every detail.", core.CompactCount(plan.AsIsTokens))
 	case previousEntry.Problem == "":
 		plan.Recommended = HandoffChoice{Mode: "summary", Summarizer: "previous", Level: LevelEverything}
 		if !previousEntry.Cached {
@@ -316,6 +374,9 @@ type HandoffResult struct {
 // ApplyHandoff carries out the user's choice before the new model's first
 // turn. previous may be nil when the choice does not use it.
 func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Config, history []Message, choice HandoffChoice, plan HandoffPlan, emit emitter) (HandoffResult, error) {
+	if next.selectionError != nil {
+		return HandoffResult{}, next.selectionError
+	}
 	if plan.Target != IdentityOf(next) || choice.Target != nil && *choice.Target != IdentityOf(next) {
 		return HandoffResult{}, fmt.Errorf("The model changed after this handoff was confirmed. Send again to choose its context.")
 	}
@@ -339,7 +400,7 @@ func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Con
 	}
 	clean := forProvider(history, next)
 	if choice.Mode == "as_is" {
-		return HandoffResult{History: clean, Note: fmt.Sprintf("Continued with %s · conversation sent as it is (~%s tokens).", plan.To, Tokens(plan.AsIsTokens))}, nil
+		return HandoffResult{History: clean, Note: fmt.Sprintf("Continued with %s · conversation sent as it is (~%s tokens).", plan.To, core.CompactCount(plan.AsIsTokens))}, nil
 	}
 	summarizer, cached, name := next, false, plan.To
 	if choice.Summarizer == "previous" {
@@ -364,6 +425,9 @@ func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Con
 			}
 		}
 	}
+	if summarizer.selectionError != nil {
+		return HandoffResult{}, summarizer.selectionError
+	}
 	if summarizer.Provider == "openai" {
 		var authErr error
 		summarizer, authErr = backend.openAIConfig(ctx, summarizer)
@@ -377,20 +441,27 @@ func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Con
 	var note string
 	var err error
 	switch {
-	case summarizer.Provider == "claudecode":
+	case summarizer.Provider == "chatgptweb":
+		note, err = backend.webHandoffNote(ctx, summarizer, handoffPrompt(budget, plan.To)+todoSnapshot(next)+
+			"\n\nConversation ("+levelName(choice.Level)+"):\n"+levelText(clean, choice.Level, ModelContextWindow(summarizer)))
+	case CLIHarness(summarizer.Provider):
 		input := ""
-		if summarizer.Session == "" {
+		if HarnessSession(summarizer) == "" {
 			input = "\n\nConversation:\n" + levelText(clean, choice.Level, ModelContextWindow(summarizer))
 		} else if summarizer.Recall != nil {
 			items, readErr := summarizer.Recall(ctx)
 			if readErr != nil {
 				return HandoffResult{}, readErr
 			}
-			if summarizer.SessionMark < len(items) {
-				input = "\n\nExchanges since your last turn:\n" + itemsText(items[summarizer.SessionMark:])
+			if HarnessMark(summarizer) < len(items) {
+				input = "\n\nExchanges since your last turn:\n" + itemsText(items[HarnessMark(summarizer):])
 			}
 		}
-		note, err = claudeHandoffNote(ctx, summarizer, handoffPrompt(budget, plan.To)+input)
+		if summarizer.Provider == "antigravity" {
+			note, err = agyHandoffNote(ctx, summarizer, handoffPrompt(budget, plan.To)+input)
+		} else {
+			note, err = claudeHandoffNote(ctx, summarizer, handoffPrompt(budget, plan.To)+input)
+		}
 	case cached:
 		// The previous model's own requests, as it sent them: its cache
 		// covers them. Its tools stay declared (part of the cached prefix)
@@ -433,13 +504,13 @@ func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Con
 	estimate := HistoryEstimate(kept) + ContextOverhead(next)
 	markContextEstimate(kept, estimate)
 	level := "from its cache"
-	if !cached || summarizer.Provider == "claudecode" && summarizer.Session == "" {
+	if !cached || CLIHarness(summarizer.Provider) && HarnessSession(summarizer) == "" {
 		level = levelName(choice.Level)
 	}
 	return HandoffResult{
 		History: kept,
 		Summary: note,
-		Note:    fmt.Sprintf("Continued with %s · summary by %s (%s) · ~%s → ~%s tokens. Earlier details remain available through recall.", plan.To, name, level, Tokens(plan.AsIsTokens), Tokens(estimate)),
+		Note:    fmt.Sprintf("Continued with %s · summary by %s (%s) · ~%s → ~%s tokens. Earlier details remain available through recall.", plan.To, name, level, core.CompactCount(plan.AsIsTokens), core.CompactCount(estimate)),
 	}, nil
 }
 
@@ -496,6 +567,10 @@ func (plan *HandoffPlan) AddSummarizer(id, name string, cfg Config, problem stri
 		plan.configs = map[string]Config{}
 	}
 	plan.configs[id] = cfg
+	if plan.models == nil {
+		plan.models = map[string]string{}
+	}
+	plan.models[id] = sameModel(cfg.Provider, cfg.Model)
 	plan.Summarizers = append(plan.Summarizers, HandoffSummarizer{
 		ID: id, Name: name, Window: ModelContextWindow(cfg), Problem: problem,
 		Note: "No cache for this conversation: reads the selected level at full price.",
@@ -503,11 +578,14 @@ func (plan *HandoffPlan) AddSummarizer(id, name string, cfg Config, problem stri
 }
 
 // HandoffAvailability reports known connection or unexpired quota failures.
-func HandoffAvailability(unavailable string, limits AccountLimits) string {
+func HandoffAvailability(unavailable string, limits AccountLimits, model string) string {
 	if unavailable != "" {
 		return unavailable
 	}
 	for _, window := range limits.Windows {
+		if !window.appliesTo(model, limits.Windows) {
+			continue // another model group's limit: this model still has its own
+		}
 		if window.Remaining() == 0 && (window.ResetAt.IsZero() || window.ResetAt.After(time.Now())) {
 			return "The account's " + window.Label + " usage limit is exhausted."
 		}
@@ -522,10 +600,14 @@ func claudeHandoffNote(ctx context.Context, cfg Config, prompt string) (string, 
 	if cfg.Model != "" && cfg.Model != "default" {
 		args = append(args, "--model", cfg.Model)
 	}
-	if cfg.Session != "" {
-		args = append(args, "--resume", cfg.Session)
+	if session := HarnessSession(cfg); session != "" {
+		args = append(args, "--resume", session)
 	}
-	cmd, err := claudeCommand(ctx, cfg.Workspace, args...)
+	dir := cfg.Workspace
+	if cfg.MachineID != "" { // the workspace is on an SSH machine, not here
+		dir = ""
+	}
+	cmd, err := claudeCommand(ctx, cfg.ClaudeHome, dir, args...)
 	if err != nil {
 		return "", err
 	}
@@ -558,4 +640,17 @@ func claudeHandoffNote(ctx context.Context, cfg Config, prompt string) (string, 
 		return "", fmt.Errorf("%s", core.TruncateText(text, 300))
 	}
 	return "", fmt.Errorf("Claude Code ended without an answer")
+}
+
+// CopiedRanWith is who a copied chat last ran with, for the handoff here.
+func CopiedRanWith(cfg Config) *RunIdentity {
+	if cfg.RanWith != nil {
+		identity := *cfg.RanWith
+		return &identity
+	}
+	if cfg.Provider == "" {
+		return nil
+	}
+	identity := IdentityOf(cfg)
+	return &identity
 }

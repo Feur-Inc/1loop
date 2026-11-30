@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import android.app.NotificationChannel
@@ -8,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CancellationException
@@ -19,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Keeps Local phone's work alive while 1loop is in the background: the
@@ -72,6 +76,34 @@ class LocalRuntimeService : Service() {
                 if (server != null) follow(server)
             }
         }
+        // In the background with nothing to do for IDLE_MS (no turn, waiting
+        // message, background command or open terminal), the engine and its
+        // Debian stop, to save battery and memory; the app starts them again,
+        // on the same chat, when it is shown.
+        scope.launch {
+            var idleSince = SystemClock.elapsedRealtime()
+            while (true) {
+                delay(IDLE_CHECK_MS)
+                val server = runtime.activeServer.value
+                val busy = server == null || runtime.appForeground || runtime.status.value.steps.any { it.state == StepState.Running } ||
+                    try {
+                        withContext(Dispatchers.IO) { Api(server).get("/api/local/busy") }.optBoolean("busy", true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        true // unknown: kept
+                    }
+                if (busy) {
+                    idleSince = SystemClock.elapsedRealtime()
+                } else if (!runtime.appForeground && SystemClock.elapsedRealtime() - idleSince >= IDLE_MS) { // shown during the check: kept
+                    runtime.stoppedWhenIdle = true
+                    released = true
+                    runtime.stop()
+                    stopSelf()
+                    return@launch
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -79,6 +111,7 @@ class LocalRuntimeService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 released = true // the user's Stop: onDestroy must not stop a newer start again
+                runtime.stoppedWhenIdle = false // stopped on purpose: not started again
                 runtime.stop()
                 stopSelf()
             }
@@ -104,6 +137,7 @@ class LocalRuntimeService : Service() {
             try {
                 Api(server).events(onOpen = { wait = 500L }) { name, data ->
                     if (name == "meta") scope.launch { changed(Meta.from(data)) }
+                    if (name == "loopy_notice" && !runtime.appForeground) notifyLoopy(this, server, data.optString("title"), data.optString("text"), data.optJSONObject("message"), data.optString("level"), data.optString("picture"))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -121,9 +155,9 @@ class LocalRuntimeService : Service() {
         val approval = m.approval?.id
         val question = m.question?.id
         if (!runtime.appForeground) {
-            if (wasRunning == true && !m.running) notifier.show(m.chat, m.title, "Done.")
-            if (m.approval != null && approvals[m.chat] != approval) notifier.show(m.chat, m.title, "Waiting for your approval: " + m.approval.title)
-            if (m.question != null && questions[m.chat] != question) notifier.show(m.chat, m.title, m.question.questions.firstOrNull()?.text ?: "1loop has a question")
+            if (wasRunning == true && !m.running) notifier.showChat(m.chat, m.title, "Done.")
+            if (m.approval != null && approvals[m.chat] != approval) notifier.showChat(m.chat, m.title, "Waiting for your approval: " + m.approval.title)
+            if (m.question != null && questions[m.chat] != question) notifier.showChat(m.chat, m.title, m.question.questions.firstOrNull()?.text ?: "1loop has a question")
         }
         if (approval != null) approvals[m.chat] = approval else approvals.remove(m.chat)
         if (question != null) questions[m.chat] = question else questions.remove(m.chat)
@@ -155,6 +189,8 @@ class LocalRuntimeService : Service() {
         private const val NOTIFICATION = 1
         private const val ACTION_STOP = "io.oneloop.remote.action.STOP_LOCAL"
         private const val ACTION_RELEASE_IDLE = "io.oneloop.remote.action.RELEASE_LOCAL_IDLE"
+        private const val IDLE_MS = 15 * 60 * 1000L
+        private const val IDLE_CHECK_MS = 60 * 1000L
 
         // An instance exists or was asked for: the release signal must never
         // recreate a destroyed one, but must reach one about to be created.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // Settings are a page, not a window: opening them replaces the sidebar with
@@ -13,12 +15,14 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/color"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,10 +35,12 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
-	"1loop/internal/browser"
 	"1loop/internal/computeruse"
 	"1loop/internal/core"
+	"1loop/internal/githubconnector"
+	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
+	registry "1loop/internal/settings"
 )
 
 func note(text string) *widget.Label {
@@ -62,15 +68,41 @@ func jsonEntry(value map[string]any) *widget.Entry {
 // ---------------------------------------------------------------------------
 // The page and its navigation.
 
-var settingsSections = []struct {
-	name string
-	icon fyne.Resource
-}{
-	{"General", iconSliders},
-	{"Connections", iconPlug},
-	{"Instructions", iconDocument},
-	{"Phone remote", iconPhone},
-	{"Updates", iconArrowTurn},
+// The sections are the shared list's (internal/settings), with an icon each.
+var sectionIcons = map[string]fyne.Resource{
+	registry.General:  iconSliders,
+	registry.Models:   iconPlug,
+	registry.Agent:    iconShield,
+	registry.Remote:   iconGlobe,
+	registry.Tools:    iconPuzzle,
+	registry.Updates:  iconArrowTurn,
+	registry.Advanced: iconTerminal,
+}
+
+// subPages are pages of their own, opened from a row of their section.
+var subPages = map[string]string{
+	"Extensions":           registry.Tools,
+	"Connectors":           registry.Tools,
+	registry.ShortcutsPage: registry.General,
+}
+
+// pageAliases are pages of earlier versions, still named by links and
+// messages: they open where their settings went.
+var pageAliases = map[string]string{
+	"SSH machines":  "Remote", // #443: everything remote is on one page
+	"Remote server": "Remote",
+	"Phone":         "Remote",
+	"Phone remote":  "Remote",
+	"Connections":   "Models & accounts",
+	"Instructions":  "Agent & approvals",
+}
+
+// pageSection is the title of the section a page belongs to.
+func pageSection(page string) string {
+	if section, ok := subPages[page]; ok {
+		return registry.SectionTitle(section)
+	}
+	return page
 }
 
 // settingsFrame is one page of the settings: a section, or what was opened
@@ -85,7 +117,10 @@ type settingsFrame struct {
 type settingsView struct {
 	ui      *desktopUI
 	open    bool
-	section string
+	toLoopy bool    // closing goes back to Loopy's space
+	leave   *tapRow // what closes it
+	section string  // the section selected in the sidebar
+	page    string  // the page shown: the section, or one of its sub-pages
 	rows    map[string]*tapRow
 	side    fyne.CanvasObject // what the sidebar shows
 	view    *fyne.Container   // what the main area shows
@@ -93,145 +128,289 @@ type settingsView struct {
 	scroll  *kineticScroll
 	bar     *fyne.Container
 	barRow  *fyne.Container
-	frames  []settingsFrame // the section, then the pages opened from it
+	frames  []settingsFrame // the page, then what was opened from it
 	panelOn bool            // the tool panel's button was showing
+
+	search    *widget.Entry
+	searching bool                      // the results are on screen
+	anchors   map[string]*settingAnchor // the rows of the page shown, by setting
+
+	// Servers (settings_servers.go).
+	serverNav  *fyne.Container            // the Servers group of the sidebar
+	sideScroll *settingsScroll            // the sidebar's sections and servers, scrolled
+	server     string                     // the server whose page is shown, "" for this computer's
+	folded     bool                       // that server's row folded its pages
+	serverRow  *tapRow                    // and its row
+	servers    map[string]*settingsServer // the settings' own connections, by address
+	waiting    bool                       // the server's page shows only that it connects or does not answer
+
+	oneloopPage string // the 1loop section shown last, for the logo's menu (settings_spaces.go)
 }
 
 func (ui *desktopUI) buildSettings() {
-	settings := &settingsView{ui: ui, rows: map[string]*tapRow{}, section: "General"}
-	back := newRow("Back to 1loop", iconChevronLeft, styleNav, settings.close)
+	view := &settingsView{ui: ui, rows: map[string]*tapRow{}, section: "General", page: "General", anchors: map[string]*settingAnchor{}, servers: map[string]*settingsServer{}}
+	back := newRow("Back to 1loop", iconChevronLeft, styleNav, view.close)
+	view.leave = back
 	nav := container.New(layout.NewCustomPaddedVBoxLayout(1))
-	for _, section := range settingsSections {
-		name := section.name
-		row := newRow(name, section.icon, styleNav, func() { settings.show(name) })
-		settings.rows[name] = row
-		nav.Add(row)
+	if !browserClient { // 1loop's sections, then Loopy's pages (settings_spaces.go)
+		nav.Add(settingsGroup(false))
 	}
-	settings.side = container.NewVBox(back, padded(14, 6, 12, 0, textLine("Settings", 13, colFaint)), nav)
-	settings.side.Hide()
+	for _, section := range registry.Sections() {
+		name := section.Title
+		if !settingsSectionShown(name) {
+			continue
+		}
+		row := newRow(name, sectionIcons[section.ID], styleNav, func() { view.show(name) })
+		view.rows[name] = row
+		nav.Add(row)
+		if section.ID == registry.Models { // beside the accounts it counts (#415)
+			usage := newRow(UsagePage, iconUsage, styleNav, func() { view.show(UsagePage) })
+			view.rows[UsagePage] = usage
+			nav.Add(usage)
+		}
+	}
+	// The browser has no Loopy pages: browserSettings would show the
+	// server's General page in their place.
+	if !browserClient {
+		nav.Add(settingsGroup(true))
+		for _, p := range loopyPages {
+			page := p.page
+			row := newRow(p.label, p.icon, styleNav, func() {
+				ui.loopyLink = "" // AutoLinks opens on their list, not on the one open last
+				view.show(page)
+			})
+			view.rows[page] = row
+			nav.Add(row)
+		}
+	}
+	view.search = widget.NewEntry()
+	view.search.SetPlaceHolder("Search settings")
+	view.search.OnChanged = view.find
+	view.search.OnSubmitted = func(query string) {
+		if matches := view.findSettings(query); len(matches) > 0 {
+			view.openMatch(matches[0])
+		}
+	}
+	view.serverNav = container.New(layout.NewCustomPaddedVBoxLayout(1))
+	// The sections and servers scroll, under what stays at the top: with a
+	// server's pages listed, they run below a small window's bottom.
+	view.sideScroll = newSettingsScroll(container.NewVBox(nav, view.serverNav))
+	view.side = newSideColumn(container.NewBorder(container.NewVBox(back, padded(14, 6, 12, 0, textLine("Settings", 13, colFaint)), padded(0, 8, 6, 6, view.search)),
+		nil, nil, nil, view.sideScroll), view.sideScroll)
+	view.side.Hide()
 
-	settings.column = container.NewStack()
-	settings.scroll = newKineticVScroll(container.New(columnLayout{width: 760, inset: 28}, settings.column))
+	view.column = container.NewStack()
+	view.scroll = newKineticVScroll(container.New(columnLayout{width: 760, inset: 28}, view.column))
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
-	settings.barRow = container.New(layout.NewCustomPaddedHBoxLayout(8))
-	settings.bar = container.NewVBox(rule, container.New(columnLayout{width: 760, inset: 12}, container.NewHBox(layout.NewSpacer(), settings.barRow)))
-	settings.bar.Hide()
-	settings.view = container.NewBorder(nil, settings.bar, nil, nil, container.NewThemeOverride(settings.scroll, flatScrollTheme{loopTheme{theme.DefaultTheme()}}))
-	settings.view.Hide()
-	ui.prefs = settings
+	view.barRow = container.New(layout.NewCustomPaddedHBoxLayout(8))
+	view.bar = container.NewVBox(rule, container.New(columnLayout{width: 760, inset: 12}, container.NewHBox(layout.NewSpacer(), view.barRow)))
+	view.bar.Hide()
+	view.view = container.NewBorder(nil, view.bar, nil, nil, container.NewThemeOverride(view.scroll, flatScrollTheme{loopTheme{theme.DefaultTheme()}}))
+	view.view.Hide()
+	ui.prefs = view
 }
 
 // settings opens the page (the sidebar's Settings row).
 func (ui *desktopUI) settings() { ui.prefs.openOn("") }
 
-func (settings *settingsView) openOn(section string) {
-	ui := settings.ui
-	if section == "" {
-		section = settings.section
+// openOn opens the settings on a page: a section's title or a sub-page's.
+func (view *settingsView) openOn(page string) {
+	ui := view.ui
+	if page == "" {
+		page = view.page
 	}
-	if !settings.open {
+	if !view.open {
 		platform.Devf("ui", "settings opened")
-		settings.open = true
+		view.open = true
 		ui.clearSelection()
-		settings.panelOn = ui.panelToggle.Visible()
+		view.panelOn = ui.panelToggle.Visible()
 		ui.panelToggle.Hide()
 		ui.sideApp.Hide()
-		settings.side.Show()
-		ui.split.Hide()
-		settings.view.Show()
-		ui.header.SetText("Settings")
+		view.side.Show()
+		view.sideScroll.fit()
+		ui.paneArea().Hide()
+		view.view.Show()
+		ui.header.SetText(view.headerText())
 	}
-	settings.show(section)
+	view.show(page)
 }
 
 // close goes back to the conversation.
-func (settings *settingsView) close() {
-	if !settings.open {
+func (view *settingsView) close() {
+	if !view.open {
 		return
 	}
-	settings.confirmLeave(0, settings.closeNow)
+	view.confirmLeave(0, view.closeNow)
 }
 
-func (settings *settingsView) closeNow() {
-	ui := settings.ui
-	for len(settings.frames) > 0 {
-		settings.drop()
+func (view *settingsView) closeNow() {
+	ui := view.ui
+	for len(view.frames) > 0 {
+		view.drop()
 	}
-	settings.open = false
-	settings.side.Hide()
+	view.open = false
+	view.release("")
+	view.clearSearch()
+	view.side.Hide()
 	ui.sideApp.Show()
-	settings.view.Hide()
-	ui.split.Show()
-	if settings.panelOn {
+	view.view.Hide()
+	ui.paneArea().Show()
+	if view.panelOn {
 		ui.panelToggle.Show()
 	}
+	ui.showBrand(false) // 1loop's sidebar's own logo again
+	ui.windowOf().panel.redraw()
+	ui = ui.focused() // the pane with the focus, in a split window (panes.go)
 	ui.updateHeader()
 	ui.relayoutColumn()
+	ui.curtain.reveal()
 	ui.window.Canvas().Focus(ui.prompt)
-}
-
-// show opens a section, leaving whatever was open.
-func (settings *settingsView) show(section string) {
-	settings.confirmLeave(0, func() { settings.showNow(section) })
-}
-
-func (settings *settingsView) showNow(section string) {
-	for len(settings.frames) > 0 {
-		settings.drop()
+	if view.toLoopy { // opened from there
+		view.toLoopy = false
+		view.leave.SetText("Back to 1loop")
+		ui.openLoopy()
 	}
-	settings.section = section
-	for name, row := range settings.rows {
+}
+
+// show opens a page, leaving whatever was open.
+func (view *settingsView) show(page string) {
+	view.confirmLeave(0, func() { view.showNow(page) })
+}
+
+// base is how many frames the page shown has of its own: a sub-page is
+// opened over its section. A server's page is its own section.
+func (view *settingsView) base() int {
+	if _, ok := subPages[view.page]; ok {
+		return 2
+	}
+	return 1
+}
+
+// at tells whether a page is on screen, with nothing opened over it.
+func (view *settingsView) at(page string) bool {
+	return view.open && view.page == page && len(view.frames) == view.base()
+}
+
+// on tells whether a page is the one shown, or under what is.
+func (view *settingsView) on(page string) bool { return view.open && view.page == page }
+
+func (view *settingsView) showNow(page string) {
+	for len(view.frames) > 0 {
+		view.drop()
+	}
+	view.clearSearch()
+	if alias, ok := pageAliases[page]; ok {
+		page = alias
+	}
+	section := pageSection(page)
+	view.server = ""
+	if address, name, ok := serverPageOf(page); ok {
+		if _, known := serverPageNamed(name); known {
+			view.server, section = address, page
+		}
+	}
+	view.release(view.server)
+	view.page, view.folded = page, false // the group's pages are listed under its server
+	view.renderServers()
+	if _, ok := view.rows[section]; !ok {
+		section, page, view.server = "General", "General", ""
+		view.renderServers()
+	}
+	view.section, view.page = section, page
+	view.waiting = false
+	for name, row := range view.rows {
 		row.SetSelected(name == section)
 	}
-	var page fyne.CanvasObject
-	switch section {
-	case "Connections":
-		page = settings.ui.connectionSettings()
-	case "Instructions":
-		page = settings.ui.instructionSettings()
-	case "Phone remote":
-		page = settings.ui.remoteSettings()
-	case "Updates":
-		page = settings.ui.updateSettings()
-	default:
-		page = settings.ui.generalSettings()
+	view.anchors = map[string]*settingAnchor{}
+	view.frames = []settingsFrame{{content: view.build(section)}}
+	if page != section {
+		view.frames = append(view.frames, settingsFrame{content: view.build(page)})
 	}
-	settings.frames = []settingsFrame{{content: page}}
-	settings.present()
+	if !loopyPage(page) && view.server == "" {
+		view.oneloopPage = page
+	}
+	view.present()
+	view.keepInView()
+	view.syncSpace()
+}
+
+// build makes a page from what is stored now.
+func (view *settingsView) build(page string) fyne.CanvasObject {
+	ui := view.ui
+	if address, name, ok := serverPageOf(page); ok {
+		return view.buildServer(address, name)
+	}
+	if content := ui.browserSettings(page); content != nil {
+		return content
+	}
+	switch page {
+	case "Models & accounts":
+		return ui.modelSettings()
+	case "Agent & approvals":
+		return ui.agentSettings()
+	case "Tools & extensions":
+		return ui.toolSettings()
+	case "Remote":
+		return ui.remoteSettings()
+	case "Updates":
+		return ui.updateSettings()
+	case "Advanced":
+		return ui.advancedSettings()
+	case registry.ShortcutsPage:
+		return ui.shortcutSettings()
+	case loopySettingsPage, loopyLinksPage, loopyVaultPage:
+		return ui.loopySettings(page)
+	case "Extensions":
+		return ui.extensionSettings(localExtensions{ui}, container.NewVBox(view.pageTitle("Extensions", "Tools & extensions", nil), view.scope()))
+	case "Connectors":
+		return ui.connectorSettings(localGitHub{}, container.NewVBox(view.pageTitle("Connectors", "Tools & extensions", nil), view.scope()))
+	case UsagePage:
+		return ui.usageSettings()
+	}
+	return ui.generalSettings()
+}
+
+// link shows a sub-page over its section, from one of the section's rows.
+func (view *settingsView) link(page string) func() {
+	return func() { view.show(page) }
 }
 
 // push opens a page over the current one.
-func (settings *settingsView) push(frame settingsFrame) {
-	settings.frames = append(settings.frames, frame)
-	settings.present()
+func (view *settingsView) push(frame settingsFrame) {
+	view.frames = append(view.frames, frame)
+	view.present()
 }
 
 // drop leaves the page on top.
-func (settings *settingsView) drop() {
-	if n := len(settings.frames); n > 0 {
-		if leave := settings.frames[n-1].leave; leave != nil {
+func (view *settingsView) drop() {
+	if n := len(view.frames); n > 0 {
+		if leave := view.frames[n-1].leave; leave != nil {
 			leave()
 		}
-		settings.frames = settings.frames[:n-1]
+		view.frames = view.frames[:n-1]
 	}
 }
 
 // back returns to the page below, or to the conversation from a section.
-func (settings *settingsView) back() {
-	if len(settings.frames) <= 1 {
-		settings.close()
+func (view *settingsView) back() {
+	if len(view.frames) <= 1 {
+		view.close()
 		return
 	}
-	settings.confirmLeave(len(settings.frames)-1, func() {
-		settings.drop()
-		settings.present()
+	if len(view.frames) == view.base() { // from a sub-page to its section, built again
+		view.show(view.section)
+		return
+	}
+	view.confirmLeave(len(view.frames)-1, func() {
+		view.drop()
+		view.present()
 	})
 }
 
-func (settings *settingsView) confirmLeave(keep int, next func()) {
-	for i := len(settings.frames) - 1; i >= keep; i-- {
-		if ask := settings.frames[i].beforeLeave; ask != nil {
+func (view *settingsView) confirmLeave(keep int, next func()) {
+	for i := len(view.frames) - 1; i >= keep; i-- {
+		if ask := view.frames[i].beforeLeave; ask != nil {
 			ask(next)
 			return
 		}
@@ -241,30 +420,32 @@ func (settings *settingsView) confirmLeave(keep int, next func()) {
 
 // done leaves the page on top after it saved: the one below is built again
 // from what is now stored.
-func (settings *settingsView) done() {
-	if n := len(settings.frames); n > 1 {
-		settings.frames[n-1].leave = nil
-		settings.frames[n-1].beforeLeave = nil
+func (view *settingsView) done() {
+	if n := len(view.frames); n > 1 {
+		view.frames[n-1].leave = nil
+		view.frames[n-1].beforeLeave = nil
 	}
-	if len(settings.frames) == 2 {
-		settings.show(settings.section)
+	if len(view.frames) == view.base()+1 {
+		view.show(view.page)
 		return
 	}
-	settings.back()
+	view.back()
 }
 
-func (settings *settingsView) present() {
-	frame := settings.frames[len(settings.frames)-1]
-	settings.column.Objects = []fyne.CanvasObject{frame.content}
-	settings.column.Refresh()
-	settings.barRow.Objects = frame.actions
+func (view *settingsView) present() {
+	view.searching = false
+	frame := view.frames[len(view.frames)-1]
+	view.column.Objects = []fyne.CanvasObject{frame.content}
+	view.column.Refresh()
+	view.barRow.Objects = frame.actions
 	if len(frame.actions) > 0 {
-		settings.bar.Show()
+		view.bar.Show()
 	} else {
-		settings.bar.Hide()
+		view.bar.Hide()
 	}
-	settings.view.Refresh()
-	settings.scroll.ScrollToTop()
+	view.view.Refresh()
+	view.scroll.ScrollToTop()
+	view.ui.curtain.reveal()
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +488,12 @@ func card(rows ...fyne.CanvasObject) fyne.CanvasObject {
 
 // settingRow is a title and its explanation, with a control at the end.
 func settingRow(title, detail string, control fyne.CanvasObject) fyne.CanvasObject {
-	text := container.New(layout.NewCustomPaddedVBoxLayout(3), plainFlow(title, 14, colText))
+	return settingRowTitled(plainFlow(title, 14, colText), detail, control)
+}
+
+// settingRowTitled is settingRow with a title of its own, such as titleInfo's.
+func settingRowTitled(title fyne.CanvasObject, detail string, control fyne.CanvasObject) fyne.CanvasObject {
+	text := container.New(layout.NewCustomPaddedVBoxLayout(3), title)
 	if detail != "" {
 		text.Add(plainFlow(detail, 12.5, colMuted))
 	}
@@ -321,11 +507,54 @@ func settingRow(title, detail string, control fyne.CanvasObject) fyne.CanvasObje
 
 // settingStack is a title and its explanation above a wide control.
 func settingStack(title, detail string, below fyne.CanvasObject) fyne.CanvasObject {
-	text := container.New(layout.NewCustomPaddedVBoxLayout(3), plainFlow(title, 14, colText))
+	return settingStackTitled(plainFlow(title, 14, colText), detail, below)
+}
+
+// settingStackTitled is settingStack with a title of its own.
+func settingStackTitled(title fyne.CanvasObject, detail string, below fyne.CanvasObject) fyne.CanvasObject {
+	text := container.New(layout.NewCustomPaddedVBoxLayout(3), title)
 	if detail != "" {
 		text.Add(plainFlow(detail, 12.5, colMuted))
 	}
 	return padded(13, 14, 16, 16, container.New(layout.NewCustomPaddedVBoxLayout(9), text, below))
+}
+
+// iconInfo is the (i) after a title that has a longer explanation.
+var iconInfo = lineIcon("info", `<circle cx="8" cy="8" r="5.5"/><path d="M8 7.2v3.8M8 4.8h.01" stroke-width="1.8"/>`)
+
+// titleInfo is a title with an (i) after it: the explanation shows in a
+// tooltip while the (i) is hovered, so the row's own text can stay short.
+func titleInfo(tips *tipLayer, title, explanation string) fyne.CanvasObject {
+	mark := newRow("", iconInfo, styleIcon, nil)
+	mark.onHover = func(in bool) {
+		if in {
+			tips.show(mark, explanation)
+		} else {
+			tips.hide()
+		}
+	}
+	// One line: in a box a wrapping text gets its narrowest width and
+	// breaks after every word.
+	return container.NewHBox(container.NewCenter(textLine(title, 14, colText)), padded(2, 0, 6, 0, mark))
+}
+
+// widthLayout gives its content a width of its own and the height it
+// needs at that width, as it changes: a message that wraps.
+type widthLayout struct{ width float32 }
+
+func (wide *widthLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	height := float32(0)
+	for _, object := range objects {
+		height = fyne.Max(height, object.MinSize().Height)
+	}
+	return fyne.NewSize(wide.width, height)
+}
+
+func (wide *widthLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for _, object := range objects {
+		object.Move(fyne.NewPos(0, 0))
+		object.Resize(size)
+	}
 }
 
 // sized gives a control (an entry, a picker) a width of its own.
@@ -366,12 +595,10 @@ func (switchControl *toggle) set(on bool) {
 	if on {
 		to = 1
 	}
-	switchControl.anim = fyne.NewAnimation(130*time.Millisecond, func(p float32) {
+	switchControl.anim = motion(130*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
 		switchControl.at = from + (to-from)*p
 		switchControl.Refresh()
 	})
-	switchControl.anim.Curve = fyne.AnimationEaseOut
-	switchControl.anim.Start()
 }
 
 func (switchControl *toggle) Tapped(*fyne.PointEvent) {
@@ -383,7 +610,7 @@ func (switchControl *toggle) Tapped(*fyne.PointEvent) {
 
 func (switchControl *toggle) CreateRenderer() fyne.WidgetRenderer {
 	renderer := &toggleRenderer{toggle: switchControl, track: canvas.NewRectangle(colBorder), knob: canvas.NewCircle(colMuted)}
-	renderer.track.CornerRadius = 10
+	renderer.track.CornerRadius = rounded(10)
 	renderer.Refresh()
 	return renderer
 }
@@ -419,24 +646,173 @@ func (renderer *toggleRenderer) Destroy() {}
 // General.
 
 func (ui *desktopUI) generalSettings() fyne.CanvasObject {
-	settings := ui.prefs
-	change := newRow("Change…", nil, styleOutline, func() {
-		ui.pick(pickRequest{title: "Choose the workspace", start: ui.cfg.Workspace, folder: true}, func(paths []string) {
+	view := ui.prefs
+	change := newRow("Open…", nil, styleOutline, func() {
+		ui.pick(pickRequest{title: "Open a project", start: ui.computerConfig().Workspace, folder: true}, func(paths []string) {
 			root, err := agent.ResolveWorkspace(paths[0])
 			if err != nil {
 				ui.notice("Workspace", err.Error())
 				return
 			}
+			ui.useComputer() // a folder of this computer: its chats run here
 			if root != ui.cfg.Workspace {
 				ui.selectProject(root) // shows the project's start screen: come back here
-				settings.openOn("General")
+				view.openOn("General")
 			}
 		})
 	})
+	sortPicker := newPicker(ui.window, "Worktree order", styleField, nil)
+	order, _ := registry.Lookup(registry.KeyWorktreeSort)
+	for _, value := range order.Values {
+		sortPicker.Options = append(sortPicker.Options, value.Label)
+	}
+	current := ui.worktreeSort
+	if sortLabels[current] == "" {
+		current = gitrepo.SortRecent
+	}
+	sortPicker.SetSelected(order.Label(current))
+	sortPicker.onChanged = func(label string) {
+		for _, value := range order.Values {
+			if value.Label == label {
+				ui.setWorktreeSort(value.ID)
+			}
+		}
+	}
+	worktrees := view.mark(registry.KeyWorktreeSort, settingRow(order.Title, "", sized(230, sortPicker.row)))
+	page := container.NewVBox(view.pageTitle("General", "", nil), view.intro(registry.General), sectionTitle("Workspace"))
+	page.Add(card(view.mark("general.workspace", settingRow("Project folder", "", change)), worktrees))
+	page.Add(sectionTitle("Appearance"))
+	page.Add(card(ui.appearanceRows(view)...))
+	page.Add(sectionTitle("Window"))
+	page.Add(card(view.mark("general.close_to_tray", settingRow("Close to tray", "",
+		newToggle(!ui.closeQuits, func(on bool) {
+			ui.closeQuits = !on
+			platform.Devf("ui", "close to tray %v", on)
+			ui.save()
+		})))))
+	page.Add(sectionTitle("Notifications"))
+	page.Add(card(view.mark(registry.KeyNotifications, settingRow("Notifications",
+		"When a chat finishes or waits for you, with 1loop in the background.",
+		newToggle(!ui.notificationsOff, ui.setNotifications)))))
+	page.Add(sectionTitle("Motion"))
+	page.Add(card(view.mark(registry.KeyAnimations, settingRow("Animations", "",
+		newToggle(!animationsOff, ui.setAnimations)))))
+	page.Add(sectionTitle("Discord"))
+	page.Add(card(view.mark(registry.KeyDiscordPresence, settingRow("Discord status", "Shows what the agent is doing on your Discord profile.",
+		newToggle(ui.discordPresence, func(on bool) { ui.setDiscordPresence(on, ui.discordDetails) }))),
+		view.mark(registry.KeyDiscordDetails, settingRow("Share the chat",
+			"Adds the chat's title and project to the status.",
+			newToggle(ui.discordDetails, func(on bool) { ui.setDiscordPresence(ui.discordPresence, on) })))))
+	page.Add(sectionTitle("Keyboard"))
+	page.Add(card(settingRow(registry.ShortcutsPage, "", view.pageButton(registry.ShortcutsPage))))
+	page.Add(sectionTitle("Usage"))
+	page.Add(card(view.mark("general.usage", settingRow("Usage & spend", "", view.pageButton(UsagePage)))))
+	page.Add(sectionTitle("Import"))
+	page.Add(card(view.mark("general.import", ui.importRow())))
+	return page
+}
+
+// setDiscordPresence turns the Discord status on or off, with or without
+// the chat's details.
+func (ui *desktopUI) setDiscordPresence(on, details bool) {
+	ui.discordPresence, ui.discordDetails = on, details
+	platform.Devf("ui", "discord status %v, details %v", on, details)
+	ui.syncPresence()
+	ui.save()
+}
+
+// setAnimations turns the interface's animations on or off.
+func (ui *desktopUI) setAnimations(on bool) {
+	animationsOff = !on
+	platform.Devf("ui", "animations %v", on)
+	ui.save()
+}
+
+// setWorktreeSort orders the worktrees, in the sidebar and the Repository
+// window.
+func (ui *desktopUI) setWorktreeSort(id string) {
+	if id == ui.worktreeSort {
+		return
+	}
+	ui.worktreeSort = id
+	ui.save()
+	ui.renderChats()
+	if ui.repoWindow != nil {
+		ui.repoWindow.render()
+	}
+}
+
+// pageButton opens a sub-page of the section.
+func (view *settingsView) pageButton(page string) fyne.CanvasObject {
+	open := newRow("Open", iconChevronRight, styleChip, view.link(page))
+	open.iconAfter = true
+	return open
+}
+
+// intro is the line under a section's title, from the shared list.
+func (view *settingsView) intro(section string) fyne.CanvasObject {
+	for _, entry := range registry.Sections() {
+		if entry.ID == section {
+			return padded(0, 4, 2, 0, plainFlow(entry.Intro, 13, colMuted))
+		}
+	}
+	return layout.NewSpacer()
+}
+
+// modelSettings is Models & accounts: the connections, and what happens at
+// a rate limit.
+func (ui *desktopUI) modelSettings() fyne.CanvasObject {
+	view := ui.prefs
+	add := newRow("Add connection", iconPlus, stylePrimary, func() {
+		id := core.Identifier()
+		ui.connectionEditor(agent.Connection{ID: id, AuthProfile: id, Name: "New connection", Provider: "compatible", Enabled: true, AllModels: true})
+	})
+	resume := ui.autoResume != nil && ui.autoResume.Enabled
+	resumeToggle := newToggle(resume, nil)
+	resumeToggle.onChange = func(on bool) {
+		if err := ui.setAutoResume(on); err != nil {
+			resumeToggle.set(!on)
+			ui.configureAutoResume() // no steps yet: they are chosen there
+		}
+	}
+	return container.NewVBox(
+		view.pageTitle("Models & accounts", "", nil),
+		view.intro(registry.Models),
+		view.scope(),
+		container.NewBorder(nil, nil, nil, padded(14, 4, 0, 0, add), sectionTitle("Connections")),
+		padded(0, 10, 2, 0, plainFlow("Each enabled connection's models appear in the composer.", 13, colMuted)),
+		view.mark("models.connections", ui.connectionRows()),
+		sectionTitle("Rate limits"),
+		card(view.mark(registry.KeyAutoResume, settingRow("Automatic resumption",
+			"Waits for the reset, or switches model in your order.",
+			container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(resumeToggle), newRow("Configure…", nil, styleOutline, ui.configureAutoResume))))),
+		sectionTitle("Chat names"),
+		card(view.mark(registry.KeyNamingModel, ui.namingSetting())),
+	)
+}
+
+// setAutoResume turns automatic resumption on or off; on needs steps.
+func (ui *desktopUI) setAutoResume(on bool) error {
+	if on && (ui.autoResume == nil || len(ui.autoResume.Steps) == 0) {
+		return errors.New("automatic resumption has no steps yet: choose them in Settings first")
+	}
+	if ui.autoResume == nil {
+		ui.autoResume = &agent.AutoResume{}
+	}
+	ui.autoResume.Enabled = on
+	ui.save()
+	ui.remote.settingsChanged()
+	return nil
+}
+
+// agentSettings is Agent & approvals: permissions, what the agent is told
+// and what it remembers, and its context.
+func (ui *desktopUI) agentSettings() fyne.CanvasObject {
+	view := ui.prefs
 	mode := newPicker(ui.window, "Tool permissions", styleField, nil)
 	mode.Options = []string{"Approval required", "YOLO mode"}
 	modes := []string{"approval", "yolo"}
-	if agent.AutoModeOffered(ui.cfg) { // ChatGPT and Claude Code only
+	if agent.AutoModeOffered(ui.computerConfig()) { // ChatGPT and Claude Code only
 		mode.Options, modes = append(mode.Options, "Auto mode"), append(modes, "auto")
 	}
 	selected := mode.Options[0]
@@ -456,33 +832,113 @@ func (ui *desktopUI) generalSettings() fyne.CanvasObject {
 		ui.updateApprovalControl()
 		ui.save()
 	}
-	return container.NewVBox(
-		settings.pageTitle("General", "", nil),
-		sectionTitle("Workspace"),
-		card(settingRow("Project folder", ui.cfg.Workspace, change)),
-		sectionTitle("Remote server"),
-		card(settingRow("HTTPS server", "Work on a headless 1loop server with its own models, files, browser and terminals. Approve this device in the server console.", newRow("Connect…", nil, styleOutline, ui.connectServer))),
+	entry := widget.NewMultiLineEntry()
+	entry.Wrapping = fyne.TextWrapWord
+	entry.SetMinRowsVisible(10)
+	entry.SetText(ui.userInstructions)
+	entry.SetPlaceHolder("Language, tone, coding conventions, level of detail…")
+	entry.OnChanged = func(text string) {
+		ui.userInstructions = strings.TrimSpace(text)
+		ui.save()
+	}
+	ui.preferencesEntry = entry
+	page := container.NewVBox(
+		view.pageTitle("Agent & approvals", "", nil),
+		view.intro(registry.Agent),
+		view.scope(),
 		sectionTitle("Permissions"),
-		card(settingRow("Tool permissions",
-			"Approval asks before each shell command or file edit. YOLO runs them at once, with your user's rights. Auto works as Codex: reads run at once, other commands run in a sandbox that writes only the workspace, and destructive ones go to Codex's review (ChatGPT account) or Claude Code's own Auto mode; other connections have no Auto mode and ask.",
-			sized(230, mode.row))),
-		sectionTitle("Hooks"),
-		card(ui.hooksRow()),
-		sectionTitle("Browser"),
-		card(settingRow("Browsing data",
-			"The agents' browser keeps its cookies and logins, cache, site data and history from one session to the next, in "+browser.ProfileDir()+". Clear erases all of it.",
-			ui.clearBrowserButton())),
-		sectionTitle("Computer Use"),
-		card(ui.computerScreenRow()),
-		sectionTitle("Context"),
-		card(settingRow("Dynamic compaction",
-			"On: 1loop compacts at the natural breaks of the work (when a prompt is done, between two tasks of the list, at a stopping point the model chooses), lightens a context whose provider cache has expired, and shortens very large tool outputs as they arrive. Off: the classic way, one summary when the context is nearly full, wherever the work is. Claude Code manages its own context either way.",
-			newToggle(!ui.classicCompaction, func(on bool) {
-				ui.classicCompaction = !on
-				platform.Devf("ui", "dynamic compaction %v", on)
-				ui.save()
-			}))),
+		card(view.mark(registry.KeyApprovalMode, settingRowTitled(titleInfo(ui.tips, "Tool permissions", "Auto runs reads at once and other commands in a sandbox. YOLO runs everything with your rights."), "Asks before commands and edits. YOLO runs them at once.",
+			sized(230, mode.row)))),
+		sectionTitle("Instructions and memory"),
+		card(view.mark("agent.preferences", settingStack("Your preferences",
+			"Added to every chat's system prompt, from the next turn.",
+			entry)),
+			view.mark(registry.KeyMemory, settingRow("Memory",
+				"The agent proposes what it learns; you approve each change.",
+				newToggle(!ui.memoryOff, func(on bool) { ui.setMemory(on) })))),
+		card(view.mark(registry.KeyWrapUp, settingRow("Next-step card",
+			"A recap at the end of each turn, with buttons for your reply.",
+			newToggle(!ui.wrapUpOff, func(on bool) { ui.setWrapUp(on) })))),
+		sectionTitle("Project memory"),
+		view.mark("agent.project_memory", card(settingRow("Project memory",
+			"Each project's AGENTS.md. Edit it from the project's … menu.", nil))),
 	)
+	page.Add(sectionTitle("Loopy"))
+	page.Add(card(settingRow("Loopy, the personal agent", "Its model, its morning summary, its context and its memory.", newRow("Open", iconChevronRight, styleChip, view.link(loopySettingsPage)))))
+	page.Add(sectionTitle("Context"))
+	page.Add(card(view.mark(registry.KeyDynamicCompaction, settingRow("Dynamic compaction", "Compacts at natural breaks in the work, not when nearly full.",
+		newToggle(!ui.classicCompaction, func(on bool) { ui.setDynamicCompaction(on) })))))
+	return page
+}
+
+func (ui *desktopUI) setMemory(on bool) {
+	ui.memoryOff = !on
+	ui.save()
+	ui.remote.settingsChanged()
+}
+
+func (ui *desktopUI) setWrapUp(on bool) {
+	ui.wrapUpOff = !on
+	ui.save()
+	ui.remote.settingsChanged()
+}
+
+func (ui *desktopUI) setDynamicCompaction(on bool) {
+	ui.classicCompaction = !on
+	platform.Devf("ui", "dynamic compaction %v", on)
+	ui.save()
+}
+
+// toolSettings is Tools & extensions: what extends the agent, and its
+// browser and screen.
+func (ui *desktopUI) toolSettings() fyne.CanvasObject {
+	view := ui.prefs
+	github := "Not connected."
+	if state := githubconnector.Default.Status(); state.Connected {
+		github = "Connected as @" + state.Login + "."
+	}
+	return container.NewVBox(
+		view.pageTitle("Tools & extensions", "", nil),
+		view.intro(registry.Tools),
+		sectionTitle("Extensions"),
+		card(view.mark("tools.extensions", settingRow("Skills, plugins and MCP servers", "", view.pageButton("Extensions"))),
+			view.mark("tools.github", settingRow("GitHub connector", "Lets the agent work on your repositories and issues. "+github, view.pageButton("Connectors")))),
+		sectionTitle("Browser"),
+		card(view.mark("tools.browser_data", settingRow("Browsing data", "Cookies, logins and history the agents' browser keeps.",
+			ui.clearBrowserButton())),
+			view.mark("tools.import_cookies", settingRow("Import cookies",
+				"Cookies from an export or a browser profile. Review them first.",
+				newRow("Import…", nil, styleOutline, ui.importCookies)))),
+		sectionTitle("Computer Use"),
+		card(view.mark("tools.computer_screen", ui.computerScreenRow())),
+	)
+}
+
+// advancedSettings is Advanced: the hooks and crash reports.
+func (ui *desktopUI) advancedSettings() fyne.CanvasObject {
+	view := ui.prefs
+	return container.NewVBox(
+		view.pageTitle("Advanced", "", nil),
+		view.intro(registry.Advanced),
+		sectionTitle("Hooks"),
+		card(view.mark("advanced.hooks", ui.hooksRow())),
+		sectionTitle("Crashes"),
+		card(view.mark(registry.KeyCrashReports, settingRow("Offer to report crashes", "After a crash, offers an anonymous report to file on GitHub.",
+			newToggle(!ui.crashReportsOff, ui.setCrashReports)))),
+	)
+}
+
+// setCrashReports turns the offer after a crash on or off.
+func (ui *desktopUI) setNotifications(on bool) {
+	ui.notificationsOff = !on
+	platform.Devf("ui", "notifications %v", on)
+	ui.save()
+}
+
+func (ui *desktopUI) setCrashReports(on bool) {
+	ui.crashReportsOff = !on
+	platform.Devf("ui", "crash reports %v", on)
+	ui.save()
 }
 
 // hooksRow edits the user's hooks file in 1loop, or opens it (made with an
@@ -490,7 +946,7 @@ func (ui *desktopUI) generalSettings() fyne.CanvasObject {
 func (ui *desktopUI) hooksRow() fyne.CanvasObject {
 	path := agent.HooksPath()
 	count := agent.HookCount()
-	detail := fmt.Sprintf("Your commands around the agent's work, in Claude Code's format: PreToolUse (exit code 2 blocks the tool), PostToolUse, UserPromptSubmit and Stop. They apply to 1loop's own agent (Claude Code has its own hooks). %d configured, in %s.", count, path)
+	detail := fmt.Sprintf("%d configured, in %s.", count, path)
 	edit := newRow("Edit", nil, styleOutline, ui.editHooks)
 	return settingRow("Hook commands", detail, container.NewHBox(edit, newRow("Open file", nil, styleChip, func() {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -527,8 +983,8 @@ func (ui *desktopUI) editHooks() {
 			return
 		}
 		dialog.dismiss()
-		if ui.prefs.open && ui.prefs.section == "General" {
-			ui.prefs.show("General") // the count follows
+		if ui.prefs.on("Advanced") {
+			ui.prefs.show("Advanced") // the count follows
 		}
 	})
 	dialog = ui.modal("Hooks", body, 640, nil, cancel, save)
@@ -537,7 +993,7 @@ func (ui *desktopUI) editHooks() {
 func (ui *desktopUI) clearBrowserButton() fyne.CanvasObject {
 	var button *tapRow
 	button = newRow("Clear…", iconTrash, styleOutline, func() {
-		ui.confirm("Clear browsing data?", "Cookies and logins, cache, site data and history of the agents' browser will be erased. Sites will ask to log in again.", "Clear", func() {
+		ui.confirm("Clear browsing data?", "Cookies, logins and history of the agents' browser will be erased.", "Clear", func() {
 			button.Disable()
 			ui.clearBrowserData(func(err error) {
 				button.Enable()
@@ -556,14 +1012,14 @@ func (ui *desktopUI) clearBrowserButton() fyne.CanvasObject {
 // pick another one in the desktop's dialog or to forget the permission.
 func (ui *desktopUI) computerScreenRow() fyne.CanvasObject {
 	grant := computeruse.LoadComputerGrant()
-	detail := "The first use asks which screen to share. Select \u201cRemember this permission\u201d or \u201cRemember this choice\u201d in that dialog and 1loop will not ask again, even after a restart."
+	detail := "Asks which screen to share. Choose \u201cRemember\u201d to stop asking."
 	if grant.Token != "" {
-		detail = fmt.Sprintf("Shared without asking, even after a restart: the screen of %d \u00d7 %d at %d, %d. Change screen opens the desktop's dialog to pick another; Forget stops sharing and asks next time.",
+		detail = fmt.Sprintf("Shared without asking: %d \u00d7 %d at %d, %d. Forget stops it.",
 			grant.Width, grant.Height, grant.X, grant.Y)
 	}
 	refresh := func() { // the page, if it is still the one on screen
-		if ui.prefs.open && ui.prefs.section == "General" {
-			ui.prefs.show("General")
+		if ui.prefs.on("Tools & extensions") {
+			ui.prefs.show("Tools & extensions")
 		}
 	}
 	var change *tapRow
@@ -590,31 +1046,10 @@ func (ui *desktopUI) computerScreenRow() fyne.CanvasObject {
 }
 
 // ---------------------------------------------------------------------------
-// Instructions.
-
-func (ui *desktopUI) instructionSettings() fyne.CanvasObject {
-	entry := widget.NewMultiLineEntry()
-	entry.Wrapping = fyne.TextWrapWord
-	entry.SetMinRowsVisible(14)
-	entry.SetText(ui.userInstructions)
-	entry.SetPlaceHolder("Describe your preferences: language, tone, coding conventions, level of detail…")
-	entry.OnChanged = func(text string) {
-		ui.userInstructions = strings.TrimSpace(text)
-		ui.save()
-	}
-	return container.NewVBox(
-		ui.prefs.pageTitle("User preferences", "", nil),
-		card(settingStack("Your preferences",
-			"Added to 1loop's own system prompt, whose workspace and tool rules stay in place. Saved as you type; they apply to subsequent turns in every chat.",
-			entry)),
-	)
-}
-
-// ---------------------------------------------------------------------------
 // Connections.
 
-func (ui *desktopUI) connectionSettings() fyne.CanvasObject {
-	settings := ui.prefs
+// connectionRows is the card of the connections, each with its switch.
+func (ui *desktopUI) connectionRows() fyne.CanvasObject {
 	var rows []fyne.CanvasObject
 	for _, conn := range ui.connectionsList {
 		connectionValue := conn
@@ -630,24 +1065,24 @@ func (ui *desktopUI) connectionSettings() fyne.CanvasObject {
 		})
 		edit := newRow("Edit", iconChevronRight, styleChip, func() { ui.connectionEditor(connectionValue) })
 		edit.iconAfter = true
-		rows = append(rows, settingRow(connectionValue.Name, agent.ProviderName(connectionValue.Provider), container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
+		detail := agent.ProviderName(connectionValue.Provider)
+		if connectionValue.Provider == "claudecode" {
+			detail += " · " + claudeAccountText(connectionValue)
+		}
+		if ui.keyMissing(connectionValue.ID) && !ui.keysLoading {
+			detail += " · " + keyNeeded
+		}
+		rows = append(rows, settingRow(connectionValue.Name, detail, container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
 	}
-	add := newRow("Add connection", iconPlus, stylePrimary, func() {
-		id := core.Identifier()
-		ui.connectionEditor(agent.Connection{ID: id, AuthProfile: id, Name: "New connection", Provider: "compatible", Enabled: true, AllModels: true})
-	})
-	page := container.NewVBox(settings.pageTitle("Connections", "", container.NewCenter(add)),
-		padded(0, 10, 2, 0, plainFlow("Connect several services and accounts at once. The models of every enabled connection appear together in the composer.", 13, colMuted)))
 	if len(rows) == 0 {
 		rows = append(rows, settingRow("No connection yet", "Add one to get started.", nil))
 	}
-	page.Add(card(rows...))
-	return page
+	return card(rows...)
 }
 
 // removeConnection forgets a connection (and signs a ChatGPT account out).
 func (ui *desktopUI) removeConnection(conn agent.Connection, done func()) {
-	ui.confirm("Remove connection?", "Remove “"+conn.Name+"” from 1loop? Existing chats are kept. ChatGPT sessions will be disconnected.", "Remove", func() {
+	ui.confirm("Remove connection?", "Remove “"+conn.Name+"” from 1loop? Chats are kept. ChatGPT sessions end.", "Remove", func() {
 		finish := func() {
 			kept := []agent.Connection{}
 			for _, entry := range ui.connectionsList {
@@ -656,10 +1091,24 @@ func (ui *desktopUI) removeConnection(conn agent.Connection, done func()) {
 				}
 			}
 			ui.connectionsList = kept
-			delete(ui.keys, conn.ID)
+			ui.setKey(conn.ID, "") // out of the secret store too
 			ui.save()
 			ui.refreshModels()
 			done()
+		}
+		if conn.Provider == "claudecode" && conn.ClaudeHome() != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(ui.ctx, 25*time.Second)
+				defer cancel()
+				err := agent.SignOutClaude(ctx, conn)
+				fyne.Do(func() {
+					finish()
+					if err != nil {
+						ui.notice("Claude Code account not signed out", err.Error())
+					}
+				})
+			}()
+			return
 		}
 		if conn.Provider != "openai" {
 			finish()
@@ -698,27 +1147,47 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	key := widget.NewPasswordEntry()
 	key.SetText(ui.keys[draft.ID])
 	key.SetPlaceHolder("Kept in memory until 1loop closes")
+	typedKey := key.Text // a key the field leaves as it was is not saved over one loaded meanwhile
+	keyNote := noKeyStore
+	if ui.vault.kept() {
+		key.SetPlaceHolder("Kept in the system's secret store")
+		keyNote = ""
+		if ui.keyMissing(draft.ID) && !ui.keysLoading {
+			keyNote = keyNeeded + "."
+		}
+	}
 	enabled := newToggle(draft.Enabled, func(on bool) { draft.Enabled = on })
 	typePicker := newPicker(ui.window, "Connection type", styleField, nil)
-	typePicker.Options = []string{"Local vLLM", "OpenRouter", "ChatGPT account", "OpenAI-compatible API", "Claude Code"}
+	typePicker.Options = []string{"Local vLLM", "OpenRouter", "ChatGPT account", "OpenAI-compatible API", "Claude Code", "Antigravity CLI", "ChatGPT (Web)"}
 	ids := map[string]string{
 		"Local vLLM":            "vllm",
 		"OpenRouter":            "openrouter",
 		"ChatGPT account":       "openai",
 		"OpenAI-compatible API": "compatible",
 		"Claude Code":           "claudecode",
+		"Antigravity CLI":       "antigravity",
+		"ChatGPT (Web)":         "chatgptweb",
 	}
 	status := plainFlow("", 13, colMuted)
+	statusWidth := &widthLayout{}
 	say := func(text string) {
 		status.spans, status.cut = []span{{text: text}}, nil
-		status.flow(status.Size().Width)
+		// As wide as the message, on one line while it fits beside the
+		// buttons; longer ones wrap.
+		natural, _ := status.extent()
+		statusWidth.width = fyne.Min(natural+2, 440)
+		status.flow(statusWidth.width)
 		status.Refresh()
+		// The bar under the page takes the text's new height: two lines
+		// would otherwise run out of the window.
+		settings.view.Refresh()
 	}
+	var loadModels func() // set once its button is built
 
 	// Access: an address and a key, a ChatGPT sign-in, or nothing (Claude Code).
 	apiFields := card(
-		settingRow("API base URL", "The address of the service's /v1 API.", sized(340, base)),
-		settingRow("API key", "", sized(340, key)))
+		settingRow("API base URL", "", sized(340, base)),
+		settingRow("API key", keyNote, sized(340, key)))
 	loginLink := widget.NewHyperlink("Open sign-in in your browser", nil)
 	loginLink.Hide()
 	account := plainFlow("Not signed in.", 12.5, colMuted)
@@ -773,25 +1242,80 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 					say(err.Error())
 					return
 				}
-				say("Account connected. Load its models to choose which ones to show.")
+				say("Account connected.")
+				email := ""
 				if auth, errorValue := ui.backend.GetOpenAI(profile); errorValue == nil {
 					auth.Mu.Lock()
-					email := auth.Account.Email
+					email = auth.Account.Email
 					auth.Mu.Unlock()
 					showAccount(email)
 				}
+				ui.chatGPTConnected(email, loadModels)
 			})
 		}()
 	}
-	oauthFields := card(settingStack("ChatGPT account", "Uses your ChatGPT subscription, with a sign-in in your browser (OAuth with PKCE).",
+	oauthFields := card(settingStack("ChatGPT account", "Uses your ChatGPT subscription. Sign in with your browser.",
 		container.NewVBox(account, container.NewHBox(login), loginLink)))
-	claudeFields := card(settingRow("Claude Code on this computer",
-		"Uses the Claude Code installed here, unmodified, with its own sign-in (your Claude subscription), tools, permission rules, CLAUDE.md and MCP servers. The work runs in Claude Code's harness: 1loop sends your messages, shows what it does and relays its permission requests. If a run is ever billed outside your subscription, 1loop stops it.", nil))
-	access := container.NewStack(apiFields, oauthFields, claudeFields)
+	claudeState := plainFlow("", 12.5, colMuted)
+	claudeAccount := plainFlow("", 12.5, colMuted)
+	installClaude := newRow("Install Claude Code", nil, styleOutline, nil)
+	showClaudeAccount := func() { setFlow(claudeAccount, claudeAccountText(draft)) }
+	signInClaude := newRow("Sign in", nil, styleOutline, func() { ui.signInClaude(draft, showClaudeAccount) })
+	// The login: the system Claude Code one, or this connection's own, so
+	// that two connections can be two accounts (claude_accounts.go).
+	claudeLogins := map[string]string{"System Claude Code login": "", "Own login for this connection": agent.ClaudeOwnLogin}
+	claudeLogin := newPicker(ui.window, "Login", styleField, func(label string) {
+		draft.ClaudeLogin = claudeLogins[label]
+		showClaudeAccount()
+	})
+	claudeLogin.Options = []string{"System Claude Code login", "Own login for this connection"}
+	claudeLoginLabel := func() string {
+		if draft.ClaudeLogin == agent.ClaudeOwnLogin {
+			return "Own login for this connection"
+		}
+		return "System Claude Code login"
+	}
+	claudeLogin.SetSelected(claudeLoginLabel())
+	showClaude := func() {
+		path, err := agent.ClaudeExecutable()
+		problem := agent.ClaudeInstallProblem()
+		showClaudeAccount()
+		switch {
+		case err == nil:
+			setFlow(claudeState, "Installed: "+path)
+			installClaude.Hide()
+			signInClaude.Show()
+		case problem != "":
+			signInClaude.Hide()
+			setFlow(claudeState, "Not installed on this computer. "+problem)
+			installClaude.Hide()
+		default:
+			signInClaude.Hide()
+			setFlow(claudeState, "Not installed on this computer.")
+			installClaude.Show()
+		}
+	}
+	installClaude.onTap = func() { ui.installClaudeCode(showClaude) }
+	claudeFields := card(settingStackTitled(titleInfo(ui.tips, "Claude Code on this computer", "Runs in Claude Code's own harness on your subscription. A run billed outside it is stopped."), "Runs the Claude Code installed here, with its own sign-in.",
+		container.NewVBox(claudeState, container.NewHBox(installClaude))),
+		settingRow("Login", "The system login, or this connection's own account.", sized(340, claudeLogin.row)),
+		settingStack("Account", "", container.NewVBox(claudeAccount, container.NewHBox(signInClaude))))
+	agyState := plainFlow("", 12.5, colMuted)
+	showAgy := func() {
+		if path, err := agent.AgyExecutable(); err == nil {
+			setFlow(agyState, "Installed: "+path+". Sign in by running agy once in a terminal.")
+		} else {
+			setFlow(agyState, "Not installed. Install the Antigravity CLI, then run agy once.")
+		}
+	}
+	agyFields := card(settingStack("Antigravity CLI on this computer", "Runs the agy command here, with its own Google sign-in.",
+		container.NewVBox(agyState, plainFlow(agent.AgyTerms, 12, colMuted))))
+	webFields, releaseWebSetup := ui.chatGPTWebSettings(&draft, say)
+	access := container.NewStack(apiFields, oauthFields, claudeFields, agyFields, webFields)
 
 	routing := jsonEntry(draft.Routing)
 	parameters := jsonEntry(draft.Parameters)
-	routingRow := settingStack("OpenRouter routing (JSON)", "Provider order, fallbacks and the other routing options, for every model of this connection.", routing)
+	routingRow := settingStack("OpenRouter routing (JSON)", "Provider order and fallbacks, for every model here.", routing)
 	advanced := container.NewVBox()
 	showAdvanced := func() {
 		rows := []fyne.CanvasObject{}
@@ -799,13 +1323,18 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 			rows = append(rows, routingRow)
 		}
 		rows = append(rows, settingStack("Request parameters (JSON)",
-			"For instance temperature, top_p, max_tokens, seed, chat_template_kwargs. The model, the tools and streaming are 1loop's own.", parameters))
+			"Such as temperature or seed. Model and tools stay 1loop's.", parameters))
 		advanced.Objects = []fyne.CanvasObject{card(rows...)}
 		advanced.Refresh()
 	}
 
 	// Models: which ones of the catalog appear in the composer.
 	var models []agent.ModelChoice
+	defaultRows := container.NewVBox()
+	showDefaults := func() {
+		defaultRows.Objects = []fyne.CanvasObject{ui.defaultModelFields(&draft, models)}
+		defaultRows.Refresh()
+	}
 	search := widget.NewEntry()
 	search.SetPlaceHolder("Search the models…")
 	modelRows := container.New(layout.NewCustomPaddedVBoxLayout(0))
@@ -857,7 +1386,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		}
 		switch {
 		case len(models) == 0:
-			modelRows.Add(settingRow("No catalog loaded", "Load the models to choose which ones to show and to configure them one by one.", nil))
+			modelRows.Add(settingRow("No catalog loaded", "Load the models to choose which ones to show.", nil))
 		case matching == 0:
 			modelRows.Add(settingRow("No model matches", "", nil))
 		case matching > count:
@@ -889,24 +1418,50 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 					say(err.Error())
 					return
 				}
-				models = choices
+				models = nil
+				for _, choice := range choices {
+					if !choice.IsDefaultPreset() {
+						models = append(models, choice)
+					}
+				}
+				showDefaults()
 				listModels()
 				say(fmt.Sprintf("%d models loaded.", len(models)))
 			})
 		}()
 	}
+	loadModels = load.onTap
 
 	typePicker.onChanged = func(label string) {
 		previous := draft.Provider
 		draft.Provider = ids[label]
+		if draft.Provider != "chatgptweb" {
+			releaseWebSetup()
+		}
 		apiFields.Hide()
 		oauthFields.Hide()
 		claudeFields.Hide()
+		agyFields.Hide()
+		webFields.Hide()
 		switch draft.Provider {
 		case "openai":
 			oauthFields.Show()
 		case "claudecode":
+			if !existing && previous != draft.Provider {
+				draft.ClaudeLogin = agent.NewClaudeLogin(ui.connectionsList, draft.ID)
+				claudeLogin.SetSelected(claudeLoginLabel())
+			}
 			claudeFields.Show()
+			showClaude()
+			// Choosing Claude Code without it installed offers to install it.
+			if _, err := agent.ClaudeExecutable(); err != nil && previous != draft.Provider && agent.ClaudeInstallProblem() == "" {
+				ui.installClaudeCode(showClaude)
+			}
+		case "antigravity":
+			agyFields.Show()
+			showAgy()
+		case "chatgptweb":
+			webFields.Show()
 		default:
 			apiFields.Show()
 		}
@@ -923,6 +1478,8 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 			loadGeneration++
 			models = nil
 			draft.Models, draft.AllModels, draft.ModelOptions = nil, true, nil
+			draft.DefaultModels = nil
+			showDefaults()
 			allModels.set(true)
 			listModels()
 		}
@@ -932,15 +1489,16 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	typePicker.SetSelected(agent.ProviderName(draft.Provider))
 	typePicker.onChanged(agent.ProviderName(draft.Provider))
 	listModels()
+	showDefaults()
 
 	title := draft.Name
 	if !existing {
 		title = "New connection"
 	}
 	page := container.NewVBox(
-		settings.pageTitle(title, "Connections", nil),
+		settings.pageTitle(title, "Models & accounts", nil),
 		card(
-			settingRow("Name", "As it appears in the settings.", sized(340, name)),
+			settingRow("Name", "", sized(340, name)),
 			settingRow("Type", "", sized(340, typePicker.row)),
 			settingRow("Enabled", "Its models are offered in the composer.", enabled)),
 		sectionTitle("Access"),
@@ -951,6 +1509,8 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 			settingRow("Catalog", "Ask the service which models it offers.", load),
 			padded(10, 10, 16, 16, search),
 			modelRows),
+		sectionTitle("Default preset"),
+		defaultRows,
 		sectionTitle("Advanced"),
 		advanced,
 	)
@@ -960,7 +1520,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		})
 		remove.danger = true
 		page.Add(sectionTitle("Remove"))
-		page.Add(card(settingRow("Remove this connection", "Existing chats are kept. A ChatGPT account is signed out.", remove)))
+		page.Add(card(settingRow("Remove this connection", "Chats are kept; any account here is signed out.", remove)))
 	}
 	page.Add(spacer(0, 16))
 
@@ -983,9 +1543,12 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		}
 		draft.Name = strings.TrimSpace(name.Text)
 		draft.BaseURL = strings.TrimSpace(base.Text)
+		if draft.Provider != "claudecode" {
+			draft.ClaudeLogin = ""
+		}
 		draft.Routing = route
 		draft.Parameters = params
-		if draft.Provider != "openai" && draft.Provider != "claudecode" {
+		if draft.Provider != "openai" && !agent.CLIHarness(draft.Provider) && draft.Provider != "chatgptweb" {
 			cfg := draft.Config("")
 			cfg.APIKey = key.Text
 			if _, _, err = agent.Endpoint(cfg); err != nil {
@@ -1004,10 +1567,13 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		if !found {
 			ui.connectionsList = append(ui.connectionsList, cloneConnection(draft))
 		}
-		ui.keys[draft.ID] = key.Text
+		if key.Text != typedKey {
+			ui.setKey(draft.ID, key.Text)
+		}
 		platform.Devf("ui", "connection %q saved", draft.Name)
 		ui.save()
 		ui.refreshModels()
+		releaseWebSetup()
 		return true
 	}
 	save := newRow("Save connection", nil, stylePrimary, func() {
@@ -1037,10 +1603,11 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	}
 	cancel := newRow("Cancel", nil, styleOutline, settings.back)
 	settings.push(settingsFrame{content: page, actions: []fyne.CanvasObject{
-		container.NewCenter(sized(360, status)),
+		container.NewCenter(container.New(statusWidth, status)),
 		cancel,
 		save,
 	}, beforeLeave: beforeLeave, leave: func() {
+		releaseWebSetup()
 		loadGeneration++
 		if cancelLogin != nil {
 			cancelLogin()
@@ -1054,6 +1621,21 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 	preferences := conn.ModelOptions[model.ID]
 	routing := jsonEntry(preferences.Provider)
 	parameters := jsonEntry(preferences.Parameters)
+	compactAt := widget.NewEntry()
+	compactConfig := conn.Config("")
+	compactConfig.Model = model.ID
+	if target, _ := agent.CompactDefault(compactConfig); target > 0 {
+		compactAt.SetPlaceHolder("Default · " + agent.Thousands(target))
+	} else {
+		compactAt.SetPlaceHolder("Default · the model's window")
+	}
+	if preferences.CompactAt > 0 {
+		compactAt.SetText(strconv.Itoa(preferences.CompactAt))
+	}
+	if conn.Provider == "chatgptweb" {
+		compactAt.Disable()
+		compactAt.SetPlaceHolder("Managed by ChatGPT Web")
+	}
 	status := plainFlow("", 13, colMuted)
 	say := func(text string) {
 		status.spans, status.cut = []span{{text: text}}, nil
@@ -1113,15 +1695,26 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 		})
 		page.Add(sectionTitle("Routing"))
 		page.Add(card(
-			settingRow("Upstream provider", "Which provider OpenRouter sends this model's requests to.", container.New(layout.NewCustomPaddedHBoxLayout(8), fetch, sized(220, upstream.row))),
+			settingRow("Upstream provider", "", container.New(layout.NewCustomPaddedHBoxLayout(8), fetch, sized(220, upstream.row))),
 			settingRow("Allow fallback providers", "", fallbacks),
 			settingStack("Routing overrides (JSON)", "", routing)))
 	}
+	page.Add(sectionTitle("Context"))
+	page.Add(card(settingStack("Compact at (tokens)", agent.CompactHelp(compactConfig), compactAt)))
 	page.Add(sectionTitle("Parameters"))
 	page.Add(card(settingStack("Request parameter overrides (JSON)",
-		"They replace the matching defaults of the connection. Save the connection afterwards to apply them.", parameters)))
+		"Replace this connection's defaults. Save to apply them.", parameters)))
 	page.Add(spacer(0, 16))
 	save := newRow("Save model settings", nil, stylePrimary, func() {
+		compact := 0
+		if value := strings.TrimSpace(compactAt.Text); value != "" {
+			var err error
+			compact, err = strconv.Atoi(value)
+			if err != nil || compact < 1 || compact > 1000000 || conn.Provider == "claudecode" && compact < 100000 {
+				say("Enter 1 to 1,000,000 tokens (100,000 for Claude Code), or empty.")
+				return
+			}
+		}
 		params, err := requestParameters(parameters.Text)
 		if err != nil {
 			say(err.Error())
@@ -1137,7 +1730,7 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 		if conn.ModelOptions == nil {
 			conn.ModelOptions = map[string]agent.ModelPreferences{}
 		}
-		conn.ModelOptions[model.ID] = agent.ModelPreferences{Provider: route, Parameters: params}
+		conn.ModelOptions[model.ID] = agent.ModelPreferences{Provider: route, Parameters: params, CompactAt: compact}
 		settings.back()
 	})
 	settings.push(settingsFrame{content: page, actions: []fyne.CanvasObject{
@@ -1176,4 +1769,36 @@ func requestParameters(raw string) (map[string]any, error) {
 		}
 	}
 	return params, nil
+}
+
+// chatGPTConnected says the sign-in worked, and what is left to do: the
+// connection is not saved yet, and its models are not loaded.
+func (ui *desktopUI) chatGPTConnected(email string, loadModels func()) {
+	who := "Your ChatGPT account is connected."
+	if email != "" {
+		who = "Your ChatGPT account " + email + " is connected."
+	}
+	next := textLine("What's next", 13.5, colText)
+	next.TextStyle = fyne.TextStyle{Bold: true}
+	step := func(number, text string) fyne.CanvasObject {
+		digit := textLine(number, 13, colAmber)
+		digit.TextStyle = fyne.TextStyle{Bold: true}
+		return padded(6, 0, 0, 0, container.NewBorder(nil, nil, container.NewVBox(sized(18, digit)), nil, plainFlow(text, 13, colMuted)))
+	}
+	body := container.NewVBox(
+		plainFlow(who, 13.5, colText),
+		padded(16, 2, 0, 0, next),
+		step("1", "Load models: 1loop asks this account which models it can use."),
+		step("2", "Choose the models to show and, if you like, one for each level."),
+		step("3", "Save at the bottom. Its models then show in the model menu."),
+	)
+	var dialog *sheet
+	later := newRow("Later", nil, styleOutline, func() { dialog.dismiss() })
+	load := newRow("Load models", nil, stylePrimary, func() {
+		dialog.dismiss()
+		if loadModels != nil {
+			loadModels()
+		}
+	})
+	dialog = ui.modal("ChatGPT account connected", body, 480, nil, later, load)
 }

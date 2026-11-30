@@ -1,4 +1,6 @@
-//go:build !windows
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build !windows && !js
 
 package platform
 

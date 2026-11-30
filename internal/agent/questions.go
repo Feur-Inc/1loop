@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 // request_user_input: the model asks the user instead of guessing. Each
@@ -24,6 +26,9 @@ type Question struct {
 	Header   string           `json:"header"`
 	Question string           `json:"question"`
 	Options  []QuestionOption `json:"options"`
+	// MultiSelect: several options may be picked (Claude Code's
+	// AskUserQuestion). The answer lists them, joined by ", ".
+	MultiSelect bool `json:"multiSelect,omitempty"`
 }
 
 // QuestionRequest is the "question" event: the run waits for Answer(ID, …).
@@ -111,4 +116,41 @@ func (backend *App) Answer(id string, answers map[string]string) bool {
 	default:
 	}
 	return true
+}
+
+// claudeAskUser asks Claude Code's AskUserQuestion in 1loop's question
+// prompt. Claude Code reads the answers from the permission response's
+// updatedInput: by question text, the chosen label or the user's own words.
+func (backend *App) claudeAskUser(ctx context.Context, input json.RawMessage, emit emitter) map[string]any {
+	var in struct {
+		Questions []struct {
+			Question    string           `json:"question"`
+			Header      string           `json:"header"`
+			Options     []QuestionOption `json:"options"`
+			MultiSelect bool             `json:"multiSelect"`
+		} `json:"questions"`
+	}
+	updated := map[string]any{}
+	if json.Unmarshal(input, &in) != nil || json.Unmarshal(input, &updated) != nil {
+		return map[string]any{"behavior": "deny", "message": "1loop could not read these questions."}
+	}
+	questions := make([]Question, len(in.Questions))
+	for i, question := range in.Questions {
+		questions[i] = Question{ID: fmt.Sprintf("q%d", i+1), Header: question.Header, Question: question.Question, Options: question.Options, MultiSelect: question.MultiSelect}
+	}
+	arguments, _ := json.Marshal(map[string]any{"questions": questions})
+	output, err := backend.askUser(ctx, string(arguments), func() {}, emit)
+	if err != nil {
+		return map[string]any{"behavior": "deny", "message": err.Error()}
+	}
+	var reply struct{ Answers map[string]string }
+	_ = json.Unmarshal([]byte(output), &reply)
+	answers := map[string]string{}
+	for _, question := range questions {
+		if answer := strings.TrimPrefix(reply.Answers[question.ID], OtherAnswer); answer != "" {
+			answers[question.Question] = answer
+		}
+	}
+	updated["answers"] = answers
+	return map[string]any{"behavior": "allow", "updatedInput": updated}
 }

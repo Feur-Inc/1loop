@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 import (
@@ -8,8 +10,11 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"1loop/internal/usage"
 )
 
 var EffortOrder = []string{"none", "enabled", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -199,22 +204,50 @@ func (backend *App) localCapabilities(ctx context.Context, cfg Config, row map[s
 }
 
 func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key string) ([]ModelChoice, error) {
+	if conn.Provider == "chatgptweb" {
+		account, err := backend.WebAccount(conn.Config(""))
+		if err != nil {
+			return nil, err
+		}
+		choices, err := account.CachedModels(ctx, conn)
+		return DefaultModelChoices(conn, choices), err
+	}
 	if conn.Provider == "claudecode" {
-		models, err := backend.claudeModels(ctx)
+		models, err := backend.claudeModels(ctx, conn.ClaudeHome())
 		if err != nil {
 			return nil, err
 		}
 		var choices []ModelChoice
+		account := ClaudeAccountOf(conn).Email
 		for _, claudeModel := range models {
 			efforts := sortedEfforts(claudeModel.Efforts)
 			def := ""
 			if Contains(efforts, "medium") {
 				def = "medium"
 			}
-			choices = append(choices, ModelChoice{Connection: conn, ID: claudeModel.Value, Name: claudeModel.DisplayName, Efforts: efforts,
-				DefaultEffort: def, ReasoningMode: "effort", Source: "Claude Code"})
+			choices = append(choices, ModelChoice{Connection: conn, ID: claudeModel.Value, Name: claudeModel.DisplayName, Resolved: claudeModel.Resolved, Efforts: efforts,
+				DefaultEffort: def, ReasoningMode: "effort", Source: "Claude Code", Account: account})
 		}
-		return choices, nil
+		return DefaultModelChoices(conn, choices), nil
+	}
+	if conn.Provider == "antigravity" {
+		models, err := agyModels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var choices []ModelChoice
+		for _, model := range models {
+			choice := ModelChoice{Connection: conn, ID: model.ID, Name: model.Name, Source: "Antigravity CLI"}
+			if len(model.Efforts) > 1 {
+				choice.Efforts, choice.ReasoningMode = model.Efforts, "effort"
+				choice.DefaultEffort = model.Efforts[0]
+				if Contains(model.Efforts, "medium") {
+					choice.DefaultEffort = "medium"
+				}
+			}
+			choices = append(choices, choice)
+		}
+		return DefaultModelChoices(conn, choices), nil
 	}
 	cfg := conn.Config("")
 	cfg.APIKey = key
@@ -251,7 +284,7 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 		if conn.Provider == "vllm" && len(efforts) == 0 {
 			efforts, def, mode, source = backend.localCapabilities(ctx, cfg, row)
 		}
-		choice := ModelChoice{Connection: conn, ID: id, Name: name, Efforts: efforts, DefaultEffort: def, ReasoningMode: mode, Source: source}
+		choice := ModelChoice{Connection: conn, ID: id, Name: name, Efforts: efforts, DefaultEffort: def, ReasoningMode: mode, Source: source, Price: catalogPrice(row)}
 		learnWindow(conn.ID, id, catalogWindow(row))
 		if conn.Provider == "openai" {
 			// Only the speeds the account's plan offers are listed.
@@ -271,7 +304,7 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 		}
 		choices = append(choices, choice)
 	}
-	return choices, nil
+	return DefaultModelChoices(conn, choices), nil
 }
 
 func (backend *App) UpstreamProviders(ctx context.Context, conn Connection, key, model string) ([]string, error) {
@@ -301,4 +334,38 @@ func (backend *App) UpstreamProviders(ctx context.Context, conn Connection, key,
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// catalogPrice is a model's price as a catalog lists it, per token in
+// strings (OpenRouter: "pricing": {"prompt": "0.000003", "completion":
+// …, "input_cache_read": …, "input_cache_write": …}), per million tokens;
+// nil when the catalog says none. A free model is priced at zero.
+func catalogPrice(row map[string]any) *usage.Price {
+	pricing, ok := row["pricing"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	read := func(field string) (float64, bool) {
+		switch value := pricing[field].(type) {
+		case string:
+			n, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			return n * 1e6, err == nil && n >= 0
+		case float64:
+			return value * 1e6, value >= 0
+		}
+		return 0, false
+	}
+	input, okIn := read("prompt")
+	output, okOut := read("completion")
+	if !okIn || !okOut {
+		return nil
+	}
+	price := &usage.Price{Input: input, Output: output, CacheRead: input, CacheWrite: input}
+	if n, ok := read("input_cache_read"); ok {
+		price.CacheRead = n
+	}
+	if n, ok := read("input_cache_write"); ok {
+		price.CacheWrite = n
+	}
+	return price
 }

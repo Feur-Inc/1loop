@@ -1,4 +1,6 @@
-//go:build !windows
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build !windows && !js
 
 package terminal
 
@@ -23,17 +25,21 @@ func NewTerminalProcess(ctx context.Context, dir string, hosts ...NativeHost) (P
 	if len(hosts) > 0 && hosts[0] != nil {
 		return newNativeTerminal(ctx, dir, hosts[0])
 	}
+	if err := folderProblem(dir); err != nil {
+		return nil, err
+	}
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/bash"
 	}
 	command := exec.CommandContext(ctx, shell, "-i")
 	platform.WorkspaceCommand(command, dir, platform.WorkspaceYOLO(ctx))
-	command.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	command.Env = append(append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor"), platform.ProjectEnv(ctx)...)
 	file, err := pty.StartWithSize(command, &pty.Winsize{Rows: 30, Cols: 100})
 	if err != nil {
 		return nil, err
 	}
+	platform.OOMFirst(command) // what runs in it goes before 1loop when memory runs out (#584)
 	return &unixTerminal{File: file, command: command}, nil
 }
 

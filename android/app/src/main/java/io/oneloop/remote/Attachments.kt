@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import android.graphics.BitmapFactory
@@ -41,12 +43,16 @@ import java.util.Locale
 // (the copy already sent to the workspace is not deleted).
 
 @Composable
-fun AttachmentTray(app: RemoteApp) {
+fun AttachmentTray(app: RemoteApp, staged: List<Attachment>) = AttachmentTray(staged) { app.removeAttachment(it.key) }
+
+/** The same tray for another composer (Loopy's), which says how to leave a file out. */
+@Composable
+fun AttachmentTray(staged: List<Attachment>, onRemove: (Attachment) -> Unit) {
     Row(
         Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp, end = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (attachment in app.attachments) AttachmentChip(attachment) { app.removeAttachment(attachment.key) }
+        for (attachment in staged) AttachmentChip(attachment) { onRemove(attachment) }
     }
 }
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 // Tools loaded on demand, as Codex defers its own: the browser, terminal and
@@ -13,6 +15,9 @@ package agent
 import (
 	"encoding/json"
 	"strings"
+
+	"1loop/internal/extensions"
+	"1loop/internal/githubconnector"
 )
 
 type toolGroup struct {
@@ -22,15 +27,39 @@ type toolGroup struct {
 	tools        func() []map[string]any
 }
 
+// appToolGroup holds 1loop's own tools a task seldom needs: outside Claude
+// Code (which defers MCP tools by itself), they load with tool_search so
+// that a coding turn carries only the core tools, update_todo and wrap_up.
+const appToolGroup = "app_1loop"
+
+func appToolDefinitions() []map[string]any {
+	return []map[string]any{memoryToolDefinition(), settingsToolDefinition(), subchatToolDefinition(), chatsToolDefinition(), permissionsToolDefinition(), changeDirectoryToolDefinition(), requestDirectoryToolDefinition(), goalToolDefinitions()[1]}
+}
+
+// isAppTool: a tool of appToolGroup.
+func isAppTool(name string) bool {
+	for _, definition := range appToolDefinitions() {
+		if definition["function"].(map[string]any)["name"] == name {
+			return true
+		}
+	}
+	return false
+}
+
+func appGroupInstructions(cfg Config) string {
+	return memoryInstructions(cfg) + settingsInstructions(cfg) + subchatStartInstructions(cfg) + chatsInstructions(cfg)
+}
+
 func toolGroups() []toolGroup {
 	groups := []toolGroup{
 		{"panel_browser", "Web browser tabs in this chat's side panel: open pages, read or screenshot them, click, type, run JavaScript, resize.", browserInstructions, browserToolDefinitions},
 		{"panel_terminal", "Persistent terminals in this chat's side panel: run commands, type into programs, send keys, read output, capture the screen.", terminalInstructions, terminalToolDefinitions},
-		{"local_phone", "Control the local Android phone through the user-authorized ADB connection: inspect the screen, take screenshots, tap, swipe, type, send keys or run Android shell commands.", phoneInstructions, phoneToolDefinitions},
+		{"local_phone", "Control the local Android phone through the user-authorized ADB connection: inspect the screen, take screenshots, tap, swipe, type, send keys, open apps on the user's screen or in a hidden session they do not see, run Android shell commands, install or uninstall an app, or copy an installed app's APKs into the project.", phoneInstructions, phoneToolDefinitions},
 		{"local_debian", "Install Debian packages needed for work in the phone's project, through the trusted installer.", func(Config) string {
 			return "\n\nUse install_packages to add necessary Debian programs; project commands should only modify the selected project. Package installation uses the trusted installer and the current approval policy. It does not authorize Android or ADB access."
 		}, packageToolDefinitions},
 	}
+	groups = append(groups, toolGroup{appToolGroup, "1loop itself: remember the user's preferences, read or change 1loop's settings, start subchats that work in parallel, message other chats, move this chat to another folder, ask for access outside the workspace.", appGroupInstructions, appToolDefinitions})
 	if definition := computerToolDefinition(); definition != nil {
 		groups = append(groups, toolGroup{"desktop_computer", "Control the user's real desktop (screen, mouse, keyboard, windows) once the user shares it.", computerInstructions, func() []map[string]any { return []map[string]any{definition} }})
 	}
@@ -41,13 +70,43 @@ func (cfg Config) toolAvailable(name string) bool {
 	if cfg.ToolAllowed != nil && !cfg.ToolAllowed(name) {
 		return false
 	}
+	if name == "imagegen" {
+		return cfg.Provider == "openai"
+	}
+	if isGitHubTool(name) {
+		return githubconnector.Default.Available()
+	}
+	if name == "wrap_up" { // the next-step card, off in the settings
+		return !cfg.WrapUpOff
+	}
+	if name == "memory" { // off in the settings, or no preferences here
+		return cfg.Preferences != nil
+	}
+	if name == "change_directory" || name == "request_directory" {
+		return moveToolAvailable(cfg, name)
+	}
+	if name == "settings" {
+		return cfg.Settings != nil
+	}
+	if name == "subchat" {
+		return cfg.Subchats != nil
+	}
+	if name == "chats" {
+		return cfg.Chats != nil
+	}
+	if name == "computer_use" { // drives this computer's screen: off on an SSH machine (machine.go)
+		return cfg.Computer != nil && cfg.MachineID == ""
+	}
+	if isGoalTool(name) { // a chat that keeps a goal (goal.go)
+		return cfg.Goal != nil
+	}
 	switch groupOfTool(name) {
 	case "panel_browser":
 		return cfg.Browser != nil
 	case "panel_terminal":
 		return cfg.Terminal != nil
 	case "desktop_computer":
-		return cfg.Computer != nil
+		return cfg.Computer != nil && cfg.MachineID == ""
 	case "local_phone":
 		return cfg.Phone != nil
 	case "local_debian":
@@ -56,9 +115,37 @@ func (cfg Config) toolAvailable(name string) bool {
 	return true
 }
 
+// availableToolGroups are the groups a chat may load: 1loop's, and the
+// tools of the user's MCP servers (extensions.go).
 func availableToolGroups(cfg Config) []toolGroup {
+	groups := builtinToolGroups(cfg)
+	for _, group := range mcpGroups(cfg) {
+		var definitions []map[string]any
+		for _, definition := range group.tools() {
+			if cfg.toolAvailable(definition["function"].(map[string]any)["name"].(string)) {
+				definitions = append(definitions, definition)
+			}
+		}
+		if len(definitions) > 0 {
+			group.tools = func() []map[string]any { return definitions }
+			groups = append(groups, group)
+		}
+	}
+	return groups
+}
+
+// builtinToolGroups are 1loop's own groups. Claude Code reaches the MCP
+// servers by itself, and ChatGPT (Web) keeps the tools it was given.
+func builtinToolGroups(cfg Config) []toolGroup {
 	var groups []toolGroup
-	for _, group := range toolGroups() {
+	candidates := toolGroups()
+	if group := githubGroup(cfg); group != nil {
+		candidates = append(candidates, *group)
+	}
+	for _, group := range candidates {
+		if group.name == appToolGroup && CLIHarness(cfg.Provider) {
+			continue // CLI harnesses get these tools from 1loop's MCP server
+		}
 		var definitions []map[string]any
 		for _, definition := range group.tools() {
 			name := definition["function"].(map[string]any)["name"].(string)
@@ -76,6 +163,12 @@ func availableToolGroups(cfg Config) []toolGroup {
 
 // groupOfTool is the group a tool belongs to, "" for the core tools.
 func groupOfTool(name string) string {
+	if isGitHubTool(name) {
+		return "github"
+	}
+	if extensions.IsToolName(name) {
+		return mcpGroupOf(name)
+	}
 	for _, group := range toolGroups() {
 		for _, definition := range group.tools() {
 			if definition["function"].(map[string]any)["name"] == name {
@@ -166,6 +259,15 @@ func searchTools(cfg Config, arguments string) (string, error) {
 	return "", errUnknownGroup(args.Group)
 }
 
+// strictTool: 1loop's tools follow OpenAI's strict schemas; an MCP server's
+// say "strict": false.
+func strictTool(function map[string]any) bool {
+	if strict, ok := function["strict"].(bool); ok {
+		return strict
+	}
+	return true
+}
+
 type errUnknownGroup string
 
 func (e errUnknownGroup) Error() string { return "No tool group named " + string(e) }
@@ -175,7 +277,7 @@ func responsesFunctions(definitions []map[string]any) []map[string]any {
 	var tools []map[string]any
 	for _, definition := range definitions {
 		f := definition["function"].(map[string]any)
-		tools = append(tools, map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"], "strict": true})
+		tools = append(tools, map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"], "strict": strictTool(f)})
 	}
 	return tools
 }
@@ -187,7 +289,7 @@ func responsesTools(cfg Config) []map[string]any {
 	var tools []map[string]any
 	function := func(definition map[string]any, deferred bool) map[string]any {
 		f := definition["function"].(map[string]any)
-		tool := map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"], "strict": true}
+		tool := map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"], "strict": strictTool(f)}
 		if deferred {
 			tool["defer_loading"] = true
 		}

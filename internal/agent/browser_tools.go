@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 // Browser Use: the tools the model calls to drive a browser tab, shared by
@@ -7,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"1loop/internal/browser"
 	"1loop/internal/core"
@@ -24,7 +28,7 @@ func browserToolDefinitions() []map[string]any {
 		return map[string]any{"type": "string", "description": description}
 	}
 	enum := func(values ...string) map[string]any { return map[string]any{"type": "string", "enum": values} }
-	tab := str("Stable tab ID from browser_tabs; empty uses this chat's selected browser tab.")
+	tab := str("Stable tab ID from browser_tabs; empty: the browser tab on show in the side panel, or else the one you used last.")
 	integer := map[string]any{"type": "integer"}
 	number := map[string]any{"type": "number"}
 	boolean := map[string]any{"type": "boolean"}
@@ -46,28 +50,28 @@ func browserToolDefinitions() []map[string]any {
 			"action": enum("navigate", "reload", "back", "forward"),
 			"url":    str("URL for navigate; empty otherwise."),
 		}, []string{"tab_id", "action", "url"}),
-		def("browser_read", "Inspect visible text and interactive elements with viewport coordinates, capture an image, or read browser console/errors. Screenshot images are delivered to your vision input. Logs use monotonically increasing indices; pass after=0 to read available entries. Full-page captures can be large.", map[string]any{
+		def("browser_read", "Inspect the page: its text (the whole document, including what is scrolled out of view, up to 16000 characters) and the interactive elements on screen now, with viewport coordinates; capture an image; or read browser console/errors. Screenshot images are delivered to your vision input. Logs come oldest first, at most 50 per call, with increasing indices: pass after=0, then the returned next_after for the following ones. Full-page captures can be large.", map[string]any{
 			"tab_id":    tab,
 			"action":    enum("snapshot", "screenshot", "logs"),
 			"full_page": boolean,
 			"after":     integer,
 		}, []string{"tab_id", "action", "full_page", "after"}),
-		def("browser_interact", "Control the real page. Click/move at CSS viewport coordinates or a CSS selector. Type inserts text into the focused element, clicking selector first if provided. Key accepts Enter, Tab, Escape, ArrowDown, Control+A and similar shortcuts. Scroll uses pixel deltas. Your cursor is visible in the side panel. Use empty strings and zeros for unused fields.", map[string]any{
+		def("browser_interact", "Control the real page. Click/move at CSS viewport coordinates or a CSS selector. Type inserts text into the focused element, clicking selector first if provided. Key accepts Enter, Tab, Escape, ArrowDown, Control+A and similar shortcuts. Scroll uses pixel deltas and scrolls whatever is under x,y (or selector): aim at the content to scroll, since 0,0 may be a fixed header or sidebar. Your cursor is visible in the side panel. Use empty strings and zeros for fields the action does not use.", map[string]any{
 			"tab_id":   tab,
 			"action":   enum("click", "move", "type", "key", "scroll"),
 			"selector": str("Optional CSS selector; empty uses coordinates or focused input."),
-			"text":     str("Text to insert, or key/shortcut name."),
+			"text":     str("Text to insert, or for key: a key with its modifiers, as in terminal_write's keys: Enter, Escape, ArrowDown, F5, Ctrl+A, Meta+Shift+T (Meta: Cmd/Super), Ctrl++; an unknown name is an error."),
 			"x":        number,
 			"y":        number,
 			"delta_x":  number,
 			"delta_y":  number,
 		}, []string{"tab_id", "action", "selector", "text", "x", "y", "delta_x", "delta_y"}),
-		def("browser_evaluate", "Execute JavaScript in this tab's page context, await a promise and return the JSON result. Expressions can read or modify the page; perform only the user's requested actions. Commands, results and exceptions appear in the browser console.", map[string]any{"tab_id": tab, "expression": str("JavaScript expression; use an async IIFE for multi-statement asynchronous code.")}, []string{"tab_id", "expression"}),
+		def("browser_evaluate", "Execute JavaScript in this tab's page context, await a promise and return the JSON result. Expressions can read or modify the page; perform only the user's requested actions. Commands, results and exceptions appear in the browser console.", map[string]any{"tab_id": tab, "expression": str("JavaScript expression; several statements and top-level await work; the value of the last expression is returned.")}, []string{"tab_id", "expression"}),
 		def("browser_resize", "Set the page's actual CSS viewport for responsive testing. Fixed preserves the requested dimensions while the panel scales its preview. Adaptive follows the available panel size. Mobile enables Chromium's mobile viewport behavior.", map[string]any{
 			"tab_id": tab,
 			"mode":   enum("fixed", "adaptive"),
-			"width":  integer,
-			"height": integer,
+			"width":  map[string]any{"type": "integer", "description": "CSS pixels, 240-3840, for fixed; adaptive ignores it (pass 0)."},
+			"height": map[string]any{"type": "integer", "description": "CSS pixels, 200-2160, for fixed; adaptive ignores it (pass 0)."},
 			"mobile": boolean,
 		}, []string{"tab_id", "mode", "width", "height", "mobile"}),
 	}
@@ -106,6 +110,11 @@ func ExecuteBrowserTool(ctx context.Context, browser *browser.Page, name string,
 	case "browser_resize":
 		if args.Mode != "fixed" && args.Mode != "adaptive" {
 			return result, fmt.Errorf("Use fixed or adaptive viewport mode")
+		}
+		if args.Mode == "adaptive" {
+			// The panel gives the size: keep the current one until it does.
+			info := browser.Snapshot()
+			args.Width, args.Height = info.Width, info.Height
 		}
 		err = browser.Resize(ctx, args.Width, args.Height, args.Mobile, args.Mode == "adaptive")
 		result.Text = encode(browser.Snapshot())
@@ -152,4 +161,28 @@ func ExecuteBrowserTool(ctx context.Context, browser *browser.Page, name string,
 		err = fmt.Errorf("Unknown browser tool")
 	}
 	return result, err
+}
+
+// modelBrowser is the browser tools as the model calls them. The user's own
+// tabs may show local files (a path in the address bar), the model's may
+// not: file tools keep it in the workspace, and a page could otherwise lead
+// it to read ~/.ssh through the browser, without any approval.
+func modelBrowser(handler PanelToolHandler) PanelToolHandler {
+	if handler == nil {
+		return nil
+	}
+	return func(ctx context.Context, name string, raw json.RawMessage) (PanelToolResult, error) {
+		var args struct{ Action, URL string }
+		_ = json.Unmarshal(raw, &args)
+		if name == "browser_navigate" && args.Action == "navigate" || name == "browser_tabs" && args.Action == "open" {
+			address, err := browser.URL(args.URL)
+			if err != nil {
+				return PanelToolResult{}, err
+			}
+			if parsed, err := url.Parse(address); err != nil || strings.EqualFold(parsed.Scheme, "file") {
+				return PanelToolResult{}, fmt.Errorf("The browser tools open web pages, not local files: read files with read_file")
+			}
+		}
+		return handler(ctx, name, raw)
+	}
 }

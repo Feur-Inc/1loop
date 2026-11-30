@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // What the user types is never lost: each conversation keeps its own draft,
@@ -5,6 +7,8 @@ package ui
 // and its own undo history, kept while 1loop runs.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,22 +18,45 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
+
+	"1loop/internal/core"
 )
 
 // promptDrafts are the drafts, by key: a chat ID, or newChatDraft + its
-// project for the start screen.
+// project for the start screen. Each is a file of its own in dir, written
+// as it is typed: an edit rewrites its draft only, not every draft.
 type promptDrafts struct {
-	path  string
+	dir   string
 	mu    sync.Mutex
 	texts map[string]string
 }
 
 const newChatDraft = "new:"
 
+// savedDraft is a draft's file.
+type savedDraft struct {
+	Key  string `json:"key"`
+	Text string `json:"text"`
+}
+
+// loadPromptDrafts reads the drafts of the folder path names without its
+// .json, and those of the single file path that earlier versions wrote.
 func loadPromptDrafts(path string) *promptDrafts {
-	drafts := &promptDrafts{path: path, texts: map[string]string{}}
+	drafts := &promptDrafts{dir: strings.TrimSuffix(path, ".json"), texts: map[string]string{}}
+	changed := map[string]bool{}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &drafts.texts)
+		for key := range drafts.texts {
+			changed[key] = true // into a file of its own
+		}
+	}
+	entries, _ := os.ReadDir(drafts.dir)
+	for _, entry := range entries {
+		var draft savedDraft
+		if data, err := os.ReadFile(filepath.Join(drafts.dir, entry.Name())); err == nil && json.Unmarshal(data, &draft) == nil && draft.Key != "" {
+			drafts.texts[draft.Key] = draft.Text
+			delete(changed, draft.Key)
+		}
 	}
 	// An interrupted remote send is offered again rather than discarded.
 	for key, text := range drafts.texts {
@@ -43,9 +70,18 @@ func loadPromptDrafts(path string) *promptDrafts {
 					text = current + "\n\n" + text
 				}
 				drafts.texts[destination] = text
+				changed[destination] = true
 			}
 			delete(drafts.texts, key)
+			changed[key] = true
 		}
+	}
+	saved := true
+	for key := range changed {
+		saved = drafts.writeLocked(key) && saved
+	}
+	if _, err := os.Stat(path); err == nil && saved {
+		os.Remove(path) // every draft it held now has its own file
 	}
 	return drafts
 }
@@ -68,7 +104,7 @@ func (drafts *promptDrafts) set(key, text string) {
 	} else {
 		drafts.texts[key] = text
 	}
-	drafts.flushLocked()
+	drafts.writeLocked(key)
 }
 
 // move hands a draft to another key: the start screen's draft becomes the
@@ -83,26 +119,21 @@ func (drafts *promptDrafts) move(from, to string) {
 	}
 }
 
-// flush writes every draft now, atomically: an interrupted write never
-// leaves a half file.
-func (drafts *promptDrafts) flush() {
-	if drafts.path == "" {
-		return
+// writeLocked writes one draft's file atomically (an interrupted write
+// never leaves half a file), or removes it once the draft is empty.
+func (drafts *promptDrafts) writeLocked(key string) bool {
+	if drafts.dir == "" {
+		return false
 	}
-	drafts.mu.Lock()
-	defer drafts.mu.Unlock()
-	drafts.flushLocked()
-}
-
-func (drafts *promptDrafts) flushLocked() {
-	data, _ := json.Marshal(drafts.texts)
-	if os.MkdirAll(filepath.Dir(drafts.path), 0700) != nil {
-		return
+	sum := sha256.Sum256([]byte(key))
+	path := filepath.Join(drafts.dir, hex.EncodeToString(sum[:16])+".json")
+	text, ok := drafts.texts[key]
+	if !ok {
+		err := os.Remove(path)
+		return err == nil || os.IsNotExist(err)
 	}
-	temporary := drafts.path + ".tmp"
-	if os.WriteFile(temporary, data, 0600) == nil {
-		os.Rename(temporary, drafts.path)
-	}
+	data, _ := json.Marshal(savedDraft{key, text})
+	return core.WriteFileSafely(path, 0600, false, data) == nil
 }
 
 // promptHistory is one draft's undo and redo, as successive texts. Typing
@@ -155,12 +186,22 @@ func (entry *chatEntry) switchDraft(key string) {
 	if entry.drafts == nil || (key == entry.draftKey && entry.draftBound) {
 		return
 	}
+	if entry.switched != nil && entry.draftBound {
+		entry.switched(entry.draftKey, key)
+	}
 	entry.draftKey, entry.draftBound = key, true
-	entry.replace(entry.drafts.get(key))
+	if draft := entry.drafts.get(key); entry.replace(draft) != draft {
+		entry.drafts.set(key, "") // attached instead: restored once
+	}
 }
 
-// replace sets the text without recording an undo step or a draft change.
-func (entry *chatEntry) replace(text string) {
+// replace sets the text without recording an undo step or a draft change,
+// and returns it: a text too long for the prompt is attached instead.
+func (entry *chatEntry) replace(text string) string {
+	if entry.oversize != nil && textTooBig(text) {
+		entry.oversize(text)
+		text = ""
+	}
 	entry.restoring = true
 	entry.SetText(text)
 	entry.CursorRow = len(entry.textRows()) - 1
@@ -168,18 +209,11 @@ func (entry *chatEntry) replace(text string) {
 	entry.Refresh()
 	entry.restoring = false
 	entry.previous = text
+	return text
 }
 
 func (entry *chatEntry) textRows() []string {
-	rows := []string{""}
-	for _, r := range entry.Text {
-		if r == '\n' {
-			rows = append(rows, "")
-		} else {
-			rows[len(rows)-1] += string(r)
-		}
-	}
-	return rows
+	return strings.Split(entry.Text, "\n")
 }
 
 func (entry *chatEntry) history() *promptHistory {
@@ -194,6 +228,19 @@ func (entry *chatEntry) history() *promptHistory {
 // changed runs on every change of the text: typed ones become undo steps
 // and are saved; replaced ones only move the reference.
 func (entry *chatEntry) changed(text string) {
+	if !entry.restoring && entry.oversize != nil && textTooBig(text) {
+		// Typed or pasted past the limit: the text becomes an attachment
+		// and the prompt starts again, before it grows any slower.
+		if entry.drafts != nil {
+			entry.history().record(entry.previous)
+		}
+		entry.replace("")
+		entry.oversize(text)
+		if entry.drafts != nil {
+			entry.drafts.set(entry.draftKey, "")
+		}
+		return
+	}
 	if entry.drafts == nil {
 		return
 	}
@@ -209,6 +256,9 @@ func (entry *chatEntry) changed(text string) {
 // clearSent empties the prompt once its message is on its way; Ctrl+Z
 // still brings the text back.
 func (entry *chatEntry) clearSent() {
+	if entry.sent != nil {
+		defer entry.sent()
+	}
 	if entry.drafts == nil {
 		entry.SetText("")
 		return
@@ -231,8 +281,7 @@ func (entry *chatEntry) restoreDraft(text string) {
 	}
 	entry.history().record(entry.Text)
 	entry.history().last = time.Time{}
-	entry.replace(text)
-	entry.drafts.set(entry.draftKey, text)
+	entry.drafts.set(entry.draftKey, entry.replace(text))
 }
 
 func (entry *chatEntry) undo() {

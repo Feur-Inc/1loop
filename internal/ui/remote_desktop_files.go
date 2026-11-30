@@ -1,19 +1,24 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
-// The Files tab of the remote desktop: the server project's files, through
-// its /api/files routes. Download saves into the computer's Downloads.
+// The Files tab of a server chat: the server project's files, through its
+// /api/files routes. Download saves into the computer's Downloads.
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"image"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -33,12 +38,12 @@ func (remote *remoteDesktop) workspace() string {
 }
 
 func (remote *remoteDesktop) openFiles() {
-	if view, ok := remote.tabViews["files"]; ok {
-		for _, item := range remote.tabs.Items {
-			if item.Content == view {
-				remote.tabs.Select(item)
-				return
-			}
+	panel := remote.parent.panel
+	for i, tab := range panel.tabs {
+		if tab.kind == "server:files" {
+			panel.choose(i)
+			panel.unfold()
+			return
 		}
 	}
 	ctx, cancel := context.WithCancel(remote.ctx)
@@ -90,6 +95,7 @@ func (remote *remoteDesktop) openFiles() {
 		{label: "Attach", icon: iconPlus, run: func(file remoteapi.FileEntry) {
 			remote.fileAttachments = append(remote.fileAttachments, agent.FileAttachment{Name: file.Name, Path: file.Path, Workspace: workspace})
 			remote.status.SetText(fmt.Sprintf("%d file(s) attached to the next message", len(remote.fileAttachments)))
+			remote.parent.renderAttachments()
 		}},
 		{label: "Download", icon: iconDocument, run: func(file remoteapi.FileEntry) { remote.download(query(file.Path), file.Name) }},
 		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) { fyne.CurrentApp().Clipboard().SetContent(file.Path) }},
@@ -99,11 +105,7 @@ func (remote *remoteDesktop) openFiles() {
 		remote.parent.pick(pickRequest{title: "Add files to the server project", start: home, multiple: true}, done)
 	}
 	view := newFileBrowser(ctx, remote.window, source, actions, pick)
-	remote.tabViews["files"] = view
-	remote.tabCancel["files"] = cancel
-	item := container.NewTabItem("Files", view)
-	remote.tabs.Append(item)
-	remote.tabs.Select(item)
+	remote.addPanelTab("files", "Files", "files", view, cancel, func(bool) {}, true)
 }
 
 // download saves a server file into ~/Downloads, never over another file.
@@ -136,12 +138,8 @@ func (remote *remoteDesktop) download(query, name string) {
 
 // sendProjectFile uses the last paired engine; it never creates a new trust relationship.
 func (ui *desktopUI) sendProjectFile(root string, file remoteapi.FileEntry) {
-	var address serverAddress
-	data, err := os.ReadFile(remoteAddressPath())
-	if err == nil {
-		err = json.Unmarshal(data, &address)
-	}
-	if err != nil || address.Token == "" {
+	address := loadServerAddress()
+	if address.Token == "" {
 		ui.notice("Send file", "Connect and pair the destination first using Remote server.")
 		return
 	}
@@ -175,4 +173,113 @@ func (ui *desktopUI) sendProjectFile(root string, file remoteapi.FileEntry) {
 		}()
 	}
 	sheet = ui.modal("Send “"+file.Name+"”", container.NewVBox(status, widget.NewLabel("Destination project folder"), folder), 620, nil, send)
+}
+
+// remoteUpload is a file for a server chat's composer: one of this
+// computer's, or the browser's, whose bytes the server copies.
+type remoteUpload struct {
+	name string
+	open func() (io.ReadCloser, error) // called off the interface thread
+}
+
+// attachPaths uploads this computer's files as the next message's.
+func (remote *remoteDesktop) attachPaths(paths []string) {
+	var uploads []remoteUpload
+	for _, local := range paths {
+		uploads = append(uploads, remoteUpload{name: filepath.Base(local), open: func() (io.ReadCloser, error) {
+			if info, err := os.Stat(local); err != nil {
+				return nil, err
+			} else if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("Choose a regular file")
+			}
+			return os.Open(local)
+		}})
+	}
+	remote.attach(uploads)
+}
+
+// attachBytes uploads content made here (a pasted picture or text).
+func (remote *remoteDesktop) attachBytes(name string, data []byte) {
+	remote.attach([]remoteUpload{{name: name, open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }}})
+}
+
+// attach copies files into the project of the chat on screen, on the
+// server, where the agent reads them: the composer shows them until the
+// message goes. The server sends the pictures among them as images.
+func (remote *remoteDesktop) attach(uploads []remoteUpload) {
+	ui := remote.parent
+	chat, workspace := remote.current, remote.workspace()
+	if chat == "" && ui.cfg.Workspace != "" {
+		workspace = ui.cfg.Workspace // where post sends a new chat
+	}
+	draft := ui.draftKey()
+	ui.filesAttaching++
+	go func() {
+		var files []agent.FileAttachment
+		var problems []string
+		pictures := map[string]image.Image{}
+		for _, upload := range uploads {
+			file, err := remote.upload(workspace, upload)
+			if err != nil {
+				problems = append(problems, upload.name+": "+err.Error())
+				continue
+			}
+			files = append(files, file)
+			if img := uploadThumbnail(upload); img != nil {
+				pictures[file.Path] = img
+			}
+		}
+		fyne.Do(func() {
+			ui.filesAttaching--
+			if remote.ctx.Err() != nil {
+				return
+			}
+			if remote.thumbnails == nil {
+				remote.thumbnails = map[string]image.Image{}
+			}
+			maps.Copy(remote.thumbnails, pictures)
+			if ui.draftKey() == draft {
+				remote.fileAttachments = append(remote.fileAttachments, files...)
+				ui.renderAttachments()
+			} else { // the user moved on: they wait in their own chat's draft (#544)
+				ui.parkServerFiles(draft, files)
+			}
+			if len(problems) > 0 {
+				ui.notice("Attach files", strings.Join(problems, "\n"))
+			}
+		})
+	}()
+}
+
+func (remote *remoteDesktop) upload(workspace string, upload remoteUpload) (agent.FileAttachment, error) {
+	var file agent.FileAttachment
+	content, err := upload.open()
+	if err != nil {
+		return file, err
+	}
+	defer content.Close()
+	ctx, cancel := context.WithTimeout(remote.ctx, 5*time.Minute)
+	defer cancel()
+	err = remote.client.json(ctx, "POST", "/api/attachments?workspace="+url.QueryEscape(workspace)+"&name="+url.QueryEscape(upload.name), content, &file)
+	return file, err
+}
+
+// uploadThumbnail is the composer's thumbnail of an uploaded picture, read
+// again from here; nil for other files.
+func uploadThumbnail(upload remoteUpload) image.Image {
+	switch strings.ToLower(filepath.Ext(upload.name)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+	default:
+		return nil
+	}
+	content, err := upload.open()
+	if err != nil {
+		return nil
+	}
+	defer content.Close()
+	img, _, err := image.Decode(io.LimitReader(content, 25<<20))
+	if err != nil {
+		return nil
+	}
+	return thumbnail(img, 2*composerPictureWidth)
 }

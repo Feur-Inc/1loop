@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -20,6 +22,7 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/browser"
+	"1loop/internal/core"
 )
 
 // toolPanel is the foldable panel on the right of the conversation. Each
@@ -29,6 +32,7 @@ type toolPanel struct {
 	ui     *desktopUI
 	view   fyne.CanvasObject
 	strip  *fyne.Container
+	strips *container.Scroll // the strip, scrolled sideways when the tabs outgrow the panel
 	body   *kineticScroll
 	page   *fyne.Container
 	texts  []*outputView // the code wells of the call on display
@@ -41,10 +45,25 @@ type toolPanel struct {
 	target float32       // where the slide is going
 	snap   bool          // the conversation is too long to follow the slide frame by frame
 	anim   *fyne.Animation
+	header *fyne.Container // the tabs and buttons on top: the panel toggle lies over its end
+
+	resizePending bool
+	openCommands  map[string]bool // the background commands shown in full in the Tasks tab, by task
+
+	// The Background tab (background_tab.go, #597): the command to bring
+	// into view, and whose output is open, by task.
+	backgroundFocus string
+	backgroundOpen  map[string]bool
+
+	// The strip's arrows and list (panel_strip.go, #596), and each tab's
+	// view in it, by tab.
+	stripLeft, stripRight, stripList *tapRow
+	stripViews                       map[int]fyne.CanvasObject
+	stripMotion                      *fyne.Animation
 }
 
 type panelTab struct {
-	kind            string // "tool", "todo", "changes", "files", "terminal" or "browser": what to open again with the chat
+	kind            string // "tool", "todo", "changes", "files", "terminal", "browser" or "github": what to open again with the chat
 	chat            *conversation
 	index           int
 	title           string
@@ -57,15 +76,28 @@ type panelTab struct {
 	todoView        *fyne.Container
 	todoContext     *fyne.Container
 	todoContextText string
+	todoUsage       *contextUsageState // what the user opened in the context breakdown
 	todoTimes       map[string]*canvas.Text
-	todoMarks       []*taskMark // the rings of the list as drawn, stopped when it is drawn again
-	workspace       string      // manual tabs belong to a workspace, not a transcript item
+	todoMarks       []*taskMark  // the rings of the list as drawn, stopped when it is drawn again
+	goalClock       *canvas.Text // the goal card's time spent, ticking while the agent works (goal.go)
+	web             bool
+	webKey          string // the ChatGPT page shown: its chat's
+	webAccount      *agent.ChatGPTWeb
+	webPage         *browser.Page
+	workspace       string // manual tabs belong to a workspace, not a transcript item
+	files           *fileBrowser
+	review          *reviewView // an edit waiting for approval (review.go)
+	ref             string      // github: the issue or pull request shown, owner/name#N
+
+	backgroundChat   *conversation // commands: the chat whose background commands it shows
+	backgroundView   *fyne.Container
+	backgroundScroll *kineticScroll
 }
 
 const panelWidth = 840
 
 func newToolPanel(ui *desktopUI) *toolPanel {
-	panel := &toolPanel{ui: ui, active: -1}
+	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}}
 	go func() {
 		timer := time.NewTicker(time.Second)
 		defer timer.Stop()
@@ -76,7 +108,8 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 			case <-timer.C:
 				fyne.Do(func() {
 					if ui.ctx.Err() == nil {
-						panel.refreshTodoStatus()
+						panel.tickTodoClocks()
+						panel.tickBackground()
 					}
 				})
 			}
@@ -85,29 +118,56 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	panel.strip = container.New(layout.NewCustomPaddedHBoxLayout(4))
 	add := newRow("", iconPlus, styleWindow, nil)
 	add.onTap = func() {
+		ui := panel.ui // the pane with the focus, in a split window (panes.go)
+		if ui.server != nil {
+			ui.server.panelMenu(add)
+			return
+		}
 		showMenu(ui.window, add, []menuAction{
+			{label: "Background", icon: toolGlyph("shell"), run: func() { panel.openBackground(ui.current, "") }},
 			{label: "Browser", icon: iconBrowser, run: panel.openBrowser},
 			{label: "Terminal", icon: toolGlyph("shell"), run: panel.openTerminal},
 			{label: "Git changes", icon: toolGlyph("edit_file"), run: panel.openChanges},
 			{label: "Files", icon: iconFolder, run: panel.openFiles},
 		})
 	}
-	fold := newRow("", iconPanel, styleWindow, panel.fold)
-	todo := newRow("Tasks", iconCheck, styleChip, panel.openTodo)
-	header := container.NewBorder(nil, nil, nil, container.NewHBox(todo, add, fold), container.NewHScroll(panel.strip))
+	// The fold button is the window's panel toggle, laid over this slot
+	// (splitLayout), so it stays where it is when the panel folds.
+	fold := canvas.NewRectangle(color.Transparent)
+	fold.SetMinSize(ui.panelToggle.MinSize())
+	todo := newRow("Tasks", iconCheck, styleChip, func() {
+		ui := panel.ui
+		if ui.server != nil { // a server chat's tasks are the server's (remote_desktop.go)
+			ui.server.showTab("todo")
+			return
+		}
+		panel.openTodo()
+	})
+	var strips fyne.CanvasObject
+	panel.strips, strips = panelStripScroll(panel.strip)
+	panel.strips.OnScrolled = func(fyne.Position) { panel.syncStripArrows() }
+	panel.stripLeft = newStripArrow(iconChevronLeft, func() { panel.scrollStrip(-panel.stripStep()) })
+	panel.stripRight = newStripArrow(iconChevronRight, func() { panel.scrollStrip(panel.stripStep()) })
+	panel.stripList = newStripArrow(iconChevron, panel.listTabs)
+	panel.stripList.Show()
+	strips = container.New(stripFrame{panel}, strips)
+	// The right arrow and the list button sit together, no gap between them.
+	ends := container.New(layout.NewCustomPaddedHBoxLayout(0), panel.stripRight, panel.stripList)
+	header := container.NewBorder(nil, nil, panel.stripLeft, container.NewHBox(ends, todo, add, fold), strips)
+	panel.header = header
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
 	panel.body = newKineticVScroll(spacer(0, 0))
 	panel.body.OnScrolled = func(fyne.Position) { panel.place() }
 	panel.page = container.NewStack(panel.body)
 	card := canvas.NewRectangle(colSurface)
-	card.CornerRadius = 12
+	card.CornerRadius = rounded(12)
 	card.StrokeColor = colBorderSoft
 	card.StrokeWidth = 1
-	content := container.NewBorder(container.NewVBox(padded(8, 8, 8, 6, header), rule), nil, nil, nil, panel.page)
+	content := container.NewBorder(container.NewVBox(padded(6, 2, 8, 6, header), rule), nil, nil, nil, panel.page)
 	// The panel goes nearly to the window's edges: only a thin margin, which
 	// also leaves the window's own resize border within reach.
-	panel.view = padded(0, 6, 0, 6, container.NewStack(card, content))
+	panel.view = padded(0, 6, 0, 6, container.NewStack(blurBehind("panel", card, &colSurface), content))
 	panel.render()
 	return panel
 }
@@ -126,8 +186,18 @@ func (layoutSpec splitLayout) width(total float32) float32 {
 	return panelWidthWithin(width, total)
 }
 
+// The least the chat and the panel get side by side; with less than both,
+// the panel covers the chat instead of crushing it (#429).
+const chatLeast, panelLeast = 300, 280
+
+func panelCovers(total float32) bool { return total < chatLeast+panelLeast }
+
 func panelWidthWithin(width, total float32) float32 {
-	return fyne.Max(320, fyne.Min(width, total-360))
+	if panelCovers(total) {
+		return fyne.Max(0, total)
+	}
+	chat := fyne.Max(chatLeast, fyne.Min(360, total-320)) // the chat gives up room first
+	return fyne.Max(panelLeast, fyne.Min(width, total-chat))
 }
 
 func (layoutSpec splitLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
@@ -135,23 +205,48 @@ func (layoutSpec splitLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 }
 
 func (layoutSpec splitLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	ui := layoutSpec.toolPanel.ui
+	panes := ui.panesOf() // every pane follows its answer as the panel takes room (panes.go)
+	following := make([]bool, len(panes))
+	for i, pane := range panes {
+		following[i] = pane.followTail
+	}
+	previousWidth := objects[0].Size().Width
 	full := layoutSpec.width(size.Width)
 	width := full * layoutSpec.toolPanel.shown
-	conversationWidth := size.Width - width
-	if layoutSpec.toolPanel.snap {
-		conversationWidth = size.Width - full*layoutSpec.toolPanel.target
-	}
-	layoutSpec.toolPanel.ui.controls.Layout.(*composerControlsLayout).available = fyne.Min(760, conversationWidth-48) - 20
-	if layoutSpec.toolPanel.snap {
+	covered := panelCovers(size.Width)
+	if covered { // at its full width, under the panel
+		objects[0].Resize(size)
+	} else if layoutSpec.toolPanel.snap {
 		// Wrapping a long conversation again on every frame is what made
 		// the slide stutter: it takes its final width at once instead.
 		objects[0].Resize(fyne.NewSize(size.Width-full*layoutSpec.toolPanel.target, size.Height))
 	} else {
 		objects[0].Resize(fyne.NewSize(size.Width-width, size.Height))
 	}
-	// Folded, the panel waits just past the right edge of the window.
+	// Covered for good, nothing of it shows through a translucent panel.
+	if covered && layoutSpec.toolPanel.shown >= 1 {
+		objects[0].Hide()
+	} else {
+		objects[0].Show()
+	}
+	if objects[0].Size().Width != previousWidth {
+		for i, pane := range panes {
+			if following[i] && pane.scroll != nil {
+				pane.scroll.ScrollToBottom()
+				pane.followTail = true
+			}
+		}
+	}
+	// Folded, the panel waits just past the right edge of the window,
+	// hidden: in a split window that is where the next pane is (panes.go).
 	objects[1].Move(fyne.NewPos(size.Width-width, 0))
 	objects[1].Resize(fyne.NewSize(full, size.Height))
+	if width <= 0 && layoutSpec.toolPanel.target <= 0 {
+		objects[1].Hide()
+	} else {
+		objects[1].Show()
+	}
 	objects[2].Move(fyne.NewPos(size.Width-width-4, 0))
 	objects[2].Resize(fyne.NewSize(8, size.Height-6))
 	if layoutSpec.toolPanel.target > 0 {
@@ -159,6 +254,18 @@ func (layoutSpec splitLayout) Layout(objects []fyne.CanvasObject, size fyne.Size
 	} else {
 		objects[2].Hide()
 	}
+	// The panel toggle, at the end of the panel's header (its view's and
+	// header's margins), open or folded alike.
+	toggle := objects[3].MinSize()
+	row := layoutSpec.toolPanel.header.MinSize().Height
+	objects[3].Resize(toggle)
+	// In a split window, folded, it sits under the last pane's header, not
+	// over its ✕ (#285); it rises to the panel's header as the panel opens.
+	drop := float32(0)
+	if ui.isSplit() {
+		drop = paneHeadHeight * (1 - fyne.Min(1, layoutSpec.toolPanel.shown))
+	}
+	objects[3].Move(fyne.NewPos(size.Width-12-toggle.Width, drop+8+(row-toggle.Height)/2))
 }
 
 type panelResizeHandle struct {
@@ -200,10 +307,22 @@ func (handle *panelResizeHandle) Dragged(e *fyne.DragEvent) {
 	total := panel.ui.split.Size().Width
 	panel.width = panelWidthWithin((splitLayout{panel}).width(total)-e.Dragged.DX, total)
 	panel.ui.panelWidth = panel.width // what a chat without a width of its own takes
-	relayout(panel.ui.split)
+	// GLFW can deliver many pointer movements before the next frame. Only
+	// the latest width needs to reflow the conversation.
+	panel.resizePending = true
 }
 
-func (handle *panelResizeHandle) DragEnd() { handle.panel.ui.save() }
+func (panel *toolPanel) flushResize() {
+	if panel.resizePending {
+		panel.resizePending = false
+		relayout(panel.ui.split)
+	}
+}
+
+func (handle *panelResizeHandle) DragEnd() {
+	handle.panel.flushResize()
+	handle.panel.ui.save()
+}
 
 func (panel *toolPanel) slide(to float32) {
 	if panel.anim != nil {
@@ -212,7 +331,7 @@ func (panel *toolPanel) slide(to float32) {
 	from := panel.shown
 	panel.target, panel.snap = to, false
 	panel.syncBrowsers()
-	panel.anim = fyne.NewAnimation(240*time.Millisecond, func(t float32) {
+	panel.anim = motion(200*time.Millisecond, easeOutQuint, func(t float32) {
 		panel.shown = from + (to-from)*t
 		started := time.Now()
 		relayout(panel.ui.split) // never Refresh: it would redraw the whole conversation on every frame
@@ -223,15 +342,28 @@ func (panel *toolPanel) slide(to float32) {
 			panel.snap = false
 		}
 	})
-	panel.anim.Curve = easeOutQuint
-	panel.anim.Start()
 	panel.ui.panelToggle.SetSelected(to > 0)
 	panel.syncRows()
+	if to > 0 { // the context changed while the panel was folded: it was not redrawn
+		panel.refreshTodoStatus()
+	}
 	panel.ui.save() // open or folded is part of what the chat remembers
 }
 
 func (panel *toolPanel) fold()   { panel.slide(0) }
 func (panel *toolPanel) unfold() { panel.slide(1) }
+
+// of is the side panel of the window showing chat (windows.go), else this
+// one.
+func (panel *toolPanel) of(chat *conversation) *toolPanel {
+	if panel.ui == nil {
+		return panel
+	}
+	if view := panel.ui.viewOf(chat); view.panel != nil {
+		return view.panel
+	}
+	return panel
+}
 
 func (panel *toolPanel) find(chat *conversation, index int) int {
 	for i, tab := range panel.tabs {
@@ -244,11 +376,20 @@ func (panel *toolPanel) find(chat *conversation, index int) int {
 
 // showing reports whether a call is the one the panel shows.
 func (panel *toolPanel) showing(chat *conversation, index int) bool {
+	panel = panel.of(chat)
 	return panel.shown > 0 && panel.active >= 0 && panel.find(chat, index) == panel.active
 }
 
 // open shows a call, in its existing tab or a new one.
 func (panel *toolPanel) open(chat *conversation, index int) {
+	panel = panel.of(chat)
+	if chat != panel.owner && chat != nil { // another pane's chat: its own tabs get it, for when it has the focus
+		state := panel.stateOf(chat)
+		state.tabs = append(state.tabs, panelTab{kind: "tool", chat: chat, index: index})
+		state.active, state.open = len(state.tabs)-1, true
+		panel.renderStrip()
+		return
+	}
 	i := panel.find(chat, index)
 	if i < 0 {
 		panel.tabs = append(panel.tabs, panelTab{kind: "tool", chat: chat, index: index})
@@ -263,6 +404,7 @@ func (panel *toolPanel) open(chat *conversation, index int) {
 func (panel *toolPanel) choose(i int) {
 	panel.active = i
 	panel.render()
+	panel.refreshTodoStatus() // the context changed while another tab was shown: it was not redrawn
 	panel.body.ScrollToTop()
 	if terminal := panel.tabs[i].terminal; terminal != nil {
 		panel.ui.window.Canvas().Focus(terminal.widget)
@@ -271,6 +413,9 @@ func (panel *toolPanel) choose(i int) {
 }
 
 func (panel *toolPanel) close(i int) {
+	if panel.tabs[i].web && panel.ui.cfg.Provider == "chatgptweb" {
+		return
+	}
 	panel.tabs[i].dispose()
 	panel.tabs = append(panel.tabs[:i], panel.tabs[i+1:]...)
 	switch {
@@ -279,11 +424,21 @@ func (panel *toolPanel) close(i int) {
 		panel.render()
 		panel.fold()
 		return
-	case panel.active >= len(panel.tabs) || panel.active > i:
-		panel.active--
+	default:
+		panel.active = activeAfterClose(panel.active, i, len(panel.tabs))
 	}
 	panel.render()
 	panel.ui.save()
+}
+
+// activeAfterClose is the active tab once tab closed is gone, remaining
+// tabs left: the same tab when another one closed, the next one (or the
+// new last) when it was the one closed, -1 when none remain.
+func activeAfterClose(active, closed, remaining int) int {
+	if active > closed {
+		active--
+	}
+	return min(active, remaining-1)
 }
 
 func (tab panelTab) dispose() {
@@ -314,6 +469,7 @@ func (panel *toolPanel) dispose() {
 
 // changed refreshes the panel when a call it shows gets its result.
 func (panel *toolPanel) changed(chat *conversation, index int) {
+	panel = panel.of(chat)
 	if i := panel.find(chat, index); i >= 0 {
 		panel.render()
 	}
@@ -321,13 +477,38 @@ func (panel *toolPanel) changed(chat *conversation, index int) {
 
 func (panel *toolPanel) renderStrip() {
 	panel.strip.RemoveAll()
-	for i, tab := range panel.tabs {
-		panel.strip.Add(panel.tabView(i, tab))
+	panel.stripViews = map[int]fyne.CanvasObject{}
+	others := panel.otherPanes() // a split window's panel lists every pane's tabs (panes.go)
+	if len(others) == 0 {
+		panel.addOrderedTabs()
 	}
-	panel.strip.Refresh()
+	for _, pane := range others {
+		if pane == nil { // the pane with the focus: its tabs, as usual
+			if len(panel.tabs) > 0 {
+				panel.addStripGroup(panel.ui)
+			}
+			panel.addOrderedTabs()
+			continue
+		}
+		panel.addPaneTabs(pane)
+	}
+	// Refreshing the scroll, not only the strip, gives the strip its new
+	// width and brings the offset back within it at once: a closed tab
+	// left the old width, and empty space past the last tab, until the
+	// next layout.
+	panel.strips.Refresh()
+	if len(panel.tabs) == 0 { // nothing to list
+		panel.stripList.Hide()
+	} else {
+		panel.stripList.Show()
+	}
+	fyne.Do(panel.revealActive) // once laid out: the tab shown in view, the arrows in step
 }
 
 func (panel *toolPanel) render() {
+	if panel.ui.server != nil {
+		defer panel.ui.server.activateTabs()
+	}
 	panel.renderStrip()
 	panel.syncBrowsers()
 	panel.texts = nil
@@ -337,7 +518,7 @@ func (panel *toolPanel) render() {
 			panel.page.Objects = []fyne.CanvasObject{tab.content}
 		} else {
 			item := tab.chat.Items[tab.index]
-			if item.Tool == "edit_file" && item.Diff != "" {
+			if item.Diff != "" {
 				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(12, 8, 12, 12, toolDetailHeading(item, runState(tab.chat, tab.index))), nil, nil, nil, newDiffView(item.Diff))}
 			} else {
 				panel.body.Content = padded(16, 20, 18, 18, panel.details(item, runState(tab.chat, tab.index)))
@@ -351,6 +532,18 @@ func (panel *toolPanel) render() {
 	panel.body.Refresh()
 	panel.place()
 	panel.syncRows()
+}
+
+// redraw paints the panel again once it is back on screen. Texts that were
+// written while it was hidden (a call finishing behind Settings) were never
+// queued for painting, so their commands stayed blank until the surface was
+// redrawn by something else (#492).
+func (panel *toolPanel) redraw() {
+	panel.place()
+	for _, well := range panel.texts {
+		well.Refresh()
+	}
+	panel.view.Refresh()
 }
 
 // place tells each code well which of its rows the panel shows.
@@ -411,23 +604,82 @@ func (panel *toolPanel) tabView(i int, tab panelTab) fyne.CanvasObject {
 	if tab.chat != nil {
 		item := tab.chat.Items[tab.index]
 		_, target, _ = agent.DescribeTool(item, false)
-		if item.Tool != "shell" {
+		switch item.Tool {
+		case "read_file", "list_directory", "edit_file", "apply_patch": // a path: its file's name
 			target = filepath.Base(target)
 		}
 		icon = toolGlyph(item.Tool)
 	}
-	label := newRow(fitText(target, 13, fyne.TextStyle{}, 190), icon, styleChip, func() { panel.choose(i) })
-	label.selected = i == panel.active
-	label.ink = colText
+	tabFrame := newPanelTabFrame(fitText(target, 13, fyne.TextStyle{}, 190), icon, i == panel.active, func() { panel.choose(i) })
 	closeTab := newIconButton(iconClose, color.NRGBA{}, color.NRGBA{}, func() { panel.close(i) })
 	closeTab.iconPx, closeTab.padPx = 14, 6
-	bg := canvas.NewRectangle(color.Transparent)
-	bg.CornerRadius = 10
-	if i == panel.active {
-		bg.FillColor = colRaised
-		bg.StrokeColor, bg.StrokeWidth = colBorder, 1
+	closeTab.onHover = func(on bool) { tabFrame.closeHovered = on; tabFrame.paint() }
+	if tab.web && panel.ui.cfg.Provider == "chatgptweb" {
+		closeTab.Hide()
 	}
-	return container.NewStack(bg, padded(4, 4, 5, 4, container.New(layout.NewCustomPaddedHBoxLayout(2), label, container.NewCenter(closeTab))))
+	return container.NewStack(tabFrame, padded(4, 4, 10, 4, container.New(layout.NewCustomPaddedHBoxLayout(6),
+		container.NewCenter(tabFrame.icon), container.NewCenter(tabFrame.label), container.NewCenter(closeTab))))
+}
+
+// panelTabFrame is a tab of the side panel as a whole: the pointer over any
+// part of it lights it up, a click anywhere on it but its close button
+// opens it, and the open tab stands out as one raised block.
+type panelTabFrame struct {
+	widget.BaseWidget
+	active, hovered, closeHovered bool
+	onTap                         func()
+	back                          *canvas.Rectangle
+	icon                          *canvas.Image
+	label                         *canvas.Text
+	glyph                         fyne.Resource
+}
+
+func newPanelTabFrame(text string, glyph fyne.Resource, active bool, onTap func()) *panelTabFrame {
+	tab := &panelTabFrame{active: active, onTap: onTap, glyph: glyph, back: canvas.NewRectangle(color.Transparent), label: textLine(text, 13, colMuted)}
+	tab.back.CornerRadius = rounded(10)
+	tab.icon = canvas.NewImageFromResource(nil)
+	tab.icon.SetMinSize(fyne.NewSquareSize(15))
+	if glyph == nil {
+		tab.icon.Hide()
+	}
+	tab.ExtendBaseWidget(tab)
+	tab.paint()
+	return tab
+}
+
+func (tab *panelTabFrame) paint() {
+	lit := tab.hovered || tab.closeHovered
+	tab.back.FillColor, tab.back.StrokeColor, tab.back.StrokeWidth = color.Transparent, color.Transparent, 0
+	ink := colMuted
+	switch {
+	case tab.active:
+		tab.back.FillColor = colRaised
+		tab.back.StrokeColor, tab.back.StrokeWidth = colBorder, 1
+		if lit {
+			tab.back.StrokeColor = colBorderHot
+		}
+		ink = colText
+	case lit:
+		tab.back.FillColor = colHover
+		ink = colText
+	}
+	tab.label.Color = ink
+	if tab.glyph != nil {
+		tab.icon.Resource = tinted(tab.glyph, ink)
+	}
+	tab.back.Refresh()
+	tab.label.Refresh()
+	tab.icon.Refresh()
+}
+
+func (tab *panelTabFrame) Tapped(*fyne.PointEvent)        { tab.onTap() }
+func (tab *panelTabFrame) Cursor() desktop.Cursor         { return desktop.PointerCursor }
+func (tab *panelTabFrame) MouseIn(*desktop.MouseEvent)    { tab.hovered = true; tab.paint() }
+func (tab *panelTabFrame) MouseMoved(*desktop.MouseEvent) {}
+func (tab *panelTabFrame) MouseOut()                      { tab.hovered = false; tab.paint() }
+
+func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(tab.back)
 }
 
 // details lays out one call: a heading with its outcome, then the call and
@@ -461,7 +713,7 @@ func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
 	default:
 		fact("Done", colAdded)
 	}
-	if item.Tool == "edit_file" && item.Diff != "" {
+	if item.Diff != "" {
 		added, removed := diffStat(item.Diff)
 		fact(fmt.Sprintf("+%d", added), colAdded)
 		fact(fmt.Sprintf("−%d", removed), colDanger)
@@ -488,36 +740,76 @@ func (panel *toolPanel) details(item agent.ChatItem, state string) fyne.CanvasOb
 	case "shell":
 		add("Command", command, "")
 		add("Output", item.Text, outputPlaceholder(running, "No output"))
-	case "edit_file":
+	case "edit_file", "apply_patch":
 		add("Changes", item.Diff, outputPlaceholder(running, "No diff recorded"))
 	case "read_file":
 		add("Content", item.Text, outputPlaceholder(running, "Empty file"))
 	case "list_directory":
 		add("Entries", item.Text, outputPlaceholder(running, "Empty directory"))
+	case "memory": // a change shows as its diff (render)
+		add("Memory", item.Text, outputPlaceholder(running, "Nothing saved"))
+	case "request_user_input", "AskUserQuestion": // the questions as asked, and what was answered
+		if asked, ok := agent.AskedQuestions(item); ok {
+			sections.Add(spacer(0, 10))
+			sections.Add(questionsPreview(asked, running))
+			break
+		}
+		if item.Args != "" {
+			add("Arguments", item.Args, "")
+		}
+		add("Output", agent.ToolText(item), outputPlaceholder(running, "No output"))
 	default:
 		if item.Args != "" {
 			add("Arguments", item.Args, "")
 		}
-		add("Output", item.Text, outputPlaceholder(running, "No output"))
+		add("Output", agent.ToolText(item), outputPlaceholder(running, "No output"))
+	}
+	for _, part := range agent.ToolImages(item) {
+		sections.Add(spacer(0, 10))
+		sections.Add(panel.picture(item.Tool, part))
 	}
 	if item.Failed != "" && item.Failed != stoppedCall {
 		add("Error", item.Failed, "")
 	}
-	for _, part := range item.Images {
-		raw, err := base64.StdEncoding.DecodeString(part.Data)
-		if err != nil {
-			continue
-		}
-		img, _, err := image.Decode(bytes.NewReader(raw))
-		if err != nil {
-			continue
-		}
-		view := canvas.NewImageFromImage(img)
-		view.FillMode = canvas.ImageFillContain
-		view.SetMinSize(fyne.NewSize(320, 240))
-		sections.Add(padded(8, 8, 0, 0, view))
-	}
 	return sections
+}
+
+// toolPictureSide bounds the picture a detail view keeps decoded; the full
+// one is decoded again only while it is open.
+const toolPictureSide = 960
+
+// picture is a captioned picture a tool returned, what the model saw, or a
+// note when it can no longer be shown. A click opens it at full size.
+func (panel *toolPanel) picture(tool string, part core.ImagePart) fyne.CanvasObject {
+	name := "Image"
+	if tool == "phone_use" || tool == "computer_use" || strings.HasPrefix(tool, "browser_") || strings.HasPrefix(tool, "terminal_") {
+		name = "Screenshot"
+	}
+	caption := textLine(strings.ToUpper(name), 11.5, colFaint)
+	caption.TextStyle = fyne.TextStyle{Bold: true}
+	img := decodePicture(part)
+	if img == nil {
+		missing := textLine("This "+strings.ToLower(name)+" is no longer available: its file was deleted.", 13, colMuted)
+		return container.NewVBox(padded(0, 4, 2, 0, caption), surface(padded(14, 14, 12, 12, missing), colCode, colBorderSoft, 10, 0))
+	}
+	bounds := img.Bounds()
+	view := canvas.NewImageFromImage(thumbnail(img, toolPictureSide))
+	view.FillMode = canvas.ImageFillContain
+	view.SetMinSize(fyne.NewSize(320, min(480, max(160, 320*float32(bounds.Dy())/float32(bounds.Dx())))))
+	open := newTapArea(func() { panel.ui.openPicture(name, part) })
+	return container.NewVBox(padded(0, 4, 2, 0, caption), container.NewStack(surface(view, colCode, colBorderSoft, 10, 0), open))
+}
+
+func decodePicture(part core.ImagePart) image.Image {
+	raw, err := base64.StdEncoding.DecodeString(part.Data)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || img.Bounds().Empty() {
+		return nil
+	}
+	return img
 }
 
 func outputPlaceholder(running bool, empty string) string {
@@ -540,10 +832,35 @@ func (panel *toolPanel) section(name, text, empty string) fyne.CanvasObject {
 		copyButton.SetText("Copied")
 		time.AfterFunc(1400*time.Millisecond, func() { fyne.Do(func() { copyButton.SetText("Copy") }) })
 	})
-	header := container.NewBorder(nil, nil, container.NewCenter(caption), copyButton)
+	actions := container.NewHBox(copyButton)
+	if strings.Count(text, "\n") >= 8 || len(text) > 600 { // a few lines read well enough where they are
+		actions.Objects = []fyne.CanvasObject{newRow("Expand", iconMaximize, styleChip, func() { panel.ui.showOutput(name, text) }), copyButton}
+	}
+	header := container.NewBorder(nil, nil, container.NewCenter(caption), actions)
 	well := newOutputView(strings.TrimRight(text, "\n"))
 	panel.texts = append(panel.texts, well)
 	return container.NewVBox(padded(0, 2, 2, 0, header), surface(well, colCode, colBorderSoft, 10, 12))
+}
+
+// showOutput shows a call's command or output as large as the window
+// allows: the side panel is often too narrow to read a log in.
+func (ui *desktopUI) showOutput(name, text string) {
+	area := ui.window.Canvas().Size()
+	well := newOutputView(strings.TrimRight(text, "\n"))
+	scroll := newKineticVScroll(padded(12, 12, 12, 12, well))
+	scroll.SetMinSize(fyne.NewSize(area.Width-160, area.Height-220))
+	scroll.OnScrolled = func(offset fyne.Position) {
+		well.show(offset.Y-12, offset.Y-12+scroll.Size().Height)
+	}
+	var copyButton *tapRow
+	copyButton = newRow("Copy", iconCopy, styleOutline, func() {
+		fyne.CurrentApp().Clipboard().SetContent(text)
+		copyButton.SetText("Copied")
+		time.AfterFunc(1400*time.Millisecond, func() { fyne.Do(func() { copyButton.SetText("Copy") }) })
+	})
+	var dialog *sheet
+	closeButton := newRow("Close", nil, styleOutline, func() { dialog.dismiss() })
+	dialog = ui.modal(name, surface(scroll, colCode, colBorderSoft, 10, 0), area.Width-80, nil, copyButton, closeButton)
 }
 
 // outputView shows a command, a diff or an output of any length at the cost

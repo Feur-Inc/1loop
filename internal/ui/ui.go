@@ -1,9 +1,16 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
 	"fmt"
+	"image"
 	"image/color"
+	"image/draw"
+	"math"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,42 +19,67 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/scrollbar"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"1loop/internal/palette"
+	"slices"
 )
 
-// One neutral palette shared by every surface, popup and dialog.
+// One neutral palette shared by every surface, popup and dialog: the dark
+// theme's until the saved theme is applied (theming.go sets them all).
 var (
-	colBackground = color.NRGBA{R: 0x12, G: 0x12, B: 0x12, A: 0xff}
-	colSidebar    = color.NRGBA{R: 0x0c, G: 0x0c, B: 0x0c, A: 0xff}
-	colSurface    = color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a, A: 0xff}
-	colPopover    = color.NRGBA{R: 0x21, G: 0x21, B: 0x21, A: 0xff}
-	colRaised     = color.NRGBA{R: 0x24, G: 0x24, B: 0x24, A: 0xff}
-	colField      = color.NRGBA{R: 0x14, G: 0x14, B: 0x14, A: 0xff}
-	colCode       = color.NRGBA{R: 0x0e, G: 0x0e, B: 0x0e, A: 0xff}
-	colBorder     = color.NRGBA{R: 0x2a, G: 0x2a, B: 0x2a, A: 0xff}
-	colBorderSoft = color.NRGBA{R: 0x1e, G: 0x1e, B: 0x1e, A: 0xff}
-	colBorderHot  = color.NRGBA{R: 0x55, G: 0x55, B: 0x55, A: 0xff}
-	colPopBorder  = color.NRGBA{R: 0x34, G: 0x34, B: 0x34, A: 0xff}
-	colText       = color.NRGBA{R: 0xf4, G: 0xf4, B: 0xf4, A: 0xff}
-	colMuted      = color.NRGBA{R: 0x8c, G: 0x8c, B: 0x8c, A: 0xff}
-	colFaint      = color.NRGBA{R: 0x5c, G: 0x5c, B: 0x5c, A: 0xff}
-	colAmber      = color.NRGBA{R: 0xff, G: 0xb0, B: 0x00, A: 0xff}
-	colAmberHot   = color.NRGBA{R: 0xff, G: 0xc4, B: 0x3d, A: 0xff}
-	colInk        = color.NRGBA{R: 0x11, G: 0x11, B: 0x11, A: 0xff}
-	colHover      = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x0c}
-	colSelected   = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x12}
-	colMenuHover  = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x10}
-	colDanger     = color.NRGBA{R: 0xe8, G: 0x6a, B: 0x5f, A: 0xff}
-	colClose      = color.NRGBA{R: 0xc4, G: 0x2b, B: 0x1c, A: 0xff}
-	colAdded      = color.NRGBA{R: 0x7f, G: 0xc8, B: 0x8f, A: 0xff}
+	colBackground  = palette.Dark.Background
+	colSidebar     = palette.Dark.Sidebar
+	colSurface     = palette.Dark.Surface
+	colPopover     = palette.Dark.Popover
+	colRaised      = palette.Dark.Raised
+	colField       = palette.Dark.Field
+	colCode        = palette.Dark.Code
+	colBorder      = palette.Dark.Border
+	colBorderSoft  = palette.Dark.BorderSoft
+	colBorderHot   = palette.Dark.BorderHot
+	colBorderHover = palette.Dark.BorderHover
+	colPopBorder   = palette.Dark.PopBorder
+	colText        = palette.Dark.Text
+	colTextSoft    = palette.Dark.TextSoft
+	colMuted       = palette.Dark.Muted
+	colPlaceholder = palette.Dark.Placeholder
+	colFaint       = palette.Dark.Faint
+	colTrack       = palette.Dark.Track
+	colKnobOff     = palette.Dark.KnobOff
+	colHover       = palette.Dark.Hover
+	colSelected    = palette.Dark.Selected
+	colMenuHover   = palette.Dark.MenuHover
+	colPressed     = palette.Dark.Pressed
+	colScrollBar   = palette.Dark.ScrollBar
+	colOverlay     = palette.Dark.Overlay
+	colDanger      = palette.Dark.Danger
+	colClose       = palette.Dark.Close
+	colCloseHot    = palette.Dark.CloseHot
+	colAdded       = palette.Dark.Added
+	colDiffAdded   = palette.Dark.DiffAdded
+	colDiffRemoved = palette.Dark.DiffRemoved
+
+	// The accent and what is made from it (palette.Derive).
+	colAmber     = darkAccent.Accent
+	colAmberHot  = darkAccent.AccentHot
+	colInk       = darkAccent.OnAccent // text and icons on the accent
+	colFocus     = darkAccent.Focus
+	colSelection = darkAccent.Selection
+	colRing      = darkAccent.Ring
 )
+
+var darkAccent = palette.Derive(palette.Dark, palette.AccentColor(palette.DefaultAccent))
 
 // Sizes are CSS-like pixels: the window scale follows the desktop (Xft.dpi),
 // so 13 here renders like 13px text in a browser on the same screen.
 type loopTheme struct{ fyne.Theme }
 
 func (themeSpec loopTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) color.Color {
+	// The variant is the system's: the theme setting chose the colours
+	// already (theming.go).
 	if c, ok := tintColors[name]; ok {
 		return c
 	}
@@ -63,7 +95,7 @@ func (themeSpec loopTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) 
 	case theme.ColorNameDisabled:
 		return colFaint
 	case theme.ColorNamePlaceHolder:
-		return color.NRGBA{R: 0x6c, G: 0x6c, B: 0x6c, A: 0xff}
+		return colPlaceholder
 	case theme.ColorNameInputBackground:
 		return colField
 	case theme.ColorNameInputBorder:
@@ -86,21 +118,27 @@ func (themeSpec loopTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) 
 	case theme.ColorNameHover:
 		return colHover
 	case theme.ColorNamePressed:
-		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x1a}
+		return colPressed
 	case theme.ColorNameFocus:
-		return color.NRGBA{R: 0xff, G: 0xb0, B: 0x00, A: 0x2a}
+		return colFocus
 	case theme.ColorNameSelection:
-		return color.NRGBA{R: 0xff, G: 0xb0, B: 0x00, A: 0x40}
+		return colSelection
 	case theme.ColorNameSeparator:
 		return colBorderSoft
 	case theme.ColorNameScrollBar:
-		return color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x30}
-	case theme.ColorNameScrollBarBackground:
-		return color.Transparent
+		return colScrollBar
+	case theme.ColorNameScrollBarBackground: // the track, under the pointer
+		return overlay(0x0c)
+	case scrollbar.ColorNameHover:
+		return withAlpha(colMuted, 0.85)
 	case theme.ColorNameShadow:
 		return color.NRGBA{A: 0x30} // scroll edge fades; dialog dims are drawn by our sheets
 	}
-	return themeSpec.Theme.Color(name, theme.VariantDark)
+	variant := theme.VariantDark
+	if !themeTokens.Dark {
+		variant = theme.VariantLight
+	}
+	return themeSpec.Theme.Color(name, variant)
 }
 
 // Inter is the face Codex and GNOME use; it is read from the system when
@@ -122,7 +160,12 @@ var interFaces = func() map[string]fyne.Resource {
 func (themeSpec loopTheme) Font(style fyne.TextStyle) fyne.Resource {
 	key := "regular"
 	switch {
-	case style.Monospace, style.Symbol:
+	case style.Monospace:
+		if face, ok := themeFonts["mono"]; ok {
+			return face
+		}
+		return themeSpec.Theme.Font(style)
+	case style.Symbol:
 		return themeSpec.Theme.Font(style)
 	case style.Bold && style.Italic:
 		key = "boldItalic"
@@ -130,6 +173,12 @@ func (themeSpec loopTheme) Font(style fyne.TextStyle) fyne.Resource {
 		key = "bold"
 	case style.Italic:
 		key = "italic"
+	}
+	if face, ok := themeFonts[key]; ok {
+		return face
+	}
+	if face, ok := themeFonts["regular"]; ok && key == "boldItalic" { // a theme's font, never Inter's
+		return face
 	}
 	if face, ok := interFaces[key]; ok {
 		return face
@@ -158,13 +207,13 @@ func (themeSpec loopTheme) Size(name fyne.ThemeSizeName) float32 {
 	case theme.SizeNameInputBorder:
 		return 1
 	case theme.SizeNameInputRadius:
-		return 8
+		return rounded(8)
 	case theme.SizeNameSelectionRadius:
-		return 3
+		return rounded(3)
 	case theme.SizeNameScrollBar:
-		return 6
+		return scrollbar.Wide
 	case theme.SizeNameScrollBarSmall:
-		return 3
+		return scrollbar.Thin
 	case theme.SizeNameSeparatorThickness:
 		return 1
 	}
@@ -175,7 +224,9 @@ func (themeSpec loopTheme) Size(name fyne.ThemeSizeName) float32 {
 type bareInputTheme struct{ fyne.Theme }
 
 func (themeSpec bareInputTheme) Color(name fyne.ThemeColorName, v fyne.ThemeVariant) color.Color {
-	if name == theme.ColorNameInputBackground || name == theme.ColorNameInputBorder {
+	// No shadow either where a long prompt scrolls: it darkened the card's
+	// top and bottom in bands.
+	if name == theme.ColorNameInputBackground || name == theme.ColorNameInputBorder || name == theme.ColorNameShadow {
 		return color.Transparent
 	}
 	return themeSpec.Theme.Color(name, v)
@@ -212,7 +263,7 @@ func relayout(c *fyne.Container) {
 // surface draws a rounded, finely bordered card behind content.
 func surface(content fyne.CanvasObject, fill, stroke color.Color, radius, pad float32) *fyne.Container {
 	background := canvas.NewRectangle(fill)
-	background.CornerRadius = radius
+	background.CornerRadius = rounded(radius)
 	if stroke != nil {
 		background.StrokeColor = stroke
 		background.StrokeWidth = 1
@@ -246,7 +297,26 @@ func fitText(text string, size float32, style fyne.TextStyle, width float32) str
 
 func lineIcon(name, body string) fyne.Resource {
 	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`
-	return fyne.NewStaticResource("1loop-"+name+".svg", []byte(svg))
+	return fyne.NewStaticResource("1loop-"+name+".svg", []byte(heavierStrokes(svg)))
+}
+
+// iconStrokeWeight thickens every stroke of the interface's icons (line and
+// file type icons) by 10 %. Drawn sharp at a fractional scale (125 %), the
+// 1.5 strokes read thinner than they did through the compositor's blur.
+const iconStrokeWeight = 1.1
+
+var strokeWidthAttr = regexp.MustCompile(`stroke-width="([0-9.]+)"`)
+
+// heavierStrokes multiplies each stroke-width of an icon's SVG by
+// iconStrokeWeight.
+func heavierStrokes(svg string) string {
+	return strokeWidthAttr.ReplaceAllStringFunc(svg, func(attr string) string {
+		width, err := strconv.ParseFloat(strokeWidthAttr.FindStringSubmatch(attr)[1], 64)
+		if err != nil {
+			return attr
+		}
+		return `stroke-width="` + strconv.FormatFloat(math.Round(width*iconStrokeWeight*1000)/1000, 'f', -1, 64) + `"`
+	})
 }
 
 var (
@@ -261,6 +331,10 @@ var (
 	iconMinimize     = lineIcon("minimize", `<path d="M4 8h8"/>`)
 	iconMaximize     = lineIcon("maximize", `<rect x="4" y="4" width="8" height="8" rx="1.2"/>`)
 	iconClose        = lineIcon("close", `<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>`)
+	iconZoomIn       = lineIcon("zoom-in", `<circle cx="7" cy="7" r="4.5"/><path d="M10.3 10.3 13.5 13.5M5 7h4M7 5v4"/>`)
+	iconZoomOut      = lineIcon("zoom-out", `<circle cx="7" cy="7" r="4.5"/><path d="M10.3 10.3 13.5 13.5M5 7h4"/>`)
+	iconFit          = lineIcon("fit", `<path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"/>`)
+	iconDownload     = lineIcon("download", `<path d="M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2M3 13.5h10"/>`)
 	iconSidebar      = lineIcon("sidebar", `<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M6.5 3v10"/>`)
 	iconMore         = lineIcon("more", `<path d="M3.2 8h.01M8 8h.01M12.8 8h.01" stroke-width="3.1"/>`)
 	iconPlus         = lineIcon("plus", `<path d="M8 3v10M3 8h10" stroke-width="1.8"/>`)
@@ -273,13 +347,17 @@ var (
 	iconShield       = lineIcon("shield", `<path d="M8 2.2l4.6 1.8v3.5c0 3-2 5.1-4.6 6.3-2.6-1.2-4.6-3.3-4.6-6.3V4z"/>`)
 	iconBolt         = lineIcon("bolt", `<path d="M8.9 1.8 3.7 9h4.1l-.7 5.2L12.3 7H8.2z"/>`)
 	iconShieldCheck  = lineIcon("shield-check", `<path d="M8 2.2l4.6 1.8v3.5c0 3-2 5.1-4.6 6.3-2.6-1.2-4.6-3.3-4.6-6.3V4z"/><path d="M5.9 7.8 7.4 9.3l2.8-3"/>`)
+	iconWindow       = lineIcon("window", `<rect x="4.5" y="2.5" width="9" height="8" rx="1.5"/><path d="M4.5 5h9M2.5 6v6a1.5 1.5 0 0 0 1.5 1.5h6"/>`)
 	iconPanel        = lineIcon("panel", `<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M9.5 3v10"/>`)
 	iconTerminal     = lineIcon("terminal", `<path d="M3.5 4.5 6.5 7.5 3.5 10.5M8 11.5h4.5"/>`)
 	iconDocument     = lineIcon("document", `<path d="M4 2.8h5l3 3v7.4H4z"/><path d="M9 2.8v3h3M6 8.6h4M6 10.9h4"/>`)
 	iconPencil       = lineIcon("pencil", `<path d="M3.2 12.8l.7-3 6.6-6.6 2.3 2.3-6.6 6.6zM9.2 4.5l2.3 2.3"/>`)
 	iconArrowTurn    = lineIcon("arrow-turn", `<path d="M4 3.5v3.7c0 1.1.9 2 2 2h6M9.6 6.8 12 9.2l-2.4 2.4"/>`)
 	iconDot          = lineIcon("dot", `<circle cx="8" cy="8" r="3.2" fill="currentColor" stroke="none"/>`)
+	iconBookmark     = lineIcon("bookmark", `<path d="M4.5 2.5h7v11L8 10.8l-3.5 2.7z"/>`)
 	iconCompact      = lineIcon("compact", `<path d="M8 2.5v4M5.8 4.6 8 6.6l2.2-2M8 13.5v-4M5.8 11.4 8 9.4l2.2 2M3 8h10"/>`)
+	iconWarning      = lineIcon("warning", `<path d="M8 2.6 14 13H2z"/><path d="M8 6.6v3M8 11.3h.01" stroke-width="1.6"/>`)
+	iconTaskEnded    = lineIcon("task-ended", `<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5 6.3 6.8 8 5 9.7M8.4 10h2.6"/>`)
 )
 
 // tinted recolours an icon to an exact colour: line icons by substitution,
@@ -291,6 +369,9 @@ var (
 )
 
 func tinted(icon fyne.Resource, c color.NRGBA) fyne.Resource {
+	if strings.HasPrefix(icon.Name(), "space-") && strings.HasSuffix(icon.Name(), ".png") { // the space menu's logos (spaceIcon), in their own colours: as they are
+		return icon
+	}
 	if strings.HasPrefix(icon.Name(), "1loop-") {
 		hex := fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 		key := icon.Name() + hex
@@ -300,6 +381,10 @@ func tinted(icon fyne.Resource, c color.NRGBA) fyne.Resource {
 		body := strings.ReplaceAll(string(icon.Content()), "currentColor", hex)
 		res := fyne.NewStaticResource(key+".svg", []byte(body))
 		lineCache[key] = res
+		tintedFrom[res] = struct {
+			icon fyne.Resource
+			ink  color.NRGBA
+		}{icon, c}
 		return res
 	}
 	name, ok := tintCache[c]
@@ -337,6 +422,8 @@ type tapRow struct {
 	icon      fyne.Resource
 	style     rowStyle
 	onTap     func()
+	onDrag    func(*fyne.DragEvent) // a sidebar row dragged among its siblings, or to the panes (sidebar_drag.go)
+	onDrop    func()
 	selected  bool
 	disabled  bool
 	accent    bool
@@ -349,13 +436,26 @@ type tapRow struct {
 	danger    bool          // destructive action: red ink or red fill
 	onHover   func(bool)    // optional: reports pointer enter and leave
 	onMenu    func()        // optional: right click opens a context menu
+	onMiddle  func()        // optional: a middle click (a chat: in a new window)
 	iconPx    float32       // optional icon size (styleIcon), 0 = style default
 	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
+	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
+	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
 	truncate  bool          // fills its column: truncates instead of forcing it wider
+	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
+	clipped   bool          // the text was cut short at the last layout
+	covered   bool          // its ⋯ is shown over the trailing text (withMore)
 	hover     float32
 	alpha     float32 // whole-row opacity, used by menu fades
+	pill      bool    // selected, with the fill drawn by its list (glideLayout), which slides it from row to row
 	anim      *fyne.Animation
+	press     float32         // a click's flash of light, fading from 1
+	pressAnim *fyne.Animation // its fade
+	sink      float32         // how far the row is pressed in, while the button is down
+	sinkAnim  *fyne.Animation
+	pop       float32 // how much bigger a springing icon is drawn (iconSprings)
+	popAnim   *fyne.Animation
 }
 
 func newRow(text string, icon fyne.Resource, style rowStyle, onTap func()) *tapRow {
@@ -385,15 +485,71 @@ func (row *tapRow) Disable()                  { row.disabled = true; row.setHove
 func (row *tapRow) Enable()                   { row.disabled = false; row.Refresh() }
 
 func (row *tapRow) Tapped(*fyne.PointEvent) {
+	if row.tips != nil {
+		row.tips.hide() // the sidebar is drawn again: the row may be gone before the pointer leaves it
+	}
 	if !row.disabled && row.onTap != nil {
+		row.flash()
 		row.onTap()
 	}
 }
 
+// flash lights the row up as it is clicked and lets the light fade: the
+// click is seen even when what it opens takes a moment.
+func (row *tapRow) flash() {
+	if row.pressAnim != nil {
+		row.pressAnim.Stop()
+	}
+	row.pressAnim = motion(200*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
+		row.press = 1 - p
+		row.Refresh()
+	})
+}
+
 // Rows are mouse targets of their own, so a title bar behind them never
-// mistakes a click on a control for the start of a window move.
-func (row *tapRow) MouseDown(*desktop.MouseEvent) {}
-func (row *tapRow) MouseUp(*desktop.MouseEvent)   {}
+// mistakes a click on a control for the start of a window move. While the
+// button is down the row sinks a little; the click itself acts on release,
+// as before, so nothing waits for the motion.
+func (row *tapRow) MouseDown(e *desktop.MouseEvent) {
+	if e.Button == desktop.MouseButtonTertiary && !row.disabled && row.onMiddle != nil {
+		row.onMiddle()
+		return
+	}
+	if e.Button == desktop.MouseButtonPrimary && !row.disabled && row.onTap != nil {
+		row.setSink(1)
+	}
+}
+func (row *tapRow) MouseUp(*desktop.MouseEvent) { row.setSink(0) }
+
+// Dragged and DragEnd pass a drag on to onDrag and onDrop, when a row has them.
+func (row *tapRow) Dragged(e *fyne.DragEvent) {
+	if row.onDrag != nil {
+		row.onDrag(e)
+	}
+}
+
+func (row *tapRow) DragEnd() {
+	if row.onDrop != nil {
+		row.onDrop()
+	}
+}
+
+// setSink presses the row in (1) or lets it back out (0): in quickly, out
+// a little slower, like a key.
+func (row *tapRow) setSink(to float32) {
+	if row.sink == to {
+		return
+	}
+	stopMotion(&row.sinkAnim)
+	from, length := row.sink, 160*time.Millisecond
+	if to > from {
+		length = 90 * time.Millisecond
+	}
+	row.sinkAnim = motion(length, fyne.AnimationEaseOut, func(p float32) {
+		row.sink = from + (to-from)*p
+		row.Refresh()
+	})
+}
 
 func (row *tapRow) Cursor() desktop.Cursor {
 	if row.disabled || row.onTap == nil {
@@ -405,17 +561,26 @@ func (row *tapRow) Cursor() desktop.Cursor {
 func (row *tapRow) MouseIn(*desktop.MouseEvent) {
 	if !row.disabled && row.onTap != nil {
 		row.setHover(1, true)
+		row.spring(true)
 	}
 	if row.onHover != nil {
 		row.onHover(true)
+	}
+	if row.tips != nil && row.clipped {
+		row.tips.show(row, row.text)
 	}
 }
 
 func (row *tapRow) MouseMoved(*desktop.MouseEvent) {}
 func (row *tapRow) MouseOut() {
 	row.setHover(0, true)
+	row.setSink(0)
+	row.spring(false)
 	if row.onHover != nil {
 		row.onHover(false)
+	}
+	if row.tips != nil {
+		row.tips.hide()
 	}
 }
 
@@ -436,12 +601,10 @@ func (row *tapRow) setHover(target float32, animate bool) {
 		return
 	}
 	from := row.hover
-	row.anim = fyne.NewAnimation(130*time.Millisecond, func(p float32) {
+	row.anim = motion(130*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
 		row.hover = from + (target-from)*p
 		row.Refresh()
 	})
-	row.anim.Curve = fyne.AnimationEaseOut
-	row.anim.Start()
 }
 
 func (row *tapRow) CreateRenderer() fyne.WidgetRenderer {
@@ -456,7 +619,11 @@ func (row *tapRow) CreateRenderer() fyne.WidgetRenderer {
 	detail.TextSize = 12
 	badge := canvas.NewImageFromResource(nil)
 	badge.FillMode = canvas.ImageFillContain
-	renderer := &tapRowRenderer{row: row, bg: bg, label: label, trailing: trailing, icon: icon, detail: detail, badge: badge}
+	mark := canvas.NewImageFromResource(nil)
+	mark.FillMode = canvas.ImageFillContain
+	markText := canvas.NewText("", colMuted)
+	markText.TextSize = 12
+	renderer := &tapRowRenderer{row: row, bg: bg, label: label, trailing: trailing, icon: icon, detail: detail, badge: badge, mark: mark, markText: markText}
 	renderer.Refresh()
 	return renderer
 }
@@ -469,9 +636,34 @@ type tapRowRenderer struct {
 	detail   *canvas.Text
 	icon     *canvas.Image
 	badge    *canvas.Image
+	mark     *canvas.Image
 	tint     color.NRGBA
 	source   fyne.Resource
 	marked   fyne.Resource
+	markedBy fyne.Resource // the mark's resource, as tinted
+	markTint color.NRGBA
+	markText *canvas.Text // row.markText
+
+	objects []fyne.CanvasObject // Objects, kept while the row has the same parts
+	parts   [3]bool             // icon, badge, mark: what objects was made with
+}
+
+// The mark after a row's text: its size, the gap before it, and the room
+// it leaves the text at least; with less, it steps aside for the text.
+const (
+	rowMarkSize    = 13
+	rowMarkGap     = 6
+	rowMarkMinText = 32
+	rowMarkTextGap = 3 // between the mark and its text
+)
+
+// markWidth is the room the mark and its text take after the row's text.
+func (renderer *tapRowRenderer) markWidth() float32 {
+	width := float32(rowMarkGap + rowMarkSize)
+	if renderer.row.markText != "" {
+		width += rowMarkTextGap + textSize(renderer.row.markText, 12, fyne.TextStyle{}).Width
+	}
+	return width
 }
 
 func (renderer *tapRowRenderer) metrics() (padX, padY, iconSize, gap float32) {
@@ -524,6 +716,9 @@ func (renderer *tapRowRenderer) MinSize() fyne.Size {
 	}
 	width += fyne.Max(textSize(renderer.row.text, renderer.row.size, fyne.TextStyle{}).Width,
 		textSize(renderer.row.detail, 12, fyne.TextStyle{}).Width) + 2
+	if renderer.row.mark != nil {
+		width += renderer.markWidth()
+	}
 	if renderer.row.trailing != "" {
 		width += gap + textSize(renderer.row.trailing, renderer.row.size-1, fyne.TextStyle{}).Width
 	}
@@ -535,19 +730,23 @@ func (renderer *tapRowRenderer) MinSize() fyne.Size {
 
 func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 	padX, _, iconSize, gap := renderer.metrics()
-	renderer.bg.Resize(size)
-	renderer.bg.Move(fyne.NewPos(0, 0))
+	// Pressed, the shape shrinks into itself by up to 2 points a side; the
+	// text and icon keep their place and their textures.
+	inset := renderer.row.sink * fyne.Min(2, fyne.Min(size.Width, size.Height)*0.06)
+	renderer.bg.Resize(size.SubtractWidthHeight(2*inset, 2*inset))
+	renderer.bg.Move(fyne.NewPos(inset, inset))
+	defer renderer.nudgeIcon()
 	switch renderer.row.style {
 	case styleOutline, styleIcon:
-		renderer.bg.CornerRadius = size.Height / 2
+		renderer.bg.CornerRadius = rounded(size.Height/2 - inset)
 	case styleWindow:
-		renderer.bg.CornerRadius = 6
+		renderer.bg.CornerRadius = rounded(6)
 	case stylePrimary, styleField:
-		renderer.bg.CornerRadius = 8
+		renderer.bg.CornerRadius = rounded(8)
 	case styleModel:
-		renderer.bg.CornerRadius = 9
+		renderer.bg.CornerRadius = rounded(9)
 	default:
-		renderer.bg.CornerRadius = 6
+		renderer.bg.CornerRadius = rounded(6)
 	}
 	if renderer.row.style == styleIcon || renderer.row.style == styleWindow {
 		renderer.icon.Resize(fyne.NewSquareSize(iconSize))
@@ -560,11 +759,6 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 		renderer.badge.Move(fyne.NewPos(size.Width-padX-iconSize-renderer.row.endInset, (size.Height-iconSize)/2))
 		trailingWidth = iconSize + gap
 	}
-	if renderer.row.trailing != "" {
-		width := renderer.trailing.MinSize().Width
-		renderer.trailing.Move(fyne.NewPos(size.Width-padX-trailingWidth-width, (size.Height-renderer.trailing.MinSize().Height)/2))
-		trailingWidth += width + gap
-	}
 	iconRoom := float32(0)
 	if renderer.row.icon != nil {
 		iconRoom = iconSize
@@ -572,8 +766,31 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 			iconRoom += gap
 		}
 	}
+	renderer.trailing.Text = ""
+	if renderer.row.trailing != "" {
+		// The label comes first: the trailing text (a project's branch) gets
+		// what the whole label leaves, cut short, and goes when too little is
+		// left for a few letters of it. Never drawn over the label.
+		trailingSize := renderer.row.size - 1
+		left := size.Width - 2*padX - iconRoom - trailingWidth - renderer.row.endInset - gap -
+			textSize(renderer.row.text, renderer.row.size, fyne.TextStyle{}).Width
+		if renderer.row.mark != nil {
+			left -= renderer.markWidth()
+		}
+		if left >= textSize("ab…", trailingSize, fyne.TextStyle{}).Width {
+			renderer.trailing.Text = fitText(renderer.row.trailing, trailingSize, fyne.TextStyle{}, left)
+			width := renderer.trailing.MinSize().Width
+			renderer.trailing.Move(fyne.NewPos(size.Width-padX-trailingWidth-width, (size.Height-renderer.trailing.MinSize().Height)/2))
+			trailingWidth += width + gap
+		}
+	}
 	room := size.Width - 2*padX - iconRoom - trailingWidth - renderer.row.endInset
-	renderer.label.Text = fitText(renderer.row.text, renderer.row.size, fyne.TextStyle{}, room)
+	marked := renderer.row.mark != nil && room >= renderer.markWidth()+rowMarkMinText
+	if marked {
+		room -= renderer.markWidth()
+	}
+	renderer.label.Text = fitText(renderer.row.text, renderer.row.size, fyne.TextStyle{}, max(room, 1))
+	renderer.row.clipped = renderer.label.Text != renderer.row.text
 	textWidth := renderer.label.MinSize().Width
 	textY := (size.Height - renderer.label.MinSize().Height) / 2
 	if renderer.row.detail != "" {
@@ -599,8 +816,78 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 		}
 	}
 	renderer.label.Move(fyne.NewPos(x, textY))
+	if marked {
+		renderer.mark.Resize(fyne.NewSquareSize(rowMarkSize))
+		renderer.mark.Move(fyne.NewPos(x+textWidth+rowMarkGap, textY+(renderer.label.MinSize().Height-rowMarkSize)/2))
+		renderer.mark.Show()
+		renderer.markText.Text = renderer.row.markText
+		renderer.markText.Move(fyne.NewPos(x+textWidth+rowMarkGap+rowMarkSize+rowMarkTextGap, textY+(renderer.label.MinSize().Height-renderer.markText.MinSize().Height)/2))
+		renderer.markText.Hidden = renderer.row.markText == ""
+	} else {
+		renderer.mark.Hide()
+		renderer.markText.Hide()
+	}
 	// The second line starts under the label, past any leading icon.
 	renderer.detail.Move(fyne.NewPos(x, textY+renderer.label.MinSize().Height+1))
+}
+
+// iconNudges are the icons that lean the way they point while hovered.
+var iconNudges = map[fyne.Resource]fyne.Position{
+	iconChevron:      {X: 0, Y: 1.5},
+	iconChevronUp:    {X: 0, Y: -1.5},
+	iconChevronLeft:  {X: -1.5, Y: 0},
+	iconChevronRight: {X: 1.5, Y: 0},
+	iconArrowTurn:    {X: 1.5, Y: 0},
+}
+
+// nudgeIcon moves a pointing icon a little its way as the row is hovered,
+// and grows a springing one about its centre.
+func (renderer *tapRowRenderer) nudgeIcon() {
+	row := renderer.row
+	if nudge, ok := iconNudges[row.icon]; ok && row.hover > 0 && !row.disabled {
+		renderer.icon.Move(renderer.icon.Position().AddXY(nudge.X*row.hover, nudge.Y*row.hover))
+	}
+	if row.pop != 0 {
+		size := renderer.icon.Size()
+		grow := size.Width * row.pop
+		renderer.icon.Resize(size.AddWidthHeight(grow, grow))
+		renderer.icon.Move(renderer.icon.Position().SubtractXY(grow/2, grow/2))
+	}
+}
+
+// iconSprings are the icons that spring on hover, by how much bigger they
+// settle.
+var iconSprings = map[fyne.Resource]float32{iconPlus: 0.14}
+
+// springCurve rises past 1, dips just under it and settles on it at the
+// end: a damped spring (e^-5t, two and a half half-waves, so exactly 1 at t=1).
+func springCurve(t float32) float32 {
+	return 1 - float32(math.Exp(float64(-5*t))*math.Cos(float64(2.5*math.Pi*t)))
+}
+
+// spring pops a springing icon as the pointer comes in and lets it back
+// down as the pointer goes.
+func (row *tapRow) spring(in bool) {
+	amount, ok := iconSprings[row.icon]
+	if !ok {
+		return
+	}
+	stopMotion(&row.popAnim)
+	if in && !row.disabled {
+		row.popAnim = motion(200*time.Millisecond, fyne.AnimationLinear, func(p float32) {
+			row.pop = amount * springCurve(p)
+			row.Refresh()
+		})
+		return
+	}
+	if row.pop == 0 {
+		return
+	}
+	from := row.pop
+	row.popAnim = motion(130*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
+		row.pop = from * (1 - p)
+		row.Refresh()
+	})
 }
 
 func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRGBA) {
@@ -610,11 +897,18 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 	case styleNav:
 		fill = mix(clear, colHover, h)
 		if row.selected {
-			fill = mix(colSelected, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x18}, h)
+			fill = mix(colSelected, overlay(0x18), h)
+			if row.pill { // over the list's own fill: only the hover's light
+				fill = mix(clear, overlay(0x0c), h)
+			}
 		}
 		ink = colText
-		if !row.selected && row.accent {
-			ink = mix(color.NRGBA{R: 0xb4, G: 0xb4, B: 0xb4, A: 0xff}, colText, h)
+		switch {
+		case row.selected:
+		case row.ink != (color.NRGBA{}): // an ink of its own, muted or faint: brightens on hover
+			ink = mix(row.ink, colText, h)
+		case row.accent:
+			ink = mix(colTextSoft, colText, h)
 		}
 	case styleChip:
 		fill = mix(clear, colHover, h)
@@ -635,8 +929,8 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 		fill = mix(colAmber, colAmberHot, h)
 		ink = colInk
 		if row.danger {
-			fill = mix(colClose, color.NRGBA{R: 0xd9, G: 0x3b, B: 0x2b, A: 0xff}, h)
-			ink = colText
+			fill = mix(colClose, colCloseHot, h)
+			ink = palette.Dark.Text // light on red in either theme
 		}
 	case styleIcon:
 		hot := mix(row.fill, colText, 0.22)
@@ -657,7 +951,7 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 	case styleMenu:
 		base := clear
 		if row.selected {
-			base = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x09}
+			base = overlay(0x09)
 		}
 		fill = mix(base, colMenuHover, h)
 		ink = colText
@@ -672,9 +966,9 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 		}
 	case styleField:
 		fill = colField
-		stroke = mix(colBorder, color.NRGBA{R: 0x3c, G: 0x3c, B: 0x3c, A: 0xff}, h)
+		stroke = mix(colBorder, colBorderHover, h)
 		if row.selected { // open: focus ring like a web select
-			stroke = color.NRGBA{R: 0xff, G: 0xb0, B: 0x00, A: 0x99}
+			stroke = colRing
 		}
 		ink = colText
 	case styleWindow:
@@ -709,6 +1003,13 @@ func (renderer *tapRowRenderer) Refresh() {
 	shape := func(c color.NRGBA) color.NRGBA { c.A = uint8(float32(c.A) * row.alpha); return c }
 	textAlpha := quantize(row.alpha, 5)
 	text := func(c color.NRGBA) color.NRGBA { c.A = uint8(float32(c.A) * textAlpha); return c }
+	if row.press > 0 { // a click's light over the fill: shapes only, the text keeps its texture
+		light := overlay(0x1c)
+		if fill.A > 0x80 {
+			light = mix(fill, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: fill.A}, 0.18)
+		}
+		fill = mix(fill, light, row.press)
+	}
 	renderer.bg.FillColor = shape(fill)
 	renderer.bg.StrokeColor = shape(stroke)
 	renderer.bg.StrokeWidth = 0
@@ -716,9 +1017,15 @@ func (renderer *tapRowRenderer) Refresh() {
 		renderer.bg.StrokeWidth = 1
 	}
 	renderer.label.TextSize = row.size
-	renderer.trailing.Text = row.trailing
 	renderer.trailing.TextSize = row.size - 1
-	renderer.trailing.Color = text(colFaint)
+	trailingInk := text(colFaint)
+	if row.endInset > 0 { // the row's ⋯ takes its place while hovered
+		trailingInk.A = uint8(float32(trailingInk.A) * (1 - row.hover))
+		if row.covered { // the pointer is on the ⋯ itself, so off the row
+			trailingInk.A = 0
+		}
+	}
+	renderer.trailing.Color = trailingInk
 	renderer.detail.Text = row.detail
 	renderer.detail.Color = text(colMuted)
 	if row.style == styleModel {
@@ -739,6 +1046,11 @@ func (renderer *tapRowRenderer) Refresh() {
 		renderer.badge.Resource = tinted(row.badge, colAmber)
 		renderer.badge.Refresh()
 	}
+	if row.mark != nil && (renderer.markedBy != row.mark || renderer.markTint != colMuted) {
+		renderer.markedBy, renderer.markTint = row.mark, colMuted
+		renderer.mark.Resource = tinted(row.mark, colMuted)
+		renderer.mark.Refresh()
+	}
 	// Translucency is read at draw time; refreshing the image would only
 	// throw its texture away.
 	iconAlpha := row.alpha
@@ -747,73 +1059,40 @@ func (renderer *tapRowRenderer) Refresh() {
 	}
 	renderer.icon.Translucency = float64(1 - iconAlpha)
 	renderer.badge.Translucency = renderer.icon.Translucency
+	renderer.mark.Translucency = renderer.icon.Translucency
+	renderer.markText.Color = text(colMuted)
 	renderer.Layout(row.Size())
 	renderer.bg.Refresh()
 	renderer.label.Refresh()
 	renderer.trailing.Refresh()
 	renderer.detail.Refresh()
+	renderer.markText.Refresh()
 }
 
+// Objects are made again only when the row gains or loses a part: Fyne
+// asks for them at every walk of the window, several times a frame (#474).
 func (renderer *tapRowRenderer) Objects() []fyne.CanvasObject {
+	parts := [3]bool{renderer.row.icon != nil, renderer.row.badge != nil, renderer.row.mark != nil}
+	if renderer.objects != nil && parts == renderer.parts {
+		return renderer.objects
+	}
 	objects := []fyne.CanvasObject{renderer.bg, renderer.label, renderer.trailing, renderer.detail}
-	if renderer.row.icon != nil {
+	if parts[0] {
 		objects = append(objects, renderer.icon)
 	}
-	if renderer.row.badge != nil {
+	if parts[1] {
 		objects = append(objects, renderer.badge)
 	}
+	if parts[2] {
+		objects = append(objects, renderer.mark, renderer.markText)
+	}
+	renderer.objects, renderer.parts = objects, parts
 	return objects
 }
 
 func (renderer *tapRowRenderer) Destroy() {}
 
-// ---------------------------------------------------------------------------
-// Soft drop shadow: stacked translucent rounded rectangles stand in for blur.
-
-type shadow struct {
-	layers []*canvas.Rectangle
-	alphas []float32
-}
-
-func newShadow(strength float32) *shadow {
-	dropShadow := &shadow{}
-	for i, alpha := range []float32{0.10, 0.08, 0.06, 0.04} {
-		r := canvas.NewRectangle(color.NRGBA{A: uint8(255 * alpha * strength)})
-		r.CornerRadius = float32(12 + 3*i)
-		dropShadow.layers = append(dropShadow.layers, r)
-		dropShadow.alphas = append(dropShadow.alphas, alpha*strength)
-	}
-	return dropShadow
-}
-
-func (dropShadow *shadow) setOpacity(o float32) {
-	for i, r := range dropShadow.layers {
-		r.FillColor = color.NRGBA{A: uint8(255 * fyne.Min(1, dropShadow.alphas[i]) * o)}
-	}
-}
-
-func (dropShadow *shadow) layout(pos fyne.Position, size fyne.Size, radius float32) {
-	for i, r := range dropShadow.layers {
-		spread := float32(3 * (i + 1))
-		r.CornerRadius = radius + spread
-		r.Move(pos.AddXY(-spread, -spread+spread/2))
-		r.Resize(size.AddWidthHeight(2*spread, 2*spread))
-	}
-}
-
-func (dropShadow *shadow) objects() []fyne.CanvasObject {
-	objects := make([]fyne.CanvasObject, len(dropShadow.layers))
-	for i := range dropShadow.layers {
-		objects[len(dropShadow.layers)-1-i] = dropShadow.layers[i]
-	}
-	return objects
-}
-
-func (dropShadow *shadow) refresh() {
-	for _, r := range dropShadow.layers {
-		r.Refresh()
-	}
-}
+// Soft drop shadows and glows: soft_shadow.go.
 
 // ---------------------------------------------------------------------------
 // sheet: native overlay used for dialogs and menus. Menus behave like a web
@@ -827,6 +1106,7 @@ type sheet struct {
 	anchor     fyne.CanvasObject
 	anchorAt   fyne.Position // anchor geometry captured when the menu opens:
 	anchorSz   fyne.Size     // the trigger may move or hide while it is open
+	openSize   fyne.Size     // the window's size the anchor and glass were taken at
 	menu       bool
 	alignLeft  bool
 	columns    bool // the model selector uses the HTML demo's surface and radius
@@ -834,12 +1114,23 @@ type sheet struct {
 	onClosed   func()
 	afterClose func()                    // runs once the sheet is gone (menu actions)
 	onKey      func(*fyne.KeyEvent) bool // optional: content-specific keys, true when handled
+	onRune     func(rune)                // optional: typed characters (the questions' number keys)
 	canvas     fyne.Canvas
 	progress   float32
 	anim       *fyne.Animation
 	dim        *canvas.Rectangle
 	panel      *canvas.Rectangle
 	shadow     *shadow
+	glass      *image.NRGBA    // the window blurred as the sheet opened (glass.go), nil without
+	backdrop   *canvas.Image   // a dialog's: the whole frosted window behind it
+	frost      *canvas.Image   // a menu's: the frosted part of the window under its panel
+	frostAt    rect            // the panel rectangle frost was cut for
+	chrome     *fyne.Container // a dialog's: the window's buttons and a drag area, over the frosted title bar (titleChrome)
+	chromeAt   rect            // where the title bar's buttons are
+	chromeTop  float32         // the title bar's height
+	live       *canvas.Blur    // a theme's blur instead ([blur] menus, dialogs: theme_blur.go)
+	liveTint   color.NRGBA     // the panel's colour over it
+	solid      bool            // an opaque panel, no glass: over busy text, the blur reads as a smudge
 	open       bool
 	closing    bool
 	items      []*tapRow
@@ -847,7 +1138,7 @@ type sheet struct {
 }
 
 func newSheet(canvas fyne.Canvas, content fyne.CanvasObject, width float32) *sheet {
-	dialog := &sheet{canvas: canvas, content: content, width: width, active: -1}
+	dialog := &sheet{canvas: canvas, content: content, width: width, active: -1, live: canvasBlur()}
 	dialog.ExtendBaseWidget(dialog)
 	return dialog
 }
@@ -856,15 +1147,13 @@ func (dialog *sheet) animate(from, to float32, duration time.Duration, curve fyn
 	if dialog.anim != nil {
 		dialog.anim.Stop()
 	}
-	dialog.anim = fyne.NewAnimation(duration, func(p float32) {
+	dialog.anim = motion(duration, curve, func(p float32) {
 		dialog.progress = from + (to-from)*p
 		dialog.Refresh()
 		if p >= 1 && done != nil {
 			done()
 		}
 	})
-	dialog.anim.Curve = curve
-	dialog.anim.Start()
 }
 
 func (dialog *sheet) Show() {
@@ -878,11 +1167,18 @@ func (dialog *sheet) Show() {
 		dialog.anchorSz = dialog.anchor.Size()
 	}
 	dialog.Resize(dialog.canvas.Size())
+	dialog.openSize = dialog.canvas.Size()
+	dialog.chrome = dialog.titleChrome()
+	dialog.syncLive()
+	if !dialog.live.Visible() && !dialog.solid {
+		dialog.glass, _ = frostedBackdrop(dialog.canvas) // before the sheet is drawn: what it covers
+	}
+	dialog.frostAt = rect{}
 	dialog.canvas.Overlays().Add(dialog)
 	dialog.Refresh()
-	duration := 200 * time.Millisecond
+	duration := 180 * time.Millisecond
 	if dialog.menu {
-		duration = 170 * time.Millisecond
+		duration = 200 * time.Millisecond // long enough for the rows to cascade in
 	}
 	// Start on the next loop turn: the first frame of a new overlay builds its
 	// textures, and timing that frame would swallow the start of the motion.
@@ -920,6 +1216,10 @@ func (dialog *sheet) Hide() {
 		found = found || object == dialog
 	}
 	stack.Remove(dialog)
+	dialog.glass = nil // the backdrop is only worth its memory while shown
+	if dialog.backdrop != nil {
+		dialog.backdrop.Image, dialog.frost.Image = nil, nil
+	}
 	for _, canvasObjectValue := range above {
 		stack.Add(canvasObjectValue)
 	}
@@ -932,6 +1232,9 @@ func (dialog *sheet) Hide() {
 	}
 }
 
+// shown says the sheet is open and not on its way out.
+func (dialog *sheet) shown() bool { return dialog.open && !dialog.closing }
+
 // close fades the sheet out before removing it, like a web popover.
 func (dialog *sheet) close() {
 	if !dialog.open || dialog.closing {
@@ -941,16 +1244,33 @@ func (dialog *sheet) close() {
 	dialog.animate(dialog.progress, 0, 120*time.Millisecond, fyne.AnimationEaseIn, dialog.Hide)
 }
 
-// dismiss closes the sheet as a cancellation (outside tap or Escape).
+// dismiss closes the sheet as a cancellation (outside tap, Escape or a
+// dialog's ✕): it fades out, menu or dialog, since nothing waits on it.
 func (dialog *sheet) dismiss() {
-	if dialog.menu {
-		dialog.close()
-	} else {
-		dialog.Hide()
-	}
+	dialog.close()
 	if dialog.onDismiss != nil {
 		dialog.onDismiss()
 	}
+}
+
+// titleChrome is what a dialog keeps of the custom title bar, over the
+// window it frosts whole: the window's own buttons, sharp in their place,
+// and the bar's height to drag the window by. Nothing else of the bar
+// answers (the logo's switch, the sidebar's button): the dialog is modal.
+// A menu has none: a tap there dismisses it.
+func (dialog *sheet) titleChrome() *fyne.Container {
+	if dialog.menu {
+		return nil
+	}
+	bar := titleBarOf(dialog.canvas)
+	if bar == nil {
+		return nil
+	}
+	at := fyne.CurrentApp().Driver().AbsolutePositionForObject(bar.controls)
+	size := bar.controls.Size()
+	dialog.chromeAt = rect{at, fyne.NewPos(size.Width, size.Height)}
+	dialog.chromeTop = at.Y + size.Height + at.Y/2
+	return container.NewWithoutLayout(newDragArea(bar.window), windowButtons(bar.window, bar.quit))
 }
 
 func (dialog *sheet) Tapped(e *fyne.PointEvent) {
@@ -996,9 +1316,13 @@ func (dialog *sheet) highlight(index int) {
 }
 
 // Sheets take keyboard focus so Escape and arrows reach them.
-func (dialog *sheet) FocusGained()   {}
-func (dialog *sheet) FocusLost()     {}
-func (dialog *sheet) TypedRune(rune) {}
+func (dialog *sheet) FocusGained() {}
+func (dialog *sheet) FocusLost()   {}
+func (dialog *sheet) TypedRune(r rune) {
+	if dialog.onRune != nil {
+		dialog.onRune(r)
+	}
+}
 
 type rect struct{ pos, size fyne.Position }
 
@@ -1035,9 +1359,8 @@ func (dialog *sheet) panelRect() rect {
 		if y+height > size.Height-8 {
 			y = at.Y - height - 6 + shift
 		}
-		if dialog.columns {
-			y = fyne.Max(8, fyne.Min(y, size.Height-height-8))
-		}
+		// Neither below nor above fits: it stays inside the window.
+		y = fyne.Max(8, fyne.Min(y, size.Height-height-8))
 		return rect{fyne.NewPos(x, y), fyne.NewPos(width, height)}
 	}
 	shift := (1 - dialog.progress) * 12
@@ -1049,16 +1372,50 @@ func (dialog *sheet) CreateRenderer() fyne.WidgetRenderer {
 	dialog.panel = canvas.NewRectangle(colSurface)
 	dialog.panel.StrokeWidth = 1
 	dialog.shadow = newShadow(2.4)
+	dialog.backdrop, dialog.frost = canvas.NewImageFromImage(nil), canvas.NewImageFromImage(nil)
+	for _, glass := range []*canvas.Image{dialog.backdrop, dialog.frost} {
+		glass.FillMode, glass.ScaleMode = canvas.ImageFillStretch, canvas.ImageScaleSmooth
+		glass.Hide()
+	}
 	return &sheetRenderer{dialog}
+}
+
+// syncLive turns the theme's blur on or off as the sheet opens.
+func (dialog *sheet) syncLive() {
+	element, base, opacity := "dialogs", colSurface, float32(0xe0)/0xff
+	if dialog.menu {
+		element, base, opacity = "menus", colPopover, 0.5
+		if dialog.columns {
+			base = colSurface
+		}
+	}
+	dialog.live.Radius = blurRadius(element)
+	dialog.liveTint = blurTint(element, base, opacity)
+	if dialog.live.Radius > 0 && !dialog.solid {
+		dialog.live.Show()
+	} else {
+		dialog.live.Hide()
+	}
 }
 
 type sheetRenderer struct{ dialog *sheet }
 
 func (renderer *sheetRenderer) Layout(size fyne.Size) {
 	sheet := renderer.dialog
+	if sheet.open && size != sheet.openSize && size.Width > 0 {
+		renderer.windowResized(size)
+	}
 	sheet.dim.Resize(size)
+	if sheet.chrome != nil {
+		drag, buttons := sheet.chrome.Objects[0], sheet.chrome.Objects[1]
+		sheet.chrome.Resize(size)
+		drag.Resize(fyne.NewSize(size.Width, sheet.chromeTop))
+		buttons.Move(sheet.chromeAt.pos)
+		buttons.Resize(fyne.NewSize(sheet.chromeAt.size.X, sheet.chromeAt.size.Y))
+	}
 	box := sheet.panelRect()
-	panelPos, panelSize := box.pos, fyne.NewSize(box.size.X, box.size.Y)
+	var panelPos fyne.Position
+	panelSize := fyne.NewSize(box.size.X, box.size.Y)
 	if sheet.menu {
 		// zoom-in-95 from the side facing the trigger, like web popovers
 		k := 0.95 + 0.05*sheet.progress
@@ -1069,6 +1426,21 @@ func (renderer *sheetRenderer) Layout(size fyne.Size) {
 		}
 		panelPos = fyne.NewPos(box.pos.X+(panelSize.Width-w)/2, originY+(box.pos.Y-originY)*k)
 		panelSize = fyne.NewSize(w, h)
+	} else {
+		// A dialog settles from slightly smaller, centred, as it rises.
+		k := 0.965 + 0.035*sheet.progress
+		w, h := panelSize.Width*k, panelSize.Height*k
+		panelPos = fyne.NewPos(box.pos.X+(panelSize.Width-w)/2, box.pos.Y+(panelSize.Height-h)/2)
+		panelSize = fyne.NewSize(w, h)
+	}
+	renderer.layoutGlass(size, box, panelPos, panelSize)
+	if sheet.menu { // under the panel; behind a dialog, the whole window
+		sheet.live.Move(panelPos)
+		sheet.live.Resize(panelSize)
+		sheet.live.CornerRadius = sheet.panel.CornerRadius
+	} else {
+		sheet.live.Move(fyne.Position{})
+		sheet.live.Resize(size)
 	}
 	sheet.panel.Move(panelPos)
 	sheet.panel.Resize(panelSize)
@@ -1076,6 +1448,75 @@ func (renderer *sheetRenderer) Layout(size fyne.Size) {
 	pad := sheet.pad()
 	sheet.content.Move(box.pos.AddXY(pad, pad))
 	sheet.content.Resize(fyne.NewSize(box.size.X-2*pad, box.size.Y-2*pad))
+}
+
+// windowResized follows the window's new size while the sheet is open: a
+// menu goes back beside its trigger, wherever the new layout put it (one
+// that is hidden meanwhile keeps the place it had), and the frosted copy of
+// the window is taken again, since the old one no longer matches it.
+func (renderer *sheetRenderer) windowResized(size fyne.Size) {
+	sheet := renderer.dialog
+	sheet.openSize = size
+	// Fyne resizes the overlays before the window's content: the trigger
+	// and what the glass shows have their new place on the next turn.
+	go fyne.Do(func() {
+		if !sheet.open || sheet.openSize != size {
+			return
+		}
+		if sheet.anchor != nil && sheet.anchor.Visible() && sheet.anchor.Size().Width > 0 {
+			sheet.anchorAt = fyne.CurrentApp().Driver().AbsolutePositionForObject(sheet.anchor)
+			sheet.anchorSz = sheet.anchor.Size()
+		}
+		if sheet.chrome != nil { // the buttons follow the window's new width
+			sheet.chrome = sheet.titleChrome()
+		}
+		if sheet.glass != nil && !sheet.live.Visible() {
+			// The capture draws the whole window: the sheet steps out of it.
+			sheet.BaseWidget.Hide()
+			glass, _ := frostedBackdrop(sheet.canvas)
+			sheet.BaseWidget.Show()
+			sheet.glass, sheet.frostAt = glass, rect{}
+		}
+		renderer.Refresh()
+	})
+}
+
+// layoutGlass places the frosted window: all of it behind a dialog, the
+// part under the panel behind a menu (cut once for the panel's final place;
+// while it zooms in, the cut is only stretched).
+func (renderer *sheetRenderer) layoutGlass(size fyne.Size, box rect, panelPos fyne.Position, panelSize fyne.Size) {
+	sheet := renderer.dialog
+	if sheet.glass == nil || size.Width <= 0 {
+		sheet.backdrop.Hide()
+		sheet.frost.Hide()
+		return
+	}
+	if !sheet.menu {
+		if sheet.backdrop.Image != sheet.glass {
+			sheet.backdrop.Image = sheet.glass
+			sheet.backdrop.Refresh()
+		}
+		sheet.backdrop.Move(fyne.Position{})
+		sheet.backdrop.Resize(size)
+		sheet.backdrop.Show()
+		return
+	}
+	if sheet.frostAt != box {
+		sheet.frostAt = box
+		scale := float32(sheet.glass.Rect.Dx()) / size.Width
+		cut := image.Rect(int(box.pos.X*scale), int(box.pos.Y*scale), int((box.pos.X+box.size.X)*scale)+1, int((box.pos.Y+box.size.Y)*scale)+1)
+		// A copy at the origin: Fyne draws a sub-image (its bounds elsewhere) as nothing.
+		cut = cut.Intersect(sheet.glass.Rect)
+		piece := image.NewNRGBA(image.Rect(0, 0, cut.Dx(), cut.Dy()))
+		draw.Draw(piece, piece.Rect, sheet.glass, cut.Min, draw.Src)
+		// Brighter than behind a dialog: what the menu covers shows through it.
+		vibrancy(piece, 1.15, glassBrightness(1.45))
+		sheet.frost.Image = piece
+		sheet.frost.Refresh()
+	}
+	sheet.frost.Move(panelPos)
+	sheet.frost.Resize(panelSize)
+	sheet.frost.Show()
 }
 
 func (renderer *sheetRenderer) MinSize() fyne.Size { return fyne.NewSize(0, 0) }
@@ -1093,26 +1534,57 @@ func (renderer *sheetRenderer) Refresh() {
 		sheet.dim.FillColor = color.Transparent
 		sheet.panel.FillColor = withAlpha(colPopover, o)
 		sheet.panel.StrokeColor = withAlpha(colPopBorder, o)
-		sheet.panel.CornerRadius = 10
+		sheet.panel.CornerRadius = rounded(10)
 		if sheet.columns {
 			sheet.panel.FillColor = withAlpha(colSurface, o)
 			sheet.panel.StrokeColor = withAlpha(colBorder, o)
-			sheet.panel.CornerRadius = 14
+			sheet.panel.CornerRadius = rounded(14)
+		}
+		if sheet.live.Visible() { // the theme's blur: its tint, fading in
+			sheet.panel.FillColor = withAlpha(sheet.liveTint, o)
+			sheet.panel.StrokeColor = withAlpha(glassEdge, o)
+			sheet.panel.CornerRadius += 2
+		} else if sheet.glass != nil { // frosted glass: the tint lets the blurred window through
+			base := colPopover
+			if sheet.columns {
+				base = colSurface
+			}
+			sheet.panel.FillColor = glassTint(base, o)
+			sheet.panel.StrokeColor = withAlpha(glassEdge, o) // glass catching the light
+			sheet.panel.CornerRadius += 2
+			sheet.frost.Translucency = float64(1 - o)
+			sheet.frost.CornerRadius = sheet.panel.CornerRadius
 		}
 		sheet.shadow.setOpacity(o)
-		// Items follow the surface slightly later, so the panel leads.
-		itemAlpha := fyne.Min(1, fyne.Max(0, (o-0.25)/0.75))
-		for _, item := range sheet.items {
+		// Items follow the surface, one after the other, so the panel leads
+		// and the rows cascade in after it.
+		for i, item := range sheet.items {
+			itemAlpha := fyne.Min(1, fyne.Max(0, (o-0.2-0.07*float32(min(i, 6)))/0.5))
+			if sheet.closing {
+				itemAlpha = o // closing: everything fades together
+			}
 			if item.alpha != itemAlpha {
 				item.alpha = itemAlpha
 				item.Refresh()
 			}
 		}
 	} else {
-		sheet.dim.FillColor = color.NRGBA{A: uint8(150 * o)}
+		sheet.dim.FillColor = color.NRGBA{A: uint8(dimAlpha(150) * o)}
 		sheet.panel.FillColor = colSurface
+		if sheet.glass != nil { // the frosted window, already darkened, fades in under a lighter dim
+			sheet.dim.FillColor = color.NRGBA{A: uint8(dimAlpha(55) * o)}
+			sheet.backdrop.Translucency = float64(1 - o)
+			sheet.panel.FillColor = color.NRGBA{R: colSurface.R, G: colSurface.G, B: colSurface.B, A: 0xe0} // a pane of glass too
+		}
+		if sheet.live.Visible() {
+			sheet.dim.FillColor = color.NRGBA{A: uint8(dimAlpha(55) * o)}
+			sheet.panel.FillColor = sheet.liveTint
+		}
 		sheet.panel.StrokeColor = colBorder
-		sheet.panel.CornerRadius = 14
+		if sheet.glass != nil || sheet.live.Visible() {
+			sheet.panel.StrokeColor = glassEdge
+		}
+		sheet.panel.CornerRadius = rounded(14)
 		sheet.shadow.setOpacity(1)
 	}
 	// Moving the content is enough to repaint it: refreshing the whole dialog
@@ -1121,12 +1593,26 @@ func (renderer *sheetRenderer) Refresh() {
 	sheet.dim.Refresh()
 	sheet.shadow.refresh()
 	sheet.panel.Refresh()
+	if sheet.glass != nil {
+		canvas.Refresh(sheet.backdrop)
+		canvas.Refresh(sheet.frost)
+	}
 }
 
 func (renderer *sheetRenderer) Objects() []fyne.CanvasObject {
-	objects := []fyne.CanvasObject{renderer.dialog.dim}
+	objects := []fyne.CanvasObject{renderer.dialog.backdrop}
+	if !renderer.dialog.menu {
+		objects = append(objects, renderer.dialog.live) // the window blurred, then dimmed
+	}
+	objects = append(objects, renderer.dialog.dim)
+	if renderer.dialog.chrome != nil {
+		objects = append(objects, renderer.dialog.chrome)
+	}
 	objects = append(objects, renderer.dialog.shadow.objects()...)
-	objects = append(objects, renderer.dialog.panel, renderer.dialog.content)
+	if renderer.dialog.menu {
+		objects = append(objects, renderer.dialog.live)
+	}
+	objects = append(objects, renderer.dialog.frost, renderer.dialog.panel, renderer.dialog.content)
 	return objects
 }
 
@@ -1199,8 +1685,8 @@ func (pickerControl *picker) show() {
 	}
 	var content fyne.CanvasObject = list
 	if len(pickerControl.Options) > 9 {
-		scroll := newKineticVScroll(list)
-		scroll.SetMinSize(fyne.NewSize(list.MinSize().Width, 9*list.Objects[0].MinSize().Height))
+		scroll := newKineticVScroll(clearOfBar(list))
+		scroll.SetMinSize(fyne.NewSize(list.MinSize().Width+barRoom, 9*list.Objects[0].MinSize().Height))
 		content = scroll
 	}
 	width := fyne.Max(content.MinSize().Width+10, 200)
@@ -1259,12 +1745,10 @@ func fadeRow(row *tapRow, to float32, anim **fyne.Animation) {
 		(*anim).Stop()
 	}
 	from := row.alpha
-	*anim = fyne.NewAnimation(140*time.Millisecond, func(p float32) {
+	*anim = motion(140*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
 		row.alpha = from + (to-from)*p
 		row.Refresh()
 	})
-	(*anim).Curve = fyne.AnimationEaseOut
-	(*anim).Start()
 }
 
 // menuAction is one entry of a context menu.
@@ -1274,11 +1758,23 @@ type menuAction struct {
 	icon    fyne.Resource
 	checked bool // marks the active choice of a mode menu
 	danger  bool
+	group   string // actions sharing one form a group: the filter keeps the first with any of them
 	run     func()
 }
 
+// A menu longer than this gets a filter field, and scrolls past menuRows.
+const (
+	menuFilterAt = 12
+	menuRows     = 12
+)
+
 // showMenu opens a web-style popover menu of actions next to anchor.
 func showMenu(window fyne.Window, anchor fyne.CanvasObject, actions []menuAction) *sheet {
+	return showMenuOf(window, anchor, actions, false)
+}
+
+// showMenuOf is showMenu, its panel opaque when solid.
+func showMenuOf(window fyne.Window, anchor fyne.CanvasObject, actions []menuAction, solid bool) *sheet {
 	list := container.New(layout.NewCustomPaddedVBoxLayout(2))
 	var menu *sheet
 	var items []*tapRow
@@ -1307,13 +1803,81 @@ func showMenu(window fyne.Window, anchor fyne.CanvasObject, actions []menuAction
 		items = append(items, item)
 		list.Add(item)
 	}
-	menu = newSheet(window.Canvas(), list, fyne.Max(list.MinSize().Width+10, 200))
-	menu.menu = true
+	var content fyne.CanvasObject = list
+	var field *keyEntry
+	if len(items) > menuFilterAt {
+		scroll := newKineticVScroll(clearOfBar(list))
+		scroll.SetMinSize(fyne.NewSize(0, menuRows*(items[0].MinSize().Height+2)))
+		field = newKeyEntry()
+		field.SetPlaceHolder("Filter")
+		field.OnChanged = func(text string) {
+			menu.items = filterMenu(actions, items, text)
+			list.Refresh()
+			scroll.ScrollToTop()
+			menu.highlight(0)
+		}
+		// The arrows, Enter and Escape still drive the menu while typing.
+		field.onKey = func(key *fyne.KeyEvent) bool {
+			switch key.Name {
+			case fyne.KeyUp, fyne.KeyDown, fyne.KeyReturn, fyne.KeyEnter, fyne.KeyEscape:
+				menu.TypedKey(key)
+				return true
+			}
+			return false
+		}
+		content = container.NewBorder(padded(2, 6, 2, 2, field), nil, nil, nil, scroll)
+	}
+	menu = newSheet(window.Canvas(), content, fyne.Max(list.MinSize().Width+10, 240))
+	menu.menu, menu.solid = true, solid
 	menu.anchor = anchor
 	menu.items = items
 	menu.Show()
-	window.Canvas().Focus(menu)
+	if field != nil {
+		window.Canvas().Focus(field)
+	} else {
+		window.Canvas().Focus(menu)
+	}
 	return menu
+}
+
+// filterMenu shows the actions holding every word of text, with the first
+// action of their group, and returns the rows left.
+func filterMenu(actions []menuAction, items []*tapRow, text string) []*tapRow {
+	var shown []*tapRow
+	for i, keep := range menuMatches(actions, text) {
+		if keep {
+			items[i].alpha = 1 // hidden while the menu faded in, it missed the fade
+			items[i].Show()
+			shown = append(shown, items[i])
+		} else {
+			items[i].Hide()
+		}
+	}
+	return shown
+}
+
+// menuMatches says which actions a filter keeps: those whose label, detail
+// or group's first label hold every word, and the first of a group that
+// keeps any.
+func menuMatches(actions []menuAction, text string) []bool {
+	words := strings.Fields(strings.ToLower(text))
+	head := map[string]int{}
+	keep := make([]bool, len(actions))
+	for i, action := range actions {
+		match := strings.ToLower(action.label + " " + action.detail)
+		if action.group != "" {
+			first, seen := head[action.group]
+			if !seen {
+				head[action.group], first = i, i
+			}
+			match += " " + strings.ToLower(actions[first].label)
+		}
+		keep[i] = containsAll(match, words)
+		if keep[i] && action.group != "" {
+			keep[head[action.group]] = true
+		}
+	}
+	return keep
 }
 
 var blankIcon = fyne.NewStaticResource("1loop-blank.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>`))
@@ -1327,6 +1891,7 @@ type tipLayer struct {
 	layer  *fyne.Container
 	bg     *canvas.Rectangle
 	lines  []*canvas.Text
+	inks   []color.NRGBA // each text's colour at full opacity
 	anchor fyne.CanvasObject
 	alpha  float32
 	anim   *fyne.Animation
@@ -1335,12 +1900,46 @@ type tipLayer struct {
 
 func newTipLayer() *tipLayer {
 	tooltip := &tipLayer{bg: canvas.NewRectangle(colRaised)}
-	tooltip.bg.CornerRadius = 8
+	tooltip.bg.CornerRadius = rounded(8)
 	tooltip.bg.StrokeColor = colPopBorder
 	tooltip.bg.StrokeWidth = 1
-	tooltip.layer = container.NewWithoutLayout(tooltip.bg)
+	tooltip.layer = container.New(tipLayout{}, tooltip.bg)
 	tooltip.layer.Hide()
 	return tooltip
+}
+
+// tipLayout leaves the hint where placeAt puts it and asks for no room: a
+// container without a layout is as big as its widest child, and a long
+// hint made the whole window that wide.
+type tipLayout struct{}
+
+func (tipLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.NewSize(0, 0) }
+func (tipLayout) Layout([]fyne.CanvasObject, fyne.Size) {}
+
+// tipWidth is the widest a hint's line gets before it wraps.
+const tipWidth = 360
+
+// wrapTip breaks the plain lines wider than tipWidth at spaces; a line of
+// several colours stays as it is.
+func wrapTip(lines [][]tipRun) [][]tipRun {
+	var wrapped [][]tipRun
+	for _, line := range lines {
+		if len(line) != 1 || fyne.MeasureText(line[0].text, 12.5, fyne.TextStyle{}).Width <= tipWidth {
+			wrapped = append(wrapped, line)
+			continue
+		}
+		current := ""
+		for _, word := range strings.Fields(line[0].text) {
+			if next := strings.TrimSpace(current + " " + word); current == "" || fyne.MeasureText(next, 12.5, fyne.TextStyle{}).Width <= tipWidth {
+				current = next
+				continue
+			}
+			wrapped = append(wrapped, []tipRun{{current, line[0].ink}})
+			current = word
+		}
+		wrapped = append(wrapped, []tipRun{{current, line[0].ink}})
+	}
+	return wrapped
 }
 
 // show displays text (one hint per line) above anchor after a short delay,
@@ -1354,34 +1953,75 @@ func (tooltip *tipLayer) show(anchor fyne.CanvasObject, text string) {
 	})
 }
 
-func (tooltip *tipLayer) place(anchor fyne.CanvasObject, text string) {
-	tooltip.bg.Move(fyne.NewPos(0, 0))
-	tooltip.anchor = anchor
-	tooltip.layer.Objects = []fyne.CanvasObject{tooltip.bg}
-	tooltip.lines = nil
-	width, height := float32(0), float32(0)
+// tipRun is a piece of a hint's line in its own colour.
+type tipRun struct {
+	text string
+	ink  color.NRGBA
+}
+
+// tipLines is a plain hint: its first line bright, the others muted.
+func tipLines(text string) [][]tipRun {
+	var lines [][]tipRun
 	for i, line := range strings.Split(text, "\n") {
 		ink := colText
 		if i > 0 {
 			ink = colMuted
 		}
-		label := textLine(line, 12.5, withAlpha(ink, quantize(tooltip.alpha, 4))) // the fade brings it up
-		size := label.MinSize()
-		label.Move(fyne.NewPos(10, 6+height))
-		width = fyne.Max(width, size.Width)
-		height += size.Height
-		tooltip.lines = append(tooltip.lines, label)
-		tooltip.layer.Objects = append(tooltip.layer.Objects, label)
+		lines = append(lines, []tipRun{{line, ink}})
+	}
+	return lines
+}
+
+// showAt is show for a point of the window rather than a control, with
+// coloured lines: the hint sits above it.
+func (tooltip *tipLayer) showAt(at fyne.Position, lines [][]tipRun) {
+	if tooltip.layer.Visible() && tooltip.anchor == nil { // already up: change its text at once
+		tooltip.placeAt(at, fyne.NewSize(1, 14), lines)
+		return
+	}
+	if tooltip.delay != nil {
+		tooltip.delay.Stop()
+	}
+	tooltip.delay = time.AfterFunc(220*time.Millisecond, func() {
+		fyne.Do(func() { tooltip.placeAt(at, fyne.NewSize(1, 14), lines) })
+	})
+}
+
+func (tooltip *tipLayer) place(anchor fyne.CanvasObject, text string) {
+	tooltip.placeAt(fyne.CurrentApp().Driver().AbsolutePositionForObject(anchor), anchor.Size(), tipLines(text))
+	tooltip.anchor = anchor
+}
+
+// placeAt puts the hint over the area at (absolute) of the given size.
+func (tooltip *tipLayer) placeAt(at fyne.Position, area fyne.Size, lines [][]tipRun) {
+	tooltip.bg.Move(fyne.NewPos(0, 0))
+	tooltip.anchor = nil
+	tooltip.layer.Objects = []fyne.CanvasObject{tooltip.bg}
+	tooltip.lines, tooltip.inks = nil, nil
+	width, height := float32(0), float32(0)
+	for _, line := range wrapTip(lines) {
+		x, tall := float32(0), float32(0)
+		for _, run := range line {
+			label := textLine(run.text, 12.5, withAlpha(run.ink, quantize(tooltip.alpha, 4))) // the fade brings it up
+			size := label.MinSize()
+			label.Move(fyne.NewPos(10+x, 6+height))
+			x += size.Width
+			tall = fyne.Max(tall, size.Height)
+			tooltip.lines = append(tooltip.lines, label)
+			tooltip.inks = append(tooltip.inks, run.ink)
+			tooltip.layer.Objects = append(tooltip.layer.Objects, label)
+		}
+		width = fyne.Max(width, x)
+		height += tall
 	}
 	box := fyne.NewSize(width+20, height+12)
-	at := fyne.CurrentApp().Driver().AbsolutePositionForObject(anchor)
 	origin := fyne.CurrentApp().Driver().AbsolutePositionForObject(tooltip.layer)
 	limit := tooltip.layer.Size()
-	x := at.X - origin.X + (anchor.Size().Width-box.Width)/2
+	x := at.X - origin.X + (area.Width-box.Width)/2
 	x = fyne.Max(8, fyne.Min(x, limit.Width-box.Width-8))
 	y := at.Y - origin.Y - box.Height - 8
 	if y < 8 {
-		y = at.Y - origin.Y + anchor.Size().Height + 8
+		y = at.Y - origin.Y + area.Height + 8
 	}
 	tooltip.bg.Resize(box)
 	for _, object := range tooltip.layer.Objects {
@@ -1409,18 +2049,14 @@ func (tooltip *tipLayer) fade(to float32) {
 		tooltip.anim.Stop()
 	}
 	from := tooltip.alpha
-	tooltip.anim = fyne.NewAnimation(120*time.Millisecond, func(p float32) {
+	tooltip.anim = motion(120*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
 		tooltip.alpha = from + (to-from)*p
 		tooltip.bg.FillColor = withAlpha(colRaised, tooltip.alpha)
 		tooltip.bg.StrokeColor = withAlpha(colPopBorder, tooltip.alpha)
 		tooltip.bg.Refresh()
 		step := quantize(tooltip.alpha, 4)
 		for i, line := range tooltip.lines {
-			ink := colText
-			if i > 0 {
-				ink = colMuted
-			}
-			if c := withAlpha(ink, step); line.Color != c {
+			if c := withAlpha(tooltip.inks[i], step); line.Color != c {
 				line.Color = c
 				line.Refresh()
 			}
@@ -1429,8 +2065,6 @@ func (tooltip *tipLayer) fade(to float32) {
 			tooltip.layer.Hide()
 		}
 	})
-	tooltip.anim.Curve = fyne.AnimationEaseOut
-	tooltip.anim.Start()
 }
 
 // ---------------------------------------------------------------------------
@@ -1528,12 +2162,43 @@ func resizeEdges(window fyne.Window) fyne.CanvasObject {
 	return edges
 }
 
-func windowControls(window fyne.Window, quit func()) fyne.CanvasObject {
+// windowControls builds a custom title bar's buttons; shown says while its
+// title bar is the one on screen (1loop's or Loopy's, in the same window).
+func windowControls(window fyne.Window, quit func(), shown func() bool) fyne.CanvasObject {
+	box := windowButtons(window, quit)
+	titleBars = append(titleBars, &titleBar{window: window, controls: box, quit: quit, shown: shown})
+	return box
+}
+
+// windowButtons are the minimize, maximize and close buttons.
+func windowButtons(window fyne.Window, quit func()) *fyne.Container {
 	minimize := newRow("", iconMinimize, styleWindow, func() { windowMinimize(window) })
 	maximize := newRow("", iconMaximize, styleWindow, func() { windowToggleMaximize(window) })
 	closeButton := newRow("", iconClose, styleWindow, quit)
 	closeButton.hoverFill = colClose
 	return container.New(layout.NewCustomPaddedHBoxLayout(2), minimize, maximize, closeButton)
+}
+
+// titleBar is a custom title bar's buttons: a dialog draws its own over
+// them (sheet.titleChrome), so 1loop can always be moved and closed.
+type titleBar struct {
+	window   fyne.Window
+	controls *fyne.Container
+	quit     func()
+	shown    func() bool
+}
+
+var titleBars []*titleBar
+
+// titleBarOf is the title bar on screen in a window, nil without a custom
+// one: 1loop's or Loopy's, whichever space is shown.
+func titleBarOf(c fyne.Canvas) *titleBar {
+	for _, bar := range slices.Backward(titleBars) {
+		if bar.window.Canvas() == c && bar.controls.Visible() && (bar.shown == nil || bar.shown()) {
+			return bar
+		}
+	}
+	return nil
 }
 
 // tapArea makes what is under it clickable, without drawing anything.

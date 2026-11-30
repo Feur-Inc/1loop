@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 import (
@@ -20,7 +22,7 @@ func (chat *serverChat) applyBranch(state agent.VersionState) {
 func (server *headlessServer) replaceLocked(chat *serverChat) {
 	server.broadcastLocked("replace", map[string]string{"chat": chat.ID})
 	server.changedLocked(chat, -1)
-	server.broadcastLocked("chats", map[string]any{"chats": server.summariesLocked()})
+	server.broadcastLocked("chats", server.chatsEventLocked())
 }
 
 func (server *headlessServer) editMessage(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +60,7 @@ func (server *headlessServer) editMessage(w http.ResponseWriter, r *http.Request
 	if args.Action == "edit" {
 		text = strings.TrimSpace(args.Text)
 	}
-	if text == "" && len(item.Images) == 0 {
+	if text == "" && len(item.Images) == 0 && len(item.Files) == 0 {
 		core.Fail(w, 400, "Nothing to send")
 		return
 	}
@@ -66,9 +68,9 @@ func (server *headlessServer) editMessage(w http.ResponseWriter, r *http.Request
 	id := state.ForkMessage(index, args.Action == "retry")
 	chat.applyBranch(state)
 	chat.queue, chat.steer = nil, nil
-	chat.Cache, chat.review = &agent.ContextCache{}, nil
+	chat.Cache, chat.Compaction, chat.review = &agent.ContextCache{}, &agent.CompactionState{}, nil
 	server.replaceLocked(chat)
-	server.runWithIDLocked(chat, agent.Message{Role: "user", Content: text, Images: item.Images}, id)
+	server.runWithIDLocked(chat, agent.PromptMessage(text, item.Images, item.Files), id)
 	core.WriteJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -99,7 +101,7 @@ func (server *headlessServer) selectVersion(w http.ResponseWriter, r *http.Reque
 	}
 	chat.applyBranch(state)
 	chat.queue, chat.steer = nil, nil
-	chat.Cache, chat.review = &agent.ContextCache{}, nil
+	chat.Cache, chat.Compaction, chat.review = &agent.ContextCache{}, &agent.CompactionState{}, nil
 	server.replaceLocked(chat)
 	core.WriteJSON(w, 200, map[string]bool{"ok": true})
 }

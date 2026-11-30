@@ -1,9 +1,14 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
+import androidx.compose.material3.ripple
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -45,9 +50,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -104,49 +109,16 @@ fun EffortSlider(steps: Int, index: Int, onChange: (Int) -> Unit) {
         val span = size.width - 2 * inset
         fun stopX(i: Float) = if (steps < 2) inset else inset + span * i / (steps - 1)
         val radius = CornerRadius(h / 2, h / 2)
-        drawRoundRect(Color(0xFF333333), cornerRadius = radius)
+        drawRoundRect(Palette.track, cornerRadius = radius)
         val x = stopX(position.value)
         drawRoundRect(Palette.amber, size = Size(x + inset, h), cornerRadius = radius)
         for (i in 0 until steps) {
             val passed = i <= position.value + 0.01f
-            drawCircle(if (passed) Palette.ink.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.33f), 3.dp.toPx(), Offset(stopX(i.toFloat()), h / 2))
+            drawCircle(if (passed) Palette.ink.copy(alpha = 0.35f) else Palette.overlay.copy(alpha = 0.33f), 3.dp.toPx(), Offset(stopX(i.toFloat()), h / 2))
         }
         val thumb = 18.dp.toPx() + grow.dp.toPx()
         drawCircle(Color.Black.copy(alpha = 0.18f), thumb + 1.dp.toPx(), Offset(x, h / 2 + 1.dp.toPx()))
         drawCircle(Palette.text, thumb, Offset(x, h / 2))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Context use: amber for what is used, white for what is left. A tap shows
-// the figures (phones have no hover).
-
-@Composable
-fun ContextRing(used: Int, window: Int) {
-    var open by remember { mutableStateOf(false) }
-    val fraction = if (window > 0) (used.toFloat() / window).coerceIn(0f, 1f) else 0f
-    val sweep by animateFloatAsState(fraction * 360f, tween(400), label = "context")
-    Box {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(50)).clickable { open = true }, contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(17.dp)) {
-                val stroke = 3.dp.toPx()
-                val inset = stroke / 2
-                val arc = Size(size.width - stroke, size.height - stroke)
-                drawArc(Palette.text, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
-                if (sweep > 0f) drawArc(Palette.amber, -90f, sweep, false, Offset(inset, inset), arc, style = Stroke(stroke))
-            }
-        }
-        DropdownMenu(open, { open = false }, containerColor = Palette.raised) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                if (window <= 0) {
-                    Text("Context usage", style = Type.body.copy(fontSize = 14.sp))
-                    Text("Available once a model is selected", style = Type.small)
-                } else {
-                    Text("${(fraction * 100).toInt()}% of the context used", style = Type.body.copy(fontSize = 14.sp))
-                    Text("${tokens(used)} of ${tokens(window)} tokens", style = Type.small)
-                }
-            }
-        }
     }
 }
 
@@ -194,7 +166,8 @@ fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
     // The account whose models show: the chosen model's, until another is tapped.
     var picked by remember { mutableStateOf<String?>(null) }
     val shown = picked ?: model?.account ?: app.accounts.firstOrNull()?.id.orEmpty()
-    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassBackdrop()
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             if (app.accounts.isNotEmpty()) {
                 SheetCaption("Account")
@@ -225,30 +198,40 @@ fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
                     style = Type.small, modifier = Modifier.padding(start = 4.dp),
                 )
             }
-            for (option in options) {
-                val selected = option.label == model?.label
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) Palette.selected else Color.Transparent)
-                        .clickable { app.setModel(label = option.label) }.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(option.name, style = Type.body.copy(fontSize = 14.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(option.detail, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            for ((family, members) in modelFamilies(options)) {
+                if (family.isNotEmpty()) {
+                    Text(
+                        family, style = Type.caption.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 2.dp),
+                    )
+                }
+                for (option in members) {
+                    val selected = option.label == model?.label
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) Palette.selected else Color.Transparent)
+                            .clickable { app.setModel(label = option.label) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(option.name, style = Type.body.copy(fontSize = 14.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(option.detail, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (selected) Icon(Icons.check, null, tint = Palette.amber, modifier = Modifier.size(18.dp))
                     }
-                    if (selected) Icon(Icons.check, null, tint = Palette.amber, modifier = Modifier.size(18.dp))
                 }
             }
-            // The plan's speeds, only when it offers some (Standard, Fast…).
+            // The plan's speeds, only when it offers some, as one bolt button:
+            // each tap moves to the next speed, Standard then its tiers (Fast,
+            // Ultrafast…), then Standard again.
             if (model != null && model.tiers.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
                 SheetCaption("Speed")
                 val standard = if (model.defaultTier.isNotEmpty()) "default" else ""
+                val ids = listOf(standard) + model.tiers.map { it.id }
+                val names = listOf("Standard") + model.tiers.map { it.name }
                 val chosen = app.chatTier.ifEmpty { model.defaultTier }.ifEmpty { standard }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    SpeedChip("Standard", chosen == standard || chosen == "default") { app.setModel(tier = standard) }
-                    for (tier in model.tiers) SpeedChip(tier.name, chosen == tier.id) { app.setModel(tier = tier.id) }
-                }
+                val index = ids.indexOf(chosen).coerceAtLeast(0)
+                SpeedButton(names[index], index > 0) { app.setModel(tier = ids[(index + 1) % ids.size]) }
             }
             // Effort last, within the thumb's reach, as in ChatGPT's app.
             if (model != null && model.efforts.size > 1) {
@@ -273,12 +256,16 @@ fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
 }
 
 @Composable
-private fun SpeedChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        text, style = Type.small.copy(color = if (selected) Palette.ink else Palette.text),
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(if (selected) Palette.amber else Palette.raised).clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    )
+private fun SpeedButton(text: String, fast: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(if (fast) Palette.amber else Palette.raised).clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.bolt, null, tint = if (fast) Palette.ink else Palette.muted, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = Type.small.copy(color = if (fast) Palette.ink else Palette.text))
+    }
 }
 
 @Composable
@@ -291,11 +278,14 @@ private fun SheetCaption(text: String) {
 @Composable
 private fun AccountRow(account: Account, limits: AccountLimits?, selected: Boolean, onClick: () -> Unit) {
     val enabled = !(account.provider == "vllm" && account.problem.isNotEmpty())
+    val press = remember { MutableInteractionSource() }
     Column(
-        Modifier.fillMaxWidth().heightIn(min = 112.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) Palette.selected else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.pressScale(press, 0.98f).fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) Palette.selected else Color.Transparent)
+            .clickable(press, ripple(), enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            AccountIcon(account.provider, enabled)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     account.name, style = Type.body.copy(fontSize = 14.5.sp, color = if (enabled) Palette.text else Palette.faint),
@@ -315,6 +305,27 @@ private fun AccountRow(account: Account, limits: AccountLimits?, selected: Boole
     }
 }
 
+@Composable
+private fun AccountIcon(provider: String, enabled: Boolean) {
+    val resource = when (provider) {
+        "openai" -> R.drawable.provider_openai
+        "chatgptweb" -> R.drawable.provider_chatgptweb
+        "claudecode" -> R.drawable.provider_claudecode
+        "antigravity" -> R.drawable.provider_antigravity
+        "openrouter" -> R.drawable.provider_openrouter
+        "vllm" -> R.drawable.provider_vllm
+        else -> null
+    }
+    if (resource != null) {
+        Image(
+            painterResource(resource), contentDescription = null,
+            modifier = Modifier.size(26.dp), alpha = if (enabled) 1f else 0.5f,
+        )
+    } else {
+        Icon(Icons.plug, null, tint = Palette.muted, modifier = Modifier.size(26.dp))
+    }
+}
+
 private val resetFormat = SimpleDateFormat("dd/MM HH:mm", Locale.ROOT)
 
 @Composable
@@ -329,7 +340,7 @@ private fun LimitGauge(window: LimitWindow) {
                 style = Type.caption.copy(color = if (low) Palette.danger else Palette.text, fontWeight = FontWeight.SemiBold),
             )
         }
-        Box(Modifier.padding(vertical = 5.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF333333))) {
+        Box(Modifier.padding(vertical = 5.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.track)) {
             Box(Modifier.fillMaxWidth((window.left / 100f).coerceIn(0f, 1f)).fillMaxHeight().background(if (low) Palette.danger else Palette.amber))
         }
         Text(if (window.reset > 0) "↻ " + resetFormat.format(Date(window.reset)) else "Reset not provided", style = Type.caption, maxLines = 1)
@@ -354,7 +365,8 @@ fun ApprovalChip(app: RemoteApp) {
             Spacer(Modifier.width(6.dp))
             Text(if (yolo) "YOLO" else if (auto) "Auto" else "Approval", style = Type.small.copy(color = ink))
         }
-        DropdownMenu(open, { open = false }, containerColor = Palette.popover) {
+        if (open) GlassMenuOpen()
+        DropdownMenu(open, { open = false }, containerColor = Color.Transparent, modifier = Modifier.glassMenu(Palette.popover), border = GlassEdge, shape = GlassMenuShape) {
             ModeItem(Icons.shield, "Approval required", "Ask before each command and edit", !yolo && !auto) { app.chooseApprovalMode("approval"); open = false }
             if (app.autoMode) { // a computer older than this app may not offer it
                 ModeItem(Icons.shieldCheck, "Auto mode", "Approves safe actions, asks you for risky ones", auto) { app.chooseApprovalMode("auto"); open = false }

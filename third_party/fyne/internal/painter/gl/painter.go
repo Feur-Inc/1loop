@@ -17,6 +17,9 @@ type Painter interface {
 	Init()
 	// Capture requests that the specified canvas be drawn to an in-memory image
 	Capture(fyne.Canvas) image.Image
+	// CaptureFrame reads the frame just painted, before it is shown: what
+	// the front buffer holds after a swap is undefined on many drivers.
+	CaptureFrame(fyne.Canvas) image.Image
 	// Clear tells our painter to prepare a fresh paint
 	Clear()
 	// Free is used to indicate that a certain canvas object is no longer needed
@@ -31,6 +34,16 @@ type Painter interface {
 	StartClipping(fyne.Position, fyne.Size)
 	// StopClipping stops clipping paint actions.
 	StopClipping()
+	// StartRetained has the frame painted into a texture kept from one
+	// frame to the next; held says whether it holds the last frame, which
+	// may then be painted over in part, ok whether it is used at all.
+	// (1loop)
+	StartRetained() (held, ok bool)
+	// EndRetained copies the retained frame into the window. (1loop)
+	EndRetained()
+	// ForgetRetained says a frame was painted into the window instead:
+	// the retained one no longer holds the last. (1loop)
+	ForgetRetained()
 }
 
 // NewPainter creates a new GL based renderer for the provided canvas.
@@ -51,6 +64,15 @@ type painter struct {
 	roundRectangleProgram ProgramState
 	polygonProgram        ProgramState
 	arcProgram            ProgramState
+	userPrograms          map[string]*userProgram // canvas.Shader sources, compiled (1loop)
+	blur                  *blurState              // canvas.Blur's programs and textures (1loop)
+	blurFailed            bool
+	retain                *retained // the frame kept between frames (1loop)
+	retainFailed          bool
+	points                []float32 // vertex data, reused from object to object (1loop: coords)
+	clipping              bool      // a clip is on (1loop: the blur turns it off and back)
+	clip                  [4]int32  // and where
+	outWidth, outHeight   int
 	texScale              float32
 	pixScale              float32 // pre-calculate scale*texScale for each draw
 }
@@ -110,7 +132,8 @@ var _ Painter = (*painter)(nil)
 
 func (p *painter) Clear() {
 	r, g, b, a := theme.Color(theme.ColorNameBackground).RGBA()
-	p.ctx.ClearColor(float32(r)/max16bit, float32(g)/max16bit, float32(b)/max16bit, float32(a)/max16bit)
+	_ = a // 1loop: always opaque, a translucent background is laid over a shader (#464)
+	p.ctx.ClearColor(float32(r)/max16bit, float32(g)/max16bit, float32(b)/max16bit, 1)
 	p.ctx.Clear(bitColorBuffer | bitDepthBuffer)
 	p.logError()
 }
@@ -131,6 +154,7 @@ func (p *painter) SetFrameBufferScale(scale float32) {
 }
 
 func (p *painter) SetOutputSize(width, height int) {
+	p.outWidth, p.outHeight = width, height
 	p.ctx.Viewport(0, 0, width, height)
 	p.logError()
 }
@@ -138,14 +162,16 @@ func (p *painter) SetOutputSize(width, height int) {
 func (p *painter) StartClipping(pos fyne.Position, size fyne.Size) {
 	x := p.textureScale(pos.X)
 	y := p.textureScale(p.canvas.Size().Height - pos.Y - size.Height)
-	w := p.textureScale(size.Width)
-	h := p.textureScale(size.Height)
+	w := bmax(0, p.textureScale(size.Width)) // 1loop: a clip outside a partial frame's area is empty
+	h := bmax(0, p.textureScale(size.Height))
+	p.clipping, p.clip = true, [4]int32{int32(x), int32(y), int32(w), int32(h)}
 	p.ctx.Scissor(int32(x), int32(y), int32(w), int32(h))
 	p.ctx.Enable(scissorTest)
 	p.logError()
 }
 
 func (p *painter) StopClipping() {
+	p.clipping = false
 	p.ctx.Disable(scissorTest)
 	p.logError()
 }

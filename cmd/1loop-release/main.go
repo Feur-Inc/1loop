@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // Command 1loop-release signs 1loop's update manifest (internal/update).
 //
 //	1loop-release keygen KEY.pem
@@ -5,6 +7,14 @@
 //	    internal/update and the phone app.
 //	1loop-release manifest -key KEY.pem -version 1.2.3 -base URL -page URL -notes FILE platform=FILE...
 //	    prints the signed latest.json for those files, served under URL.
+//	1loop-release icons DIR [NAME]
+//	    renders the launcher icon in DIR/hicolor/NxN/apps/NAME.png (NAME is
+//	    io.github.Feur_Inc.OneLoop by default), for the Linux packages.
+//	1loop-release winres -version VERSION -file NAME.exe [-description TEXT] -o FILE.syso
+//	    writes the Windows resources of an exe, its icon and version
+//	    information, for go build to link (packaging/windows, packaging/server).
+//	1loop-release setup -program FILE.exe -app 1loop.exe -o FILE.exe
+//	    puts the app in the Windows setup (cmd/1loop-setup).
 package main
 
 import (
@@ -34,7 +44,7 @@ const inAppEnd = "<!-- end of the in-app notes -->"
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: 1loop-release keygen KEY.pem | manifest …")
+		fail("usage: 1loop-release keygen KEY.pem | manifest … | icons DIR [NAME] | winres … | setup …")
 	}
 	switch os.Args[1] {
 	case "keygen":
@@ -44,6 +54,12 @@ func main() {
 		keygen(os.Args[2])
 	case "manifest":
 		manifest(os.Args[2:])
+	case "icons":
+		icons(os.Args[2:])
+	case "winres":
+		winres(os.Args[2:])
+	case "setup":
+		setup(os.Args[2:])
 	default:
 		fail("unknown command " + os.Args[1])
 	}
@@ -111,8 +127,8 @@ func manifest(args []string) {
 		notes, _, _ = strings.Cut(string(raw), inAppEnd)
 		notes = strings.TrimSpace(notes)
 	}
-	out := update.Manifest{Version: *version, Code: update.Code(*version), Date: time.Now().UTC().Format("2006-01-02"),
-		Notes: notes, Page: *page, Files: map[string]update.File{}}
+	out := update.Manifest{Version: *version, Code: update.Code(*version), AndroidCode: update.AndroidCode(*version),
+		Date: time.Now().UTC().Format("2006-01-02"), Notes: notes, Page: *page, Files: map[string]update.File{}}
 	for _, argument := range flags.Args() {
 		platform, path, found := strings.Cut(argument, "=")
 		if !found {

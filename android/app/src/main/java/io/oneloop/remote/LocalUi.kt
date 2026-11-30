@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.ripple
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -37,6 +41,7 @@ import org.json.JSONObject
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,26 +63,42 @@ import androidx.compose.ui.unit.sp
 // back; LocalRuntime does the work.
 
 // ---------------------------------------------------------------------------
-// Where 1loop works: always the three, whatever is installed.
+// The targets to link: always the three, whatever is installed. The phone
+// links several (#380): the projects then come from every linked target.
 
 @Composable
-fun ModeScreen(onSelect: (ExecutionTarget) -> Unit) {
+fun ModeScreen(onSelect: (ExecutionTarget) -> Unit, linked: List<LinkedTarget> = emptyList(), onBack: (() -> Unit)? = null) {
+    if (onBack != null) BackHandler(onBack = onBack)
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(56.dp))
+        if (onBack != null) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                RoundButton(Icons.back, Color.Transparent, Palette.muted, description = "Back", onClick = onBack)
+            }
+            Spacer(Modifier.height(8.dp))
+        } else Spacer(Modifier.height(56.dp))
         RingMark(64.dp)
         Spacer(Modifier.height(20.dp))
-        Text("Where should 1loop work?", style = Type.headline, textAlign = TextAlign.Center)
+        Text(if (linked.isEmpty()) "Link where 1loop works" else "Link a target", style = Type.headline, textAlign = TextAlign.Center)
         Spacer(Modifier.height(6.dp))
-        Text("Choose where to run your agent.", style = Type.small.copy(fontSize = 15.sp), textAlign = TextAlign.Center)
+        Text(
+            "Your projects come from every target you link. You can link more later from the menu.",
+            style = Type.small.copy(fontSize = 15.sp), textAlign = TextAlign.Center,
+        )
+        if (linked.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text("Linked: " + linked.joinToString(", ") { it.name }, style = Type.caption.copy(color = Palette.muted), textAlign = TextAlign.Center)
+        }
         Spacer(Modifier.height(28.dp))
         Column(Modifier.widthIn(max = 520.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ModeCard(Icons.server, "Remote server", "A 1loop server, over HTTPS.") { onSelect(ExecutionTarget.RemoteServer) }
             ModeCard(Icons.computer, "Remote desktop", "1loop on your computer, on this Wi-Fi.") { onSelect(ExecutionTarget.RemoteDesktop) }
-            ModeCard(Icons.phone, "Local phone", "On this phone, with Debian. The setup is optional.") { onSelect(ExecutionTarget.LocalPhone) }
+            if (linked.none { it.kind == TargetKind.Phone }) {
+                ModeCard(Icons.phone, "Local phone", "On this phone, with Debian. The setup is optional.") { onSelect(ExecutionTarget.LocalPhone) }
+            }
         }
         Spacer(Modifier.height(32.dp))
     }
@@ -85,9 +106,10 @@ fun ModeScreen(onSelect: (ExecutionTarget) -> Unit) {
 
 @Composable
 private fun ModeCard(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)
-            .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp)).clickable(onClick = onClick)
+        Modifier.pressScale(press, 0.98f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)
+            .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp)).clickable(press, ripple(), onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -106,12 +128,12 @@ private fun ModeCard(icon: ImageVector, title: String, detail: String, onClick: 
 @Composable
 fun LocalSetupScreen(
     status: LocalStatus, onPrepare: (String) -> Unit, onStart: () -> Unit, onBack: () -> Unit,
-    starting: Boolean = false, problem: String? = null,
+    starting: Boolean = false, problem: String? = null, onManageLinux: (() -> Unit)? = null,
 ) {
-    BackHandler(onBack = onBack)
+    val back = predictiveBack(onBack = onBack)
     val pending = status.steps.filter { it.state != StepState.Done }
     Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
+        back.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -150,6 +172,8 @@ fun LocalSetupScreen(
                 modifier = Modifier.padding(top = 10.dp),
             )
         }
+        // A Debian that no longer starts can still be cleaned or reset.
+        onManageLinux?.let { Box(Modifier.padding(top = 18.dp)) { Pill("Manage Linux", onClick = it) } }
         Spacer(Modifier.height(32.dp))
     }
 }
@@ -234,6 +258,70 @@ fun LocalAdbSection(
     }
 }
 
+// ---------------------------------------------------------------------------
+// The agent's work profile: where Phone Use's hidden session opens apps, apart
+// from the user's data. Only the profile 1loop created is shown and removed;
+// an employer's work profile is never touched.
+
+@Composable
+fun WorkProfileSection(local: LocalRuntime, state: LocalAdbState, modifier: Modifier = Modifier) {
+    if (!state.allowed || !state.connected) return
+    val scope = rememberCoroutineScope()
+    var profile by remember { mutableStateOf<Int?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.connected) {
+        profile = runCatching { local.workProfile() }.getOrNull()
+        loaded = true
+    }
+    fun act(action: suspend () -> Int?) {
+        busy = true
+        problem = null
+        scope.launch {
+            try { profile = action() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { problem = failure.message ?: "Android refused." }
+            finally { busy = false; confirming = false }
+        }
+    }
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)
+            .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Work profile for the agent", style = Type.body.copy(fontWeight = FontWeight.Medium))
+        Text(
+            when {
+                busy -> "Working…"
+                !loaded -> "Checking…"
+                profile != null -> "Created (Android user $profile). The agent opens its apps there in its hidden session."
+                else -> "None. The agent's hidden session opens apps in your own account."
+            },
+            style = Type.caption.copy(color = if (profile != null) Palette.added else Palette.muted),
+        )
+        Text(
+            "A separate work profile on this phone: the apps the agent adds there (copies of apps you have installed) start without your accounts and data, " +
+                "and you keep using your phone meanwhile. Removing it deletes those apps and everything they stored.",
+            style = Type.caption,
+        )
+        problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
+        when {
+            !loaded -> {}
+            profile == null -> Pill("Create the work profile", primary = true, enabled = !busy) { act { local.createWorkProfile() } }
+            !confirming -> Pill("Remove the work profile", enabled = !busy) { confirming = true }
+            else -> {
+                Text("Remove it, with its apps and their data?", style = Type.small.copy(color = Palette.danger))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Cancel", enabled = !busy) { confirming = false }
+                    Pill("Remove", primary = true, enabled = !busy) { act { local.removeWorkProfile(); null } }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun GuideStep(number: String, title: String, detail: String) {
     Row {
@@ -249,8 +337,8 @@ internal fun GuideStep(number: String, title: String, detail: String) {
 
 @Composable
 internal fun Toggle(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    val track by animateColorAsState(if (checked) Palette.amber else Palette.raised, tween(160), label = "track")
-    val knob by animateDpAsState(if (checked) 22.dp else 3.dp, tween(160), label = "knob")
+    val track by animateColorAsState(if (checked) Palette.amber else Palette.raised, motion(tween(160)), label = "track")
+    val knob by animateDpAsState(if (checked) 22.dp else 3.dp, motion(tween(160)), label = "knob")
     Box(
         Modifier.size(48.dp, 28.dp).clip(RoundedCornerShape(50)).background(track)
             .border(1.dp, if (checked) Color.Transparent else Palette.border, RoundedCornerShape(50))
@@ -283,7 +371,8 @@ fun LocalPanelAdd(app: RemoteApp, chat: String) {
     }
     Box {
         RoundButton(Icons.plus, Color.Transparent, Palette.muted, description = "Open a tab") { menu = true }
-        DropdownMenu(menu, { menu = false }, containerColor = Palette.popover) {
+        if (menu) GlassMenuOpen()
+        DropdownMenu(menu, { menu = false }, containerColor = Color.Transparent, modifier = Modifier.glassMenu(Palette.popover), border = GlassEdge, shape = GlassMenuShape) {
             Row(
                 Modifier.widthIn(min = 200.dp).clickable {
                     menu = false
@@ -321,7 +410,7 @@ fun LocalPanelAdd(app: RemoteApp, chat: String) {
 /** Opens or closes a tab of a chat's panel (POST /api/chats/{id}/panel); an older 1loop refuses it. */
 private suspend fun localPanel(app: RemoteApp, chat: String, body: JSONObject, timeout: Int = 20_000) {
     val target = app.server ?: error("The local agent is not running.")
-    withContext(Dispatchers.IO) { Api(target).post("/api/chats/$chat/panel", body, timeout) }
+    withContext(Dispatchers.IO) { Api(target).post(app.panelPath(chat), body, timeout) }
 }
 
 suspend fun closeLocalTab(app: RemoteApp, chat: String, key: String) {

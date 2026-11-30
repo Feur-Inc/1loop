@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
-	"os/exec"
+	"encoding/json"
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
@@ -21,13 +23,26 @@ func (ui *desktopUI) offerClaudeCode() {
 			return
 		}
 	}
-	if _, err := exec.LookPath("claude"); err != nil {
+	if _, err := agent.ClaudeExecutable(); err != nil {
 		return
 	}
 	ui.claudeOffered = true
 	id := core.Identifier()
 	ui.connectionsList = append(ui.connectionsList, agent.Connection{ID: id, AuthProfile: id, Name: "Claude Code", Provider: "claudecode",
 		Enabled: true, Models: []string{"opus", "sonnet", "fable", "haiku"}})
+}
+
+// claudeAccountText says which Claude account a Claude Code connection
+// uses, and through which login.
+func claudeAccountText(conn agent.Connection) string {
+	login := "system Claude Code login"
+	if conn.ClaudeLogin == agent.ClaudeOwnLogin {
+		login = "own login"
+	}
+	if email := agent.ClaudeAccountOf(conn).Email; email != "" {
+		return email + " · " + login
+	}
+	return "Not signed in · " + login
 }
 
 func (ui *desktopUI) initializeConnections() {
@@ -74,17 +89,24 @@ func (ui *desktopUI) initializeConnections() {
 
 func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 	previous := ui.cfg
+	// The catalog, loaded again at each start, selects the model already
+	// chosen: nothing then changes in what is saved, and the whole state
+	// file (megabytes of chats) need not be written again.
+	before := savedConfigs(ui)
 	platform.Devf("ui", "model %s (%s)", choice.ID, choice.Display())
 	cfg := choice.Connection.Config(previous.Workspace)
+	cfg.MachineID = previous.MachineID // the project stays on its SSH machine
 	cfg.Model = choice.ID
+	cfg.DefaultPreset = choice.IsDefaultPreset()
 	cfg.ReasoningMode = choice.ReasoningMode
 	cfg.Effort = nearestModelEffort(choice, previous.Effort)
 	cfg.ServiceTier = agent.TierFor(choice, previous.ServiceTier)
 	options := choice.Connection.ModelOptions[choice.ID]
 	cfg.Routing = agent.MergeOptions(cfg.Routing, options.Provider)
 	cfg.Parameters = agent.MergeOptions(cfg.Parameters, options.Parameters)
-	cfg.Session, cfg.SessionMark = previous.Session, previous.SessionMark // the chat keeps its Claude Code session across model changes
-	cfg.RanWith = previous.RanWith                                        // its next turn knows the model changed
+	cfg.InheritSession(previous) // the chat keeps its Claude Code session across model changes
+	cfg.WebConversation = previous.WebConversation
+	cfg.RanWith = previous.RanWith // its next turn knows the model changed
 	if cfg.RanWith == nil && previous.Provider != "" && previous.Model != "" {
 		identity := agent.IdentityOf(previous)
 		cfg.RanWith = &identity
@@ -99,20 +121,41 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 	if ui.current != nil {
 		ui.current.Config = cfg
 	}
-	ui.model.row.SetTrailing(modelTrailing(choice, cfg))
+	ui.showModelTrailing(choice, cfg)
 	ui.updateApprovalControl() // Auto mode exists only with Claude Code
 	if ui.model.relayout != nil {
 		ui.model.relayout()
 	}
 	ui.updateHeader()
-	ui.save()
+	if cfg.Provider == "chatgptweb" {
+		ui.ensureWebTab()
+	} else if ui.releaseWebTabs() {
+		ui.panel.render()
+	}
+	if savedConfigs(ui) != before {
+		ui.save()
+	}
 	ui.remote.settingsChanged()
 	ui.remote.metaChanged(ui.current)
+}
+
+// savedConfigs is the window's and the open chat's settings as the state
+// file holds them.
+func savedConfigs(ui *desktopUI) string {
+	global, _ := json.Marshal(ui.cfg)
+	if ui.current == nil {
+		return string(global)
+	}
+	chat, _ := json.Marshal(ui.current.Config)
+	return string(global) + "\n" + string(chat)
 }
 
 // showChatModel puts the open chat's model in the picker, from the catalog
 // already loaded; it is fetched again only when the model is not in it.
 func (ui *desktopUI) showChatModel() {
+	if ui.server != nil { // the server names it (remote_desktop.go)
+		return
+	}
 	for label, choice := range ui.choices {
 		if choice.Connection.ID == ui.cfg.ConnectionID && choice.ID == ui.cfg.Model {
 			ui.model.Selected = label
@@ -123,4 +166,13 @@ func (ui *desktopUI) showChatModel() {
 	if !ui.modelsLoading {
 		ui.refreshModels()
 	}
+}
+
+func (ui *desktopUI) resolveModel(cfg agent.Config) agent.Config {
+	for _, conn := range ui.connectionsList {
+		if conn.ID == cfg.ConnectionID {
+			return agent.ResolveDefault(cfg, conn, ui.choices)
+		}
+	}
+	return cfg
 }

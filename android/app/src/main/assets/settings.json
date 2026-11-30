@@ -1,0 +1,1566 @@
+{
+  "sections": [
+    {
+      "id": "general",
+      "title": "General",
+      "intro": "The project folder, how 1loop looks, and what comes from elsewhere."
+    },
+    {
+      "id": "remote",
+      "title": "Remote",
+      "intro": "Where the agent runs, the devices that control this 1loop, and the phone app."
+    },
+    {
+      "id": "models",
+      "title": "Models \u0026 accounts",
+      "intro": "Services and accounts the models come from."
+    },
+    {
+      "id": "agent",
+      "title": "Agent \u0026 approvals",
+      "intro": "What the agent may do, is told and remembers."
+    },
+    {
+      "id": "tools",
+      "title": "Tools \u0026 extensions",
+      "intro": "What extends the agent, and its browser and screen."
+    },
+    {
+      "id": "updates",
+      "title": "Updates",
+      "intro": "This version of 1loop, and the newer ones."
+    },
+    {
+      "id": "advanced",
+      "title": "Advanced",
+      "intro": "Commands around the agent's work, and crash reports."
+    }
+  ],
+  "settings": [
+    {
+      "key": "general.workspace",
+      "section": "general",
+      "title": "Project folder",
+      "description": "",
+      "keywords": [
+        "workspace",
+        "directory",
+        "project",
+        "folder",
+        "path",
+        "cwd"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "general.worktree_sort",
+      "section": "general",
+      "title": "Worktree order",
+      "description": "",
+      "keywords": [
+        "worktree",
+        "sort",
+        "order",
+        "branch",
+        "git",
+        "sidebar"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "recent",
+          "label": "Latest commit"
+        },
+        {
+          "id": "name",
+          "label": "Name"
+        },
+        {
+          "id": "pull",
+          "label": "Pull requests first"
+        }
+      ],
+      "where": "both"
+    },
+    {
+      "key": "general.theme",
+      "section": "general",
+      "title": "Theme",
+      "description": "",
+      "keywords": [
+        "theme",
+        "dark",
+        "light",
+        "mode",
+        "appearance",
+        "colors",
+        "colours",
+        "night",
+        "system",
+        "theme file",
+        "custom theme",
+        "matugen",
+        "roundness",
+        "corners"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "dark",
+          "label": "Dark"
+        },
+        {
+          "id": "light",
+          "label": "Light"
+        },
+        {
+          "id": "system",
+          "label": "System"
+        }
+      ],
+      "where": "both"
+    },
+    {
+      "key": "general.accent",
+      "section": "general",
+      "title": "Accent colour",
+      "description": "",
+      "keywords": [
+        "accent",
+        "color",
+        "colour",
+        "highlight",
+        "amber",
+        "theme",
+        "appearance",
+        "custom"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "amber",
+          "label": "Amber"
+        },
+        {
+          "id": "orange",
+          "label": "Orange"
+        },
+        {
+          "id": "pink",
+          "label": "Pink"
+        },
+        {
+          "id": "purple",
+          "label": "Purple"
+        },
+        {
+          "id": "blue",
+          "label": "Blue"
+        },
+        {
+          "id": "teal",
+          "label": "Teal"
+        },
+        {
+          "id": "green",
+          "label": "Green"
+        },
+        {
+          "id": "custom",
+          "label": "Custom colour"
+        }
+      ],
+      "where": "both"
+    },
+    {
+      "key": "general.close_to_tray",
+      "section": "general",
+      "title": "Close to tray",
+      "description": "",
+      "keywords": [
+        "tray",
+        "close",
+        "quit",
+        "background",
+        "minimize",
+        "window"
+      ],
+      "kind": "action",
+      "where": "desktop"
+    },
+    {
+      "key": "general.notifications",
+      "section": "general",
+      "title": "Notifications",
+      "description": "When a chat finishes or waits for you, with 1loop in the background.",
+      "keywords": [
+        "notification",
+        "notify",
+        "alert",
+        "popup",
+        "toast",
+        "mute",
+        "silence",
+        "do not disturb",
+        "done",
+        "background"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "general.discord_presence",
+      "section": "general",
+      "title": "Discord status",
+      "description": "Shows on your Discord profile what the agent is doing.",
+      "keywords": [
+        "discord",
+        "rich presence",
+        "status",
+        "activity",
+        "profile",
+        "playing",
+        "rpc"
+      ],
+      "kind": "toggle",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "general.discord_details",
+      "section": "general",
+      "title": "Share the chat on Discord",
+      "description": "Adds the chat's title and project to the Discord status.",
+      "keywords": [
+        "discord",
+        "rich presence",
+        "privacy",
+        "project",
+        "chat",
+        "details",
+        "share"
+      ],
+      "kind": "toggle",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "general.shader_fps",
+      "section": "general",
+      "title": "Shader background",
+      "description": "Redraws of a theme's shader background. Off saves battery.",
+      "keywords": [
+        "shader",
+        "background",
+        "glsl",
+        "animation",
+        "fps",
+        "frame rate",
+        "theme",
+        "wallpaper",
+        "battery"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "off",
+          "label": "Off"
+        },
+        {
+          "id": "15",
+          "label": "15 fps"
+        },
+        {
+          "id": "30",
+          "label": "30 fps"
+        },
+        {
+          "id": "60",
+          "label": "60 fps"
+        }
+      ],
+      "where": "desktop"
+    },
+    {
+      "key": "general.animations",
+      "section": "general",
+      "title": "Animations",
+      "description": "",
+      "keywords": [
+        "animation",
+        "motion",
+        "reduce motion",
+        "reduced motion",
+        "transitions",
+        "effects",
+        "accessibility",
+        "fade"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "general.usage",
+      "section": "general",
+      "page": "Usage",
+      "title": "Usage \u0026 spend",
+      "description": "",
+      "keywords": [
+        "usage",
+        "spend",
+        "cost",
+        "costs",
+        "tokens",
+        "price",
+        "prices",
+        "money",
+        "billing",
+        "budget",
+        "dollars"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "general.import",
+      "section": "general",
+      "title": "Import chats",
+      "description": "Bring chats over from Claude Code, Codex and other apps.",
+      "keywords": [
+        "import",
+        "history",
+        "migrate",
+        "conversations",
+        "codex",
+        "claude"
+      ],
+      "kind": "action",
+      "where": "desktop"
+    },
+    {
+      "key": "models.connections",
+      "section": "models",
+      "title": "Connections",
+      "description": "Services and accounts the models come from, with their keys.",
+      "keywords": [
+        "accounts",
+        "api key",
+        "provider",
+        "openai",
+        "chatgpt",
+        "claude",
+        "openrouter",
+        "vllm",
+        "login",
+        "sign in",
+        "models"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "models.default_preset",
+      "section": "models",
+      "title": "Default model preset",
+      "description": "A model per level for each account, used by Default.",
+      "keywords": [
+        "default",
+        "preset",
+        "model",
+        "level"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
+      "key": "models.context",
+      "section": "models",
+      "title": "Model context",
+      "description": "Tokens at which each model's chats are compacted.",
+      "keywords": [
+        "context",
+        "tokens",
+        "compact",
+        "window",
+        "limit"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
+      "key": "models.auto_resume",
+      "section": "models",
+      "title": "Automatic resumption",
+      "description": "At a rate limit, wait for the reset or switch model.",
+      "keywords": [
+        "rate limit",
+        "quota",
+        "resume",
+        "fallback",
+        "wait",
+        "retry",
+        "switch model",
+        "usage"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "models.naming_model",
+      "section": "models",
+      "title": "Chat naming model",
+      "description": "",
+      "keywords": [
+        "name",
+        "naming",
+        "title",
+        "rename",
+        "auto name",
+        "auto title",
+        "summarize",
+        "summary",
+        "chat name",
+        "files",
+        "privacy"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "agent.approval_mode",
+      "section": "agent",
+      "title": "Tool permissions",
+      "description": "Asks before commands and edits, or runs them at once (YOLO).",
+      "keywords": [
+        "approval",
+        "approve",
+        "yolo",
+        "auto",
+        "sudo",
+        "permissions",
+        "confirm",
+        "ask",
+        "security",
+        "safe"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "approval",
+          "label": "Approval required"
+        },
+        {
+          "id": "auto",
+          "label": "Auto mode"
+        },
+        {
+          "id": "yolo",
+          "label": "YOLO mode"
+        }
+      ],
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "agent.preferences",
+      "section": "agent",
+      "title": "Your preferences",
+      "description": "Added to every chat: language, tone, conventions.",
+      "keywords": [
+        "instructions",
+        "system prompt",
+        "personalization",
+        "custom",
+        "tone",
+        "language",
+        "rules",
+        "claude.md",
+        "conventions"
+      ],
+      "kind": "text",
+      "where": "both"
+    },
+    {
+      "key": "agent.memory",
+      "section": "agent",
+      "title": "Memory",
+      "description": "The agent proposes what it learns; you approve each change.",
+      "keywords": [
+        "memory",
+        "remember",
+        "learn",
+        "preferences"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "agent.wrap_up",
+      "section": "agent",
+      "title": "Next-step card",
+      "description": "A recap at the end of each turn, with buttons for your reply.",
+      "keywords": [
+        "wrap up",
+        "next step",
+        "recap",
+        "card",
+        "buttons",
+        "end of turn"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "agent.project_memory",
+      "section": "agent",
+      "title": "Project memory",
+      "description": "Each project's AGENTS.md, read by every agent.",
+      "keywords": [
+        "agents.md",
+        "project",
+        "instructions",
+        "memory",
+        "claude.md"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "loopy.home",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Where Loopy lives",
+      "description": "This computer, or a server where Loopy's routines go on when this computer is off.",
+      "keywords": [
+        "loopy",
+        "assistant",
+        "personal agent",
+        "server",
+        "host",
+        "always on"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "loopy.model",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Loopy's model",
+      "description": "The model Loopy, the personal agent, works with: its own, or the one chosen for your projects.",
+      "keywords": [
+        "loopy",
+        "assistant",
+        "personal agent",
+        "model"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "loopy.summary",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Morning summary",
+      "description": "When Loopy sums up each morning what needs you and what is in progress, or never; and its night.",
+      "keywords": [
+        "loopy",
+        "morning",
+        "summary",
+        "brief",
+        "night",
+        "quiet"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "loopy.memory",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Loopy's memory",
+      "description": "What Loopy remembers of you: rules, how you like answers, facts, its journal; whether it learns on its own.",
+      "keywords": [
+        "loopy",
+        "memory",
+        "remember",
+        "journal",
+        "forget",
+        "habits",
+        "style",
+        "learn"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "loopy.accounts",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Loopy's accounts",
+      "description": "The mail and calendar accounts Loopy reads. It sends and adds only from a card you press.",
+      "keywords": [
+        "loopy",
+        "mail",
+        "email",
+        "imap",
+        "calendar",
+        "caldav",
+        "account"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "loopy.vault",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Loopy's vault",
+      "description": "Your password manager, behind a master password: sign-ins, keys and two-step codes 1loop types in a page or hands to an AutoLink, which Loopy never sees.",
+      "keywords": [
+        "loopy",
+        "vault",
+        "password",
+        "manager",
+        "master",
+        "sign in",
+        "login",
+        "secret",
+        "totp",
+        "two-step",
+        "api key"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "loopy.autolinks",
+      "section": "agent",
+      "page": "Loopy",
+      "title": "Loopy's AutoLinks",
+      "description": "The scripts Loopy made to reach a service or watch something: what each may do, when it runs, its history, its script.",
+      "keywords": [
+        "loopy",
+        "autolink",
+        "connector",
+        "script",
+        "python",
+        "automation",
+        "automate",
+        "watch",
+        "trigger"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "agent.dynamic_compaction",
+      "section": "agent",
+      "title": "Dynamic compaction",
+      "description": "Compacts at natural breaks in the work, not when nearly full.",
+      "keywords": [
+        "context",
+        "compact",
+        "summary",
+        "summarize",
+        "tokens",
+        "window"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "tools.extensions",
+      "section": "tools",
+      "page": "Extensions",
+      "title": "Skills, plugins and MCP servers",
+      "description": "",
+      "keywords": [
+        "extensions",
+        "skills",
+        "plugins",
+        "mcp",
+        "servers",
+        "tools"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "tools.github",
+      "section": "tools",
+      "page": "Connectors",
+      "title": "GitHub connector",
+      "description": "Lets the agent work on your GitHub repositories and issues.",
+      "keywords": [
+        "github",
+        "git",
+        "connector",
+        "token",
+        "oauth",
+        "pull request",
+        "issues",
+        "repositories"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "tools.browser_data",
+      "section": "tools",
+      "title": "Browsing data",
+      "description": "Cookies, logins and history the agent's browser keeps.",
+      "keywords": [
+        "browser",
+        "cookies",
+        "cache",
+        "history",
+        "clear",
+        "logins",
+        "web"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "tools.import_cookies",
+      "section": "tools",
+      "title": "Import cookies",
+      "description": "Cookies from an export or a browser profile, for the agent.",
+      "keywords": [
+        "cookies",
+        "browser",
+        "login",
+        "import",
+        "session",
+        "export",
+        "profile"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "tools.computer_screen",
+      "section": "tools",
+      "title": "Shared screen",
+      "description": "The screen Computer Use sees, remembered between restarts.",
+      "keywords": [
+        "computer use",
+        "screen",
+        "display",
+        "monitor",
+        "screenshot",
+        "share"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "tools.linux",
+      "section": "tools",
+      "title": "Linux",
+      "description": "Debian for the local agent: packages, terminal and reset.",
+      "keywords": [
+        "linux",
+        "debian",
+        "terminal",
+        "packages",
+        "proot",
+        "storage"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
+      "key": "general.target",
+      "section": "remote",
+      "group": "Where the agent runs",
+      "title": "Execution target",
+      "description": "Where the agent runs: this computer, SSH, a server or phone.",
+      "keywords": [
+        "server",
+        "computer",
+        "desktop",
+        "switch",
+        "machine",
+        "local",
+        "connect",
+        "this computer",
+        "phone",
+        "ssh",
+        "link",
+        "unlink",
+        "forget"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "general.ssh",
+      "section": "remote",
+      "group": "Where the agent runs",
+      "title": "SSH machines",
+      "description": "",
+      "keywords": [
+        "ssh",
+        "remote",
+        "machine",
+        "host",
+        "server",
+        "computer",
+        "vm"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "general.remote_server",
+      "section": "remote",
+      "group": "Where the agent runs",
+      "title": "Connect a server",
+      "description": "",
+      "keywords": [
+        "remote",
+        "server",
+        "headless",
+        "connect",
+        "pair",
+        "pairing",
+        "https",
+        "fingerprint",
+        "certificate",
+        "docker",
+        "forget"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "phone.pairing",
+      "section": "remote",
+      "group": "Devices that control this 1loop",
+      "title": "Paired devices",
+      "description": "Phones and browsers paired with this computer or the server in use.",
+      "keywords": [
+        "pair",
+        "paired",
+        "devices",
+        "phone",
+        "browser",
+        "forget",
+        "remove",
+        "unpair",
+        "revoke",
+        "phones"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "phone.sharing",
+      "section": "remote",
+      "group": "Devices that control this 1loop",
+      "title": "Share this phone",
+      "description": "Lets the desktop or another phone use this phone's agent.",
+      "keywords": [
+        "share",
+        "pair",
+        "remote",
+        "network",
+        "devices",
+        "fingerprint",
+        "remove",
+        "unpair"
+      ],
+      "kind": "action",
+      "where": "phone",
+      "protected": true
+    },
+    {
+      "key": "phone.remote",
+      "section": "remote",
+      "group": "Phone app",
+      "title": "Phone app on this network",
+      "description": "",
+      "keywords": [
+        "phone",
+        "mobile",
+        "android",
+        "remote",
+        "network",
+        "lan",
+        "pair",
+        "qr",
+        "code"
+      ],
+      "kind": "toggle",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "phone.status",
+      "section": "remote",
+      "group": "Phone app",
+      "title": "While a model runs",
+      "description": "What shows over other apps while the agent works.",
+      "keywords": [
+        "badge",
+        "status",
+        "overlay",
+        "notification",
+        "live update",
+        "bubble",
+        "floating"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "badge",
+          "label": "Badge"
+        },
+        {
+          "id": "live",
+          "label": "Live Update"
+        },
+        {
+          "id": "off",
+          "label": "Off"
+        }
+      ],
+      "where": "phone"
+    },
+    {
+      "key": "phone.adb",
+      "section": "remote",
+      "group": "Phone app",
+      "title": "Phone access",
+      "description": "Lets the local agent use this phone, via Shizuku or ADB.",
+      "keywords": [
+        "shizuku",
+        "adb",
+        "phone use",
+        "permissions",
+        "control"
+      ],
+      "kind": "action",
+      "where": "phone",
+      "protected": true
+    },
+    {
+      "key": "phone.work_profile",
+      "section": "remote",
+      "group": "Phone app",
+      "title": "Work profile for the agent",
+      "description": "A separate Android profile for the agent's apps.",
+      "keywords": [
+        "work profile",
+        "profile",
+        "apps",
+        "isolation",
+        "sandbox"
+      ],
+      "kind": "action",
+      "where": "phone",
+      "protected": true
+    },
+    {
+      "key": "phone.background",
+      "section": "remote",
+      "group": "Phone app",
+      "title": "Background execution",
+      "description": "",
+      "keywords": [
+        "battery",
+        "background",
+        "optimization",
+        "doze",
+        "sleep",
+        "unrestricted"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
+      "key": "updates.check",
+      "section": "updates",
+      "title": "1loop updates",
+      "description": "",
+      "keywords": [
+        "update",
+        "upgrade",
+        "version",
+        "release",
+        "new",
+        "download"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "advanced.hooks",
+      "section": "advanced",
+      "title": "Hook commands",
+      "description": "",
+      "keywords": [
+        "hooks",
+        "pretooluse",
+        "posttooluse",
+        "scripts",
+        "commands",
+        "automation"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "advanced.crash_reports",
+      "section": "advanced",
+      "title": "Offer to report crashes",
+      "description": "Offer an anonymous crash report. You file it on GitHub.",
+      "keywords": [
+        "crash",
+        "report",
+        "bug",
+        "issue",
+        "github",
+        "closed unexpectedly",
+        "don't ask again",
+        "feedback",
+        "anonymous",
+        "privacy"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
+      "key": "shortcuts.find",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Find in the chat",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "find",
+        "search",
+        "chat",
+        "conversation",
+        "text"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+F",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.search",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Search chats and settings",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "search",
+        "find",
+        "chats",
+        "command palette",
+        "quick open"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+K",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.new_chat",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "New chat",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "new",
+        "chat",
+        "conversation"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+N",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.new_window",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "New window",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "new",
+        "window",
+        "chat",
+        "multiple",
+        "side by side"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Shift+N",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.close_window",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Close the pane or window",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "close",
+        "window",
+        "pane",
+        "split"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Shift+W",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.split_right",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Split side by side",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "split",
+        "pane",
+        "side by side",
+        "right",
+        "view"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Shift+E",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.split_down",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Split top and bottom",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "split",
+        "pane",
+        "top",
+        "bottom",
+        "below",
+        "view"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Shift+O",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.pane_left",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Pane on the left",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "pane",
+        "split",
+        "focus",
+        "left"
+      ],
+      "kind": "shortcut",
+      "default": "Shift+Alt+ArrowLeft",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.pane_right",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Pane on the right",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "pane",
+        "split",
+        "focus",
+        "right"
+      ],
+      "kind": "shortcut",
+      "default": "Shift+Alt+ArrowRight",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.pane_up",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Pane above",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "pane",
+        "split",
+        "focus",
+        "up"
+      ],
+      "kind": "shortcut",
+      "default": "Shift+Alt+ArrowUp",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.pane_down",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Pane below",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "pane",
+        "split",
+        "focus",
+        "down"
+      ],
+      "kind": "shortcut",
+      "default": "Shift+Alt+ArrowDown",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.new_project",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Add a project",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "new",
+        "project",
+        "folder",
+        "workspace",
+        "open"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+P",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.settings",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Open Settings",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "settings",
+        "preferences",
+        "options"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+,",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.sidebar",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Show or hide the sidebar",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "sidebar",
+        "toggle",
+        "hide",
+        "collapse"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+B",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.prompt",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Go to the message box",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "focus",
+        "prompt",
+        "composer",
+        "input",
+        "message"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+L",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.editor",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Expand the message box",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "editor",
+        "expand",
+        "prompt",
+        "composer",
+        "full",
+        "line numbers",
+        "multiline"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+E",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.model",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Choose the model",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "model",
+        "switch",
+        "picker",
+        "menu"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+M",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.stop",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Stop the agent",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "stop",
+        "cancel",
+        "interrupt",
+        "abort"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+.",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.copy_answer",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Copy the last answer",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "copy",
+        "answer",
+        "response",
+        "clipboard"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Shift+C",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.previous_chat",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Previous chat",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "previous",
+        "chat",
+        "up",
+        "navigate",
+        "switch"
+      ],
+      "kind": "shortcut",
+      "default": "Alt+ArrowUp",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.next_chat",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Next chat",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "next",
+        "chat",
+        "down",
+        "navigate",
+        "switch"
+      ],
+      "kind": "shortcut",
+      "default": "Alt+ArrowDown",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.restart",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Restart 1loop",
+      "description": "Saves everything, then starts 1loop again.",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "restart",
+        "reload",
+        "relaunch"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Shift+R",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.quit",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Quit 1loop",
+      "description": "Quits 1loop, even when it stays in the tray.",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "quit",
+        "exit",
+        "close",
+        "tray"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+Q",
+      "where": "desktop"
+    }
+  ]
+}

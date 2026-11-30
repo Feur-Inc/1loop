@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // The account limits' widgets: a gauge per usage window, in the model menu.
 
 import (
 	"fmt"
-	"image/color"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -34,17 +35,20 @@ func newLimitGauge(window agent.AccountLimitWindow) fyne.CanvasObject {
 	// is 60 % left here), and a bare figure read as a wrong one.
 	value := textLine(fmt.Sprintf("%.0f %% left", window.Remaining()), 11, colText)
 	value.TextStyle = fyne.TextStyle{Bold: true}
-	track := canvas.NewRectangle(color.NRGBA{R: 0x33, G: 0x33, B: 0x33, A: 0xff})
+	track := canvas.NewRectangle(colTrack)
 	fill := canvas.NewRectangle(colAmber)
-	track.CornerRadius, fill.CornerRadius = 2, 2
+	track.CornerRadius, fill.CornerRadius = rounded(2), rounded(2)
 	if window.Remaining() <= 20 {
 		fill.FillColor, value.Color = colDanger, colDanger
 	}
 	return container.New(limitGaugeLayout{window}, label, track, fill, value, textLine("", 11, colMuted))
 }
 
-func (layoutSpec limitGaugeLayout) MinSize([]fyne.CanvasObject) fyne.Size {
-	return fyne.NewSize(98, 38)
+// MinSize is the width that shows the whole caption beside the value
+// (98 to 160).
+func (layoutSpec limitGaugeLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	caption := fyne.MeasureText(strings.ReplaceAll(layoutSpec.window.Label, " · ", " "), 11, fyne.TextStyle{}).Width
+	return fyne.NewSize(fyne.Min(160, fyne.Max(98, caption+6+objects[3].MinSize().Width)), 38)
 }
 
 func (layoutSpec limitGaugeLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
@@ -75,6 +79,8 @@ func modelLimitsStrip(conn agent.Connection, limits agent.AccountLimits, problem
 	tag := "· selected account"
 	if problem != "" {
 		tag = "· " + problem
+	} else if len(limits.Windows) > 0 && limits.Note != "" {
+		tag = "· " + limits.Note // the numbers are the last good ones, and this is why
 	}
 	at := ""
 	if !limits.Checked.IsZero() {
@@ -89,7 +95,7 @@ func modelLimitsStrip(conn agent.Connection, limits agent.AccountLimits, problem
 		}
 		// Four windows fit at the reference width; extra windows remain
 		// accessible by scrolling rather than squeezing their dates.
-		body = container.NewHScroll(container.New(limitStripCellsLayout{}, cells...))
+		body = strip(container.New(limitStripCellsLayout{}, cells...))
 	}
 	rule := canvas.NewRectangle(colBorderSoft)
 	return container.New(limitStripLayout{}, rule, header, body)
@@ -114,14 +120,44 @@ func (layoutSpec limitStripHeaderLayout) Layout(o []fyne.CanvasObject, size fyne
 
 type limitStripCellsLayout struct{}
 
+// Up to four windows share the strip's width: each gets the width its
+// caption needs when they all fit, and gives some back (down to 98) when
+// they do not. More windows keep their full width and scroll, rather than
+// cutting every caption.
 func (limitStripCellsLayout) MinSize(o []fyne.CanvasObject) fyne.Size {
-	return fyne.NewSize(float32(len(o))*110-12, 38)
+	width := float32(len(o)-1) * 12
+	for _, cell := range o {
+		if len(o) > 4 {
+			width += cell.MinSize().Width
+		} else {
+			width += 98
+		}
+	}
+	return fyne.NewSize(width, 38)
 }
 
 func (limitStripCellsLayout) Layout(o []fyne.CanvasObject, size fyne.Size) {
+	needs, total, spare := make([]float32, len(o)), float32(len(o)-1)*12, float32(0)
 	for i, cell := range o {
-		cell.Move(fyne.NewPos(float32(i)*110, 0))
-		cell.Resize(fyne.NewSize(98, size.Height))
+		needs[i] = cell.MinSize().Width
+		total += needs[i]
+		spare += needs[i] - 98
+	}
+	grow, shrink := float32(0), float32(1)
+	if total <= size.Width {
+		grow = (size.Width - total) / float32(len(o))
+	} else if spare > 0 {
+		shrink = fyne.Max(0, 1-(total-size.Width)/spare)
+	}
+	x := float32(0)
+	for i, cell := range o {
+		width := fyne.Min(160, fyne.Max(needs[i], 98+(needs[i]-98)*shrink)+grow)
+		if total > size.Width {
+			width = 98 + (needs[i]-98)*shrink
+		}
+		cell.Move(fyne.NewPos(x, 0))
+		cell.Resize(fyne.NewSize(width, size.Height))
+		x += width + 12
 	}
 }
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -10,9 +12,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.onSizeChanged
 import android.graphics.BitmapFactory
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
@@ -40,6 +42,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -108,6 +112,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -118,11 +123,20 @@ import org.json.JSONObject
 // tabs open there (browsers, terminals, Git changes, tool calls). Browsers
 // and terminals are live and take the phone's touches and typing.
 
+/** The calls that update a chat's task list (agent.TodoTool): 1loop's, its MCP server's, Claude Code's. */
+fun todoTool(name: String) = name == "update_todo" || name == "mcp__1loop_todo__update_todo" || name == "TodoWrite"
+
+/** The hidden chat of Loopy's browser on the target it lives on. */
+const val LOOPY_CHAT = "loopy"
+
 @Composable
 fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
-    var tabs by remember { mutableStateOf<List<PanelTab>>(emptyList()) }
-    var selected by rememberSaveable(chat) { mutableStateOf("tasks") }
+    val back = predictiveBack(onBack = onClose)
+    val home = chat.startsWith("home:")
+    val loopy = chat == LOOPY_CHAT // Loopy's own browser (LoopyScreen.kt): no tasks, no project
+    val initialTab = if (home) "files" else "tasks"
+    var tabs by remember(chat) { mutableStateOf<List<PanelTab>>(emptyList()) }
+    var selected by rememberSaveable(chat) { mutableStateOf(initialTab) }
     var reachable by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(chat) {
@@ -130,45 +144,48 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
             val list = app.panelTabs(chat)
             reachable = list != null
             if (list != null) {
-                tabs = list.filter { it.kind != "todo" && it.kind != "tool" } // the task list is always first
-                if (selected != "tasks" && selected != "files" && tabs.none { it.key == selected }) selected = "tasks"
+                tabs = list.filter { it.kind != "todo" && it.kind != "tool" && (!loopy || it.kind == "browser") } // the task list is always first
+                if (loopy && tabs.none { it.key == selected }) tabs.lastOrNull()?.let { selected = it.key }
+                else if (selected != "tasks" && selected != "files" && tabs.none { it.key == selected }) selected = initialTab
             }
             delay(2000)
         }
     }
+    LaunchedEffect(app.fileFocus) { if (app.fileFocus != null) selected = "files" }
+    LaunchedEffect(app.panelFocus) { app.panelFocus?.let { selected = it; app.panelFocus = null } }
     val tasks = app.meta?.todo.orEmpty()
-    Column(Modifier.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(back.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundButton(Icons.back, Color.Transparent, Palette.muted, description = "Back to the chat", onClick = onClose)
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text("Panel", style = Type.body.copy(fontWeight = FontWeight.Medium))
                 Text(
-                    if (reachable) app.chats.firstOrNull { it.id == chat }?.title.orEmpty() else "Reconnecting…",
+                    if (!reachable) "Reconnecting…" else if (loopy) "Loopy's browser" else if (home) "New chat" else app.chats.firstOrNull { it.id == chat }?.title.orEmpty(),
                     style = Type.caption.copy(color = if (reachable) Palette.faint else Palette.amber), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            LocalPanelAdd(app, chat)
+            if (!loopy) LocalPanelAdd(app, chat)
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val done = tasks.count { it.status == "completed" }
-            TabChip(if (tasks.isEmpty()) "Tasks" else "Tasks $done/${tasks.size}", Icons.tasks, selected == "tasks") { selected = "tasks" }
-            TabChip("Files", Icons.folder, selected == "files") { selected = "files" }
+            if (!home && !loopy) TabChip(if (tasks.isEmpty()) "Tasks" else "Tasks $done/${tasks.size}", Icons.tasks, selected == "tasks") { selected = "tasks" }
+            if (!loopy) TabChip("Files", Icons.folder, selected == "files") { selected = "files" }
             // The tab shown can be closed, as on the desktop.
             for (tab in tabs) TabChip(
                 tab.title, tabIcon(tab.kind), selected == tab.key,
                 onClose = if (selected == tab.key && tab.kind in listOf("browser", "terminal")) ({
                     scope.launch { closeLocalTab(app, chat, tab.key) }
                     tabs = tabs.filter { it.key != tab.key }
-                    selected = "tasks"
+                    selected = initialTab
                 }) else null,
             ) { selected = tab.key }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val shown = if (selected == "files") "files" else tabs.firstOrNull { it.key == selected }?.key ?: "tasks"
+            val shown = if (selected == "files") "files" else tabs.firstOrNull { it.key == selected }?.key ?: initialTab
             Crossfade(shown, animationSpec = tween(180), label = "tab") { key ->
                 val tab = tabs.firstOrNull { it.key == key }
                 if (key == "files") {
@@ -177,12 +194,13 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                 }
                 when (tab?.kind) {
                     "browser" -> BrowserView(app, chat, tab)
+                    "chatgptweb" -> ChatGPTWebView(app, chat)
                     "terminal" -> TerminalView(app, chat, tab)
                     "changes" -> ChangesView(app, chat, tab)
                     "tool" -> ToolView(app, app.items.getOrNull(tab.index))
-                    else -> Column {
-                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask) }
-                        ContextFooter(app.meta)
+                    else -> if (loopy) Empty("No page open", "Loopy opens one when it needs the web.") else Column {
+                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
+                        ContextFooter(app, chat, app.meta)
                     }
                 }
             }
@@ -191,7 +209,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
 }
 
 private fun tabIcon(kind: String) = when (kind) {
-    "browser" -> Icons.globe
+    "browser", "chatgptweb" -> Icons.globe
     "terminal" -> Icons.terminal
     "changes" -> Icons.pencil
     else -> Icons.document
@@ -202,7 +220,7 @@ private fun TabChip(text: String, icon: ImageVector, selected: Boolean, onClose:
     val shape = RoundedCornerShape(50)
     Row(
         Modifier.clip(shape).background(if (selected) Palette.raised else Color.Transparent)
-            .border(1.dp, if (selected) Palette.borderHot else Palette.border, shape)
+            .border(1.dp, if (selected) Palette.borderHover else Palette.border, shape)
             .clickable(onClick = onClick).height(36.dp).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -230,8 +248,12 @@ private fun Empty(title: String, detail: String) {
 // Task list
 
 @Composable
-private fun TasksView(tasks: List<Task>, background: List<BackgroundTask> = emptyList(), onStop: (String) -> Unit = {}) {
-    if (tasks.isEmpty() && background.isEmpty()) {
+private fun TasksView(
+    tasks: List<Task>, background: List<BackgroundTask> = emptyList(), onStop: (String) -> Unit = {},
+    subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
+    goal: Goal? = null, onGoal: (String) -> Unit = {},
+) {
+    if (tasks.isEmpty() && background.isEmpty() && subchats.isEmpty() && goal == null) {
         Empty("No tasks yet", "When the agent plans its work, its task list shows here and follows its progress.")
         return
     }
@@ -239,6 +261,7 @@ private fun TasksView(tasks: List<Task>, background: List<BackgroundTask> = empt
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val done = tasks.count { it.status == "completed" }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (goal != null) item(key = "goal") { GoalCard(goal, now, onGoal) } // above the plan, as on the desktop
         if (tasks.isNotEmpty()) item {
             Column(Modifier.padding(bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -262,7 +285,7 @@ private fun TasksView(tasks: List<Task>, background: List<BackgroundTask> = empt
                     style = Type.body.copy(color = when (task.status) {
                         "completed" -> Palette.muted
                         "in_progress" -> Palette.text
-                        else -> Color(0xFFB4B4B4)
+                        else -> Palette.textSoft
                     }),
                 )
                 val time = when {
@@ -304,13 +327,43 @@ private fun TasksView(tasks: List<Task>, background: List<BackgroundTask> = empt
                 if (task.running) Pill("Stop") { onStop(task.id) }
             }
         }
+        // The chat's subchats: their state, a tap opens one, Stop ends its turn.
+        if (subchats.isNotEmpty()) item {
+            Row(Modifier.padding(top = if (tasks.isEmpty() && background.isEmpty()) 0.dp else 18.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Subchats", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                Text("${tokens(subchats.sumOf { it.used })} tokens together", style = Type.caption.copy(color = Palette.faint))
+            }
+        }
+        items(subchats, key = { "sub-" + it.id }) { sub ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onOpenSubchat(sub.id) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    if (sub.active) WorkRing("think", 22.dp) else TaskMark(sub.state == "done")
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(sub.title, style = Type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val state = when (sub.state) {
+                        "working" -> "Working"
+                        "waiting" -> "Waiting for you"
+                        "failed" -> "Failed"
+                        "stopped" -> "Stopped"
+                        else -> "Done"
+                    }
+                    Text(
+                        if (sub.branch.isEmpty()) state else "$state · ${sub.branch}", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = Type.caption.copy(color = if (sub.active) Palette.amber else Palette.faint),
+                    )
+                }
+                if (sub.active) Pill("Stop") { onStopSubchat(sub.id) }
+            }
+        }
     }
 }
 
 // A finished task: the closed amber ring with its check; one to do: an empty ring.
 @Composable
-private fun TaskMark(done: Boolean) {
-    Canvas(Modifier.size(20.dp)) {
+fun TaskMark(done: Boolean, diameter: Dp = 20.dp) {
+    Canvas(Modifier.size(diameter)) {
         val r = size.minDimension / 2 - 1.5.dp.toPx()
         if (done) {
             drawCircle(Palette.amber, r, style = Stroke(2.dp.toPx()))
@@ -321,6 +374,70 @@ private fun TaskMark(done: Boolean) {
             drawPath(path, Palette.amber, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
         } else drawCircle(Palette.faint, r, style = Stroke(1.5.dp.toPx()))
     }
+}
+
+/**
+ * The chat's goal (#444): its objective, state, time spent (counting while the
+ * agent works), turns and tokens against their limits, and its controls, which
+ * send the /goal command they name, as the desktop's card does (goal.go).
+ */
+@Composable
+private fun GoalCard(goal: Goal, now: Long, onGoal: (String) -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    val (ink, fill) = when {
+        goal.status == "active" && !goal.idle -> Palette.amber to Palette.amber.copy(alpha = 0.16f)
+        goal.status == "complete" -> Palette.added to Palette.added.copy(alpha = 0.16f)
+        goal.status == "blocked" || goal.status == "budgetLimited" -> Palette.danger to Palette.danger.copy(alpha = 0.16f)
+        else -> Palette.muted to Palette.raised
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 16.dp).clip(shape).background(Palette.surface).border(1.dp, Palette.border, shape).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Goal", style = Type.body.copy(fontWeight = FontWeight.SemiBold))
+            GoalTag(goal.label, ink, fill)
+            if (goal.by == "agent") GoalTag("Set by the agent", Palette.muted, Palette.raised)
+        }
+        Text(goal.objective, style = Type.body)
+        var time = span(goal.spentMillis(now))
+        if (goal.timeBudget > 0) time += " of " + span(goal.timeBudget * 1000L)
+        val turns = if (goal.maxTurns > 0) "${goal.turns} of ${goal.maxTurns} turns" else if (goal.turns == 1) "1 turn" else "${goal.turns} turns"
+        val tokens = tokenText(goal.tokensUsed) + (if (goal.tokenBudget > 0) " of " + tokenText(goal.tokenBudget) else "") + " tokens"
+        Text("$time · $turns · $tokens", style = Type.small.copy(color = Palette.textSoft, fontFeatureSettings = "tnum"))
+        if (goal.tokenBudget > 0) {
+            val used = (goal.tokensUsed / goal.tokenBudget.toFloat()).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Palette.raised)) {
+                Box(Modifier.fillMaxWidth(used).fillMaxHeight().background(if (used >= 1f) Palette.danger else Palette.amber))
+            }
+        }
+        val reason = if (goal.idle) "The last turn made no progress: 1loop waits for you. Send a message, or resume." else goal.reason
+        if (reason.isNotEmpty()) Text(reason, style = Type.small.copy(color = Palette.muted))
+        // Clear keeps the right end: a goal that ends under the thumb never turns a tap on Pause into Clear.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                goal.status == "active" && !goal.idle -> Pill("Pause") { onGoal("/goal pause") }
+                goal.status != "complete" && goal.status != "budgetLimited" -> Pill("Resume", primary = true) { onGoal("/goal resume") }
+            }
+            Spacer(Modifier.weight(1f))
+            Pill("Clear") { onGoal("/goal clear") }
+        }
+    }
+}
+
+@Composable
+private fun GoalTag(text: String, ink: Color, fill: Color) {
+    Text(
+        text, style = Type.caption.copy(color = ink, fontWeight = FontWeight.SemiBold),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(fill).padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+}
+
+/** A token count as the desktop shows it: 950, 12.5K, 1.2M. */
+private fun tokenText(tokens: Int): String = when {
+    tokens >= 1_000_000 -> String.format(java.util.Locale.ROOT, "%.1f", tokens / 1e6).removeSuffix(".0") + "M"
+    tokens >= 1000 -> String.format(java.util.Locale.ROOT, "%.1f", tokens / 1e3).removeSuffix(".0") + "K"
+    else -> tokens.toString()
 }
 
 private fun span(ms: Long): String {
@@ -340,6 +457,8 @@ private fun span(ms: Long): String {
 // easily touched by mistake. The lock opens it; it closes again after 15
 // minutes without input, and whenever the reader leaves the tab or panel
 // (this view is then disposed, and starts locked the next time).
+// Locked, the picture can be pinched and dragged: the reader's own zoom
+// (ViewZoom), which never reaches the page and resets when it navigates.
 private const val RELOCK_MS = 15 * 60 * 1000L
 
 /** What the computer says about the page, with each change. */
@@ -370,6 +489,7 @@ private fun BrowserView(app: RemoteApp, chat: String, tab: PanelTab) {
     var locked by remember { mutableStateOf(true) }
     var used by remember { mutableLongStateOf(0L) } // the last input, for the relock
     var nudge by remember { mutableIntStateOf(0) } // a touch while locked: the lock shakes
+    var zoom by remember(tab.key) { mutableStateOf(ViewZoom()) }
     val touches = remember { mutableStateListOf<Touch>() }
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf<Viewport?>(null) } // null: an older 1loop, without viewport or console
@@ -439,7 +559,10 @@ private fun BrowserView(app: RemoteApp, chat: String, tab: PanelTab) {
         val url = page?.url ?: return@LaunchedEffect
         if (url != leaving) leaving = null
         if (!addressFocused && leaving == null) address = url
+        zoom = zoom.follow(url)
     }
+    if (chat == LOOPY_CHAT) LaunchedEffect(app.loopy.taken) { locked = !app.loopy.taken } // taken over: the page is the user's
+    LaunchedEffect(locked) { if (!locked) zoom = zoom.reset() } // control acts on the page as the agent sees it
     LaunchedEffect(locked, used) {
         if (!locked) {
             delay(RELOCK_MS)
@@ -509,7 +632,11 @@ private fun BrowserView(app: RemoteApp, chat: String, tab: PanelTab) {
             val ratio by remember { derivedStateOf { picture?.let { it.width / it.height.toFloat() } } }
             val shown = if (native && nativeView != null) viewport?.let { it.width / it.height.toFloat() } else ratio
             if (shown == null) WorkRing("wait", 34.dp, Modifier.align(Alignment.Center))
-            else Box(Modifier.aspectRatio(shown)) {
+            else Box(Modifier.aspectRatio(shown).clipToBounds()) {
+              Box(Modifier.fillMaxSize().graphicsLayer {
+                  scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x; translationY = zoom.y
+                  transformOrigin = TransformOrigin(0f, 0f)
+              }) {
                 var pending by remember { mutableFloatStateOf(0f) }
                 if (native && nativeView != null) {
                     NativeBrowserSurface(nativeView!!, viewport!!, locked) {
@@ -562,14 +689,54 @@ private fun BrowserView(app: RemoteApp, chat: String, tab: PanelTab) {
                         val target = Offset(cursor.x / state.width * constraints.maxWidth, cursor.y / state.height * constraints.maxHeight)
                         val moving = remember { Animatable(target, Offset.VectorConverter) }
                         LaunchedEffect(target) { moving.animateTo(target, tween(260, easing = CssEase)) }
-                        AgentCursor(Modifier.graphicsLayer { translationX = moving.value.x; translationY = moving.value.y })
+                        // Kept its size in a zoomed view, its tip where the agent acts.
+                        AgentCursor(Modifier.graphicsLayer {
+                            translationX = moving.value.x; translationY = moving.value.y
+                            scaleX = 1 / zoom.scale; scaleY = 1 / zoom.scale; transformOrigin = TransformOrigin(0f, 0f)
+                        })
                     }
                 }
+              }
+                // Locked: pinch and drag zoom the picture, a double tap zooms
+                // in or back out; nothing reaches the page, a tap shakes the lock.
+                if (locked) Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(tab.key) {
+                            detectTransformGestures { centroid, pan, gesture, _ ->
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                zoom = zoom.zoomAt(gesture, centroid.x, centroid.y, w, h).pan(pan.x, pan.y, w, h)
+                            }
+                        }
+                        .pointerInput(tab.key) {
+                            detectTapGestures(
+                                onDoubleTap = { at ->
+                                    zoom = if (zoom.active) zoom.reset()
+                                    else zoom.zoomAt(2f, at.x, at.y, size.width.toFloat(), size.height.toFloat())
+                                },
+                                onTap = { nudge++ },
+                            )
+                        },
+                )
                 // Loading: a thin line along the top, as in a browser.
-                if (state?.loading == true) LoadingLine(Modifier.align(Alignment.TopCenter))
+                if (page?.loading == true) LoadingLine(Modifier.align(Alignment.TopCenter))
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = locked && shown != null, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                visible = zoom.active && shown != null, modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                enter = fadeIn(tween(160)), exit = fadeOut(tween(160)),
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(Palette.popover.copy(alpha = 0.94f))
+                        .border(1.dp, Palette.border, RoundedCornerShape(50)).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(zoom.label, style = Type.small.copy(color = Palette.amber, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                    Text("Your view", style = Type.small.copy(color = Palette.muted))
+                    Pill("Reset view") { zoom = zoom.reset() }
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = locked && !zoom.active && shown != null, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 }, exit = fadeOut(tween(160)),
             ) {
                 Row(
@@ -579,7 +746,7 @@ private fun BrowserView(app: RemoteApp, chat: String, tab: PanelTab) {
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(Icons.lock, null, tint = Palette.amber, modifier = Modifier.size(15.dp))
-                    Text("View only · unlock to control", style = Type.small.copy(color = Palette.text))
+                    Text("View only · pinch to zoom · unlock to control", style = Type.small.copy(color = Palette.text))
                 }
             }
             if (!live && shown != null) Text(
@@ -596,6 +763,97 @@ private fun BrowserView(app: RemoteApp, chat: String, tab: PanelTab) {
             Spacer(Modifier.width(8.dp))
             RoundButton(Icons.close, Palette.raised, Palette.muted, size = 38.dp, iconSize = 16.dp, description = "Erase") { act { app.panelInput(chat, tab.key, "key", "Backspace") } }
         }
+    }
+}
+
+// ChatGPT (Web): the chat's ChatGPT page, as 1loop drives it in this
+// phone's browser for the account, kept open while the chat is shown (as on
+// the desktop): ChatGPTWebLease renews it every few seconds, the engine
+// closes it when the app stops, and pauses it after a while without a turn.
+@Composable
+fun ChatGPTWebLease(app: RemoteApp) {
+    val chat = app.current
+    val web = app.server?.localPhone == true && chat != null && app.meta?.chat == chat && app.meta?.provider == "chatgptweb"
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(chat, web) {
+        app.chatgptPage = null
+        if (!web || chat == null) return@LaunchedEffect
+        // Only while 1loop is on screen: in the background the lease lapses.
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            var open = true // the chat was just opened (or shown again): a paused page opens again
+            while (true) {
+                val target = app.server
+                if (target != null) try {
+                    val reply = withContext(Dispatchers.IO) {
+                        Api(target).post("/api/local/chats/${android.net.Uri.encode(chat)}/chatgpt-web", JSONObject().put("open", open))
+                    }
+                    app.chatgptPage = reply.put("chat", chat)
+                    open = false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    app.chatgptPage = JSONObject().put("chat", chat).put("problem", e.message ?: "ChatGPT page unavailable.")
+                }
+                delay(10_000)
+            }
+        }
+    }
+}
+
+// The panel shows that page, locked: a touch can interrupt the automated
+// conversation, so taking control is confirmed.
+@Composable
+private fun ChatGPTWebView(app: RemoteApp, chat: String) {
+    val context = LocalContext.current
+    val reply = app.chatgptPage?.takeIf { it.optString("chat") == chat }
+    val page = reply?.optJSONObject("page")
+    val profile = reply?.optString("profile").orEmpty()
+    val problem = reply?.optString("problem")?.takeIf { it.isNotEmpty() }
+    val paused = reply?.optBoolean("paused") == true
+    var view by remember(chat) { mutableStateOf<android.webkit.WebView?>(null) }
+    var locked by remember(chat) { mutableStateOf(true) }
+    var asking by remember { mutableStateOf(false) }
+    val id = page?.optString("id").orEmpty()
+    LaunchedEffect(id, profile) {
+        view = null
+        if (id.isEmpty() || profile.isEmpty()) return@LaunchedEffect
+        val browser = runCatching { AndroidLocalRuntime.get(context).chatgptBrowser(profile) }.getOrNull() ?: return@LaunchedEffect
+        while (true) { // the page opens a moment after the lease; the renderer may also end it
+            val shown = browser.view(id)
+            if (shown !== view) view = shown
+            delay(if (shown == null) 150 else 2000)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (locked) "ChatGPT · the conversation 1loop drives" else "You control this page: lock it when done",
+                style = Type.caption.copy(color = if (locked) Palette.muted else Palette.amber), modifier = Modifier.weight(1f), maxLines = 2,
+            )
+            Pill(if (locked) "Take control" else "Lock") { if (locked) asking = true else locked = true }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().background(Palette.code), contentAlignment = Alignment.TopCenter) {
+            val shown = view
+            val viewport = page?.let { Viewport(it.optInt("width"), it.optInt("height"), false, false, it.optDouble("pixelRatio", 1.0), true) }
+            when {
+                paused -> Text("Paused after a while without a message, to save the phone's resources. It opens again with your next message, or when you open this chat again.", style = Type.small, modifier = Modifier.padding(16.dp))
+                problem != null && shown == null -> Text(problem, style = Type.small.copy(color = Palette.danger), modifier = Modifier.padding(16.dp))
+                shown == null || viewport == null || viewport.width <= 0 || viewport.height <= 0 -> WorkRing("wait", 34.dp, Modifier.align(Alignment.Center))
+                else -> Box(Modifier.aspectRatio(viewport.width / viewport.height.toFloat())) {
+                    NativeBrowserSurface(shown, viewport, locked) {}
+                }
+            }
+        }
+    }
+    if (asking) {
+        GlassBackdrop()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = false }, containerColor = GlassSurface, modifier = GlassDialogEdge,
+            title = { Text("Take control of ChatGPT?", style = Type.title) },
+            text = { Text("Taps and typing can interrupt the automated conversation. Complete sign-in or security checks yourself, then lock the page again.", style = Type.small) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { asking = false; locked = false }) { Text("Take control", color = Palette.amber) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = false }) { Text("Cancel", color = Palette.muted) } },
+        )
     }
 }
 
@@ -640,7 +898,7 @@ private fun LoadingLine(modifier: Modifier) {
 }
 
 @Composable
-private fun Input(
+internal fun Input(
     value: String, onChange: (String) -> Unit, placeholder: String, keyboard: KeyboardType, action: ImeAction,
     modifier: Modifier = Modifier, mono: Boolean = false, enabled: Boolean = true,
     interaction: MutableInteractionSource = remember { MutableInteractionSource() }, selectAll: Boolean = false, onDone: () -> Unit,
@@ -680,18 +938,20 @@ private fun Input(
 // Terminal: its output, followed live, and a line to type commands.
 
 @Composable
-private fun TerminalView(app: RemoteApp, chat: String, tab: PanelTab) {
+internal fun TerminalView(app: RemoteApp, chat: String, tab: PanelTab) {
     var output by remember { mutableStateOf<String?>(null) }
     var exited by remember { mutableStateOf(false) }
     var line by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
     LaunchedEffect(tab.key) {
-        while (true) {
+        // Followed until the shell exits: its output no longer changes.
+        exited = false
+        while (!exited) {
             app.panelTab(chat, tab.key)?.let { reply ->
                 output = reply.optString("output").lines().takeLast(600).joinToString("\n").trimEnd()
                 exited = reply.optBoolean("exited")
             }
-            delay(500)
+            if (!exited) delay(500)
         }
     }
     LaunchedEffect(output) { scroll.scrollTo(scroll.maxValue) }
@@ -816,15 +1076,22 @@ fun AgentCursor(modifier: Modifier = Modifier) {
     }
 }
 
-// The desktop's footer under the task list: the context, and when it compacts.
+// The desktop's footer under the task list: the context by category (it
+// replaces the first line, Context · % · tokens), and when it compacts.
 @Composable
-private fun ContextFooter(meta: Meta?) {
-    val text = meta?.contextStatus?.ifEmpty { null } ?: when {
+private fun ContextFooter(app: RemoteApp, chat: String, meta: Meta?) {
+    var text = meta?.contextStatus?.ifEmpty { null } ?: when {
         meta == null || meta.window <= 0 -> "Context usage is available once a model is selected."
         else -> "Context · ${minOf(100, meta.used * 100 / meta.window)}% · ${tokens(meta.used)} / ${tokens(meta.window)} tokens"
     }
+    val usage = meta?.contextUsage
+    if (usage != null) text = text.substringAfter('\n', "")
     Column {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
-        Text(text, style = Type.caption.copy(color = Palette.muted), modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp))
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (usage != null) ContextBreakdown(app, chat, usage)
+            if (text.isNotEmpty()) Text(text, style = Type.caption.copy(color = Palette.muted))
+            if (meta?.spent?.isNotEmpty() == true) Text(meta.spent, style = Type.caption.copy(color = Palette.muted))
+        }
     }
 }

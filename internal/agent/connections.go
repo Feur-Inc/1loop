@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 // Connections and model choices, shared by the desktop and the headless
@@ -6,40 +8,90 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 
 	"1loop/internal/platform"
+
+	"1loop/internal/usage"
 )
 
 type ModelPreferences struct {
 	Provider   map[string]any `json:"provider,omitempty"`
 	Parameters map[string]any `json:"parameters,omitempty"`
+	CompactAt  int            `json:"compactAt,omitempty"`
+}
+
+func (conn *Connection) SetCompactLimit(model string, limit int) error {
+	if model == "default" && len(conn.DefaultModels) > 0 {
+		return fmt.Errorf("Configure context limits on the preset’s target models")
+	}
+	if conn.Provider == "chatgptweb" {
+		return fmt.Errorf("ChatGPT Web manages its own context")
+	}
+	if conn.Provider == "antigravity" {
+		return fmt.Errorf("Antigravity manages its own context")
+	}
+	if limit < 0 || limit > 1000000 || conn.Provider == "claudecode" && limit > 0 && limit < 100000 {
+		return fmt.Errorf("Enter a token count from 1 to 1,000,000 (100,000 minimum for Claude Code), or use automatic")
+	}
+	if conn.ModelOptions == nil {
+		conn.ModelOptions = map[string]ModelPreferences{}
+	}
+	preferences := conn.ModelOptions[model]
+	preferences.CompactAt = limit
+	conn.ModelOptions[model] = preferences
+	return nil
 }
 
 type Connection struct {
-	ID           string                      `json:"id"`
-	Name         string                      `json:"name"`
-	Provider     string                      `json:"provider"`
-	BaseURL      string                      `json:"baseURL"`
-	AuthProfile  string                      `json:"authProfile,omitempty"`
-	Enabled      bool                        `json:"enabled"`
-	AllModels    bool                        `json:"allModels"`
-	Models       []string                    `json:"models,omitempty"`
-	Routing      map[string]any              `json:"routing,omitempty"`
-	Parameters   map[string]any              `json:"parameters,omitempty"`
-	ModelOptions map[string]ModelPreferences `json:"modelOptions,omitempty"`
+	ID            string                      `json:"id"`
+	Name          string                      `json:"name"`
+	Provider      string                      `json:"provider"`
+	BaseURL       string                      `json:"baseURL"`
+	AuthProfile   string                      `json:"authProfile,omitempty"`
+	ClaudeLogin   string                      `json:"claudeLogin,omitempty"` // Claude Code: "" the system login, ClaudeOwnLogin its own folder (claude_accounts.go)
+	Enabled       bool                        `json:"enabled"`
+	AllModels     bool                        `json:"allModels"`
+	Models        []string                    `json:"models,omitempty"`
+	Routing       map[string]any              `json:"routing,omitempty"`
+	Parameters    map[string]any              `json:"parameters,omitempty"`
+	ModelOptions  map[string]ModelPreferences `json:"modelOptions,omitempty"`
+	DefaultModels map[string]string           `json:"defaultModels,omitempty"`
+	WebSettings   *WebSettings                `json:"webSettings,omitempty"`
 }
 
 type ModelChoice struct {
-	Connection                           Connection
-	ID, Name                             string
+	Connection     Connection
+	ID, Name       string
+	DefaultTargets []ModelChoice
+	// Resolved is the model an alias stands for (Claude Code's "opus").
+	Resolved string
+	// Account is the Claude Code account the connection is signed in to.
+	Account                              string
 	Efforts                              []string
 	DefaultEffort, ReasoningMode, Source string
 	// The speeds the ChatGPT plan offers for the model (Fast, Ultrafast…),
 	// none on most plans; DefaultServiceTier is the one used unless told.
 	ServiceTiers       []ServiceTier
 	DefaultServiceTier string
+	// Price is what the provider's catalog says the model costs, per
+	// million tokens (OpenRouter lists it, and a compatible API may): the
+	// usage ledger prices its calls with it (usage.Prices.Learn).
+	Price *usage.Price
+}
+
+// ListedPrices are the prices of the models a connection listed, for
+// usage.Prices.Learn.
+func ListedPrices(choices []ModelChoice) map[string]usage.Price {
+	listed := map[string]usage.Price{}
+	for _, choice := range choices {
+		if choice.Price != nil {
+			listed[choice.ID] = *choice.Price
+		}
+	}
+	return listed
 }
 
 // ServiceTier is a speed of a ChatGPT model, as its catalog lists it.
@@ -84,16 +136,18 @@ func (conn Connection) Config(workspace string) Config {
 	return Config{
 		ConnectionID: conn.ID,
 		AuthProfile:  conn.AuthProfile,
+		ClaudeHome:   conn.ClaudeHome(),
 		Provider:     conn.Provider,
 		BaseURL:      conn.BaseURL,
 		Workspace:    workspace,
 		Routing:      conn.Routing,
 		Parameters:   conn.Parameters,
+		WebSettings:  conn.WebSettings,
 	}
 }
 
 func (conn Connection) Includes(id string) bool {
-	if conn.AllModels {
+	if conn.AllModels || id == "default" && len(conn.DefaultModels) > 0 {
 		return true
 	}
 	for _, selected := range conn.Models {
@@ -127,15 +181,23 @@ func ProviderName(id string) string {
 		return "OpenAI-compatible API"
 	case "claudecode":
 		return "Claude Code"
+	case "antigravity":
+		return "Antigravity CLI"
+	case "chatgptweb":
+		return "ChatGPT (Web)"
 	}
 	return id
 }
 
-// Display is the model's name as the composer shows it. A Claude Code model
-// says so: there the work runs in Claude Code's harness, not in 1loop's.
+// Display is the model's name as the composer shows it. A Claude Code or
+// Antigravity model says so: there the work runs in that CLI's harness, not
+// in 1loop's.
 func (choice ModelChoice) Display() string {
-	if choice.Connection.Provider == "claudecode" {
+	switch choice.Connection.Provider {
+	case "claudecode":
 		return choice.Name + " · Claude Code"
+	case "antigravity":
+		return choice.Name + " · Antigravity"
 	}
 	return choice.Name
 }
@@ -153,24 +215,62 @@ func userPreferenceInstructions(cfg Config) string {
 	if strings.TrimSpace(cfg.UserInstructions) == "" {
 		return ""
 	}
-	return "\n\nAdditional user preferences (supplement the base instructions; do not replace them):\n" + cfg.UserInstructions
+	return "\n\nUser preferences (the user's own text, from 1loop's Settings → Agent & approvals; the memory tool edits it). They supplement the instructions above; they do not replace them:\n" + cfg.UserInstructions
+}
+
+// modelNote tells the model which model and reasoning effort run this turn,
+// so it can write an Assisted-by line (#127). It is sent with every turn,
+// never in the cached instructions: the user can switch either in a chat.
+// Only the model and effort: never the connection's name, which may hold an
+// account name.
+func modelNote(cfg Config) string {
+	if cfg.Model == "" || cfg.Assistant != nil {
+		return ""
+	}
+	model, credit := fmt.Sprintf("the model %q", cfg.Model), cfg.Model
+	if cfg.Provider == "claudecode" {
+		// Claude Code's own system prompt names its model and exact ID.
+		model, credit = fmt.Sprintf("the model your system prompt names (selected in Claude Code as %q)", cfg.Model), "<that model's exact name and version>"
+	}
+	effort := ""
+	switch cfg.Effort {
+	case "":
+	case "none":
+		effort = ", reasoning off"
+	case "enabled":
+		effort = ", reasoning on (this model has no effort levels)"
+	default:
+		effort, credit = ", reasoning effort "+cfg.Effort, credit+" "+cfg.Effort
+	}
+	return "\nYou run as " + model + effort + ". When a pull request, commit or document asks which AI model was used, write: Assisted-by: " + credit + ". Name only the model and effort, never an account, email or token."
 }
 
 func systemInstructions(cfg Config) string {
 	prompt := instructions
+	if cfg.Assistant != nil { // an agent of its own: none of the coding agent's rules
+		return cfg.Assistant.Prompt + contextInstructions(cfg) + toolSearchInstructions(cfg)
+	}
 	if cfg.ApprovalMode == "yolo" {
 		prompt = strings.Replace(prompt, "Shell commands and file edits require user approval; never bypass a refusal.", "The user enabled YOLO mode: shell commands (deletions included) and edits run without asking. Stay inside the workspace.", 1)
 	}
 	if cfg.ApprovalMode == "auto" {
 		auto := "Inside the workspace, file edits, creating files and folders, and commands that only read run at once; other shell commands and edits go through an automatic review, and what it refuses waits for the user's approval. Never bypass a refusal or try to word an action so that it passes the review."
-		if platform.SandboxAvailable() {
+		if platform.SandboxAvailable() && cfg.Machine == nil {
 			auto = "File edits inside the workspace run at once. Shell commands run at once in a sandbox: they read everything and write only the workspace, the temporary folders and the build caches. Destructive commands (deletions, git reset/clean/push, sudo, kill…) go through an automatic review, and what it refuses waits for the user's approval. When a command must write outside the sandbox, run it again with escalate: true and a justification; that goes through the review too. Never bypass a refusal or try to word an action so that it passes the review."
 		}
 		prompt = strings.Replace(prompt, "Shell commands and file edits require user approval; never bypass a refusal.", auto, 1)
 	}
 	prompt += userPreferenceInstructions(cfg)
-	prompt += mobileInstructions(cfg) + projectInstructions(cfg.Workspace)
-	return prompt + "\nWorkspace: " + cfg.Workspace + "\nShell: " + platform.ShellDescription() + "." + todoInstructions(cfg) + contextInstructions(cfg) + toolSearchInstructions(cfg)
+	prompt += mobileInstructions(cfg) + workspaceInstructions(cfg)
+	shell := platform.ShellDescription()
+	if cfg.Machine != nil {
+		shell = "bash (else sh) on " + cfg.Machine.Label()
+	}
+	workspace := cfg.Workspace
+	if cfg.InScratch() { // never its path (scratchInstructions)
+		workspace = "a folder 1loop made for this chat (the project root of your tools)"
+	}
+	return prompt + scratchInstructions(cfg) + "\nWorkspace: " + workspace + "\nShell: " + shell + "." + citationInstructions + calculationInstructions + skillInstructions(cfg) + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + contextInstructions(cfg) + subchatParentInstructions(cfg) + toolSearchInstructions(cfg)
 }
 
 type approvalContextKey struct{}
@@ -183,14 +283,21 @@ type configContextKey struct{}
 
 func toolContext(ctx context.Context, cfg Config) context.Context {
 	ctx = platform.WithWorkspaceMode(ctx, cfg.ApprovalMode == "yolo")
+	ctx = platform.WithProjectEnv(ctx, cfg.Env)
 	ctx = context.WithValue(ctx, configContextKey{}, cfg)
-	ctx = context.WithValue(ctx, computerContextKey{}, cfg.Computer)
+	if cfg.MachineID == "" { // Computer Use is off on an SSH machine
+		ctx = context.WithValue(ctx, computerContextKey{}, cfg.Computer)
+	}
 	ctx = context.WithValue(ctx, terminalContextKey{}, cfg.Terminal)
-	ctx = context.WithValue(ctx, browserContextKey{}, cfg.Browser)
+	ctx = context.WithValue(ctx, browserContextKey{}, modelBrowser(cfg.Browser))
 	ctx = context.WithValue(ctx, recallContextKey{}, cfg.Recall)
 	ctx = context.WithValue(ctx, todoContextKey{}, cfg.Todo)
+	ctx = context.WithValue(ctx, goalContextKey{}, cfg.Goal)
 	ctx = context.WithValue(ctx, tasksContextKey{}, cfg.Tasks)
 	ctx = context.WithValue(ctx, grantsContextKey{}, cfg.Grants)
+	if cfg.Machine != nil {
+		ctx = context.WithValue(ctx, machineContextKey{}, cfg.Machine)
+	}
 	return context.WithValue(ctx, approvalContextKey{}, approvalPolicy{yolo: cfg.ApprovalMode == "yolo"})
 }
 

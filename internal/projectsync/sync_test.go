@@ -1,15 +1,26 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package projectsync
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"1loop/internal/agent"
 )
@@ -203,6 +214,32 @@ func TestCopyOverHTTPS(t *testing.T) {
 	}
 }
 
+// A paired engine's certificate past its dates still connects: the server
+// never renews it, since a new one would unpair every device (#517).
+func TestPinnedPeerIgnoresDates(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().AddDate(-2, 0, 0), NotAfter: time.Now().AddDate(-1, 0, 0)}
+	raw, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{raw}, PrivateKey: key}}}
+	server.StartTLS()
+	defer server.Close()
+	sum := sha256.Sum256(raw)
+	peer := &Peer{URL: server.URL, Token: "t", Fingerprint: hex.EncodeToString(sum[:])}
+	response, err := peer.request(context.Background(), "GET", "/", nil, "")
+	if err != nil {
+		t.Fatalf("expired pinned certificate: %v", err)
+	}
+	response.Body.Close()
+	wrong := &Peer{URL: server.URL, Token: "t", Fingerprint: strings.Repeat("0", 64)}
+	if _, err := wrong.request(context.Background(), "GET", "/", nil, ""); err == nil || !strings.Contains(err.Error(), "certificate changed") {
+		t.Fatalf("another fingerprint: %v", err)
+	}
+}
+
 // A project's own tool settings travel with it; credentials never do.
 func TestScanKeepsProjectSettings(t *testing.T) {
 	root := t.TempDir()
@@ -223,5 +260,20 @@ func TestScanKeepsProjectSettings(t *testing.T) {
 		if _, ok := files[left]; ok {
 			t.Fatalf("%s stays on its device", left)
 		}
+	}
+}
+
+// An oversized conversation is refused before it is read into memory.
+func TestImportRefusesHugeChats(t *testing.T) {
+	var buf bytes.Buffer
+	archive := tar.NewWriter(&buf)
+	writeEntry(archive, "sync.json", 0600, []byte("{}"))
+	// Only the header: the import must stop before reading the body.
+	archive.WriteHeader(&tar.Header{Name: "chats/c.json", Mode: 0600, Size: maxChat + 1, Typeflag: tar.TypeReg})
+	archive.Flush()
+	added := 0
+	_, err := Import(&buf, t.TempDir(), t.TempDir(), func(Chat, bool) (string, error) { added++; return "", nil })
+	if err == nil || !strings.Contains(err.Error(), "larger than") || added != 0 {
+		t.Fatalf("refused: err %v, %d added", err, added)
 	}
 }

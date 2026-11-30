@@ -21,6 +21,7 @@ const (
 	float                 = gl.FLOAT
 	fragmentShader        = gl.FRAGMENT_SHADER
 	front                 = gl.FRONT
+	back                  = gl.BACK
 	glFalse               = gl.FALSE
 	linkStatus            = gl.LINK_STATUS
 	one                   = gl.ONE
@@ -193,12 +194,14 @@ func (c *esContext) BlendFunc(srcFactor, destFactor uint32) {
 	gl.BlendFunc(srcFactor, destFactor)
 }
 
+// 1loop: the points are passed without gl.Ptr, which boxed the slice in
+// an interface: an allocation at every object drawn.
 func (c *esContext) BufferData(target uint32, points []float32, usage uint32) {
-	gl.BufferData(target, 4*len(points), gl.Ptr(points), usage)
+	gl.BufferData(target, 4*len(points), floatsPtr(points), usage)
 }
 
 func (c *esContext) BufferSubData(target uint32, points []float32) {
-	gl.BufferSubData(target, 0, 4*len(points), gl.Ptr(points))
+	gl.BufferSubData(target, 0, 4*len(points), floatsPtr(points))
 }
 
 func (c *esContext) Clear(mask uint32) {
@@ -361,3 +364,5 @@ func (c *esContext) VertexAttribPointerWithOffset(attribute Attribute, size int,
 func (c *esContext) Viewport(x, y, width, height int) {
 	gl.Viewport(int32(x), int32(y), int32(width), int32(height))
 }
+
+const userShaderHeader, userFragmentPrecision = "#version 100\n", "precision mediump float;\n"

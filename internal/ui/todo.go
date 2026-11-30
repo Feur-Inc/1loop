@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // The task list's tab in the side panel, each task with its ring.
@@ -7,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"strings"
 	"time"
 
@@ -18,6 +21,17 @@ import (
 
 	"1loop/internal/agent"
 )
+
+// openTasks shows a chat's tasks in the side panel: a task list update in
+// the conversation opens them, rather than the call's arguments (#612). A
+// server chat's tasks are the server's tab.
+func (ui *desktopUI) openTasks(chat *conversation) {
+	if chat != nil && chat.server != nil {
+		chat.server.showTab("todo")
+		return
+	}
+	ui.panel.of(chat).openTodo()
+}
 
 func (panel *toolPanel) openTodo() {
 	for i, tab := range panel.tabs {
@@ -47,6 +61,7 @@ func (panel *toolPanel) todoTab(chat *conversation) panelTab {
 // waits, the ring turning with its dot while the agent works on it, the
 // ring closed around a tick once it is done.
 func (panel *toolPanel) todoChanged(chat *conversation) {
+	panel = panel.of(chat)
 	panel.ui.remote.metaChanged(chat) // the phone shows the list too
 	if chat != panel.owner {
 		return // drawn when its chat comes back on screen
@@ -68,54 +83,66 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 		if chat != nil {
 			items = chat.Todo.Snapshot()
 		}
-		done := 0
-		for _, item := range items {
-			if item.Status == "completed" {
-				done++
-			}
-		}
-		title := textLine("Tasks", 16, colText)
-		title.TextStyle = fyne.TextStyle{Bold: true}
-		if len(items) == 0 {
-			box.Add(title)
-			box.Add(padded(8, 0, 0, 0, plainFlow("No tasks yet. The agent lists them here when it plans your request, and ticks them off as it goes.", 13, colMuted)))
-			panel.addBackgroundTasks(box, chat)
-			box.Refresh()
-			panel.refreshTodoStatus()
-			continue
-		}
-		// The whole list at a glance: how many are done, and a line that fills.
-		track, fill := canvas.NewRectangle(colBorder), canvas.NewRectangle(colAmber)
-		track.CornerRadius, fill.CornerRadius = 1.5, 1.5
-		progress := container.New(progressLayout{float32(done) / float32(len(items))}, track, fill)
-		box.Add(container.NewBorder(nil, nil, title, textLine(fmt.Sprintf("%d of %d done", done, len(items)), 12.5, colMuted)))
-		box.Add(padded(10, 12, 0, 0, progress))
 		live := func() bool { // the ring only turns where it is seen, while the agent works
 			return panel.owner == chat && chat != nil && chat.run != nil && panel.shown > 0 &&
 				panel.active >= 0 && panel.active < len(panel.tabs) && panel.tabs[panel.active].todoView == box
 		}
-		for _, item := range items {
-			ink, style := color.Color(colText), fyne.TextStyle{}
-			switch item.Status {
-			case "completed":
-				ink = colMuted
-			case "in_progress":
-				style.Bold = true
-			}
-			text := plainFlow(item.Text, 13.5, ink)
-			text.bold = style.Bold
-			mark := newTaskMark(item.Status, live)
-			tab.todoMarks = append(tab.todoMarks, mark)
-			clock := textLine(taskElapsed(item, time.Now()), 11.5, colMuted)
-			tab.todoTimes[item.ID] = clock
-			// The clock keeps one width while it counts: the text's line breaks stay put.
-			slot := container.NewStack(spacer(56, 0), container.NewHBox(layout.NewSpacer(), clock))
-			box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(slot), padded(1, 0, 12, 8, text))))
+		tab.goalClock = nil
+		if chat != nil { // the goal first, as Codex shows it above the plan (#444)
+			tab.goalClock = drawGoalCard(box, chat.Goal.Snapshot(), func(command string) { panel.ui.goalButton(chat, command) })
 		}
+		tab.todoMarks = drawTaskList(box, items, live, tab.todoTimes)
 		panel.addBackgroundTasks(box, chat)
+		panel.addSubchats(box, chat)
 		box.Refresh()
 	}
 	panel.refreshTodoStatus()
+}
+
+// drawTaskList adds a task list to box: its title, how many are done with a
+// line that fills, then each task with its mark, its text and its clock,
+// kept in times by task. The desktop's chats and a server's (#542) both
+// draw theirs with it; the marks it returns are stopped before a redraw.
+func drawTaskList(box *fyne.Container, items []agent.TodoItem, live func() bool, times map[string]*canvas.Text) []*taskMark {
+	done := 0
+	for _, item := range items {
+		if item.Status == "completed" {
+			done++
+		}
+	}
+	title := textLine("Tasks", 16, colText)
+	title.TextStyle = fyne.TextStyle{Bold: true}
+	if len(items) == 0 {
+		box.Add(title)
+		box.Add(padded(8, 0, 0, 0, plainFlow("No tasks yet. The agent lists and ticks them off here.", 13, colMuted)))
+		return nil
+	}
+	// The whole list at a glance: how many are done, and a line that fills.
+	track, fill := canvas.NewRectangle(colBorder), canvas.NewRectangle(colAmber)
+	track.CornerRadius, fill.CornerRadius = 1.5, 1.5
+	progress := container.New(progressLayout{float32(done) / float32(len(items))}, track, fill)
+	box.Add(container.NewBorder(nil, nil, title, textLine(fmt.Sprintf("%d of %d done", done, len(items)), 12.5, colMuted)))
+	box.Add(padded(10, 12, 0, 0, progress))
+	var marks []*taskMark
+	for _, item := range items {
+		ink, style := color.Color(colText), fyne.TextStyle{}
+		switch item.Status {
+		case "completed":
+			ink = colMuted
+		case "in_progress":
+			style.Bold = true
+		}
+		text := plainFlow(item.Text, 13.5, ink)
+		text.bold = style.Bold
+		mark := newTaskMark(item.Status, live)
+		marks = append(marks, mark)
+		clock := textLine(taskElapsed(item, time.Now()), 11.5, colMuted)
+		times[item.ID] = clock
+		// The clock keeps one width while it counts: the text's line breaks stay put.
+		slot := container.NewStack(spacer(taskClockWidth(), 0), container.NewHBox(layout.NewSpacer(), clock))
+		box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(slot), padded(1, 0, 12, 8, text))))
+	}
+	return marks
 }
 
 // addBackgroundTasks lists the chat's background commands under its tasks,
@@ -144,7 +171,7 @@ func (panel *toolPanel) addBackgroundTasks(box *fyne.Container, chat *conversati
 			status, state = "pending", fmt.Sprintf("Failed with code %d", task.ExitCode)
 		}
 		mark := newTaskMark(status, func() bool { return false })
-		command := plainFlow("$ "+task.Command, 13, colText)
+		command := backgroundCommand(task.Command, panel.openCommands, task.ID, func() { panel.todoChanged(chat) })
 		var action fyne.CanvasObject = layout.NewSpacer()
 		if task.Running {
 			id := task.ID
@@ -153,6 +180,54 @@ func (panel *toolPanel) addBackgroundTasks(box *fyne.Container, chat *conversati
 		box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(action),
 			padded(1, 0, 12, 8, container.NewVBox(command, textLine(state, 11.5, colMuted))))))
 	}
+}
+
+// backgroundCommand is a background command on one line, cut to the space
+// it gets, with a chevron that shows it in full when it does not fit. Which
+// ones are open is kept in open, by task, across the list's redraws.
+func backgroundCommand(command string, open map[string]bool, id string, redraw func()) fyne.CanvasObject {
+	toggle := func() {
+		open[id] = !open[id]
+		redraw()
+	}
+	if open[id] {
+		less := newIconButton(iconChevron, color.NRGBA{}, colMuted, toggle)
+		less.iconPx, less.padPx = 14, 3
+		return container.NewBorder(nil, nil, nil, container.NewVBox(less), plainFlow("$ "+command, 13, colText))
+	}
+	more := newIconButton(iconChevronRight, color.NRGBA{}, colMuted, toggle)
+	more.iconPx, more.padPx = 14, 3
+	summary := "$ " + strings.Join(strings.Fields(command), " ")
+	line := newFitLabel(summary, 13, colText)
+	return container.New(&foldLayout{full: summary, folded: strings.Contains(strings.TrimSpace(command), "\n")},
+		container.NewStack(line, newTapArea(toggle)), more)
+}
+
+// foldLayout lays a one-line summary out with its chevron, which only
+// shows when the summary leaves something out.
+type foldLayout struct {
+	full   string
+	folded bool // the summary is the command's lines joined: never all of it
+}
+
+func (layoutSpec *foldLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(objects[0].MinSize().Width+objects[1].MinSize().Width, fyne.Max(objects[0].MinSize().Height, objects[1].MinSize().Height))
+}
+
+func (layoutSpec *foldLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	line, chevron := objects[0], objects[1]
+	if !layoutSpec.folded && textSize(layoutSpec.full, 13, fyne.TextStyle{}).Width <= size.Width {
+		chevron.Hide()
+		line.Move(fyne.Position{})
+		line.Resize(size)
+		return
+	}
+	chevron.Show()
+	side := chevron.MinSize()
+	line.Move(fyne.Position{})
+	line.Resize(fyne.NewSize(size.Width-side.Width, size.Height))
+	chevron.Move(fyne.NewPos(size.Width-side.Width, (size.Height-side.Height)/2))
+	chevron.Resize(side)
 }
 
 // progressLayout draws a thin line filled up to a share of its width.
@@ -207,7 +282,7 @@ func (mark *taskMark) draw() {
 	layer := func(src image.Image) { draw.Draw(out, out.Bounds(), src, image.Point{}, draw.Over) }
 	switch mark.status {
 	case "completed":
-		layer(art.full("#FFB000"))
+		layer(art.full(brandHex))
 		layer(art.icon("done", 1))
 	case "in_progress":
 		angle := 0.0
@@ -262,6 +337,21 @@ func (renderer *taskMarkRenderer) Objects() []fyne.CanvasObject {
 
 func (renderer *taskMarkRenderer) Destroy() { renderer.taskMark.stop() }
 
+// taskClockWidth is the room of a task's clock: as wide as the widest
+// clock it can show. Its digits are not all as wide ("3 min 07 s" is wider
+// than "3 min 02 s"): a room fit to one of them moved the task's text at
+// each second, and its line breaks with it.
+func taskClockWidth() float32 {
+	widest := float32(0)
+	for digit := '0'; digit <= '9'; digit++ {
+		d := string(digit)
+		for _, text := range []string{d + d + " min " + d + d + " s", d + d + " h " + d + d + " min"} {
+			widest = max(widest, textSize(text, 11.5, fyne.TextStyle{}).Width)
+		}
+	}
+	return float32(math.Ceil(float64(widest)))
+}
+
 func taskElapsed(item agent.TodoItem, now time.Time) string {
 	if item.StartedAt == nil {
 		return ""
@@ -277,7 +367,14 @@ func taskElapsed(item agent.TodoItem, now time.Time) string {
 	return fmt.Sprintf("%d min %02d s", seconds/60, seconds%60)
 }
 
-func (panel *toolPanel) refreshTodoStatus() {
+// tickTodoClocks is the once-a-second tick: only the tasks' clocks move.
+// The context overview is not rebuilt here: building it asks every MCP
+// server for its tools (a failing one is retried every 30 s, its connection
+// blocking the interface), so its rows came and went at that interval (#487).
+// Events that change the numbers call refreshTodoStatus.
+func (panel *toolPanel) tickTodoClocks() { panel.refreshTodoStatus(false) }
+
+func (panel *toolPanel) refreshTodoStatus(rebuild ...bool) {
 	if panel.active < 0 || panel.active >= len(panel.tabs) || panel.target == 0 {
 		return
 	}
@@ -287,6 +384,7 @@ func (panel *toolPanel) refreshTodoStatus() {
 	}
 	now := time.Now()
 	if panel.owner != nil {
+		tickGoalClock(tab.goalClock, panel.owner.Goal.Snapshot())
 		for _, item := range panel.owner.Todo.Snapshot() {
 			if clock := tab.todoTimes[item.ID]; clock != nil {
 				value := taskElapsed(item, now)
@@ -305,14 +403,42 @@ func (panel *toolPanel) refreshTodoStatus() {
 			state = panel.owner.run.turn.mark
 		}
 	}
-	text := agent.TaskContextText(cfg, panel.ui.contextRing.used, panel.ui.contextRing.window, panel.ui.classicCompaction, state)
-	if text != tab.todoContextText {
-		tab.todoContextText = text
+	if len(rebuild) > 0 && !rebuild[0] && tab.todoContextText != "" {
+		return
+	}
+	text := agent.TaskContextText(cfg, panel.ui.contextUsed, panel.ui.contextWindow, panel.ui.classicCompaction, state)
+	if panel.owner != nil && panel.owner.run == nil && panel.owner.Compaction.Interrupted() != nil {
+		text += "\nA compaction was interrupted: it goes on with the next message."
+	}
+	usage := panel.ui.contextUsage(panel.owner)
+	if tab.todoUsage == nil {
+		tab.todoUsage = &contextUsageState{}
+	}
+	// The breakdown replaces the first line (Context · % · tokens); the
+	// compaction lines stay under it.
+	spent := ""
+	if panel.owner != nil {
+		spent = panel.ui.usage.ChatSpend(panel.ui.prices, panel.owner.ID).Text()
+	}
+	key := text + spent + fmt.Sprintf("%v", *tab.todoUsage)
+	if usage != nil {
+		key += fmt.Sprintf("%v", *usage)
+	}
+	if key != tab.todoContextText {
+		tab.todoContextText = key
 		rule := canvas.NewRectangle(colBorderSoft)
 		rule.SetMinSize(fyne.NewSize(0, 1))
 		tab.todoContext.Objects = []fyne.CanvasObject{rule}
-		for _, line := range strings.Split(text, "\n") {
+		lines := strings.Split(text, "\n")
+		if usage != nil {
+			tab.todoContext.Objects = append(tab.todoContext.Objects, padded(2, 4, 0, 0, contextUsageView(usage, tab.todoUsage, nil, func() { panel.refreshTodoStatus() })))
+			lines = lines[1:]
+		}
+		for _, line := range lines {
 			tab.todoContext.Objects = append(tab.todoContext.Objects, plainFlow(line, 12, colMuted))
+		}
+		if spent != "" {
+			tab.todoContext.Objects = append(tab.todoContext.Objects, plainFlow(spent, 12, colMuted))
 		}
 		tab.todoContext.Refresh()
 	}

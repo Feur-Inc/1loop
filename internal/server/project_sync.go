@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 // Copying a project with its chats between this engine and a paired one
@@ -22,13 +24,17 @@ import (
 
 func (server *headlessServer) syncEngine() *projectsync.Local {
 	return &projectsync.Local{
-		Device:   server.name,
+		Device:    server.name,
+		PauseChat: server.pauseChat, ResumeChat: server.resumeChat, MovedChat: server.movedChat,
 		Identity: server.fingerprint,
 		Bases:    &projectsync.BaseStore{Path: filepath.Join(server.dir, "sync-bases.json")},
 		Resolve: func(project string, create bool) (string, error) {
 			server.mu.Lock()
 			var found string
 			for _, folder := range server.projects {
+				if server.projectMachines[folder] != "" { // on an SSH machine, not here
+					continue
+				}
 				if folder == project {
 					found = folder
 					break
@@ -36,6 +42,9 @@ func (server *headlessServer) syncEngine() *projectsync.Local {
 			}
 			if found == "" && project == filepath.Base(project) {
 				for _, folder := range server.projects {
+					if server.projectMachines[folder] != "" {
+						continue
+					}
 					if filepath.Base(folder) == project {
 						if found != "" {
 							server.mu.Unlock()
@@ -109,18 +118,19 @@ func (server *headlessServer) syncEngine() *projectsync.Local {
 				// The chat goes on here with this engine's model; a Claude Code
 				// session here reads what happened elsewhere when it resumes.
 				cfg := existing.Config
-				cfg.RanWith = ranWith(copied.Config)
+				cfg.RanWith = agent.CopiedRanWith(copied.Config)
 				copied = copied.AtWorkspace(cfg)
-				existing.Config.Session, existing.Config.SessionMark = "", 0
+				existing.Config.ClearSessions()
 				existing.Cache = &agent.ContextCache{}
 				existing.Title, existing.History, existing.Items = copied.Title, copied.History, copied.Items
 				existing.Todo, existing.Version, existing.Versions = copied.Todo, copied.Version, copied.Versions
-				existing.Config.RanWith = ranWith(copied.Config)
+				existing.Config.RanWith = agent.CopiedRanWith(copied.Config)
 				server.broadcastLocked("replace", map[string]string{"chat": existing.ID})
 			} else {
 				cfg := server.cfg
-				cfg.Workspace, cfg.Session, cfg.SessionMark = workspace, "", 0
-				cfg.RanWith = ranWith(copied.Config) // its next turn here goes through a handoff
+				cfg.Workspace = workspace
+				cfg.ClearSessions()
+				cfg.RanWith = agent.CopiedRanWith(copied.Config) // its next turn here goes through a handoff
 				copied = copied.AtWorkspace(cfg)
 				if copied.Todo == nil {
 					copied.Todo = &agent.TodoState{}
@@ -133,26 +143,13 @@ func (server *headlessServer) syncEngine() *projectsync.Local {
 		Saved: func() error {
 			server.mu.Lock()
 			defer server.mu.Unlock()
-			if err := server.saveLocked(); err != nil {
+			if err := server.saveOutsideLocked(); err != nil {
 				return err
 			}
-			server.broadcastLocked("chats", map[string]any{"chats": server.summariesLocked()})
+			server.broadcastLocked("chats", server.chatsEventLocked())
 			return nil
 		},
 	}
-}
-
-// ranWith is who a copied chat last ran with, for the handoff here.
-func ranWith(cfg agent.Config) *agent.RunIdentity {
-	if cfg.RanWith != nil {
-		identity := *cfg.RanWith
-		return &identity
-	}
-	if cfg.Provider == "" {
-		return nil
-	}
-	identity := agent.IdentityOf(cfg)
-	return &identity
 }
 
 // localSync is POST /api/local/sync, the phone app's: copy a project

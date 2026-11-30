@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import android.content.Intent
@@ -55,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -62,7 +65,21 @@ import org.json.JSONObject
 
 // Local phone's connections, as the desktop's Settings → Connections: the
 // accounts and APIs this phone's agent uses. Each target keeps its own; a
-// key is sent once and never read back.
+// key is sent once and never read back. A headless server's are managed
+// here too, as from the desktop's server window (#691): the same editor on
+// its /api/connections, where a ChatGPT account signs in with this phone's
+// browser (relayChatGPTSignIn), and Claude Code and the Antigravity CLI sign
+// in where the server runs.
+
+/** Where the open target keeps its connections: this phone's engine, or a server's for its paired devices. */
+private class ConnectionPaths(val network: Boolean, val where: String) {
+    val base = if (network) "/api/connections" else "/api/local/connections"
+}
+
+private fun RemoteApp.connectionPaths(): ConnectionPaths {
+    val target = server
+    return if (target != null && !target.localPhone && !target.desktop) ConnectionPaths(true, target.name) else ConnectionPaths(false, "this phone")
+}
 
 data class LocalLogin(val state: String, val url: String, val problem: String)
 
@@ -76,8 +93,8 @@ data class LocalConnection(
 }
 
 private val providers = listOf(
-    "openai" to "ChatGPT account", "claudecode" to "Claude Code", "openrouter" to "OpenRouter",
-    "vllm" to "Local vLLM", "compatible" to "OpenAI-compatible API",
+    "openai" to "ChatGPT account", "claudecode" to "Claude Code", "antigravity" to "Antigravity CLI", "openrouter" to "OpenRouter",
+    "vllm" to "Local vLLM", "compatible" to "OpenAI-compatible API", "chatgptweb" to "ChatGPT (Web)",
 )
 
 private fun providerName(id: String) = providers.firstOrNull { it.first == id }?.second ?: id
@@ -89,8 +106,8 @@ private suspend fun RemoteApp.localCall(path: String, body: JSONObject? = null):
     return withContext(Dispatchers.IO) { if (body == null) Api(target).get(path) else Api(target).post(path, body) }
 }
 
-private suspend fun RemoteApp.localConnections(): Pair<List<LocalConnection>, Boolean> {
-    val reply = localCall("/api/local/connections")
+private suspend fun RemoteApp.localConnections(paths: ConnectionPaths): Pair<List<LocalConnection>, Boolean> {
+    val reply = localCall(paths.base)
     val rows = reply.optJSONArray("connections") ?: JSONArray()
     val list = (0 until rows.length()).map { i ->
         val row = rows.getJSONObject(i)
@@ -114,18 +131,24 @@ private class ConnectionDraft(val original: LocalConnection?) {
     val models = mutableStateListOf<String>().apply {
         base.optJSONArray("models")?.let { array -> for (i in 0 until array.length()) add(array.optString(i)) }
     }
-    var apiKey by mutableStateOf("") // empty: the saved key stays
+    var apiKey by mutableStateOf("") // empty: the saved key stays (ChatGPT (Web): its tunnel key)
+    private val web = base.optJSONObject("webSettings") ?: JSONObject()
+    var tunnelId by mutableStateOf(web.optString("tunnelId"))
+    var plugin by mutableStateOf(web.optString("plugin"))
 
     private fun savedModels() = base.optJSONArray("models")?.let { array -> (0 until array.length()).map { array.optString(it) } }.orEmpty()
 
     /** Its service, address or key differ from what is saved. */
-    val accessChanged get() = original == null || provider != original.provider || baseURL.trim() != base.optString("baseURL") || apiKey.isNotEmpty()
+    val accessChanged get() = original == null || provider != original.provider || baseURL.trim() != base.optString("baseURL") || apiKey.isNotEmpty() ||
+        tunnelId.trim() != web.optString("tunnelId") || plugin.trim() != web.optString("plugin")
 
     val changed get() = if (original == null) name.isNotBlank() || baseURL.isNotBlank() || apiKey.isNotEmpty() else accessChanged || name != base.optString("name") || enabled != base.optBoolean("enabled", true) ||
         allModels != base.optBoolean("allModels", true) || models.toSet() != savedModels().toSet()
 
     fun chooseProvider(id: String) {
         if (id == provider) return
+        // A name left empty or still the type's own follows the type, so Save is not held back by it.
+        if (name.isBlank() || name == providerName(provider)) name = providerName(id)
         provider = id
         baseURL = if (id == "openrouter") OPENROUTER else if (base.optString("provider") == id) base.optString("baseURL") else ""
         allModels = true // another service: another catalog
@@ -136,11 +159,12 @@ private class ConnectionDraft(val original: LocalConnection?) {
     fun json(): JSONObject = JSONObject(base.toString()).apply {
         put("name", name.trim())
         put("provider", provider)
-        put("baseURL", if (provider in listOf("openai", "claudecode")) "" else baseURL.trim())
+        put("baseURL", if (provider in listOf("openai", "claudecode", "antigravity", "chatgptweb")) "" else baseURL.trim())
+        if (provider == "chatgptweb") put("webSettings", JSONObject(web.toString()).put("tunnelId", tunnelId.trim()).put("plugin", plugin.trim()))
         put("enabled", enabled)
         put("allModels", allModels)
         put("models", JSONArray(models.toList()))
-        if (provider != base.optString("provider")) remove("modelOptions")
+        if (provider != base.optString("provider")) { remove("modelOptions"); remove("defaultModels") }
         if (original == null) put("id", "")
     }
 }
@@ -148,13 +172,14 @@ private class ConnectionDraft(val original: LocalConnection?) {
 @Composable
 fun ConnectionsSheet(app: RemoteApp, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val paths = remember(app.server) { app.connectionPaths() }
     var list by remember { mutableStateOf<List<LocalConnection>?>(null) }
     var claudeInstalled by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<ConnectionDraft?>(null) }
     suspend fun reload() {
         try {
-            val (rows, claude) = app.localConnections()
+            val (rows, claude) = app.localConnections(paths)
             list = rows
             claudeInstalled = claude
             problem = null
@@ -165,15 +190,16 @@ fun ConnectionsSheet(app: RemoteApp, onDone: () -> Unit) {
         }
     }
     LaunchedEffect(Unit) { reload() }
+    GlassBackdrop()
     Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, dismissOnBackPress = false)) {
         Box(Modifier.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
             val draft = editing
             if (draft == null) {
                 BackHandler(onBack = onDone)
-                ConnectionList(list, problem, onBack = onDone, onEdit = { editing = ConnectionDraft(it) }, onAdd = { editing = ConnectionDraft(null) })
+                ConnectionList(paths, list, problem, onBack = onDone, onEdit = { editing = ConnectionDraft(it) }, onAdd = { editing = ConnectionDraft(null) })
             } else {
                 val current = list?.firstOrNull { it.id == draft.original?.id }
-                ConnectionEditor(app, draft, current, claudeInstalled, reload = { reload() }, onClose = {
+                ConnectionEditor(app, paths, draft, current, claudeInstalled, reload = { reload() }, onClose = {
                     editing = null
                     scope.launch { reload() }
                 }, onSaved = { id ->
@@ -189,10 +215,14 @@ fun ConnectionsSheet(app: RemoteApp, onDone: () -> Unit) {
 }
 
 @Composable
-private fun ConnectionList(list: List<LocalConnection>?, problem: String?, onBack: () -> Unit, onEdit: (LocalConnection) -> Unit, onAdd: () -> Unit) {
+private fun ConnectionList(paths: ConnectionPaths, list: List<LocalConnection>?, problem: String?, onBack: () -> Unit, onEdit: (LocalConnection) -> Unit, onAdd: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Header("Connections", onBack)
-        Text("The accounts and APIs this phone's agent uses. A computer or a server keeps its own.", style = Type.small)
+        Text(
+            if (paths.network) "The accounts and APIs the agent of ${paths.where} uses, kept on the server."
+            else "The accounts and APIs this phone's agent uses. A computer or a server keeps its own.",
+            style = Type.small,
+        )
         Spacer(Modifier.height(18.dp))
         when {
             list == null && problem == null -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -229,13 +259,15 @@ private fun ConnectionList(list: List<LocalConnection>?, problem: String?, onBac
 
 private fun accessText(connection: LocalConnection) = when (connection.provider) {
     "openai" -> if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
-    "claudecode" -> ""
+    "claudecode" -> if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
+    "antigravity" -> ""
+    "chatgptweb" -> if (connection.hasKey) "Tunnel key saved" else ""
     else -> if (connection.hasKey) "Key saved" else ""
 }
 
 @Composable
 private fun ConnectionEditor(
-    app: RemoteApp, draft: ConnectionDraft, current: LocalConnection?, claudeInstalled: Boolean,
+    app: RemoteApp, paths: ConnectionPaths, draft: ConnectionDraft, current: LocalConnection?, claudeInstalled: Boolean,
     reload: suspend () -> Unit, onClose: () -> Unit, onSaved: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -256,16 +288,21 @@ private fun ConnectionEditor(
         onClose()
     }
     fun say(text: String?, error: Boolean = false) { message = text; failed = error }
+    /** Sends the draft, key included, and gives the connection as stored. */
+    suspend fun persist(): JSONObject {
+        val body = JSONObject().put("connection", draft.json())
+        if (draft.apiKey.isNotEmpty()) body.put("apiKey", draft.apiKey)
+        val saved = app.localCall(paths.base, body).optJSONObject("connection") ?: JSONObject()
+        draft.apiKey = ""
+        return saved
+    }
     fun save(closeAfter: Boolean = false) {
         busy = true
         say(null)
         scope.launch {
             try {
-                val body = JSONObject().put("connection", draft.json())
-                if (draft.apiKey.isNotEmpty()) body.put("apiKey", draft.apiKey)
-                val saved = app.localCall("/api/local/connections", body).optJSONObject("connection")
-                draft.apiKey = ""
-                if (closeAfter) leave() else onSaved(saved?.optString("id").orEmpty())
+                val saved = persist()
+                if (closeAfter) leave() else onSaved(saved.optString("id"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -275,10 +312,47 @@ private fun ConnectionEditor(
             }
         }
     }
+    /**
+     * Runs a sign-in step on the stored connection. A sign-in needs the
+     * connection saved, so a new one, or one whose type or access changed,
+     * is saved first; the editor then stays on it as saved, even if the step
+     * fails, so trying again does not add it twice.
+     */
+    fun withSaved(step: suspend (id: String, authProfile: String) -> Unit) {
+        busy = true
+        say(null)
+        scope.launch {
+            var savedId: String? = null
+            var cancelled = false // the editor closed meanwhile: it is not opened again on the saved one
+            try {
+                var id = draft.original?.id.orEmpty()
+                var authProfile = current?.json?.optString("authProfile").orEmpty()
+                if (draft.accessChanged) {
+                    if (draft.name.isBlank()) draft.name = providerName(draft.provider)
+                    val saved = persist()
+                    id = saved.optString("id")
+                    authProfile = saved.optString("authProfile")
+                    savedId = id
+                }
+                step(id, authProfile)
+                if (savedId == null) reload()
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            } catch (e: Exception) {
+                say(e.message ?: "Unable to sign in.", error = true)
+            } finally {
+                busy = false
+                if (!cancelled) savedId?.let(onSaved)
+            }
+        }
+    }
     val close = { if (draft.changed) leaving = true else leave() }
     BackHandler(onBack = close)
     // A sign-in finishes in the browser: follow it until it ends.
     val pending = current?.login?.state == "pending"
+    // The saved connection's sign-in, while the type chosen is still its own.
+    val account = current?.takeIf { it.provider == draft.provider }
     LaunchedEffect(pending) {
         while (pending) {
             delay(2000)
@@ -292,7 +366,8 @@ private fun ConnectionEditor(
         Spacer(Modifier.height(16.dp))
         Caption("Type")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((id, label) in providers) Chip(label, draft.provider == id) {
+            // ChatGPT (Web) signs in in the browser where its engine runs: not from here for a server.
+            for ((id, label) in providers.filter { !paths.network || it.first != "chatgptweb" || draft.original?.provider == it.first }) Chip(label, draft.provider == id) {
                 if (id != draft.provider) catalogGeneration++
                 draft.chooseProvider(id)
                 catalog = null
@@ -311,31 +386,28 @@ private fun ConnectionEditor(
         Spacer(Modifier.height(22.dp))
         Caption("Access")
         when (draft.provider) {
-            "openai" -> ChatGPTAccess(draft, current, busy) { action ->
-                busy = true
-                say(null)
-                scope.launch {
-                    try {
-                        when (action) {
-                            "login" -> {
-                                val url = app.localCall("/api/local/connections/${draft.original!!.id}/login", JSONObject()).optString("url")
-                                if (url.isNotEmpty()) openLink(context, url)
-                            }
-                            "open" -> current?.login?.url?.takeIf { it.isNotEmpty() }?.let { openLink(context, it) }
-                            "disconnect" -> app.localCall("/api/local/connections/${draft.original!!.id}/disconnect", JSONObject())
-                                .optString("warning").takeIf { it.isNotEmpty() }?.let { say(it) }
+            "openai" -> ChatGPTAccess(draft, account, busy) { action ->
+                withSaved { id, _ ->
+                    when (action) {
+                        "login" -> if (paths.network) {
+                            say("Authorize 1loop in your browser, then come back here.")
+                            val email = app.relayChatGPTSignIn(context, paths, id)
+                            say("Signed in" + email.takeIf { it.isNotEmpty() }?.let { " as $it" }.orEmpty() + " on ${paths.where}.")
+                        } else {
+                            val url = app.localCall("${paths.base}/$id/login", JSONObject()).optString("url")
+                            if (url.isNotEmpty()) openLink(context, url)
                         }
-                        reload()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        say(e.message, error = true)
-                    } finally {
-                        busy = false
+                        "open" -> account?.login?.url?.takeIf { it.isNotEmpty() }?.let { openLink(context, it) }
+                        "disconnect" -> app.localCall("${paths.base}/$id/disconnect", JSONObject())
+                            .optString("warning").takeIf { it.isNotEmpty() }?.let { say(it) }
                     }
                 }
             }
-            "claudecode" -> ClaudeAccess(app, claudeInstalled, current?.signedIn == true, reload) { claudePending = it }
+            "claudecode" -> if (paths.network) Text("Uses the server's claude. Run claude there once to sign in.", style = Type.small)
+                else ClaudeAccess(app, claudeInstalled, current, reload) { claudePending = it }
+            "antigravity" -> if (paths.network) Text("Uses the server's agy. Run agy there once to sign in.", style = Type.small) else Text("Uses the Antigravity CLI (agy) installed where the 1loop agent runs, with its own Google sign-in: run agy once there in a terminal to sign in. 1loop never reads its sign-in and runs it for you only.", style = Type.small)
+            "chatgptweb" -> if (paths.network) Text("Signed in where the server runs.", style = Type.small)
+                else WebAccess(app, draft, account, busy) { step -> withSaved(step) }
             else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (draft.provider == "openrouter") {
                     Text("Address: $OPENROUTER", style = Type.small)
@@ -366,9 +438,9 @@ private fun ConnectionEditor(
         }
         Spacer(Modifier.height(10.dp))
         // The draft's catalog, as on the desktop, before any Save; a ChatGPT
-        // account needs its sign-in first, so it must be saved.
-        if (draft.provider == "openai" && (draft.original == null || draft.original.provider != "openai")) {
-            Text("Save the connection and sign in to load its models.", style = Type.caption)
+        // account's comes from its sign-in.
+        if (draft.provider in listOf("openai", "chatgptweb") && account == null) {
+            Text("Sign in under Access to load its models.", style = Type.caption)
         } else {
             Pill("Load models", enabled = !busy) {
                 busy = true
@@ -378,7 +450,7 @@ private fun ConnectionEditor(
                 if (draft.apiKey.isNotEmpty()) body.put("apiKey", draft.apiKey)
                 scope.launch {
                     try {
-                        val array = app.localCall("/api/local/connections/models", body).optJSONArray("models") ?: JSONArray()
+                        val array = app.localCall("${paths.base}/models", body).optJSONArray("models") ?: JSONArray()
                         if (generation != catalogGeneration) return@launch // the type changed meanwhile
                         catalog = (0 until array.length()).map { array.getJSONObject(it).let { m -> m.optString("id") to m.optString("name").ifEmpty { m.optString("id") } } }
                         say("${catalog!!.size} models loaded.")
@@ -432,8 +504,9 @@ private fun ConnectionEditor(
         Spacer(Modifier.height(32.dp))
     }
     if (leaving) {
+        GlassBackdrop()
         AlertDialog(
-            onDismissRequest = { leaving = false }, containerColor = Palette.popover,
+            onDismissRequest = { leaving = false }, containerColor = GlassSurface, modifier = GlassDialogEdge,
             title = { Text("Unsaved changes", style = Type.title) },
             text = { Text("Save this connection before leaving?", style = Type.small) },
             confirmButton = {
@@ -448,17 +521,18 @@ private fun ConnectionEditor(
         )
     }
     if (removing) {
+        GlassBackdrop()
         AlertDialog(
-            onDismissRequest = { removing = false }, containerColor = Palette.popover,
+            onDismissRequest = { removing = false }, containerColor = GlassSurface, modifier = GlassDialogEdge,
             title = { Text("Remove connection?", style = Type.title) },
-            text = { Text("Remove “${draft.original?.name}” from this phone? Existing chats are kept.", style = Type.small) },
+            text = { Text("Remove “${draft.original?.name}” from ${paths.where}? Existing chats are kept.", style = Type.small) },
             confirmButton = {
                 TextButton(onClick = {
                     removing = false
                     busy = true
                     scope.launch {
                         try {
-                            app.localCall("/api/local/connections", JSONObject().put("connection", draft.original!!.json).put("remove", true))
+                            app.localCall(paths.base, JSONObject().put("connection", draft.original!!.json).put("remove", true))
                             onClose()
                         } catch (e: CancellationException) {
                             throw e
@@ -482,13 +556,17 @@ private fun ChatGPTAccess(draft: ConnectionDraft, current: LocalConnection?, bus
         Spacer(Modifier.height(10.dp))
         val login = current?.login
         when {
-            draft.original == null || draft.provider != draft.original.provider -> Text("Save the connection, then sign in.", style = Type.caption)
+            current == null || draft.accessChanged -> {
+                Text("Continuing saves this connection, then opens the ChatGPT sign-in in your browser.", style = Type.caption)
+                Spacer(Modifier.height(10.dp))
+                Pill("Continue with ChatGPT", primary = true, enabled = !busy) { act("login") }
+            }
             login?.state == "pending" -> {
                 Text("Waiting for the sign-in in your browser…", style = Type.small.copy(color = Palette.amber))
                 Spacer(Modifier.height(10.dp))
                 Pill("Open the sign-in page", enabled = !busy) { act("open") }
             }
-            current?.signedIn == true -> {
+            current.signedIn -> {
                 Text("Signed in" + current.email.takeIf { it.isNotEmpty() }?.let { " as $it" }.orEmpty(), style = Type.small.copy(color = Palette.added))
                 Spacer(Modifier.height(10.dp))
                 Pill("Disconnect", enabled = !busy) { act("disconnect") }
@@ -498,26 +576,110 @@ private fun ChatGPTAccess(draft: ConnectionDraft, current: LocalConnection?, bus
                     Text(login.problem, style = Type.small.copy(color = Palette.danger))
                     Spacer(Modifier.height(10.dp))
                 }
-                Pill("Continue with ChatGPT", enabled = !busy) { act("login") }
+                Pill("Continue with ChatGPT", primary = true, enabled = !busy) { act("login") }
             }
         }
     }
 }
 
+/**
+ * ChatGPT (Web), as on the desktop: the ChatGPT website in this phone's own
+ * browser for the account, its tools through a Secure MCP Tunnel and the
+ * plugin added in ChatGPT.
+ */
 @Composable
-private fun ClaudeAccess(app: RemoteApp, installed: Boolean, signedIn: Boolean, reload: suspend () -> Unit, onPending: (Boolean) -> Unit) {
+private fun WebAccess(
+    app: RemoteApp, draft: ConnectionDraft, current: LocalConnection?, busy: Boolean,
+    withSaved: (suspend (id: String, authProfile: String) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val saved = current != null
+    var tunnel by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(current?.id) {
+        val id = current?.id ?: return@LaunchedEffect
+        while (true) { // the tunnel's state, while it is set up
+            tunnel = runCatching { app.localCall("/api/local/connections/$id/web").optString("tunnel") }.getOrNull()
+            delay(3000)
+        }
+    }
+    Card {
+        Text(
+            "Uses the ChatGPT website with your subscription, in a browser of its own on this phone (Browser Use keeps its cookies). " +
+                "This is unofficial and can break when ChatGPT changes. ChatGPT's usage limits apply.",
+            style = Type.small,
+        )
+        Spacer(Modifier.height(12.dp))
+        if (!saved) {
+            Text("Signing in saves this connection first. The tunnel and its key can come after.", style = Type.caption)
+            Spacer(Modifier.height(10.dp))
+        }
+        Text("1. Sign in to ChatGPT.", style = Type.small)
+        Spacer(Modifier.height(8.dp))
+        Pill("Open ChatGPT sign-in", primary = !saved, enabled = !busy) {
+            withSaved { _, authProfile -> ChatGPTWebActivity.open(context, "chatgpt-$authProfile") }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("2. Create a Secure MCP Tunnel in your OpenAI organization, for this ChatGPT workspace. Use one for this phone only: one 1loop answers per tunnel.", style = Type.small)
+        Spacer(Modifier.height(8.dp))
+        Pill("Open tunnel settings") { openLink(context, "https://platform.openai.com/settings/organization/tunnels") }
+        Spacer(Modifier.height(8.dp))
+        Field(draft.tunnelId, { draft.tunnelId = it }, "Tunnel ID (tunnel_…)", KeyboardType.Ascii)
+        Spacer(Modifier.height(14.dp))
+        Text("3. Create a restricted key with Tunnels Read + Use and paste it here. It stays in a private file on this phone, never in chats or sent to the model.", style = Type.small)
+        Spacer(Modifier.height(8.dp))
+        Pill("Open API key settings") { openLink(context, "https://platform.openai.com/settings/organization/api-keys") }
+        Spacer(Modifier.height(8.dp))
+        Field(
+            draft.apiKey, { draft.apiKey = it },
+            if (current?.hasKey == true && current.provider == "chatgptweb") "Saved key kept · paste to replace it" else "Tunnel key",
+            KeyboardType.Password, password = true,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "4. Start the tunnel (this saves the connection), then open ChatGPT Plugins: Add → Add custom MCP server. Name: ${draft.plugin.trim().ifEmpty { "1loop" }}. " +
+                "Connection: Tunnel, with the ID above. Authentication: No authentication. Tick \"I understand and want to continue\", choose Create as a plugin, then Connect.",
+            style = Type.small,
+        )
+        Spacer(Modifier.height(8.dp))
+        Field(draft.plugin, { draft.plugin = it }, "Plugin name · 1loop", KeyboardType.Text)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("Start tunnel", enabled = !busy && (current?.hasKey == true || draft.apiKey.isNotEmpty())) {
+                withSaved { id, _ ->
+                    tunnel = try {
+                        app.localCall("/api/local/connections/$id/web", JSONObject()).optString("tunnel")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message
+                    }
+                }
+            }
+            Pill("Open ChatGPT Plugins", enabled = !busy) {
+                withSaved { _, authProfile -> ChatGPTWebActivity.open(context, "chatgpt-$authProfile", "https://chatgpt.com/plugins") }
+            }
+        }
+        tunnel?.let { Text(it, style = Type.caption, modifier = Modifier.padding(top = 8.dp)) }
+        Spacer(Modifier.height(14.dp))
+        Text("5. Every chat 1loop opens goes in the ChatGPT project named 1loop, found or created on the first message. The models come from your account.", style = Type.small)
+    }
+}
+
+@Composable
+private fun ClaudeAccess(app: RemoteApp, installed: Boolean, current: LocalConnection?, reload: suspend () -> Unit, onPending: (Boolean) -> Unit) {
     val status by app.local.status.collectAsState()
     val step = status.steps.firstOrNull { it.id == "claudecode" }
     // An install that just ended: read again whether Claude Code is there.
     LaunchedEffect(step?.state) { if (step == null && !installed) reload() }
     Card {
         Text(
-            "Uses Claude Code, installed in this phone's Debian, with its own sign-in (your Claude subscription).",
+            "Uses Claude Code, installed in this phone's Debian, with its own sign-in (your Claude subscription). " +
+                "A second Claude Code connection gets a login of its own: sign it in to another Claude account.",
             style = Type.small,
         )
         Spacer(Modifier.height(10.dp))
         when {
-            installed -> ClaudeSignIn(app, signedIn, reload, onPending)
+            installed -> ClaudeSignIn(app, current, reload, onPending)
             step?.state == StepState.Running -> Row(verticalAlignment = Alignment.CenterVertically) {
                 WorkRing("wait", 22.dp)
                 Spacer(Modifier.width(10.dp))
@@ -535,9 +697,12 @@ private fun ClaudeAccess(app: RemoteApp, installed: Boolean, signedIn: Boolean, 
     }
 }
 
-/** Claude's own sign-in (claude auth login --claudeai), followed through the engine. */
+/** Claude's own sign-in (claude auth login --claudeai) for this connection's login, followed through the engine. */
 @Composable
-private fun ClaudeSignIn(app: RemoteApp, signedIn: Boolean, reload: suspend () -> Unit, onPending: (Boolean) -> Unit) {
+private fun ClaudeSignIn(app: RemoteApp, current: LocalConnection?, reload: suspend () -> Unit, onPending: (Boolean) -> Unit) {
+    val connectionId = current?.id.orEmpty() // "" for a connection not saved yet: the system login
+    val signedIn = current?.signedIn == true
+    val loginPath = "/api/local/claude/login?connection=" + Uri.encode(connectionId)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var state by remember { mutableStateOf("idle") }
@@ -556,7 +721,7 @@ private fun ClaudeSignIn(app: RemoteApp, signedIn: Boolean, reload: suspend () -
         problem = null
         scope.launch {
             try {
-                apply(app.localCall("/api/local/claude/login", body))
+                apply(app.localCall("/api/local/claude/login", body.put("connection", connectionId)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -568,7 +733,7 @@ private fun ClaudeSignIn(app: RemoteApp, signedIn: Boolean, reload: suspend () -
     }
     SideEffect { onPending(state == "pending") }
     // The state, then while pending its link and its end.
-    LaunchedEffect(Unit) { runCatching { apply(app.localCall("/api/local/claude/login")) } }
+    LaunchedEffect(Unit) { runCatching { apply(app.localCall(loginPath)) } }
     LaunchedEffect(state) {
         while (state == "pending") {
             if (url.isNotEmpty() && url != opened) {
@@ -577,7 +742,7 @@ private fun ClaudeSignIn(app: RemoteApp, signedIn: Boolean, reload: suspend () -
             }
             delay(2000)
             try {
-                apply(app.localCall("/api/local/claude/login"))
+                apply(app.localCall(loginPath))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -604,10 +769,72 @@ private fun ClaudeSignIn(app: RemoteApp, signedIn: Boolean, reload: suspend () -
                 Pill("Cancel", enabled = !busy) { send(JSONObject().put("cancel", true)) }
             }
         }
-        signedIn || state == "connected" -> Text("Signed in to Claude.", style = Type.small.copy(color = Palette.added))
+        signedIn || state == "connected" -> Text(
+            current?.email?.takeIf { it.isNotEmpty() }?.let { "Signed in to Claude as $it." } ?: "Signed in to Claude.",
+            style = Type.small.copy(color = Palette.added),
+        )
         else -> Pill("Sign in with Claude", enabled = !busy) { send(JSONObject()) }
     }
     problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), modifier = Modifier.padding(top = 10.dp)) }
+}
+
+/**
+ * A server's ChatGPT account, signed in with this phone's browser (the
+ * desktop's remote_chatgpt.go). The server makes the link and keeps the PKCE
+ * verifier; OpenAI sends the browser back to localhost:1455, the only address
+ * its client accepts, which this phone answers, and the code goes on to the
+ * server, which trades it for the tokens. They never come here. Returns the
+ * account's email.
+ */
+private suspend fun RemoteApp.relayChatGPTSignIn(context: android.content.Context, paths: ConnectionPaths, id: String): String {
+    val begun = localCall("${paths.base}/$id/login", JSONObject())
+    val link = begun.optString("url")
+    val state = begun.optString("state")
+    val host = runCatching { Uri.parse(link) }.getOrNull()
+    if (host?.scheme != "https" || host.host != "auth.openai.com" || state.isEmpty()) throw ApiError("The server gave an invalid sign-in link.")
+    val listener = withContext(Dispatchers.IO) {
+        try {
+            java.net.ServerSocket(1455, 4, java.net.InetAddress.getByName("127.0.0.1")).apply { soTimeout = 500 }
+        } catch (_: java.io.IOException) {
+            throw ApiError("Another ChatGPT sign-in is waiting on this phone (port 1455 is in use). Finish or cancel it, then try again.")
+        }
+    }
+    try {
+        openLink(context, link)
+        return kotlinx.coroutines.withTimeout(5 * 60_000L) {
+            withContext(Dispatchers.IO) {
+                var email: String? = null // the account's, once signed in
+                while (email == null) {
+                    ensureActive()
+                    val socket = try { listener.accept() } catch (_: java.net.SocketTimeoutException) { continue }
+                    socket.use {
+                        val line = it.getInputStream().bufferedReader().readLine().orEmpty() // GET /auth/callback?code=…&state=… HTTP/1.1
+                        val target = Uri.parse("http://localhost" + line.split(" ").getOrElse(1) { "" })
+                        fun reply(status: String, text: String) {
+                            val body = text.toByteArray()
+                            it.getOutputStream().write(("HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray() + body)
+                        }
+                        if (!line.startsWith("GET ") || target.path != "/auth/callback" || target.getQueryParameter("state") != state) {
+                            reply("400 Bad Request", "Invalid OAuth state")
+                            return@use
+                        }
+                        val outcome = runCatching {
+                            if (!target.getQueryParameter("error").isNullOrEmpty()) throw ApiError("OpenAI sign-in denied.")
+                            localCall("${paths.base}/$id/login/complete", JSONObject().put("state", state).put("code", target.getQueryParameter("code").orEmpty()))
+                        }
+                        if (outcome.isSuccess) reply("200 OK", "Sign-in successful: the account is connected on ${paths.where}. You can return to 1loop.")
+                        else reply("400 Bad Request", "Sign-in failed. Check 1loop for details.")
+                        email = outcome.getOrThrow().optString("email")
+                    }
+                }
+                email.orEmpty()
+            }
+        }
+    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+        throw ApiError("The sign-in timed out; start it again.")
+    } finally {
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { runCatching { listener.close() } }
+    }
 }
 
 private fun openLink(context: android.content.Context, url: String) {

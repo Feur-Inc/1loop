@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // Phone remote: 1loop serves its chats on the local network so the 1loop
@@ -12,7 +14,7 @@ package ui
 // the config folder), which phones pin by its SHA-256 fingerprint.
 //
 // Pairing (remoteapi.PairingBook): the user opens a QR code on the computer
-// (Settings → Phone remote), which gives the phone the address, the
+// (Settings → Remote), which gives the phone the address, the
 // fingerprint and a secret; or a phone asks and the user types the six
 // digits the computer shows, after checking the fingerprint's start shown
 // on both. The phone then gets a token; only its hash is kept. Every other
@@ -26,19 +28,25 @@ package ui
 //   POST /api/pair/confirm {pairing,code,device} → {token}
 //   GET  /api/state                     projects, chats, settings
 //   GET  /api/chats/{id}                one chat with its items
-//   GET  /api/events                    server-sent events (see remoteEvent)
+//   GET  /api/events                    server-sent events (remoteapi.Events)
 //   POST /api/send       {chat,text,mode,workspace}  mode: send, queue or steer
 //   POST /api/stop       {chat}
-//   POST /api/approve    {id,allow}
+//   POST /api/approve    {id,allow,note,files,denied}
+//   GET  /api/review?id=                      the files of an edit waiting for approval
 //   POST /api/answer     {id,answers}         answers to the model's questions
 //   POST /api/model      {chat,label,effort}    model and reasoning effort
 //   GET  /api/limits                    every account's usage windows
 //   POST /api/approval-mode {mode}              "approval" or "yolo"
 //   /api/chats/{id}/panel…                      the chat's side panel (phone_panel.go)
+//   GET  /api/devices, POST /api/devices/{id}/revoke, /api/projects/env,
+//   /api/projects/memory, POST /api/naming-model    as on a server (phone_parity.go)
+//
+// The HTTP layer (info, pairing, the token check, events, limits and
+// headers) is remoteapi's, shared with a headless server; the routes both
+// serve are remoteapi.PhoneRoutes, the server's own remoteapi.ServerOnlyRoutes.
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -58,14 +66,17 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 	"github.com/skip2/go-qrcode"
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/extensions"
+	"1loop/internal/githubconnector"
+	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
+	"1loop/internal/usage"
 )
 
 const (
@@ -74,26 +85,20 @@ const (
 	remoteProtocol      = 2 // 2: HTTPS with a pinned certificate
 )
 
-type remoteEvent struct {
-	kind string
-	data []byte
-}
-
+// remoteServer is the desktop's remoteapi.Engine: the shared HTTP layer
+// (remoteapi.NewMux) serves its routes.
 type remoteServer struct {
-	ui   *desktopUI
-	name string
-	port int
-	http *http.Server
-	udp  *net.UDPConn
-	mu   sync.Mutex
-	subs map[chan remoteEvent]bool
-	// Browser streams, closed with the event streams when a phone is forgotten.
-	streams     map[chan struct{}]bool
+	ui          *desktopUI
+	name        string
+	port        int
+	http        *http.Server
+	udp         *net.UDPConn
+	hub         *remoteapi.Events        // the phones' event and browser streams
+	panelHomes  map[string]*conversation // project panels before the first prompt; not persisted
 	fingerprint string
 
-	// The pending pairing and its sheet (UI thread only).
-	book      remoteapi.PairingBook
-	pairSheet *sheet
+	book      remoteapi.PairingBook // the pending pairing, its own lock
+	pairSheet *sheet                // its sheet (UI thread only)
 
 	// Changes waiting for the next flush (UI thread only).
 	dirty     map[*conversation]map[int]bool
@@ -119,7 +124,7 @@ func (ui *desktopUI) startRemote() {
 		platform.Devf("remote", "certificate: %v", err)
 		return
 	}
-	server := &remoteServer{ui: ui, name: host, subs: map[chan remoteEvent]bool{}, streams: map[chan struct{}]bool{},
+	server := &remoteServer{ui: ui, name: host, hub: remoteapi.NewEvents(ui.ctx),
 		fingerprint: remoteapi.Fingerprint(certificate), dirty: map[*conversation]map[int]bool{}, meta: map[*conversation]bool{}}
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", remoteHTTPPort))
 	if err != nil {
@@ -130,51 +135,11 @@ func (ui *desktopUI) startRemote() {
 	}
 	server.port = ln.Addr().(*net.TCPAddr).Port
 	ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/info", server.info)
-	mux.HandleFunc("POST /api/pair", server.pair)
-	mux.HandleFunc("POST /api/pair/confirm", server.confirmPair)
-	mux.HandleFunc("GET /api/state", server.authorized(server.state))
-	mux.HandleFunc("GET /api/chats/{id}", server.authorized(server.chat))
-	mux.HandleFunc("POST /api/chats/{id}/delete", server.authorized(server.deleteChat))
-	mux.HandleFunc("POST /api/chats/{id}/tasks/{task}/stop", server.authorized(server.stopTask))
-	mux.HandleFunc("POST /api/browser/clear", server.authorized(server.clearBrowser))
-	mux.HandleFunc("GET /api/hooks", server.authorized(remoteapi.GetHooks))
-	mux.HandleFunc("POST /api/hooks", server.authorized(remoteapi.SaveHooks))
-	mux.HandleFunc("GET /api/chats/{id}/items/{index}/images/{n}", server.authorized(server.itemImage))
-	mux.HandleFunc("GET /api/events", server.authorized(server.events))
-	mux.HandleFunc("POST /api/chats/{id}/message", server.authorized(server.editMessage))
-	mux.HandleFunc("POST /api/chats/{id}/version", server.authorized(server.selectVersion))
-	mux.HandleFunc("POST /api/attachments", server.authorized(server.uploadAttachment))
-	syncEngine := server.ui.syncEngine()
-	syncEngine.Identity = server.fingerprint
-	syncManifest, syncExport, syncImport := syncEngine.Routes()
-	mux.HandleFunc("GET /api/sync/base", server.authorized(syncEngine.BaseRoute))
-	mux.HandleFunc("POST /api/sync/base", server.authorized(syncEngine.BaseRoute))
-	mux.HandleFunc("GET /api/sync/manifest", server.authorized(syncManifest))
-	mux.HandleFunc("POST /api/sync/export", server.authorized(syncExport))
-	mux.HandleFunc("POST /api/sync/import", server.authorized(syncImport))
-	mux.HandleFunc("GET /api/files", server.authorized(server.projectFiles(remoteapi.ListFiles)))
-	mux.HandleFunc("GET /api/files/content", server.authorized(server.projectFiles(remoteapi.FileContent)))
-	mux.HandleFunc("GET /api/files/download", server.authorized(server.projectFiles(remoteapi.DownloadFile)))
-	mux.HandleFunc("POST /api/files/upload", server.authorized(server.projectFiles(remoteapi.UploadFile)))
-	mux.HandleFunc("POST /api/send", server.authorized(server.send))
-	mux.HandleFunc("POST /api/stop", server.authorized(server.stop))
-	mux.HandleFunc("POST /api/approve", server.authorized(server.approve))
-	mux.HandleFunc("POST /api/answer", server.authorized(server.answer))
-	mux.HandleFunc("POST /api/preferences", server.authorized(server.setPreferences))
-	mux.HandleFunc("GET /api/projects", server.authorized(server.projectFolders))
-	mux.HandleFunc("POST /api/projects", server.authorized(server.addProject))
-	mux.HandleFunc("POST /api/model", server.authorized(server.setModel))
-	mux.HandleFunc("GET /api/limits", server.authorized(server.limits))
-	mux.HandleFunc("POST /api/approval-mode", server.authorized(server.setApprovalMode))
-	mux.HandleFunc("POST /api/chats/{id}/panel", server.authorized(server.editPanel))
-	mux.HandleFunc("GET /api/chats/{id}/panel", server.authorized(server.panelTabs))
-	mux.HandleFunc("GET /api/chats/{id}/panel/{key}", server.authorized(server.panelTab))
-	mux.HandleFunc("GET /api/chats/{id}/panel/{key}/screen", server.authorized(server.panelScreen))
-	mux.HandleFunc("GET /api/chats/{id}/panel/{key}/stream", server.authorized(server.panelStream))
-	mux.HandleFunc("POST /api/chats/{id}/panel/{key}/input", server.authorized(server.panelInput))
-	server.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	mux := remoteapi.NewMux(server, true)
+	if hook := server.loopyHook(); hook != nil {
+		mux.HandleFunc("POST /api/loopy/hook/{token}", hook) // the token is the key
+	}
+	server.http = remoteapi.NewServer(remoteapi.Harden(mux)) // the limits and headers a headless server has (#518)
 	go server.http.Serve(ln)
 	if udp, err := net.ListenUDP("udp4", &net.UDPAddr{Port: remoteDiscoveryPort}); err == nil {
 		server.udp = udp
@@ -183,9 +148,123 @@ func (ui *desktopUI) startRemote() {
 	ui.remote = server
 }
 
+// Routes are the remote's routes behind a paired phone's token
+// (remoteapi.Engine); NewMux adds /api/info, pairing and /api/events.
+func (server *remoteServer) Routes() map[string]http.HandlerFunc {
+	ui := server.ui
+	routes := map[string]http.HandlerFunc{}
+	routes["GET /api/state"] = server.state
+	routes["GET /api/chats/{id}"] = server.chat
+	routes["GET /api/chats/{id}/context"] = server.chatContext
+	routes["GET /api/chats/{id}/compactions"] = server.compactions
+	routes["GET /api/mentions"] = server.mentions
+	routes["POST /api/chats/{id}/delete"] = server.deleteChat
+	routes["POST /api/chats/{id}/rename"] = server.renameChat
+	routes["POST /api/chats/{id}/tasks/{task}/stop"] = server.stopTask
+	routes["POST /api/browser/clear"] = server.clearBrowser
+	for path, handler := range extensions.Handlers(func() {
+		server.broadcast("extensions", map[string]bool{"changed": true})
+		server.onUI(server.ui.extensionsChanged)
+	}) {
+		routes[path] = handler
+	}
+	for path, handler := range server.loopyHandlers() { // this computer's Loopy
+		routes[path] = handler
+	}
+	for path, handler := range githubconnector.Handlers() {
+		routes[path] = handler
+	}
+	for path, handler := range gitrepo.Handlers(phoneGitTarget{server}, githubconnector.Default.Authorizations) {
+		routes[path] = handler
+	}
+	// The Usage screen: this computer's ledger, as a server serves its own.
+	names := func(group, key string) (name string) {
+		server.onUI(func() { name = server.ui.usageNames(group, key) })
+		return name
+	}
+	disabled := func(connection string) (off bool) {
+		server.onUI(func() { off = server.ui.accountDisabled(connection) })
+		return off
+	}
+	for path, handler := range usage.Handlers(ui.usage, ui.prices, names, disabled, func() { server.onUI(ui.usageChanged) }) {
+		if path == "GET /api/usage" {
+			serve := handler
+			handler = func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("chat") == "" {
+					server.ui.noteAllLimits(r.Context())
+				}
+				serve(w, r)
+			}
+		}
+		routes[path] = handler
+	}
+	routes["GET /api/hooks"] = remoteapi.GetHooks
+	routes["POST /api/hooks"] = remoteapi.SaveHooks
+	routes["GET /api/chats/{id}/items/{index}/images/{n}"] = server.itemImage
+	routes["POST /api/chats/{id}/message"] = server.editMessage
+	routes["POST /api/chats/{id}/version"] = server.selectVersion
+	routes["POST /api/chats/{id}/queue"] = server.editQueue
+	routes["POST /api/attachments"] = server.uploadAttachment
+	syncEngine := server.ui.syncEngine()
+	syncEngine.Identity = server.fingerprint
+	syncManifest, syncExport, syncImport := syncEngine.Routes()
+	pause, resume, moved := syncEngine.MoveRoutes()
+	routes["POST /api/chats/{id}/pause"] = pause
+	routes["POST /api/chats/{id}/resume"] = resume
+	routes["POST /api/chats/{id}/moved"] = moved
+	routes["GET /api/sync/base"] = syncEngine.BaseRoute
+	routes["POST /api/sync/base"] = syncEngine.BaseRoute
+	routes["GET /api/sync/manifest"] = syncManifest
+	routes["POST /api/sync/export"] = syncExport
+	routes["POST /api/sync/import"] = syncImport
+	routes["GET /api/projects/memory"] = server.projectFiles(remoteapi.ProjectMemory)
+	routes["POST /api/projects/memory"] = server.projectFiles(remoteapi.SaveProjectMemory)
+	routes["GET /api/projects/env"] = server.readProjectEnv
+	routes["POST /api/projects/env"] = server.saveProjectEnv
+	routes["GET /api/projects/model"] = server.readProjectModel
+	routes["POST /api/projects/model"] = server.saveProjectModel
+	routes["POST /api/naming-model"] = server.setNamingModel
+	routes["GET /api/devices"] = server.pairedDevices
+	routes["POST /api/devices/{id}/revoke"] = server.revokePairedDevice
+	routes["GET /api/files"] = server.projectFiles(remoteapi.ListFiles)
+	routes["GET /api/files/content"] = server.projectFiles(remoteapi.FileContent)
+	routes["GET /api/files/download"] = server.projectFiles(remoteapi.DownloadFile)
+	routes["POST /api/files/upload"] = server.projectFiles(remoteapi.UploadFile)
+	routes["POST /api/send"] = server.send
+	routes["POST /api/sidebar"] = server.changeSidebar
+	routes["POST /api/stop"] = server.stop
+	routes["POST /api/approve"] = server.approve
+	routes["GET /api/review"] = server.review
+	routes["GET /api/search"] = server.searchChats
+	routes["POST /api/answer"] = server.answer
+	routes["POST /api/preferences"] = server.setPreferences
+	routes["POST /api/memory"] = server.setMemory
+	routes["POST /api/wrap-up"] = server.setWrapUp
+	routes["POST /api/dynamic-compaction"] = server.setDynamicCompaction
+	routes["GET /api/projects"] = server.projectFolders
+	routes["POST /api/projects"] = server.addProject
+	routes["POST /api/projects/{action}"] = server.changeProject
+	routes["POST /api/model"] = server.setModel
+	routes["POST /api/auto-resume"] = server.setAutoResume
+	routes["POST /api/model/compaction"] = server.setModelCompaction
+	routes["POST /api/model/defaults"] = server.setDefaultModels
+	routes["GET /api/limits"] = server.limits
+	routes["POST /api/approval-mode"] = server.setApprovalMode
+	routes["POST /api/chats/{id}/panel"] = server.editPanel
+	routes["GET /api/chats/{id}/panel"] = server.panelTabs
+	routes["GET /api/chats/{id}/panel/{key}"] = server.panelTab
+	routes["GET /api/chats/{id}/panel/{key}/screen"] = server.panelScreen
+	routes["GET /api/chats/{id}/panel/{key}/stream"] = server.panelStream
+	routes["POST /api/chats/{id}/panel/{key}/input"] = server.panelInput
+	return routes
+}
+
 func (server *remoteServer) close() {
 	if server == nil {
 		return
+	}
+	for _, home := range server.panelHomes {
+		home.disposePanel()
 	}
 	server.http.Close()
 	if server.udp != nil {
@@ -212,30 +291,14 @@ func (server *remoteServer) answerDiscovery() {
 // ---------------------------------------------------------------------------
 // HTTP helpers
 
-// authorized lets a request through only with a paired device's token.
-func (server *remoteServer) authorized(next http.HandlerFunc) http.HandlerFunc {
-	return func(writer http.ResponseWriter, req *http.Request) {
-		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-		if token == "" || token == req.Header.Get("Authorization") {
-			core.Fail(writer, http.StatusUnauthorized, "This phone is not paired with 1loop")
-			return
-		}
-		hash := remoteapi.TokenHash(token)
-		ok := false
-		server.onUI(func() {
-			for _, pairedDevice := range server.ui.devices {
-				if subtle.ConstantTimeCompare([]byte(pairedDevice.TokenHash), []byte(hash)) == 1 {
-					ok = true
-				}
-			}
-		})
-		if !ok {
-			core.Fail(writer, http.StatusUnauthorized, "This phone is not paired with 1loop")
-			return
-		}
-		next(writer, req)
-	}
+// Allows tells whether a token's hash is a paired phone's
+// (remoteapi.Engine), without a UI hop (#518).
+func (server *remoteServer) Allows(hash string) bool {
+	return server.ui.tokens.Allows(hash)
 }
+
+// Events are GET /api/events (remoteapi.Engine).
+func (server *remoteServer) Events() *remoteapi.Events { return server.hub }
 
 // onUI runs f on the window's thread, where all chat state lives.
 func (server *remoteServer) onUI(f func()) {
@@ -247,32 +310,20 @@ func (server *remoteServer) onUI(f func()) {
 // ---------------------------------------------------------------------------
 // Pairing
 
-func (server *remoteServer) info(writer http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(writer, http.StatusOK, map[string]any{"service": "1loop", "name": server.name, "protocol": remoteProtocol})
+// Info is GET /api/info (remoteapi.Engine).
+func (server *remoteServer) Info() map[string]any {
+	return map[string]any{"service": "1loop", "name": server.name, "protocol": remoteProtocol}
 }
 
-func (server *remoteServer) pair(writer http.ResponseWriter, req *http.Request) {
-	var body struct {
-		Device string `json:"device"`
-	}
-	if core.ReadJSON(req, &body) != nil {
-		core.Fail(writer, http.StatusBadRequest, "Invalid request")
-		return
-	}
-	var id string
-	var err error
-	server.onUI(func() {
-		var pending *remoteapi.Pairing
-		if pending, err = server.book.Request(body.Device); err == nil {
-			id = pending.ID
-			server.showPairSheet(server.ui.showPairing(pending, server.fingerprint))
-		}
-	})
+// RequestPairing is POST /api/pair (remoteapi.Engine): the computer shows
+// the code the phone must type.
+func (server *remoteServer) RequestPairing(req *http.Request, args remoteapi.PairRequest) (map[string]any, error) {
+	pending, err := server.book.Request(args.Device, remoteapi.ClientAddress(req))
 	if err != nil {
-		core.Fail(writer, http.StatusTooManyRequests, err.Error())
-		return
+		return nil, err
 	}
-	core.WriteJSON(writer, http.StatusOK, map[string]string{"pairing": id})
+	server.onUI(func() { server.showPairSheet(server.ui.showPairing(pending, server.fingerprint)) })
+	return map[string]any{"pairing": pending.ID}, nil
 }
 
 // showPairSheet replaces the sheet of an earlier pairing.
@@ -283,57 +334,38 @@ func (server *remoteServer) showPairSheet(next *sheet) {
 	server.pairSheet = next
 }
 
-func (server *remoteServer) confirmPair(writer http.ResponseWriter, req *http.Request) {
-	var body struct {
-		Pairing string `json:"pairing"`
-		Code    string `json:"code"`
-		Device  string `json:"device"`
-	}
-	if core.ReadJSON(req, &body) != nil {
-		core.Fail(writer, http.StatusBadRequest, "Invalid request")
-		return
-	}
+// ConfirmPairing is POST /api/pair/confirm (remoteapi.Engine): the right
+// code gives the phone its token.
+func (server *remoteServer) ConfirmPairing(_ *http.Request, body remoteapi.PairConfirm) (map[string]any, error) {
 	var token string
-	var err error
+	paired, err := server.book.Confirm(body.Pairing, body.Code, body.Device)
 	server.onUI(func() {
-		var paired *remoteapi.Pairing
-		paired, err = server.book.Confirm(body.Pairing, body.Code, body.Device)
-		if server.book.Pending == nil {
+		if server.book.Pending() == 0 {
 			server.showPairSheet(nil)
 		}
 		if errors.Is(err, remoteapi.ErrPairingLocked) {
-			server.ui.notice("Phone pairing paused", "Too many wrong pairing codes were typed. To pair a phone, open Settings → Phone remote and choose Pair a phone.")
+			server.ui.notice("Phone pairing paused", "Too many wrong codes. To pair a phone, use Settings → Remote.")
 		}
 		if err != nil {
 			return
 		}
 		token = core.Identifier()
-		server.ui.devices = append(server.ui.devices, remoteapi.PairedDevice{Name: paired.Device, TokenHash: remoteapi.TokenHash(token), Added: time.Now()})
+		server.ui.setDevices(append(server.ui.devices, remoteapi.PairedDevice{Name: paired.Device, TokenHash: remoteapi.TokenHash(token), Added: time.Now()}))
 		server.ui.save()
-		if server.ui.prefs.open && server.ui.prefs.section == "Phone remote" {
-			server.ui.prefs.show("Phone remote")
+		if server.ui.prefs.on("Remote") {
+			server.ui.prefs.show("Remote")
 		}
 	})
 	if err != nil {
-		core.Fail(writer, http.StatusForbidden, err.Error())
-		return
+		return nil, err
 	}
-	core.WriteJSON(writer, http.StatusOK, map[string]string{"token": token, "name": server.name})
+	return map[string]any{"token": token, "name": server.name}, nil
 }
 
 // disconnectAll closes every phone's streams: a forgotten phone's requests
 // fail from now on, the others reconnect with their token.
 func (server *remoteServer) disconnectAll() {
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	for ch := range server.subs {
-		close(ch)
-		delete(server.subs, ch)
-	}
-	for done := range server.streams {
-		close(done)
-		delete(server.streams, done)
-	}
+	server.hub.Disconnect()
 }
 
 // fingerprintCheck is the start of the certificate fingerprint, shown on the
@@ -348,13 +380,13 @@ func fingerprintCheck(fingerprint string) string {
 }
 
 // showPairing shows the code a phone must type.
-func (ui *desktopUI) showPairing(pending *remoteapi.Pairing, fingerprint string) *sheet {
+func (ui *desktopUI) showPairing(pending remoteapi.Pairing, fingerprint string) *sheet {
 	code := textLine(pending.Code[:3]+" "+pending.Code[3:], 40, colAmber)
 	code.TextStyle = fyne.TextStyle{Monospace: true, Bold: true}
-	intro := widget.NewLabel("“" + pending.Device + "” wants to control 1loop from the phone. Type this code in the app to allow it. It expires in two minutes.")
+	intro := widget.NewLabel("“" + pending.Device + "” wants to control 1loop. Type its code in the app to allow it.")
 	intro.Wrapping = fyne.TextWrapWord
 	check := note("The phone must show the same check: " + fingerprintCheck(fingerprint))
-	hint := note("A paired phone can send messages and approve commands. Remove it any time in Settings.")
+	hint := note("A paired phone can send messages and approve. Remove it in Settings.")
 	body := container.NewVBox(intro, spacer(0, 6), container.NewCenter(code), spacer(0, 6), check, hint)
 	server := ui.remote
 	var dialog *sheet
@@ -393,9 +425,9 @@ func (ui *desktopUI) showPairingQR() {
 	view.FillMode = canvas.ImageFillContain
 	view.ScaleMode = canvas.ImageScalePixels
 	view.SetMinSize(fyne.NewSize(240, 240))
-	intro := widget.NewLabel("In the 1loop app on the phone, choose Remote desktop, then Scan QR code. The code works once, for two minutes.")
+	intro := widget.NewLabel("In the phone app: Remote desktop, Scan QR code. Works once.")
 	intro.Wrapping = fyne.TextWrapWord
-	hint := note("No camera? Pick this computer in the app's list and type the six digits it then shows here.")
+	hint := note("No camera? Pick this computer and type the six digits shown.")
 	var dialog *sheet
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
 	dialog = ui.modal("Pair a phone", container.NewVBox(intro, spacer(0, 6), container.NewCenter(view), spacer(0, 6), hint), 460,
@@ -449,15 +481,101 @@ func (ui *desktopUI) chatByID(id string) *conversation {
 	return nil
 }
 
+// phoneChats are the chats the phone sees: this computer's. Those of SSH
+// machines stay in the window.
+// searchChats is GET /api/search?q= (#700): the chats the phone lists, by
+// their title or their messages.
+func (server *remoteServer) searchChats(writer http.ResponseWriter, req *http.Request) {
+	var entries []remoteapi.SearchEntry
+	server.onUI(func() {
+		for _, chat := range server.ui.chats {
+			if chat.Config.MachineID == "" {
+				entries = append(entries, remoteapi.NewSearchEntry(chat.ID, chat.Title, remoteapi.ChatTexts(chat.Items)))
+			}
+		}
+	})
+	remoteapi.SearchChats(writer, req, entries)
+}
+
+func phoneChats(all []*conversation) []remoteapi.Chat {
+	chats := []remoteapi.Chat{}
+	for _, chat := range all {
+		if chat.Config.MachineID == "" {
+			chats = append(chats, chatSummary(chat))
+		}
+	}
+	return chats
+}
+
+// phoneSidebar is the order of the desktop's own projects and chats, the
+// ones the phone lists: a server's or an SSH machine's keys stay here (#699).
+func (ui *desktopUI) phoneSidebar() remoteapi.SidebarOrder {
+	own := func(key string) bool {
+		if id, ok := strings.CutPrefix(key, "chat:"); ok {
+			return !strings.Contains(id, ":")
+		}
+		project, ok := strings.CutPrefix(key, "project:")
+		return ok && !strings.Contains(project, "|")
+	}
+	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}}
+	for _, key := range ui.pinned {
+		if own(key) {
+			order.Pinned = append(order.Pinned, key)
+		}
+	}
+	for key, rank := range ui.sideRank {
+		if own(key) {
+			order.Rank[key] = rank
+		}
+	}
+	return order
+}
+
+// changeSidebar is POST /api/sidebar: the phone pins or moves one of the
+// desktop's own projects or chats, as the sidebar's menu does (#699).
+func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.Request) {
+	var change remoteapi.SidebarChange
+	if core.ReadJSON(req, &change) != nil {
+		core.Fail(writer, 400, "Invalid request")
+		return
+	}
+	var err error
+	var out remoteapi.SidebarOrder
+	server.onUI(func() {
+		ui := server.ui
+		order := remoteapi.SidebarOrder{Pinned: ui.pinned, Rank: ui.sideRank}
+		if err = order.Apply(change, time.Now().UnixNano()); err != nil {
+			return
+		}
+		ui.pinned, ui.sideRank = order.Pinned, order.Rank
+		ui.save()
+		ui.renderChats()
+		server.chatsChanged()
+		out = ui.phoneSidebar()
+	})
+	if err != nil {
+		core.Fail(writer, 400, err.Error())
+		return
+	}
+	core.WriteJSON(writer, 200, map[string]any{"sidebar": out})
+}
+
 func chatSummary(chat *conversation) remoteapi.Chat {
-	return remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Running: chat.run != nil, Items: len(chat.Items)}
+	status, blocked := agent.WrapUpStatus(chat.Items)
+	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+	if chat.Subchat != nil {
+		summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
+	}
+	return summary
 }
 
 func itemForPhone(chat *conversation, index int) remoteapi.Item {
-	chat.identifyMessages()
+	if chat.Items[index].ID == "" { // the whole chat: per item, a page cost its square
+		chat.identifyMessages()
+	}
 	versions := chat.branching()
 	item := chat.Items[index]
-	out := remoteapi.Item{ID: item.ID, Versions: remoteapi.ItemVersions(&versions, index), Kind: item.Kind, Text: item.Text, Images: len(item.Images)}
+	out := remoteapi.Item{ID: item.ID, Versions: remoteapi.ItemVersions(&versions, index), Kind: item.Kind, Text: agent.ToolText(item), Images: agent.ToolImageCount(item), Files: remoteapi.FileNames(item.Files), From: item.From, Until: item.Until}
 	if item.Kind != "tool" {
 		return out
 	}
@@ -465,6 +583,7 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 	verb, target, mono := agent.DescribeTool(item, state != "done")
 	out.Tool, out.Verb, out.Target, out.Mono, out.State = item.Tool, verb, target, mono, state
 	out.Args, out.Diff, out.Millis, out.Failed = item.Args, item.Diff, item.Millis, item.Failed
+	out.Questions, _ = agent.AskedQuestions(item)
 	switch {
 	case state == "pending":
 		out.Meta, out.Tone = "Awaiting approval", "amber"
@@ -473,7 +592,7 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 		out.Meta, out.Tone = "Stopped", "muted"
 	case item.Failed != "":
 		out.Meta, out.Tone = shortError(item.Failed), "danger"
-	case item.Tool == "edit_file" && item.Diff != "":
+	case item.Diff != "": // edit_file and apply_patch
 		added, removed := diffStat(item.Diff)
 		out.Meta, out.Tone = fmt.Sprintf("+%d −%d", added, removed), "added"
 	case item.Tool == "shell" && item.Millis > 0:
@@ -485,17 +604,29 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}}
 	for _, message := range chat.queue {
-		remoteMetaValue.Queue = append(remoteMetaValue.Queue, message.Content)
+		remoteMetaValue.Queue = append(remoteMetaValue.Queue, message.Typed())
 	}
 	for _, messageValue := range chat.steer {
-		remoteMetaValue.Steer = append(remoteMetaValue.Steer, messageValue.Content)
+		remoteMetaValue.Steer = append(remoteMetaValue.Steer, messageValue.Typed())
 	}
 	remoteMetaValue.Model, remoteMetaValue.Effort, remoteMetaValue.Tier = ui.choiceLabel(chat.Config), chat.Config.Effort, chat.Config.ServiceTier
-	remoteMetaValue.Window = agent.ModelContextWindow(chat.Config)
+	remoteMetaValue.Window = agent.ModelContextWindow(ui.resolveModel(chat.Config))
 	remoteMetaValue.Todo = todoForPhone(chat)
+	remoteMetaValue.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
+	remoteMetaValue.ContextUsage = ui.contextUsage(chat).Summary()
+	remoteMetaValue.Spent = ui.usage.ChatSpend(ui.prices, chat.ID)
 	remoteMetaValue.Tasks = append([]agent.BackgroundTaskInfo{}, chat.tasks.Snapshot()...)
+	if parent := ui.parentOf(chat); parent != nil {
+		remoteMetaValue.Parent, remoteMetaValue.ParentTitle = parent.ID, parent.Title
+	}
+	for _, sub := range ui.subchatsOf(chat) {
+		remoteMetaValue.Subchats = append(remoteMetaValue.Subchats, ui.subchatInfo(sub))
+	}
 	for _, h := range chat.History {
 		remoteMetaValue.Used = max(remoteMetaValue.Used, h.Usage)
+	}
+	if chat.Config.Provider == "claudecode" && chat.ContextUsage != nil {
+		remoteMetaValue.Used = chat.ContextUsage.Used // Claude Code keeps its own history
 	}
 	if run := chat.run; run != nil {
 		if run.turn.usage > 0 {
@@ -503,7 +634,7 @@ func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 		}
 		remoteMetaValue.Label, remoteMetaValue.Mark = run.turn.label, run.turn.mark
 		if run.approvalID != "" {
-			remoteMetaValue.Approval = &remoteapi.Approval{Chat: chat.ID, ID: run.approvalID, Title: run.approvalTitle, Preview: run.approvalPreview}
+			remoteMetaValue.Approval = &remoteapi.Approval{Chat: chat.ID, ID: run.approvalID, Title: run.approvalTitle, Preview: run.approvalPreview, Review: run.approvalReview}
 		}
 		if run.questionID != "" {
 			remoteMetaValue.Question = &remoteapi.Question{Chat: chat.ID, ID: run.questionID, Questions: run.questionList}
@@ -515,19 +646,59 @@ func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 func (server *remoteServer) state(writer http.ResponseWriter, _ *http.Request) {
 	var out map[string]any
 	server.onUI(func() {
-		chats := []remoteapi.Chat{}
-		for _, chat := range server.ui.chats {
-			chats = append(chats, chatSummary(chat))
-		}
-		current := ""
-		if server.ui.current != nil {
+		chats := phoneChats(server.ui.chats)
+		current, workspace := "", server.ui.cfg.Workspace
+		if server.ui.current != nil && server.ui.current.Config.MachineID == "" {
 			current = server.ui.current.ID
 		}
+		if server.ui.cfg.MachineID != "" {
+			workspace = server.ui.lastLocalWorkspace()
+		}
 		projects := append([]string{}, server.ui.projects...)
-		out = map[string]any{"name": server.name, "projects": projects, "workspace": server.ui.cfg.Workspace,
-			"projectManagement": true, "chats": chats, "current": current, "settings": server.ui.settingsForPhone()}
+		worktrees := map[string]string{}
+		for folder, project := range server.ui.worktrees {
+			worktrees[folder] = project
+		}
+		out = map[string]any{"name": server.name, "projects": projects, "worktrees": worktrees, "workspace": workspace,
+			"projectManagement": true, "projectActions": true, "chats": chats, "sidebar": server.ui.phoneSidebar(), "current": current, "settings": server.ui.settingsForPhone()}
 	})
 	core.WriteJSON(writer, http.StatusOK, out)
+}
+
+// chatContext is the chat's window by category with the MCP tools' list.
+func (server *remoteServer) chatContext(writer http.ResponseWriter, req *http.Request) {
+	var usage *agent.ContextUsage
+	server.onUI(func() {
+		if chat := server.ui.chatByID(req.PathValue("id")); chat != nil {
+			usage = server.ui.contextUsage(chat)
+		}
+	})
+	if usage == nil {
+		core.Fail(writer, http.StatusNotFound, "No context usage yet")
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, usage)
+}
+
+// compactions are the chat's last ones, before and after (#128).
+func (server *remoteServer) compactions(writer http.ResponseWriter, req *http.Request) {
+	var records []agent.CompactionRecord
+	server.onUI(func() {
+		if chat := server.ui.chatByID(req.PathValue("id")); chat != nil {
+			records = chat.Compaction.List()
+		}
+	})
+	core.WriteJSON(writer, http.StatusOK, map[string]any{"records": records})
+}
+
+// mentions are what a chat's composer offers after "@" (?chat=, a new
+// chat's without it).
+func (server *remoteServer) mentions(writer http.ResponseWriter, req *http.Request) {
+	mentions := []agent.Mention{}
+	server.onUI(func() {
+		mentions = append(mentions, server.ui.mentionsFor(server.ui.chatByID(req.URL.Query().Get("chat")))...)
+	})
+	core.WriteJSON(writer, http.StatusOK, map[string]any{"mentions": mentions})
 }
 
 func (server *remoteServer) chat(writer http.ResponseWriter, req *http.Request) {
@@ -551,7 +722,20 @@ func (server *remoteServer) chat(writer http.ResponseWriter, req *http.Request) 
 	core.WriteJSON(writer, http.StatusOK, out)
 }
 
-func (server *remoteServer) deleteChat(writer http.ResponseWriter, req *http.Request) {
+// renameChat gives a chat the title typed on the phone, as Rename in the sidebar does.
+func (server *remoteServer) renameChat(writer http.ResponseWriter, req *http.Request) {
+	var args struct {
+		Title string `json:"title"`
+	}
+	if core.ReadJSON(req, &args) != nil {
+		core.Fail(writer, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	title := remoteapi.CleanChatTitle(args.Title)
+	if title == "" {
+		core.Fail(writer, http.StatusBadRequest, "A chat needs a title")
+		return
+	}
 	found := false
 	server.onUI(func() {
 		chat := server.ui.chatByID(req.PathValue("id"))
@@ -559,18 +743,36 @@ func (server *remoteServer) deleteChat(writer http.ResponseWriter, req *http.Req
 			return
 		}
 		found = true
-		server.ui.removeChat(chat)
-		delete(server.dirty, chat)
-		delete(server.meta, chat)
+		server.ui.setChatTitle(chat, title)
 	})
 	if !found {
 		core.Fail(writer, http.StatusNotFound, "This chat no longer exists")
 		return
 	}
-	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+	core.WriteJSON(writer, http.StatusOK, map[string]any{"ok": true, "title": title})
 }
 
-// clearBrowser is Settings → Browser → Clear, asked from the phone.
+func (server *remoteServer) deleteChat(writer http.ResponseWriter, req *http.Request) {
+	var deleted []string // the chat and its subchats at every level
+	server.onUI(func() {
+		chat := server.ui.chatByID(req.PathValue("id"))
+		if chat == nil {
+			return
+		}
+		for _, gone := range server.ui.removeTree(chat) {
+			deleted = append(deleted, gone.ID)
+			delete(server.dirty, gone)
+			delete(server.meta, gone)
+		}
+	})
+	if len(deleted) == 0 {
+		core.Fail(writer, http.StatusNotFound, "This chat no longer exists")
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
+}
+
+// clearBrowser is Settings → Tools & extensions → Browsing data → Clear, asked from the phone.
 func (server *remoteServer) clearBrowser(writer http.ResponseWriter, _ *http.Request) {
 	result := make(chan error, 1)
 	server.onUI(func() { server.ui.clearBrowserData(func(err error) { result <- err }) })
@@ -589,13 +791,18 @@ func (server *remoteServer) clearBrowser(writer http.ResponseWriter, _ *http.Req
 
 // itemImage serves a picture of an item, as the window shows it.
 func (server *remoteServer) itemImage(writer http.ResponseWriter, req *http.Request) {
-	remoteapi.ItemImage(writer, req, func(index int) (parts []core.ImagePart, ok bool) {
+	remoteapi.ItemImage(writer, req, func(index int) ([]core.ImagePart, bool) {
+		var item agent.ChatItem
+		found := false
 		server.onUI(func() {
 			if chat := server.ui.chatByID(req.PathValue("id")); chat != nil && index >= 0 && index < len(chat.Items) {
-				parts, ok = chat.Items[index].Images, true
+				item, found = chat.Items[index], true
 			}
 		})
-		return parts, ok
+		if !found {
+			return nil, false
+		}
+		return agent.ToolImages(item), true // may read a file: not on the UI thread
 	})
 }
 
@@ -617,61 +824,9 @@ func (server *remoteServer) stopTask(writer http.ResponseWriter, req *http.Reque
 // ---------------------------------------------------------------------------
 // Live events (server-sent events)
 
-func (server *remoteServer) events(writer http.ResponseWriter, req *http.Request) {
-	flusher, ok := writer.(http.Flusher)
-	if !ok {
-		core.Fail(writer, http.StatusInternalServerError, "Streaming unsupported")
-		return
-	}
-	writer.Header().Set("Content-Type", "text/event-stream")
-	writer.Header().Set("Cache-Control", "no-cache")
-	writer.WriteHeader(http.StatusOK)
-	fmt.Fprint(writer, ": 1loop\n\n")
-	flusher.Flush()
-	ch := make(chan remoteEvent, 256)
-	server.mu.Lock()
-	server.subs[ch] = true
-	server.mu.Unlock()
-	defer func() {
-		server.mu.Lock()
-		delete(server.subs, ch)
-		server.mu.Unlock()
-	}()
-	ping := time.NewTicker(20 * time.Second) // keeps phones and routers from dropping an idle stream
-	defer ping.Stop()
-	for {
-		select {
-		case <-req.Context().Done():
-			return
-		case <-ping.C:
-			fmt.Fprint(writer, ": ping\n\n")
-		case remoteEventValue, open := <-ch:
-			if !open {
-				return
-			}
-			fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", remoteEventValue.kind, remoteEventValue.data)
-		}
-		flusher.Flush()
-	}
-}
-
-// broadcast hands an event to every phone; a phone too slow to keep up is
-// dropped and reconnects with a fresh state.
+// broadcast hands an event to every phone (remoteapi.Events).
 func (server *remoteServer) broadcast(kind string, v any) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	for ch := range server.subs {
-		select {
-		case ch <- remoteEvent{kind, data}:
-		default:
-			close(ch)
-			delete(server.subs, ch)
-		}
-	}
+	server.hub.Broadcast(kind, v)
 }
 
 // The window reports its changes here (UI thread); they reach the phones in
@@ -734,19 +889,13 @@ func (server *remoteServer) schedule() {
 
 func (server *remoteServer) flush() {
 	server.flushing = false
-	server.mu.Lock()
-	listening := len(server.subs) > 0
-	server.mu.Unlock()
-	if !listening {
+	if !server.hub.Listening() {
 		server.dirty, server.meta, server.chatsDirt, server.settings = map[*conversation]map[int]bool{}, map[*conversation]bool{}, false, false
 		return
 	}
 	if server.chatsDirt {
-		chats := []remoteapi.Chat{}
-		for _, chat := range server.ui.chats {
-			chats = append(chats, chatSummary(chat))
-		}
-		server.broadcast("chats", map[string]any{"chats": chats})
+		chats := phoneChats(server.ui.chats)
+		server.broadcast("chats", map[string]any{"chats": chats, "sidebar": server.ui.phoneSidebar()})
 	}
 	for chat, indexes := range server.dirty {
 		for index := range indexes {
@@ -773,21 +922,47 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 		Text        string                 `json:"text"`
 		Mode        string                 `json:"mode"`
 		Workspace   string                 `json:"workspace"`
+		NoFolder    bool                   `json:"noFolder"` // a new chat in a folder 1loop makes for it
 		Attachments []agent.FileAttachment `json:"attachments"`
 	}
 	if core.ReadJSON(req, &body) != nil || strings.TrimSpace(body.Text) == "" && len(body.Attachments) == 0 {
 		core.Fail(writer, http.StatusBadRequest, "Nothing to send")
 		return
 	}
+	if text := strings.TrimSpace(body.Text); text == "/subchat" || strings.HasPrefix(text, "/subchat ") {
+		problem := ""
+		server.onUI(func() {
+			problem = server.ui.splitOff(server.ui.chatByID(body.Chat), strings.TrimPrefix(text, "/subchat"))
+		})
+		if problem != "" {
+			core.Fail(writer, http.StatusBadRequest, problem)
+			return
+		}
+		core.WriteJSON(writer, http.StatusOK, map[string]string{"chat": body.Chat})
+		return
+	}
 	root := body.Workspace
 	server.onUI(func() {
 		if chat := server.ui.chatByID(body.Chat); chat != nil {
 			root = chat.Config.Workspace
+		} else if body.NoFolder {
+			root = server.ui.scratchBase()
 		}
 		if root == "" {
 			root = server.ui.cfg.Workspace
 		}
 	})
+	// /goal is 1loop's, as typed in the window (goal.go).
+	if command, ok := agent.ParseGoalCommand(body.Text); ok && len(body.Attachments) == 0 {
+		var problem, chatID string
+		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, root, command) })
+		if problem != "" {
+			core.Fail(writer, http.StatusBadRequest, problem)
+			return
+		}
+		core.WriteJSON(writer, http.StatusOK, map[string]string{"chat": chatID})
+		return
+	}
 	message, err := remoteapi.AttachedMessage(root, strings.TrimSpace(body.Text), body.Attachments)
 	if err != nil {
 		core.Fail(writer, 400, err.Error())
@@ -807,6 +982,9 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 // remoteSend sends a phone's message as if it had been typed in the window:
 // the chat opens on the computer and the message is sent, queued or steered.
 func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue agent.Message) (string, string) {
+	if ui.server == nil && ui.cfg.MachineID != "" { // the phone works on this computer's chats
+		ui.leaveMachine()
+	}
 	var chat *conversation
 	if chatID != "" {
 		if chat = ui.chatByID(chatID); chat == nil {
@@ -817,7 +995,10 @@ func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue age
 		}
 		ui.openChat(chat)
 	} else {
-		if workspace != "" && workspace != ui.cfg.Workspace {
+		if workspace == ui.scratchBase() { // the phone's "No folder"
+			ui.cfg.Workspace, ui.cfg.Scratch = workspace, workspace
+		} else if workspace != "" && workspace != ui.cfg.Workspace {
+			ui.cfg.Scratch = ""
 			if root, err := agent.ResolveWorkspace(workspace); err == nil {
 				ui.cfg.Workspace = root
 				ui.ensureProject(root)
@@ -826,6 +1007,8 @@ func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue age
 		ui.startNew()
 	}
 	if chat != nil && chat.run != nil {
+		// As in the window: "send" or "queue" waits for the end of the
+		// task, "steer" joins it at its next step (#433).
 		if mode == "steer" {
 			chat.steer = append(chat.steer, messageValue)
 		} else {
@@ -881,10 +1064,88 @@ func (server *remoteServer) answer(writer http.ResponseWriter, req *http.Request
 	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (server *remoteServer) editQueue(writer http.ResponseWriter, req *http.Request) {
+	var args remoteapi.QueueAction
+	if core.ReadJSON(req, &args) != nil {
+		core.Fail(writer, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	status := http.StatusOK
+	problem := ""
+	server.onUI(func() {
+		chat := server.ui.chatByID(req.PathValue("id"))
+		if chat == nil {
+			status, problem = http.StatusNotFound, "Chat not found"
+			return
+		}
+		waiting := lane(chat, args.Steer)
+		switch args.Action {
+		case "move":
+			to := args.Index + args.Delta
+			if args.Index >= 0 && to >= 0 && args.Index < len(chat.queue) && to < len(chat.queue) {
+				chat.queue[args.Index], chat.queue[to] = chat.queue[to], chat.queue[args.Index]
+			}
+		case "remove":
+			if args.Index >= 0 && args.Index < len(*waiting) {
+				*waiting = append((*waiting)[:args.Index], (*waiting)[args.Index+1:]...)
+			}
+		case "send_now":
+			if args.Index >= 0 && args.Index < len(chat.queue) {
+				msg := chat.queue[args.Index]
+				chat.queue = append(chat.queue[:args.Index], chat.queue[args.Index+1:]...)
+				if chat.run != nil {
+					chat.steer = append(chat.steer, msg)
+				} else {
+					if server.ui.current != chat {
+						server.ui.openLocalChat(chat)
+					}
+					server.ui.start(msg)
+				}
+			}
+		case "edit":
+			if args.Index >= 0 && args.Index < len(*waiting) {
+				text := strings.TrimSpace(args.Text)
+				msg := (*waiting)[args.Index]
+				if text == "" && len(msg.Images) == 0 && len(msg.Files) == 0 {
+					*waiting = append((*waiting)[:args.Index], (*waiting)[args.Index+1:]...)
+				} else {
+					msg.Content = agent.AttachmentText(text, msg.Files)
+					(*waiting)[args.Index] = msg
+				}
+			}
+		case "clear":
+			chat.queue, chat.steer = nil, nil
+		default:
+			status, problem = http.StatusBadRequest, "Unknown queue action"
+			return
+		}
+		if server.ui.current == chat {
+			server.ui.renderQueue()
+		} else {
+			server.metaChanged(chat)
+		}
+	})
+	if problem != "" {
+		core.Fail(writer, status, problem)
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// review is the files of an edit waiting for approval (#242).
+func (server *remoteServer) review(writer http.ResponseWriter, req *http.Request) {
+	files := server.ui.backend.Review(req.URL.Query().Get("id"))
+	if files == nil {
+		core.Fail(writer, http.StatusNotFound, "This request was already answered")
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, map[string]any{"files": files})
+}
+
 func (server *remoteServer) approve(writer http.ResponseWriter, req *http.Request) {
 	var body struct {
-		ID    string `json:"id"`
-		Allow bool   `json:"allow"`
+		ID string `json:"id"`
+		agent.ApprovalAnswer
 	}
 	if core.ReadJSON(req, &body) != nil {
 		core.Fail(writer, http.StatusBadRequest, "Invalid request")
@@ -894,7 +1155,7 @@ func (server *remoteServer) approve(writer http.ResponseWriter, req *http.Reques
 	server.onUI(func() {
 		for _, chat := range server.ui.chats {
 			if run := chat.run; run != nil && run.approvalID == body.ID && run.answer != nil {
-				run.answer(body.Allow) // closes the dialog on the computer too
+				run.answer(body.ApprovalAnswer) // closes the dialog on the computer too
 				found = true
 			}
 		}
@@ -922,21 +1183,33 @@ func (ui *desktopUI) settingsForPhone() map[string]any {
 	models := []remoteapi.Model{}
 	for _, label := range ui.model.Options {
 		choice := ui.choices[label]
-		remoteModelValue := remoteapi.Model{Label: label, Name: choice.Display(), Detail: ui.model.Details[label],
-			Account: choice.Connection.ID, Efforts: []remoteapi.Effort{}, ServiceTiers: choice.ServiceTiers, DefaultServiceTier: choice.DefaultServiceTier}
+		remoteModelValue := remoteapi.Model{ID: choice.ID, Label: label, Name: choice.Display(), Detail: ui.model.Details[label],
+			Account: choice.Connection.ID, Family: agent.FamilyOf(choice).Name, Efforts: []remoteapi.Effort{}, DefaultEffort: choice.DefaultEffort, ServiceTiers: choice.ServiceTiers, DefaultServiceTier: choice.DefaultServiceTier}
+		for _, connection := range ui.connectionsList {
+			if connection.ID == choice.Connection.ID {
+				remoteModelValue.CompactAt = connection.ModelOptions[choice.ID].CompactAt
+				cfg := connection.Config("")
+				cfg.Model = choice.ID
+				remoteModelValue.CompactDefault, _ = agent.CompactDefault(cfg)
+				remoteModelValue.CompactHelp = agent.CompactHelp(cfg)
+				remoteModelValue.CompactSupported = connection.Provider != "chatgptweb" && !choice.IsDefaultPreset()
+				break
+			}
+		}
 		for _, e := range choice.Efforts {
-			remoteModelValue.Efforts = append(remoteModelValue.Efforts, remoteapi.Effort{Value: e, Label: agent.EffortLabel(e), About: modelEffortAbout(e)})
+			remoteModelValue.Efforts = append(remoteModelValue.Efforts, remoteapi.Effort{Value: e, Label: agent.EffortLabel(e), About: choiceEffortAbout(choice, e)})
 		}
 		models = append(models, remoteModelValue)
 	}
 	accounts := []remoteapi.Account{}
 	for _, conn := range ui.connectionsList {
 		if conn.Enabled {
-			accounts = append(accounts, remoteapi.Account{ID: conn.ID, Name: conn.Name, Provider: conn.Provider, Kind: agent.ProviderName(conn.Provider), Problem: ui.modelUnavailable[conn.ID]})
+			accounts = append(accounts, remoteapi.Account{ID: conn.ID, Name: conn.Name, Provider: conn.Provider, Kind: agent.ProviderName(conn.Provider), Problem: ui.modelUnavailable[conn.ID], DefaultModels: conn.DefaultModels})
 		}
 	}
-	return map[string]any{"userPreferences": ui.userInstructions, "preferencesEditable": true, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
-		"approvalMode": agent.ApprovalFor(ui.approvalMode, ui.cfg), "autoMode": agent.AutoModeOffered(ui.cfg), "loading": ui.modelsLoading, "window": agent.ModelContextWindow(ui.cfg)}
+	return map[string]any{"defaultPresets": true, "autoResume": ui.autoResume, "userPreferences": ui.userInstructions, "preferencesEditable": true, "memory": !ui.memoryOff, "wrapUp": !ui.wrapUpOff, "dynamicCompaction": !ui.classicCompaction, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
+		"namingModel":  ui.namingModel,
+		"approvalMode": agent.ApprovalFor(ui.approvalMode, ui.cfg), "autoMode": agent.AutoModeOffered(ui.cfg), "loading": ui.modelsLoading, "window": agent.ModelContextWindow(ui.resolveModel(ui.cfg))}
 }
 
 // limits reads every account's usage windows for the phone's model picker,
@@ -969,9 +1242,13 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 			defer wg.Done()
 			limits, err := server.ui.backend.ConnectionLimits(req.Context(), conn, keys[conn.ID])
 			if err != nil {
-				limits = agent.AccountLimits{Note: "Limits unavailable"}
+				limits = agent.LimitsAfterError(cached[conn.ID], err) // last good numbers, and why they are old
+			} else {
+				limits.Checked = time.Now()
 			}
-			limits.Checked = time.Now()
+			if limits.Checked.IsZero() {
+				limits.Checked = time.Now()
+			}
 			results[i] = limits
 		}()
 	}
@@ -983,7 +1260,7 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 		}
 		for i, conn := range accounts {
 			server.ui.accountLimits[conn.ID] = results[i]
-			value := remoteapi.Limits{Account: conn.ID, Note: results[i].Note, Windows: []remoteapi.LimitWindow{}}
+			value := remoteapi.Limits{Account: conn.ID, Note: results[i].Note, Windows: []remoteapi.LimitWindow{}, Checked: results[i].Checked.UnixMilli()}
 			for _, window := range results[i].Windows {
 				reset := int64(0)
 				if !window.ResetAt.IsZero() {
@@ -995,6 +1272,85 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 		}
 	})
 	core.WriteJSON(writer, http.StatusOK, map[string]any{"accounts": out})
+}
+
+func (server *remoteServer) setAutoResume(writer http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Policy agent.AutoResume `json:"policy"`
+	}
+	if core.ReadJSON(req, &body) != nil {
+		core.Fail(writer, 400, "Invalid request")
+		return
+	}
+	if err := body.Policy.Validate(); err != nil {
+		core.Fail(writer, 400, err.Error())
+		return
+	}
+	problem := ""
+	server.onUI(func() {
+		for _, step := range body.Policy.Steps {
+			if step.Action != "switch" {
+				continue
+			}
+			found := false
+			for _, choice := range server.ui.choices {
+				if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
+					found = true
+					break
+				}
+			}
+			if !found {
+				problem = "Resume model is unavailable"
+				return
+			}
+		}
+		server.ui.autoResume = &body.Policy
+		server.ui.save()
+		server.settingsChanged()
+	})
+	if problem != "" {
+		core.Fail(writer, 400, problem)
+		return
+	}
+	core.WriteJSON(writer, 200, map[string]bool{"ok": true})
+}
+
+func (server *remoteServer) setModelCompaction(writer http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Label string `json:"label"`
+		Limit int    `json:"limit"`
+	}
+	if core.ReadJSON(req, &body) != nil {
+		core.Fail(writer, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	problem := "Connection not found"
+	server.onUI(func() {
+		choice, ok := server.ui.choices[body.Label]
+		if !ok {
+			problem = "Unknown model"
+			return
+		}
+		for i := range server.ui.connectionsList {
+			connection := &server.ui.connectionsList[i]
+			if connection.ID != choice.Connection.ID {
+				continue
+			}
+			if err := connection.SetCompactLimit(choice.ID, body.Limit); err != nil {
+				problem = err.Error()
+				return
+			}
+			problem = ""
+			server.ui.save()
+			server.settingsChanged()
+			return
+		}
+	})
+	if problem != "" {
+		core.Fail(writer, http.StatusBadRequest, problem)
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (server *remoteServer) setModel(writer http.ResponseWriter, req *http.Request) {
@@ -1020,6 +1376,9 @@ func (server *remoteServer) setModel(writer http.ResponseWriter, req *http.Reque
 // remoteModel picks a chat's model and effort from the phone, through the
 // same picker as the window (the chat opens there to show it).
 func (ui *desktopUI) remoteModel(chatID, label, effort string, tier *string) string {
+	if ui.server == nil && ui.cfg.MachineID != "" { // the phone works on this computer's chats
+		ui.leaveMachine()
+	}
 	if chatID != "" {
 		chat := ui.chatByID(chatID)
 		if chat == nil {
@@ -1049,7 +1408,7 @@ func (ui *desktopUI) remoteModel(chatID, label, effort string, tier *string) str
 		if ui.current != nil {
 			ui.current.Config.Effort = effort
 		}
-		ui.model.row.SetTrailing(modelTrailing(choice, ui.cfg))
+		ui.showModelTrailing(choice, ui.cfg)
 		if ui.model.relayout != nil {
 			ui.model.relayout()
 		}
@@ -1066,7 +1425,7 @@ func (ui *desktopUI) remoteModel(chatID, label, effort string, tier *string) str
 		if ui.current != nil {
 			ui.current.Config.ServiceTier = *tier
 		}
-		ui.model.row.SetTrailing(modelTrailing(choice, ui.cfg))
+		ui.showModelTrailing(choice, ui.cfg)
 		ui.save()
 		ui.remote.settingsChanged()
 		ui.remote.metaChanged(ui.current)
@@ -1091,13 +1450,15 @@ func (server *remoteServer) setApprovalMode(writer http.ResponseWriter, req *htt
 }
 
 // ---------------------------------------------------------------------------
-// Settings: the remote switch and the paired phones.
+// Settings → Remote: the phone app's switch and the paired phones.
 
-func (ui *desktopUI) remoteSettings() fyne.CanvasObject {
+// phoneAppRows are Remote's Phone app: the switch that lets the phone app
+// reach this computer, and pairing a phone while it is on.
+func (ui *desktopUI) phoneAppRows() []fyne.CanvasObject {
 	describe := func() string {
 		switch {
 		case ui.remote != nil:
-			return fmt.Sprintf("Listening on port %d as “%s” (HTTPS). A phone must be paired with a QR code or a code shown on this screen.", ui.remote.port, ui.remote.name)
+			return fmt.Sprintf("Listening on port %d as “%s” (HTTPS). Pair a phone with its QR code.", ui.remote.port, ui.remote.name)
 		case ui.remoteEnabled:
 			return "The remote could not start: the network is unavailable."
 		}
@@ -1112,35 +1473,52 @@ func (ui *desktopUI) remoteSettings() fyne.CanvasObject {
 			ui.remote = nil
 		}
 		ui.save()
-		ui.prefs.show("Phone remote") // the state line and the list follow
+		ui.prefs.show("Remote") // the state line and the pairing row follow
 	})
+	rows := []fyne.CanvasObject{ui.prefs.mark("phone.remote", settingRow("Allow the 1loop phone app on this network", describe(), enabled))}
+	if ui.remote != nil {
+		rows = append(rows, settingRow("Pair a phone", "Shows a QR code to scan with the 1loop app; a phone without a camera types a six-digit code instead.", newRow("Pair a phone", iconPhone, styleChip, ui.showPairingQR)))
+	}
+	return rows
+}
+
+// pairedPhoneRows are the phones paired with this computer, each with
+// Forget, which asks first.
+func (ui *desktopUI) pairedPhoneRows() []fyne.CanvasObject {
 	var phones []fyne.CanvasObject
-	for i, pairedDevice := range ui.devices {
-		i := i
-		remove := newRow("Forget", iconTrash, styleChip, func() {
-			ui.devices = append(ui.devices[:i], ui.devices[i+1:]...)
-			ui.save()
-			if ui.remote != nil {
-				ui.remote.disconnectAll()
-			}
-			ui.prefs.show("Phone remote")
-		})
+	for _, pairedDevice := range ui.devices {
+		pairedDevice := pairedDevice
+		remove := newRow("Forget", iconTrash, styleChip, func() { ui.forgetPhone(pairedDevice) })
 		phones = append(phones, settingRow(pairedDevice.Name, "Paired "+pairedDevice.Added.Format("2 Jan 2006 15:04"), remove))
 	}
 	if len(phones) == 0 {
-		phones = append(phones, settingRow("No paired phone yet", "Open the 1loop app on a phone connected to the same network.", nil))
+		phones = append(phones, settingRow("No paired phone yet", "Turn on the phone app below, then pair a phone connected to the same network.", nil))
 	}
-	var pairing fyne.CanvasObject = layout.NewSpacer()
-	if ui.remote != nil {
-		pairing = card(settingRow("Pair a phone", "Shows a QR code to scan with the 1loop app.", newRow("Pair a phone", iconPhone, styleChip, ui.showPairingQR)))
-	}
-	return container.NewVBox(
-		ui.prefs.pageTitle("Phone remote", "", nil),
-		card(settingRow("Allow the 1loop phone app on this network", describe(), enabled)),
-		pairing,
-		sectionTitle("Paired phones"),
-		card(phones...),
-	)
+	return phones
+}
+
+// forgetPhone asks, then unpairs a phone from this computer: its token
+// stops working and its open connections end.
+func (ui *desktopUI) forgetPhone(device remoteapi.PairedDevice) {
+	ui.confirm("Forget "+device.Name+"?", device.Name+" is unpaired: its access stops at once. It must pair again.", "Forget", func() { // #428, #443
+		i := slices.IndexFunc(ui.devices, func(have remoteapi.PairedDevice) bool { return have.TokenHash == device.TokenHash })
+		if i < 0 {
+			return // forgotten meanwhile
+		}
+		ui.setDevices(slices.Delete(slices.Clone(ui.devices), i, i+1))
+		ui.save()
+		if ui.remote != nil {
+			ui.remote.disconnectAll()
+		}
+		ui.reshowRemote()
+	})
+}
+
+// setDevices changes the paired phones (UI thread) and the tokens the
+// remote checks every request against.
+func (ui *desktopUI) setDevices(devices []remoteapi.PairedDevice) {
+	ui.devices = devices
+	ui.tokens.Set(devices)
 }
 
 // remoteDefaults gives conversations saved before the remote an id.
@@ -1150,4 +1528,42 @@ func (ui *desktopUI) remoteDefaults() {
 			chat.ID = core.Identifier()[:16]
 		}
 	}
+}
+
+func (server *remoteServer) setDefaultModels(w http.ResponseWriter, r *http.Request) {
+	var args struct {
+		Account string            `json:"account"`
+		Models  map[string]string `json:"models"`
+	}
+	if core.ReadJSON(r, &args) != nil {
+		core.Fail(w, 400, "Invalid request")
+		return
+	}
+	problem := "Connection not found"
+	server.onUI(func() {
+		catalog := []agent.ModelChoice{}
+		for _, choice := range server.ui.choices {
+			catalog = append(catalog, choice)
+			catalog = append(catalog, choice.DefaultTargets...)
+		}
+		for i := range server.ui.connectionsList {
+			conn := &server.ui.connectionsList[i]
+			if conn.ID != args.Account {
+				continue
+			}
+			if err := conn.SetDefaultModels(args.Models, catalog); err != nil {
+				problem = err.Error()
+				return
+			}
+			server.ui.save()
+			server.ui.refreshModels()
+			problem = ""
+			return
+		}
+	})
+	if problem != "" {
+		core.Fail(w, 400, problem)
+		return
+	}
+	core.WriteJSON(w, 200, map[string]bool{"ok": true})
 }

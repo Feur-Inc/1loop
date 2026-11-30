@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,9 @@ var (
 )
 
 type browserView struct {
+	inputAllowed  func() bool
+	window        fyne.Window
+	clipboardMenu bool
 	widget.BaseWidget
 	page           *browser.Page
 	panel          *toolPanel
@@ -73,10 +77,17 @@ func (panel *toolPanel) browserTabAttached(chat *conversation, info browser.Info
 		}
 	}
 	if session == nil {
-		session = browser.NewBrowserSession(panel.ui.browser)
+		engine := panel.ui.browser
+		if chat != nil && chat.ID == loopyChatID {
+			engine = panel.ui.loopyBrowser()
+		}
+		session = browser.NewBrowserSession(engine)
 	}
 	page := browser.NewBrowserPage(session, info)
 	page.AttachTarget = attach
+	if chat != nil && chat.ID == loopyChatID {
+		page.Record() // for its inspector and its scripts
+	}
 	view := newBrowserView(panel, chat, page)
 	page.View = view
 	page.OnFrame = view.frame
@@ -136,7 +147,7 @@ func (panel *toolPanel) openBrowser() {
 }
 
 func newBrowserView(panel *toolPanel, chat *conversation, browser *browser.Page) *browserView {
-	view := &browserView{page: browser, panel: panel, chat: chat, status: textLine("Starting browser…", 11, colMuted)}
+	view := &browserView{window: panel.ui.window, page: browser, panel: panel, chat: chat, status: textLine("Starting browser…", 11, colMuted)}
 	view.ExtendBaseWidget(view)
 	view.screen = newBrowserScreen(view)
 	view.address = widget.NewEntry()
@@ -269,10 +280,10 @@ func (view *browserView) frame(img image.Image) {
 }
 
 func (view *browserView) changed(info browser.Info) {
-	if view.panel.ui.window.Canvas().Focused() != view.address {
+	if view.window.Canvas().Focused() != view.address {
 		view.address.SetText(info.URL)
 	}
-	if view.panel.ui.window.Canvas().Focused() != view.dimensions {
+	if view.window.Canvas().Focused() != view.dimensions {
 		view.dimensions.SetText(fmt.Sprintf("%d × %d", info.Width, info.Height))
 	}
 	selected := "Custom"
@@ -292,11 +303,15 @@ func (view *browserView) changed(info browser.Info) {
 	if info.Error != "" {
 		view.status.Text = info.Error
 		view.status.Color = colDanger
+	} else if info.Status != "" {
+		view.status.Text = info.Status
+		view.status.Color = colMuted
 	} else {
 		view.status.Text = fmt.Sprintf("%d × %d CSS px", info.Width, info.Height)
 		view.status.Color = colMuted
 	}
 	view.status.Refresh()
+	view.screen.zoom.follow(info.URL)
 	view.screen.Refresh()
 	tabs := view.panel.tabs
 	if view.chat != view.panel.owner && view.chat != nil && view.chat.panel != nil {
@@ -388,23 +403,41 @@ type browserScreen struct {
 	resizeTimer      *time.Timer
 	buttons          int64
 	modifiers        int64
+	altGr            bool
+	zoom             viewZoom // the reader's own zoom and pan: read-only while zoomed
+	zoomBadge        *fyne.Container
+	zoomText         *canvas.Text
+	panning          bool
+	panFrom          fyne.Position
 }
 
 func newBrowserScreen(view *browserView) *browserScreen {
 	screen := &browserScreen{
 		view:        view,
 		image:       canvas.NewImageFromImage(nil),
-		background:  canvas.NewRectangle(color.NRGBA{R: 18, G: 18, B: 18, A: 255}),
+		background:  canvas.NewRectangle(colBackground),
 		modelCursor: newAgentCursor(),
 	}
 	screen.image.FillMode = canvas.ImageFillStretch
 	screen.modelCursor.Hide()
+	screen.zoomBadge, screen.zoomText = newZoomBadge(screen.resetZoom)
 	screen.ExtendBaseWidget(screen)
 	return screen
 }
 
+// viewOnly: nothing reaches the page, while it is locked or zoomed.
+func (screen *browserScreen) viewOnly() bool {
+	return screen.zoom.active() || screen.view.inputAllowed != nil && !screen.view.inputAllowed()
+}
+
+func (screen *browserScreen) resetZoom() {
+	screen.zoom.reset()
+	screen.panning = false
+	screen.Refresh()
+}
+
 func (screen *browserScreen) CreateRenderer() fyne.WidgetRenderer {
-	return &browserScreenRenderer{screen: screen, objects: []fyne.CanvasObject{screen.background, screen.image, screen.modelCursor}}
+	return &browserScreenRenderer{screen: screen, objects: []fyne.CanvasObject{screen.background, screen.image, screen.modelCursor, screen.zoomBadge}}
 }
 
 type browserScreenRenderer struct {
@@ -429,16 +462,22 @@ func (renderer *browserScreenRenderer) Layout(size fyne.Size) {
 	screen := renderer.screen
 	info := screen.view.page.Snapshot()
 	screen.background.Resize(size)
-	scale := fyne.Min(size.Width/float32(info.Width), size.Height/float32(info.Height))
-	screen.rendered = fyne.NewSize(float32(info.Width)*scale, float32(info.Height)*scale)
-	screen.position = fyne.NewPos((size.Width-screen.rendered.Width)/2, (size.Height-screen.rendered.Height)/2)
-	screen.image.Move(screen.position)
-	screen.image.Resize(screen.rendered)
-	if screen.cursorGlide == nil {
-		screen.modelCursor.Move(screen.cursorTarget(scale))
+	// Drawn at the frame's own proportions: a frame from before a resize
+	// is shown as it is until the next one, never stretched to the new size.
+	frame := fyne.NewSize(float32(info.Width), float32(info.Height))
+	if img := screen.image.Image; img != nil && img.Bounds().Dx() > 0 && img.Bounds().Dy() > 0 {
+		frame = fyne.NewSize(float32(img.Bounds().Dx()), float32(img.Bounds().Dy()))
 	}
+	screen.position, screen.rendered = fitFrame(size, frame)
+	screen.zoom.clamp(size)
+	screen.image.Move(screen.zoom.at(screen.position))
+	screen.image.Resize(screen.zoom.sized(screen.rendered))
+	if screen.cursorGlide == nil {
+		screen.modelCursor.Move(screen.cursorTarget())
+	}
+	placeZoomBadge(screen.zoomBadge, screen.zoomText, &screen.zoom, size)
 	width, height := max(240, min(3840, int(size.Width))), max(200, min(2160, int(size.Height)))
-	ratio := float64(screen.view.panel.ui.window.Canvas().Scale())
+	ratio := float64(screen.view.window.Canvas().Scale())
 	if ratio != info.PixelRatio || (info.Adaptive && (width != info.Width || height != info.Height)) {
 		if screen.resizeTimer != nil {
 			screen.resizeTimer.Stop()
@@ -458,6 +497,9 @@ func (renderer *browserScreenRenderer) Layout(size fyne.Size) {
 }
 
 func (screen *browserScreen) coords(pos fyne.Position) (float64, float64, bool) {
+	if screen.viewOnly() { // the reader's zoom never moves the agent's coordinates: no input at all
+		return 0, 0, false
+	}
 	if screen.rendered.Width <= 0 || screen.rendered.Height <= 0 {
 		return 0, 0, false
 	}
@@ -468,10 +510,13 @@ func (screen *browserScreen) coords(pos fyne.Position) (float64, float64, bool) 
 }
 
 func (screen *browserScreen) FocusGained()     {}
-func (screen *browserScreen) FocusLost()       { screen.modifiers = 0 }
+func (screen *browserScreen) FocusLost()       { screen.modifiers = 0; screen.altGr = false }
 func (screen *browserScreen) AcceptsTab() bool { return true }
 func (screen *browserScreen) TypedRune(r rune) {
-	if screen.modifiers&7 != 0 {
+	if screen.viewOnly() {
+		return
+	}
+	if screen.modifiers&7 != 0 && !screen.altGr {
 		return
 	}
 	text := string(r)
@@ -480,6 +525,13 @@ func (screen *browserScreen) TypedRune(r rune) {
 
 func browserKey(key fyne.KeyName) string { return browser.NamedKey(string(key)) }
 func (screen *browserScreen) TypedKey(e *fyne.KeyEvent) {
+	if screen.zoom.active() && e.Name == fyne.KeyEscape {
+		screen.resetZoom()
+		return
+	}
+	if screen.viewOnly() {
+		return
+	}
 	if key := browserKey(e.Name); key != "" {
 		modifiers := screen.modifiers
 		screen.view.page.Input(chromedp.KeyEvent(key, func(p *input.DispatchKeyEventParams) *input.DispatchKeyEventParams {
@@ -490,9 +542,16 @@ func (screen *browserScreen) TypedKey(e *fyne.KeyEvent) {
 }
 
 func (screen *browserScreen) TypedShortcut(shortcut fyne.Shortcut) {
-	switch shortcut.(type) {
+	if screen.viewOnly() {
+		return
+	}
+	switch value := shortcut.(type) {
 	case *fyne.ShortcutPaste:
-		screen.view.page.Input(input.InsertText(fyne.CurrentApp().Clipboard().Content()))
+		clipboard := value.Clipboard
+		if clipboard == nil {
+			clipboard = fyne.CurrentApp().Clipboard()
+		}
+		screen.view.page.Input(input.InsertText(clipboard.Content()))
 	case *fyne.ShortcutCopy, *fyne.ShortcutCut:
 		_, cut := shortcut.(*fyne.ShortcutCut)
 		screen.view.page.Async(func(ctx context.Context) error {
@@ -519,6 +578,12 @@ func (screen *browserScreen) TypedShortcut(shortcut fyne.Shortcut) {
 func (screen *browserScreen) MouseIn(e *desktop.MouseEvent) { screen.MouseMoved(e) }
 func (screen *browserScreen) MouseOut()                     {}
 func (screen *browserScreen) MouseMoved(e *desktop.MouseEvent) {
+	if screen.panning {
+		screen.zoom.pan(fyne.NewDelta(e.Position.X-screen.panFrom.X, e.Position.Y-screen.panFrom.Y), screen.Size())
+		screen.panFrom = e.Position
+		screen.Refresh()
+		return
+	}
 	x, y, ok := screen.coords(e.Position)
 	if !ok {
 		return
@@ -527,13 +592,41 @@ func (screen *browserScreen) MouseMoved(e *desktop.MouseEvent) {
 }
 
 func (screen *browserScreen) MouseDown(e *desktop.MouseEvent) {
-	screen.view.panel.ui.window.Canvas().Focus(screen)
+	if screen.zoom.active() && e.Button == desktop.MouseButtonPrimary {
+		screen.view.window.Canvas().Focus(screen)         // so Escape resets the view; nothing reaches the page
+		screen.panning, screen.panFrom = true, e.Position // a drag moves the zoomed view
+		return
+	}
+	if screen.viewOnly() {
+		return
+	}
+	screen.view.window.Canvas().Focus(screen)
+	if e.Button == desktop.MouseButtonSecondary && screen.view.clipboardMenu {
+		menu := fyne.NewMenu("",
+			fyne.NewMenuItem("Cut", func() { screen.TypedShortcut(&fyne.ShortcutCut{}) }),
+			fyne.NewMenuItem("Copy", func() { screen.TypedShortcut(&fyne.ShortcutCopy{}) }),
+			fyne.NewMenuItem("Paste", func() { screen.TypedShortcut(&fyne.ShortcutPaste{Clipboard: fyne.CurrentApp().Clipboard()}) }),
+			fyne.NewMenuItem("Select all", func() { screen.TypedShortcut(&fyne.ShortcutSelectAll{}) }),
+		)
+		widget.NewPopUpMenu(menu, screen.view.window.Canvas()).ShowAtPosition(e.AbsolutePosition)
+		return
+	}
 	screen.modelCursor.Hide()
 	screen.buttons = 1
 	screen.mouse(e, input.MousePressed)
 }
 
 func (screen *browserScreen) MouseUp(e *desktop.MouseEvent) {
+	if screen.panning {
+		screen.panning = false
+		return
+	}
+	if e.Button == desktop.MouseButtonSecondary && screen.view.clipboardMenu {
+		return
+	}
+	if screen.viewOnly() {
+		return
+	}
 	screen.mouse(e, input.MouseReleased)
 	screen.buttons = 0
 }
@@ -554,6 +647,28 @@ func (screen *browserScreen) mouse(e *desktop.MouseEvent, kind input.MouseType) 
 }
 
 func (screen *browserScreen) Scrolled(e *fyne.ScrollEvent) {
+	// Ctrl+scroll (and a trackpad's pinch, where the system reports it so)
+	// zooms the view; scrolling a zoomed view pans it. Neither reaches the page.
+	if zoomModifier(screen.modifiers&2 != 0) {
+		if screen.buttons != 0 {
+			// A button pressed on the page: zooming now would make the view
+			// read-only before its release reaches the page, leaving it held.
+			return
+		}
+		screen.view.window.Canvas().Focus(screen) // so Escape resets the view
+		screen.zoom.zoomAt(wheelFactor(e.Scrolled.DY), e.Position, screen.Size())
+		screen.panning = false
+		screen.Refresh()
+		return
+	}
+	if screen.zoom.active() {
+		screen.zoom.pan(fyne.NewDelta(e.Scrolled.DX, e.Scrolled.DY), screen.Size())
+		screen.Refresh()
+		return
+	}
+	if screen.viewOnly() {
+		return
+	}
 	x, y, ok := screen.coords(e.Position)
 	if !ok {
 		return
@@ -583,6 +698,7 @@ func (panel *toolPanel) syncBrowsers() {
 }
 
 func (panel *toolPanel) removeBrowser(chat *conversation, browser *browser.Page) {
+	panel = panel.of(chat)
 	if chat == panel.owner {
 		for i, tab := range panel.tabs {
 			if tab.browser == browser {
@@ -597,7 +713,7 @@ func (panel *toolPanel) removeBrowser(chat *conversation, browser *browser.Page)
 		if tab.browser == browser {
 			tab.dispose()
 			state.tabs = append(state.tabs[:i], state.tabs[i+1:]...)
-			state.active = min(state.active, len(state.tabs)-1)
+			state.active = activeAfterClose(state.active, i, len(state.tabs))
 			if chat != nil {
 				chat.Panel = state.saved()
 			}
@@ -611,8 +727,10 @@ func (screen *browserScreen) KeyDown(e *fyne.KeyEvent) {
 	switch e.Name {
 	case desktop.KeyControlLeft, desktop.KeyControlRight:
 		screen.modifiers |= 2
-	case desktop.KeyAltLeft, desktop.KeyAltRight:
+	case desktop.KeyAltLeft:
 		screen.modifiers |= 1
+	case desktop.KeyAltRight:
+		screen.altGr = true
 	case desktop.KeyShiftLeft, desktop.KeyShiftRight:
 		screen.modifiers |= 8
 	case desktop.KeySuperLeft, desktop.KeySuperRight:
@@ -624,8 +742,10 @@ func (screen *browserScreen) KeyUp(e *fyne.KeyEvent) {
 	switch e.Name {
 	case desktop.KeyControlLeft, desktop.KeyControlRight:
 		screen.modifiers &^= 2
-	case desktop.KeyAltLeft, desktop.KeyAltRight:
+	case desktop.KeyAltLeft:
 		screen.modifiers &^= 1
+	case desktop.KeyAltRight:
+		screen.altGr = false
 	case desktop.KeyShiftLeft, desktop.KeyShiftRight:
 		screen.modifiers &^= 8
 	case desktop.KeySuperLeft, desktop.KeySuperRight:
@@ -639,7 +759,7 @@ func newAgentCursor() *fyne.Container {
 	arrow := canvas.NewImageFromResource(iconModelCursor)
 	arrow.Move(fyne.NewPos(-1, -1))
 	arrow.Resize(fyne.NewSize(26, 26))
-	label := canvas.NewText("1loop", color.NRGBA{R: 0x11, G: 0x11, B: 0x11, A: 0xff})
+	label := canvas.NewText("1loop", colInk)
 	label.TextSize, label.TextStyle = 9.5, fyne.TextStyle{Bold: true}
 	size := textSize(label.Text, label.TextSize, label.TextStyle)
 	pill := canvas.NewRectangle(colAmber)
@@ -654,17 +774,21 @@ func newAgentCursor() *fyne.Container {
 	return cursor
 }
 
-func (screen *browserScreen) cursorTarget(scale float32) fyne.Position {
-	return screen.position.Add(fyne.NewPos(float32(screen.cursorX)*scale, float32(screen.cursorY)*scale))
+func (screen *browserScreen) cursorTarget() fyne.Position {
+	info := screen.view.page.Snapshot()
+	if info.Width <= 0 || info.Height <= 0 {
+		return screen.zoom.at(screen.position)
+	}
+	x := float32(screen.cursorX) * screen.rendered.Width / float32(info.Width)
+	y := float32(screen.cursorY) * screen.rendered.Height / float32(info.Height)
+	return screen.zoom.at(screen.position.Add(fyne.NewPos(x, y)))
 }
 
 // glide moves the agent's pointer to a point of the page, smoothly, as a
 // hand would; the first time it appears there.
 func (screen *browserScreen) glide(x, y float64) {
 	screen.cursorX, screen.cursorY = x, y
-	info := screen.view.page.Snapshot()
-	scale := fyne.Min(screen.Size().Width/float32(info.Width), screen.Size().Height/float32(info.Height))
-	to := screen.cursorTarget(scale)
+	to := screen.cursorTarget()
 	if screen.cursorGlide != nil {
 		screen.cursorGlide.Stop()
 		screen.cursorGlide = nil

@@ -1,0 +1,490 @@
+name: CI and releases
+
+# Every push and pull request on dev and main builds and checks Linux,
+# Windows, Android, Flatpak and Nix. On a push, semantic-release
+# (.releaserc.yaml, CONTRIBUTING.md) reads what was merged since the last
+# tag: after a feat or a fix, the builds carry the next version,
+# 0.4.0-alpha.3 on dev or 0.4.0-beta.1 on main, and once all five build jobs
+# succeeded it tags it and publishes the prerelease with the signed
+# downloads, and the server image. Only the three newest alphas are kept;
+# betas and stable releases are untouched.
+# The commands are the same as for a manual build: see docs/BUILD.md.
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A dev publication and its cleanup finish before the next one starts.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # semantic-release's dry run: the next release's version, or nothing when
+  # no feat, fix or breaking change was merged since the last tag. It checks
+  # that it could push the tag, hence contents: write.
+  version:
+    name: Next version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      # semantic-release and its plugins, as package-lock.json pins them.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Ask semantic-release
+        id: next
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Without "--", npx takes --dry-run for itself: semantic-release then
+          # tags and publishes a release before the builds, without files.
+          npx --no -- semantic-release --dry-run
+          # .releaserc.yaml writes the next version in VERSION.
+          git diff --quiet -- VERSION || echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+
+  # The browser client (cmd/1loop-web) is the desktop's remote mode built for
+  # GOOS=js: the Linux job's vet and tests never compile those files. This
+  # builds it, vets it, and loads it in headless Chrome against a real
+  # server, which fails on a page that crashes or never reaches the server.
+  # GitHub's machine, for its Chrome: the self-hosted runner has none.
+  web:
+    name: Check the browser client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          # Not go.mod's 1.25: its toolchain module has no wasm_exec.js, and
+          # the page needs the one of the Go that built it.
+          go-version: '1.27.x'
+
+      - name: Build, vet and load in Chrome
+        run: |
+          set -euo pipefail
+          GOOS=js GOARCH=wasm go vet ./cmd/1loop-web ./internal/ui/... ./internal/termwidget/...
+          make web server
+          CHROME="$(command -v google-chrome)" go run ./cmd/1loop-web-smoke -long 5 -check -out "$RUNNER_TEMP/web"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: version
+    # Runs on pull requests too, where the version job is skipped, and
+    # when it failed: then nothing is released, the checks still run.
+    if: ${{ !cancelled() }}
+    # Pushes and manual runs build Linux and Windows on the org's
+    # self-hosted runner mopi, whose image has their packages and
+    # passwordless sudo (TPM28_RUNNER asks for a password and the build waits
+    # forever). Pull requests build on GitHub's machines, free for a public
+    # repository and many at once: on mopi alone, a few updated pull requests
+    # queued for hours, one job at a time. A fork's pull request never runs
+    # on our machines either. Android, Flatpak and Nix are always GitHub's:
+    # they need an SDK or privileges the self-hosted runner doesn't have.
+    runs-on: ${{ (contains(fromJSON('["linux","windows"]'), matrix.platform) && github.event_name != 'pull_request') && fromJSON('["self-hosted","Linux","X64","dietpi"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux, windows, android, flatpak, nix]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # A release's builds carry its version, 0.4.0-alpha.3 or 0.4.0-beta.1.
+      # The others say which build and commit they are,
+      # 0.3.2-alpha.199.a2e2d63.
+      - name: Stamp the version
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -n "$RELEASE_VERSION" ]; then
+            echo "$RELEASE_VERSION" > VERSION
+          else
+            echo "$(cat VERSION)-alpha.$GITHUB_RUN_NUMBER.${COMMIT::7}" > VERSION
+          fi
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        if: matrix.platform != 'flatpak' && matrix.platform != 'nix'
+        with:
+          go-version-file: go.mod
+
+      # GitHub's Ubuntu machines fetch packages through Azure's mirror and
+      # Canonical's archive. On 2026-11-11 their DNS stopped resolving
+      # Canonical's names (azure.archive, archive and security.ubuntu.com)
+      # while others resolved: every download failed after long retries, and
+      # the Linux build failed after 51 minutes. A name that doesn't resolve
+      # is then looked up over HTTPS at 1.1.1.1 (an address, no lookup
+      # needed) and pinned in /etc/hosts; apt also gives up on a dead server
+      # sooner.
+      - name: Ubuntu archive fallback (GitHub's machines)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' |
+            sudo tee /etc/apt/apt.conf.d/99-1loop-ci >/dev/null
+          for host in azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com; do
+            timeout 10 getent hosts "$host" >/dev/null && continue
+            address=$(curl -fsS -m 10 -H 'accept: application/dns-json' "https://1.1.1.1/dns-query?name=$host&type=A" |
+              jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' || true)
+            if [ -n "$address" ]; then
+              echo "::warning::$host doesn't resolve here: pinned to $address (DNS over HTTPS)"
+              echo "$address $host" | sudo tee -a /etc/hosts >/dev/null
+            else
+              echo "::warning::$host doesn't resolve here, nor over HTTPS"
+            fi
+          done
+
+      - name: Linux — checks, desktop packages and servers
+        if: matrix.platform == 'linux'
+        env:
+          DEB_MAINTAINER: TPM28 <77407722+tpm28@users.noreply.github.com>
+          # The self-hosted runner's VM has 7 GB, no swap, shared with other
+          # services: two packages at a time, the Go tools collect garbage
+          # early, and xz compresses on one thread, so neither the linker nor
+          # dpkg-deb is killed for memory.
+          GOFLAGS: -p=2
+          GOMEMLIMIT: 2GiB
+          DPKG_DEB_THREADS_MAX: "1"
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -q
+          sudo -n apt-get install -y -q --no-install-recommends \
+            libgl-dev libegl-dev xorg-dev libwayland-dev libxkbcommon-dev xvfb xauth file
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          if [ -n "$unformatted" ]; then printf 'Not formatted:\n%s\n' "$unformatted"; exit 1; fi
+          go vet ./...
+          xvfb-run -a go test ./...
+          packaging/linux/build.sh binaries tarball deb appimage
+          dpkg-deb --info "dist/1loop-$(cat VERSION)-amd64.deb"
+          packaging/server/build.sh
+
+      # The runners' Ubuntu mirror sometimes serves MinGW (60 MB) at a few
+      # kB/s: 40 minutes instead of seconds. Its packages are kept between
+      # runs, and apt installs them from there unless Ubuntu updated them.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: matrix.platform == 'windows'
+        with:
+          path: ~/apt-windows
+          key: apt-windows-ubuntu-24.04-v1
+
+      - name: Windows — desktop, cross-compiled with MinGW
+        if: matrix.platform == 'windows'
+        env:
+          GOFLAGS: -p=2 # the runner's memory: see the Linux step
+          GOMEMLIMIT: 2GiB
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -q
+          mkdir -p ~/apt-windows/partial
+          sudo -n apt-get install -y -q --no-install-recommends -o Dir::Cache::archives="$HOME/apt-windows" \
+            gcc-mingw-w64-x86-64 p7zip-full xz-utils
+          sudo -n chown -R "$(id -u):$(id -g)" ~/apt-windows # apt's lock file, readable by the cache
+          packaging/windows/build.sh
+
+      - name: Flatpak — build, validate and bundle
+        if: matrix.platform == 'flatpak'
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -q
+          sudo -n apt-get install -y -q --no-install-recommends flatpak flatpak-builder appstream-compose desktop-file-utils
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          manifest=packaging/flatpak/io.github.Feur_Inc.OneLoop.yml
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --state-dir="$RUNNER_TEMP/flatpak-state" --repo="$RUNNER_TEMP/flatpak-repo" \
+            "$RUNNER_TEMP/flatpak-build" "$manifest"
+          desktop-file-validate "$RUNNER_TEMP/flatpak-build/files/share/applications/io.github.Feur_Inc.OneLoop.desktop"
+          flatpak build "$RUNNER_TEMP/flatpak-build" /app/bin/1loop-flatpak --help
+          flatpak build "$RUNNER_TEMP/flatpak-build" /app/lib/1loop/1loop-wayland --help
+          mkdir -p dist
+          flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
+            "$RUNNER_TEMP/flatpak-repo" "dist/1loop-$(cat VERSION).flatpak" io.github.Feur_Inc.OneLoop
+
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        if: matrix.platform == 'nix'
+        with:
+          # Keep source builds sequential, with two compiler cores, to bound RAM.
+          extra_nix_config: |
+            max-jobs = 1
+            cores = 2
+
+      - name: Nix — evaluate, build and check installed helpers
+        if: matrix.platform == 'nix'
+        run: |
+          set -euo pipefail
+          nix flake check --no-write-lock-file
+          out=$(nix build .#default --no-write-lock-file --no-link --print-out-paths)
+          "$out/bin/1loop" --help
+          "$out/libexec/1loop/1loop-wayland" --help
+          "$(grep -o '/nix/store/[^ "]*/bin/chromium' "$out/bin/1loop")" --version
+          "$out/libexec/1loop/computer-python" -c 'import gi, dbus, PIL; gi.require_version("Gst", "1.0"); from gi.repository import Gst; Gst.init(None); assert Gst.ElementFactory.find("pipewiresrc")'
+
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android — SDK packages
+        if: matrix.platform == 'android'
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -q
+          sudo -n apt-get install -y -q --no-install-recommends patchelf
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          { yes || true; } | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370' >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
+      # Every build makes the debug app, signed with the shared debug key of
+      # the repository; a beta also makes the release app (next step).
+      - name: Android — unit tests, lint, debug APK and native sources
+        if: matrix.platform == 'android'
+        run: |
+          set -euo pipefail
+          ./android/gradlew -p android --no-daemon :app:testDebugUnitTest :app:lintDebug \
+            --warning-mode fail --console=plain
+          packaging/android/build.sh debug
+
+      # A beta is also the release app, signed with the release key (secret
+      # ANDROID_SIGNING_BUNDLE, docs/BUILD.md): installed release apps update
+      # to it, then to the next beta and the stable release.
+      - name: Android — release APK of a beta
+        if: matrix.platform == 'android' && contains(needs.version.outputs.version, '-beta.')
+        env:
+          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_SIGNING_BUNDLE" || { echo 'The ANDROID_SIGNING_BUNDLE secret is missing' >&2; exit 1; }
+          trap 'rm -rf android/signing' EXIT
+          (umask 077 && mkdir -p android/signing &&
+            base64 -d <<< "$ANDROID_SIGNING_BUNDLE" | tar -xz -C android/signing 1loop-release.p12 release.properties)
+          packaging/android/build.sh release
+
+      # Kept a day, for the release job.
+      - name: Keep the downloads for the release
+        if: needs.version.outputs.version != '' && matrix.platform != 'nix'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # A stable release's image comes from docker.yml.
+  image:
+    name: Publish the prerelease server image
+    needs: [version, release]
+    if: contains(needs.version.outputs.version, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # 0.4.0-alpha.3: images 0.4.0-alpha.3 and alpha.
+      - name: Stamp the version
+        id: stamp
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          echo "$RELEASE_VERSION" > VERSION
+          channel=${RELEASE_VERSION#*-}
+          echo "channel=${channel%%.*}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/feur-inc/1loop-server:${{ steps.stamp.outputs.channel }}
+            ghcr.io/feur-inc/1loop-server:${{ needs.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The slim image, without Chromium (Dockerfile's slim stage): the same
+      # build from the cache above, so only its tags are new.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: slim
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/feur-inc/1loop-server:${{ steps.stamp.outputs.channel }}-slim
+            ghcr.io/feur-inc/1loop-server:${{ needs.version.outputs.version }}-slim
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+
+  release:
+    name: Tag and publish the release
+    needs: [version, build]
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Sign the downloads
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_KEY_PEM: ${{ secrets.RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_KEY_PEM" || { echo 'The RELEASE_KEY secret is missing' >&2; exit 1; }
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          umask 077
+          printf '%s\n' "$RELEASE_KEY_PEM" > "$key"
+          openssl pkey -in "$key" -pubout | cmp - .github/release-key.pub
+
+          assets=(
+            "1loop-$VERSION-linux-amd64.tar.gz"
+            "1loop-$VERSION-amd64.deb"
+            "1loop-$VERSION-x86_64.AppImage"
+            "1loop-$VERSION.flatpak"
+            "1loop-server-$VERSION-linux-amd64"
+            "1loop-$VERSION-windows-amd64-setup.exe"
+            "1loop-$VERSION-windows-amd64.exe"
+            "1loop-server-$VERSION-windows-amd64.exe"
+            "1loop-$VERSION-debug.apk"
+            "1loop-$VERSION-android-native-sources.zip"
+          )
+          # A beta also has the release app.
+          [[ $VERSION != *-beta.* ]] || assets+=("1loop-$VERSION.apk")
+          # Only the expected files may be published: none unsigned beside them.
+          unexpected=$(ls dist | grep -vxF "${assets[@]/#/-e}" || true)
+          if [ -n "$unexpected" ]; then printf 'Unexpected files in the downloads:\n%s\n' "$unexpected" >&2; exit 1; fi
+          for asset in "${assets[@]}"; do test -s "dist/$asset"; done
+          (cd dist && sha256sum "${assets[@]}") > dist/SHA256SUMS
+          openssl dgst -sha256 -sign "$key" -out dist/SHA256SUMS.sig dist/SHA256SUMS
+          openssl dgst -sha256 -verify .github/release-key.pub -signature dist/SHA256SUMS.sig dist/SHA256SUMS
+          cp .github/release-key.pub dist/
+
+      # The tag, the notes and the release with everything in dist/.
+      - name: Release with semantic-release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # .releaserc.yaml stops if the version is no longer the downloads'.
+          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
+        run: npx --no -- semantic-release
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        if: contains(needs.version.outputs.version, '-beta.')
+        with:
+          go-version-file: go.mod
+
+      # Installed betas read updates/beta.json on the release page
+      # (internal/update.BetaManifestURL, Updates.kt). It is signed like
+      # latest.json and points at this release's files; release.sh replaces
+      # it with the stable release's manifest.
+      - name: Publish the beta's in-app update
+        if: contains(needs.version.outputs.version, '-beta.')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_KEY_PEM: ${{ secrets.RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          (umask 077 && printf '%s\n' "$RELEASE_KEY_PEM" > "$work/release-key.pem")
+          gh release view "v$VERSION" --json body --jq .body > "$work/notes.md"
+          releases="https://github.com/$GH_REPO/releases"
+          go run ./cmd/1loop-release manifest -key "$work/release-key.pem" -version "$VERSION" \
+            -base "$releases/download/v$VERSION" -page "$releases/tag/v$VERSION" -notes "$work/notes.md" \
+            "desktop-linux-amd64=dist/1loop-$VERSION-linux-amd64.tar.gz" \
+            "server-linux-amd64=dist/1loop-server-$VERSION-linux-amd64" \
+            "desktop-windows-amd64=dist/1loop-$VERSION-windows-amd64.exe" \
+            "server-windows-amd64=dist/1loop-server-$VERSION-windows-amd64.exe" \
+            "android=dist/1loop-$VERSION.apk" > "$work/beta.json"
+
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" fetch -q origin gh-pages
+          git worktree add -q --detach "$work/pages" FETCH_HEAD
+          mkdir -p "$work/pages/updates"
+          cp "$work/beta.json" "$work/pages/updates/beta.json"
+          git -C "$work/pages" add updates/beta.json
+          git -C "$work/pages" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Beta $VERSION"
+          git -C "$work/pages" -c http.extraHeader="$auth" push -q origin HEAD:gh-pages
+
+      # Only alpha prereleases count: the former alpha-N and the
+      # v0.4.0-alpha.N. Their tags stay: semantic-release numbers the next
+      # alpha from them.
+      - name: Keep the three newest alphas
+        if: github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+            jq -r '[.[][] | select(.draft == false and .prerelease == true and (.tag_name | test("^alpha-[0-9]+$|-alpha\\.[0-9]+$")))]
+              | sort_by(.published_at) | reverse | .[3:][] | .tag_name' |
+            while IFS= read -r old; do
+              gh release delete "$old" --yes
+            done

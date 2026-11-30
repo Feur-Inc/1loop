@@ -11,12 +11,14 @@ import (
 	"github.com/go-text/render"
 	"github.com/go-text/typesetting/di"
 	"github.com/go-text/typesetting/font"
+	"github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/fontscan"
 	"github.com/go-text/typesetting/language"
 	"github.com/go-text/typesetting/shaping"
 	"golang.org/x/image/math/fixed"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver"
 	"fyne.io/fyne/v2/internal/async"
 	"fyne.io/fyne/v2/internal/cache"
 	"fyne.io/fyne/v2/lang"
@@ -43,6 +45,17 @@ func loadMap() {
 	err := loadSystemFonts(fm)
 	if err != nil {
 		fm = nil // just don't fallback
+	}
+}
+
+// 1loop: the system's fonts can be indexed ahead of the first text.
+func init() {
+	driver.PreloadFonts = func() {
+		fontScanLock.Lock()
+		defer fontScanLock.Unlock()
+		if !loaded {
+			loadMap()
+		}
 	}
 }
 
@@ -197,18 +210,127 @@ func DrawString(dst draw.Image, s string, color color.Color, f shaping.Fontmap, 
 			}
 		}
 
-		r.DrawShapedRunAt(run, dst, int(x), y)
+		if !drawCOLRRun(&r, run, dst, int(x), y, color) {
+			r.DrawShapedRunAt(run, dst, int(x), y)
+		}
 	})
 }
 
+// drawCOLRRun renders a shaped run from a COLR/CPAL v0 colour font (such as
+// the bundled Twemoji.Mozilla.ttf, 1loop #751) by drawing each colour layer
+// with its CPAL palette colour. Returns false when the run has no COLR v0
+// glyphs so the caller falls back to go-text/render.
+func drawCOLRRun(r *render.Renderer, run shaping.Output, dst draw.Image, x, y int, fg color.Color) bool {
+	if run.Face == nil || run.Face.Font == nil || run.Face.Font.COLR == nil || len(run.Face.Font.CPAL) == 0 {
+		return false
+	}
+	palette := run.Face.Font.CPAL[0]
+	hasColor := false
+	for _, g := range run.Glyphs {
+		if paint, ok := run.Face.Font.COLR.Search(tables.GlyphID(g.GlyphID)); ok {
+			if _, ok := paint.(tables.PaintColrLayersResolved); ok {
+				hasColor = true
+				break
+			}
+		}
+	}
+	if !hasColor {
+		return false
+	}
+	origColor := r.Color
+	defer func() { r.Color = origColor }()
+	gx := float32(x)
+	single := run
+	for _, g := range run.Glyphs {
+		if paint, ok := run.Face.Font.COLR.Search(tables.GlyphID(g.GlyphID)); ok {
+			if layers, ok := paint.(tables.PaintColrLayersResolved); ok {
+				for _, layer := range layers {
+					c := fg
+					if int(layer.PaletteIndex) < len(palette) {
+						cr := palette[layer.PaletteIndex]
+						c = color.NRGBA{R: cr.Red, G: cr.Green, B: cr.Blue, A: cr.Alpha}
+					}
+					lg := g
+					lg.GlyphID = font.GID(layer.GlyphID)
+					single.Glyphs = []shaping.Glyph{lg}
+					r.Color = c
+					r.DrawShapedRunAt(single, dst, int(gx), y)
+				}
+				gx += fixed266ToFloat32(g.XAdvance) * r.PixScale
+				continue
+			}
+		}
+		single.Glyphs = []shaping.Glyph{g}
+		r.Color = fg
+		r.DrawShapedRunAt(single, dst, int(gx), y)
+		gx += fixed266ToFloat32(g.XAdvance) * r.PixScale
+	}
+	return true
+}
+
+// parsedFonts holds each font file's parsed tables once (1loop, issue #476):
+// every style, scope and theme reset used to parse the same file again
+// (the emoji font alone four times). A Face is cheap and keeps its own
+// caches, so each user gets a new one over the shared Font.
+var parsedFonts sync.Map // fontKey -> *font.Font
+
+type fontKey struct {
+	data *byte
+	size int
+}
+
 func loadMeasureFont(data fyne.Resource) *font.Face {
-	loaded, err := font.ParseTTF(bytes.NewReader(data.Content()))
+	content := data.Content()
+	if len(content) == 0 {
+		return nil
+	}
+	key := fontKey{data: &content[0], size: len(content)}
+	if ft, ok := parsedFonts.Load(key); ok {
+		return font.NewFace(ft.(*font.Font))
+	}
+	loaded, err := font.ParseTTF(bytes.NewReader(content))
 	if err != nil {
 		fyne.LogError("font load error", err)
 		return nil
 	}
-
+	parsedFonts.Store(key, loaded.Font)
 	return loaded
+}
+
+// systemEmoji is the system's colour emoji font (Noto Color Emoji and the
+// like), looked up the first time an emoji is drawn when the build leaves
+// out Fyne's bundled one (tag no_emoji, 1loop's default).
+var (
+	systemEmojiOnce sync.Once
+	systemEmojiFont *font.Font
+)
+
+func systemEmoji() *font.Face {
+	systemEmojiOnce.Do(func() {
+		if face := lookupLangFont(fontscan.Emoji, font.Aspect{Style: font.StyleNormal}); face != nil {
+			if _, ok := face.NominalGlyph(0x1F600); ok {
+				systemEmojiFont = face.Font
+				return
+			}
+		}
+		// Asked for a language's font, some systems answer with a text one:
+		// the families by their names then.
+		for _, family := range []string{"Noto Color Emoji", "Twemoji", "Twitter Color Emoji", "JoyPixels", "OpenMoji Color", fontscan.Emoji} {
+			if face := lookupRuneFont(0x1F600, family, font.Aspect{}); face != nil && strings.Contains(strings.ToLower(face.Describe().Family), "moji") || face != nil && strings.EqualFold(face.Describe().Family, family) {
+				systemEmojiFont = face.Font
+				return
+			}
+		}
+	})
+	if systemEmojiFont == nil {
+		return nil
+	}
+	return font.NewFace(systemEmojiFont)
+}
+
+// isEmoji says whether r is in a block colour emoji fonts cover.
+func isEmoji(r rune) bool {
+	return r >= 0x1F000 && r <= 0x1FAFF || r >= 0x2600 && r <= 0x27BF || r >= 0x2B00 && r <= 0x2BFF
 }
 
 // MeasureString returns how far dot would advance by drawing s with f.
@@ -281,17 +403,31 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 		spacew = scale * fixed266ToFloat32(out.Advance)
 	}
 	ins := segmenter.Split(in, faces)
+	spaceFace := faces.ResolveFace(' ')
 	for _, in := range ins {
 		inEnd := in.RunEnd
+		_, hasSpace := in.Face.NominalGlyph(' ')
 
 		pending := false
-		for i, r := range in.Text[in.RunStart:in.RunEnd] {
-			if r == '\t' {
+		// i is an index in the whole text: the segment (a run of one font,
+		// an emoji between words for one) may not start at its beginning.
+		start := in.RunStart
+		for n, r := range in.Text[start:inEnd] {
+			i := start + n
+			if r == '\t' || (r == ' ' && !hasSpace) {
 				if pending {
 					in.RunEnd = i
 					x = shapeCallback(shaper, in, x, scale, cb)
 				}
-				x = tabStop(spacew, x, style.TabWidth)
+				if r == '\t' {
+					x = tabStop(spacew, x, style.TabWidth)
+				} else {
+					spaceIn := in
+					spaceIn.Face = spaceFace
+					spaceIn.RunStart = i
+					spaceIn.RunEnd = i + 1
+					x = shapeCallback(shaper, spaceIn, x, scale, cb)
+				}
 
 				in.RunStart = i + 1
 				in.RunEnd = inEnd
@@ -301,7 +437,9 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 			}
 		}
 
-		x = shapeCallback(shaper, in, x, scale, cb)
+		if pending {
+			x = shapeCallback(shaper, in, x, scale, cb)
+		}
 	}
 
 	*advance = x
@@ -365,13 +503,45 @@ type noopLogger struct{}
 func (n noopLogger) Printf(string, ...any) {}
 
 type dynamicFontMap struct {
-	faces  []*font.Face
-	family string
+	faces      []*font.Face
+	family     string
+	emojiTried bool
 }
 
+// picture is an emoji drawn in colour even when the text font has a plain
+// glyph for it, as Inter does for a few faces and hearts (1loop, #352).
+func picture(r rune) bool { return r >= 0x1F300 && r <= 0x1FAFF || r == 0x2764 }
+
 func (d *dynamicFontMap) ResolveFace(r rune) *font.Face {
+	if picture(r) {
+		if theme.DefaultEmojiFont() == nil && !d.emojiTried {
+			d.emojiTried = true
+			if f := systemEmoji(); f != nil {
+				d.addFace(f)
+			}
+		}
+		for _, f := range d.faces {
+			if _, ok := f.NominalGlyph(0x1F600); !ok {
+				continue
+			}
+			if _, ok := f.NominalGlyph(r); ok {
+				return f // the emoji font
+			}
+		}
+	}
 	for _, f := range d.faces {
 		if _, ok := f.NominalGlyph(r); ok {
+			return f
+		}
+	}
+
+	if isEmoji(r) && !d.emojiTried {
+		f := systemEmoji()
+		if f == nil {
+			d.emojiTried = true // no emoji font installed
+		} else if _, ok := f.NominalGlyph(r); ok {
+			d.emojiTried = true // added once, the loop above finds it next time
+			d.addFace(f)
 			return f
 		}
 	}

@@ -2,18 +2,42 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 17: reach a computer on this Wi-Fi and find it (ServersScreen asks for it). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- While a model runs (AgentStatusService): the floating badge over other apps, once
+         the user allows it, and the Live Update in the status bar (Android 16). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Updates: Android installs a new version of 1loop after the user confirms (Updates.kt). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- The six-hourly update check stays scheduled after a restart (UpdateCheckJob). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <queries><package android:name="moe.shizuku.privileged.api" /></queries>
+    <!-- uninstall_app: Android's uninstall dialog, where the user confirms (ApkTools.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- extract_apk: the agent copies the APKs of any app installed on the phone (ApkTools.kt),
+         which no <queries> list can name in advance. Not distributed through the Play Store. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- The composer's + lists the recent photos and videos (MediaSheet.kt); Android 14+
+         may grant only the ones the user selects. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <!-- The media sheet's Camera, when the phone has a camera app. -->
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+    </queries>
 
     <application
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -45,6 +69,11 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- ChatGPT (Web)'s sign-in and plugin setup, in the account's WebView profile. -->
+        <activity
+            android:name=".ChatGPTWebActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <!-- The QR scanner (pairing with a desktop) follows the phone's orientation. -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
@@ -59,11 +88,27 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs the local coding agent engine and its tools that the user started, until the user stops it." />
         </service>
+        <!-- While a model runs: its status outside the app, with Stop (AgentStatus). -->
+        <service
+            android:name=".AgentStatusService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows what the coding agent the user started is doing, with a button to stop it, until it finishes." />
+        </service>
         <service
             android:name=".UpdateCheckJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-        <!-- The checked update APK, readable by Android's installer only (Updates.kt). -->
+        <!-- Loopy: a notification's button answers its card; a look every quarter of an hour at what waits. -->
+        <receiver android:name=".LoopyActionReceiver" android:exported="false" />
+        <service
+            android:name=".LoopyCheckJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- The checked update APK, readable by Android's installer only (Updates.kt),
+             and the camera's photo for the next message (MediaSheet.kt). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
@@ -72,6 +117,16 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_files" />
+        </provider>
+        <!-- A cited project file, shown to the app the user opens it with (Remote.kt). -->
+        <provider
+            android:name=".OpenedFiles"
+            android:authorities="${applicationId}.opened"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/opened_files" />
         </provider>
     </application>
 </manifest>

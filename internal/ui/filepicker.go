@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // Folder and file choosers use the desktop's own dialog: the XDG desktop
@@ -7,16 +9,15 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/driver"
 	"fyne.io/fyne/v2/storage"
-	"github.com/rymdport/portal"
-	"github.com/rymdport/portal/filechooser"
 )
 
 type pickRequest struct {
@@ -26,6 +27,9 @@ type pickRequest struct {
 	multiple   bool     // allow several files
 	filterName string   // label of the file filter, e.g. "Images"
 	extensions []string // accepted extensions with their dot, e.g. ".png"
+	always     bool     // call done when the chooser closes without a choice too (no paths)
+	save       bool     // choose where to write a new file, instead of files to open
+	name       string   // save: the file name proposed
 }
 
 var errNoNativePicker = errors.New("no native file chooser")
@@ -42,51 +46,24 @@ func (ui *desktopUI) pick(pickRequestValue pickRequest, done func([]string)) {
 				ui.fynePick(pickRequestValue, done)
 			case err != nil:
 				ui.notice(pickRequestValue.title, err.Error())
-			case len(paths) > 0:
+				if pickRequestValue.always {
+					done(nil)
+				}
+			case len(paths) > 0 || pickRequestValue.always:
 				done(paths)
 			}
 		})
 	}()
 }
 
-// portalHandle names the parent window so the portal can keep its dialog
-// on top of it. Wayland needs an exported xdg_foreign handle, which GLFW
-// does not offer: the dialog is then simply centred by the compositor.
-func portalHandle(window fyne.Window) string {
-	handle := ""
-	if native, ok := window.(driver.NativeWindow); ok {
-		native.RunNative(func(context any) {
-			if x, ok := context.(driver.X11WindowContext); ok && x.WindowHandle != 0 {
-				handle = portal.FormatX11WindowHandle(x.WindowHandle)
-			}
-		})
-	}
-	return handle
-}
-
 func nativePick(handle string, pickRequestValue pickRequest) ([]string, error) {
-	if runtime.GOOS == "windows" {
-		return nil, errNoNativePicker
+	switch {
+	case runtime.GOOS == "windows": // Explorer's own dialogs (#725)
+		return windowsPick(handle, pickRequestValue)
+	case runtime.GOOS == "darwin" && pickRequestValue.save:
+		return macSavePick(pickRequestValue)
 	}
-	options := &filechooser.OpenFileOptions{Directory: pickRequestValue.folder, Multiple: pickRequestValue.multiple, CurrentFolder: pickRequestValue.start}
-	if pickRequestValue.folder {
-		options.AcceptLabel = "Open"
-	}
-	if len(pickRequestValue.extensions) > 0 {
-		var rules []filechooser.Rule
-		for _, ext := range pickRequestValue.extensions {
-			rules = append(rules,
-				filechooser.Rule{Type: filechooser.GlobPattern, Pattern: "*" + strings.ToLower(ext)},
-				filechooser.Rule{Type: filechooser.GlobPattern, Pattern: "*" + strings.ToUpper(ext)})
-		}
-		filter := &filechooser.Filter{Name: pickRequestValue.filterName, Rules: rules}
-		options.Filters, options.CurrentFilter = []*filechooser.Filter{filter}, filter
-	}
-	if uris, err := filechooser.OpenFile(handle, pickRequestValue.title, options); err == nil {
-		paths := make([]string, 0, len(uris))
-		for _, uri := range uris {
-			paths = append(paths, strings.TrimPrefix(uri, "file://"))
-		}
+	if paths, ok := portalPick(handle, pickRequestValue); ok {
 		return paths, nil
 	}
 	// No portal on this desktop: try the classic helpers.
@@ -101,6 +78,13 @@ func nativePick(handle string, pickRequestValue pickRequest) ([]string, error) {
 
 func zenityArgs(pickRequestValue pickRequest) []string {
 	args := []string{"zenity", "--file-selection", "--title=" + pickRequestValue.title, "--separator=\n"}
+	if pickRequestValue.save {
+		args = append(args, "--save", "--confirm-overwrite", "--filename="+filepath.Join(pickRequestValue.start, pickRequestValue.name))
+		if len(pickRequestValue.extensions) > 0 {
+			args = append(args, "--file-filter="+pickRequestValue.filterName+" | "+globs(pickRequestValue.extensions))
+		}
+		return args
+	}
 	if pickRequestValue.start != "" {
 		args = append(args, "--filename="+strings.TrimSuffix(pickRequestValue.start, "/")+"/")
 	}
@@ -124,6 +108,13 @@ func kdialogArgs(pickRequestValue pickRequest) []string {
 	if pickRequestValue.folder {
 		return []string{"kdialog", "--title", pickRequestValue.title, "--getexistingdirectory", start}
 	}
+	if pickRequestValue.save {
+		args := []string{"kdialog", "--title", pickRequestValue.title, "--getsavefilename", filepath.Join(start, pickRequestValue.name)}
+		if len(pickRequestValue.extensions) > 0 {
+			args = append(args, globs(pickRequestValue.extensions)+"|"+pickRequestValue.filterName)
+		}
+		return args
+	}
 	args := []string{"kdialog", "--title", pickRequestValue.title, "--getopenfilename", start}
 	if len(pickRequestValue.extensions) > 0 {
 		args = append(args, globs(pickRequestValue.extensions)+"|"+pickRequestValue.filterName)
@@ -140,6 +131,14 @@ func globs(extensions []string) string {
 		patterns[i] = "*" + ext
 	}
 	return strings.Join(patterns, " ")
+}
+
+// fileURIPath is the path of a file:// URI, its escapes (%20…) decoded.
+func fileURIPath(uri string) string {
+	if parsed, err := url.Parse(uri); err == nil && parsed.Scheme == "file" {
+		return parsed.Path
+	}
+	return strings.TrimPrefix(uri, "file://")
 }
 
 // runChooser runs zenity or kdialog; both exit with status 1 on cancel.
@@ -166,12 +165,31 @@ func (ui *desktopUI) fynePick(pickRequestValue pickRequest, done func([]string))
 	if pickRequestValue.start != "" {
 		start, _ = storage.ListerForURI(storage.NewFileURI(pickRequestValue.start))
 	}
+	if pickRequestValue.save {
+		d := dialog.NewFileSave(func(file fyne.URIWriteCloser, err error) {
+			if err != nil {
+				ui.notice(pickRequestValue.title, err.Error())
+				return
+			}
+			if file != nil {
+				file.Close()
+				done([]string{file.URI().Path()})
+			}
+		}, ui.window)
+		d.SetLocation(start)
+		d.SetFileName(pickRequestValue.name)
+		d.Show()
+		return
+	}
 	if pickRequestValue.folder {
 		d := dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
 			if err != nil {
 				ui.notice(pickRequestValue.title, err.Error())
-			} else if uri != nil {
+			}
+			if err == nil && uri != nil {
 				done([]string{uri.Path()})
+			} else if pickRequestValue.always {
+				done(nil)
 			}
 		}, ui.window)
 		d.SetLocation(start)
@@ -193,4 +211,27 @@ func (ui *desktopUI) fynePick(pickRequestValue pickRequest, done func([]string))
 		d.SetFilter(storage.NewExtensionFileFilter(pickRequestValue.extensions))
 	}
 	d.Show()
+}
+
+// macSavePick asks the macOS Save dialog, through AppleScript.
+func macSavePick(pickRequestValue pickRequest) ([]string, error) {
+	quote := func(text string) string {
+		return `"` + strings.ReplaceAll(strings.ReplaceAll(text, `\`, `\\`), `"`, `\"`) + `"`
+	}
+	script := `POSIX path of (choose file name with prompt ` + quote(pickRequestValue.title) + ` default name ` + quote(pickRequestValue.name)
+	if pickRequestValue.start != "" {
+		script += ` default location (POSIX file ` + quote(pickRequestValue.start) + `)`
+	}
+	script += `)`
+	out, err := exec.Command("osascript", "-e", script).Output()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
+		return nil, nil // cancelled
+	}
+	if err != nil {
+		return nil, errNoNativePicker
+	}
+	if path := strings.TrimSpace(string(out)); path != "" {
+		return []string{path}, nil
+	}
+	return nil, nil
 }

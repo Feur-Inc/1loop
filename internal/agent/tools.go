@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 import (
@@ -7,12 +9,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"1loop/internal/core"
+	"1loop/internal/extensions"
 	"1loop/internal/platform"
 )
 
@@ -23,7 +26,9 @@ func coreToolDefinitions() []map[string]any {
 		name, description string
 		fields            []string
 	}{
-		{"shell", "Run a " + platform.ShellDescription() + " command in the workspace after user approval. A command stops after timeout_ms (null: 60000, up to 600000). For longer work, a server or a watcher, set run_in_background to true: the command starts and this call returns at once, with no time limit; you are told when it ends, with the end of its output, and can follow it with background_task. Output longer than max_output_tokens (null: 10000, up to 50000) keeps its start and its end; filter or page long output rather than raising the limit. In Auto mode commands may run in a workspace sandbox: set escalate to true, with a justification, only to rerun a command that must write outside it (null otherwise).", []string{"command", "max_output_tokens:int", "timeout_ms:int", "run_in_background:bool", "escalate:bool", "justification:string?"}},
+		{"shell", "Run a " + platform.ShellDescription() + " command after user approval, each call in a new shell (cd does not persist). workdir: a project directory or an absolute granted one; null is the project. Returns a line with the exit code, status and cwd, then stdout, then stderr after a [stderr] line. It stops after timeout_ms (null: 60000, up to 600000); for a server, a watcher or longer work, run_in_background returns at once with no limit, you are told when it ends, and background_task follows it. Output past max_output_tokens (null: 10000, up to 50000) keeps its start and end; command_output with the output_id it gives reads the rest. In Auto mode a sandbox may hold the command: escalate true, with a justification, only to rerun one that must write outside it (null otherwise).", []string{"command", "workdir:string?", "max_output_tokens:int", "timeout_ms:int", "run_in_background:bool", "escalate:bool", "justification:string?"}},
+		{"search_files", "Search workspace file contents with ripgrep (rg must be installed). pattern is a regular expression; path is a file or directory, null uses the project. Honors ignore files, skips binary files and files over 1 MiB; returns at most 100 matching lines per file. no_matches is a successful empty search; failed means a real error. Narrow path or pattern when truncated.", []string{"path:string?", "pattern", "max_output_tokens:int"}},
+		{"command_output", "Read a retained shell output page in this conversation. Choose stdout or stderr. offset is a zero-based byte offset, limit defaults to 8192 bytes (maximum 32768). Retention is eight commands, up to 2 MiB per stream; totals and truncated report any discarded bytes. Logs disappear when the conversation runtime closes.", []string{"id", "stream", "offset:int", "limit:int"}},
 		{"read_file", "Read a UTF-8 text file in the workspace (maximum 1 MiB): limit lines from line offset (1-based; null: from line 1, 2000 lines). The reply says which lines it holds and how many the file has; read further only when you need them.", []string{"path", "offset:int", "limit:int"}},
 		{"list_directory", "List entries of a directory in the workspace. Use . for the root.", []string{"path"}},
 		{
@@ -63,7 +68,7 @@ func coreToolDefinitions() []map[string]any {
 			"parameters":  map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false},
 		}})
 	}
-	return append(result, patchToolDefinition(), backgroundToolDefinition(), todoToolDefinition(), recallToolDefinition(), checkpointToolDefinition(), questionToolDefinition(), permissionsToolDefinition())
+	return append(result, patchToolDefinition(), backgroundToolDefinition(), todoToolDefinition(), wrapUpToolDefinition(), recallToolDefinition(), memoryToolDefinition(), settingsToolDefinition(), subchatToolDefinition(), chatsToolDefinition(), checkpointToolDefinition(), questionToolDefinition(), permissionsToolDefinition(), changeDirectoryToolDefinition(), requestDirectoryToolDefinition(), goalToolDefinitions()[0], goalToolDefinitions()[1], goalToolDefinitions()[2])
 }
 
 // allToolDefinitions are every tool, loaded or not.
@@ -71,9 +76,21 @@ func availableCoreTools(cfg Config) []map[string]any {
 	var definitions []map[string]any
 	for _, definition := range coreToolDefinitions() {
 		name := definition["function"].(map[string]any)["name"].(string)
+		if isAppTool(name) && cfg.Provider != "claudecode" {
+			continue // in the app_1loop group, loaded on demand
+		}
 		if cfg.toolAvailable(name) {
 			definitions = append(definitions, definition)
 		}
+	}
+	if cfg.toolAvailable("imagegen") {
+		definitions = append(definitions, imageGenerationToolDefinition())
+	}
+	if skill := skillToolDefinition(); skill != nil && cfg.toolAvailable("skill") {
+		definitions = append(definitions, skill)
+	}
+	if cfg.Assistant != nil {
+		definitions = append(definitions, cfg.Assistant.Definitions...)
 	}
 	return definitions
 }
@@ -86,28 +103,10 @@ func allToolDefinitions(cfg Config) []map[string]any {
 	return result
 }
 
+// WorkspacePath is core.WorkspacePath: path resolved with its links, inside
+// root.
 func WorkspacePath(root, path string) (string, error) {
-	if path == "" {
-		return "", fmt.Errorf("Missing path")
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
-	}
-	path = filepath.Clean(path)
-	resolved, err := filepath.EvalSymlinks(path)
-	if os.IsNotExist(err) {
-		var parent string
-		parent, err = filepath.EvalSymlinks(filepath.Dir(path))
-		resolved = filepath.Join(parent, filepath.Base(path))
-	}
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("The path is outside the workspace")
-	}
-	return resolved, nil
+	return core.WorkspacePath(root, path)
 }
 
 // outputBuffer keeps the start and the end of a command's output: the start
@@ -130,7 +129,7 @@ func (buffer *outputBuffer) Write(p []byte) (int, error) {
 	if len(p) > 0 {
 		buffer.tail = append(buffer.tail, p...)
 		if len(buffer.tail) > 2*outputKeep {
-			buffer.tail = append([]byte(nil), buffer.tail[len(buffer.tail)-outputKeep:]...)
+			buffer.tail = buffer.tail[:copy(buffer.tail, buffer.tail[len(buffer.tail)-outputKeep:])]
 		}
 	}
 	return n, nil
@@ -142,6 +141,71 @@ func (buffer *outputBuffer) String() string {
 		return strings.ToValidUTF8(string(buffer.head)+fmt.Sprintf("\n…[%d bytes not kept]…\n", skipped)+string(tail), "")
 	}
 	return string(buffer.head) + string(tail)
+}
+
+// last is the end of the output, at most n bytes (n < outputKeep), without
+// making the whole of it.
+func (buffer *outputBuffer) last(n int) string {
+	if len(buffer.tail) >= n {
+		return string(buffer.tail[len(buffer.tail)-n:])
+	}
+	return string(buffer.head[max(0, len(buffer.head)+len(buffer.tail)-n):]) + string(buffer.tail)
+}
+
+// liveOutput is a shell command's output, also shown while it runs: the
+// model only gets it at the end, but the user can follow it in the tool
+// call's details ("tool_output", the end of the output so far).
+type liveOutput struct {
+	mu     sync.Mutex
+	buffer outputBuffer
+}
+
+const (
+	liveOutputEvery = 250 * time.Millisecond
+	liveOutputKeep  = 16 << 10 // enough for a screen; light to send to the phone
+)
+
+func (live *liveOutput) Write(p []byte) (int, error) {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return live.buffer.Write(p)
+}
+
+// stream sends the output when it grew, until stop returns: no
+// tool_output comes after it, so the final result is never overwritten.
+func (live *liveOutput) stream(id string, emit emitter) (stop func()) {
+	done, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		ticker := time.NewTicker(liveOutputEvery)
+		defer ticker.Stop()
+		shown := 0
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+			live.mu.Lock()
+			total, text := live.buffer.total, ""
+			if total != shown {
+				text = live.buffer.last(liveOutputKeep)
+			}
+			live.mu.Unlock()
+			if total == shown {
+				continue
+			}
+			shown = total
+			if total > liveOutputKeep {
+				text = "…\n" + strings.ToValidUTF8(text, "")
+			}
+			emit("tool_output", ToolOutcome{ID: id, Name: "shell", Output: text})
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
 }
 
 // headAndTail fits text in about tokens tokens (4 bytes each), keeping its
@@ -214,9 +278,25 @@ type ToolOutcome struct {
 	Err            error
 }
 
+// completeResult: a shell or search result that already says how the
+// command ended (shell's "exit N · status" header, search's JSON), so a
+// failure needs no error line of its own.
+func completeResult(tool, output string) bool {
+	switch tool {
+	case "shell":
+		return strings.HasPrefix(output, "exit ")
+	case "search_files":
+		return json.Valid([]byte(output))
+	}
+	return false
+}
+
 // modelText is the tool result the model receives.
 func (outcome ToolOutcome) modelText() string {
 	if outcome.Err != nil {
+		if completeResult(outcome.Name, outcome.Output) {
+			return outcome.Output
+		}
 		return outcome.Output + "\nError: " + outcome.Err.Error()
 	}
 	return outcome.Output
@@ -226,6 +306,7 @@ func (outcome ToolOutcome) modelText() string {
 // any approval) and "tool_exec" when it really begins to run.
 func (backend *App) executeTool(ctx context.Context, root string, call ToolCall, emit emitter) (outcome ToolOutcome) {
 	outcome = ToolOutcome{ID: call.ID, Name: call.Function.Name, Args: call.Function.Arguments, RecallID: core.Identifier()[:16]}
+	defer recovered(&outcome.Err, "the tool "+call.Function.Name)
 	emit("tool", outcome)
 	var started time.Time
 	begin := func() {
@@ -279,8 +360,15 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 		// Every phone action is approved, by the reviewer in Auto mode, except
 		// in YOLO; in Approval mode the tools are not offered at all.
 		title := "Use the phone?"
-		if call.Function.Name == "adb_shell" {
+		switch call.Function.Name {
+		case "adb_shell":
 			title = "Use local Android shell?"
+		case "install_apk":
+			title = "Install an APK on the phone?"
+		case "uninstall_app":
+			title = "Uninstall an app from the phone?"
+		case "extract_apk":
+			title = "Copy an installed app's APK into the project?"
 		}
 		if !cfg.toolAvailable(call.Function.Name) {
 			outcome.Err = fmt.Errorf("Local phone permission was revoked")
@@ -315,6 +403,12 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 			result, err := handler(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
 			outcome.Output, outcome.Images, outcome.Err = result.Text, result.Images, err
 		}
+	} else if call.Function.Name == "imagegen" {
+		outcome.Output, outcome.Images, outcome.Err = backend.generateImage(ctx, cfg, call.Function.Arguments, begin)
+	} else if isGitHubTool(call.Function.Name) {
+		outcome.Output, outcome.Images, outcome.Err = backend.callGitHub(ctx, cfg, call, begin, emit)
+	} else if extensions.IsToolName(call.Function.Name) {
+		outcome.Output, outcome.Images, outcome.Err = backend.callMCP(ctx, cfg, call, begin, emit)
 	} else if strings.HasPrefix(call.Function.Name, "browser_") {
 		begin()
 		handler, _ := ctx.Value(browserContextKey{}).(PanelToolHandler)
@@ -324,6 +418,10 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 			result, err := handler(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
 			outcome.Output, outcome.Images, outcome.Err = result.Text, result.Images, err
 		}
+	} else if assistant := assistantOf(ctx); assistant.has(call.Function.Name) {
+		begin()
+		result, err := assistant.Run(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
+		outcome.Output, outcome.Images, outcome.Err = result.Text, result.Images, err
 	} else {
 		outcome.Output, outcome.Diff, outcome.Err = backend.runTool(ctx, root, call, begin, emit)
 	}
@@ -331,10 +429,56 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 	return outcome
 }
 
+// toolArgs are the arguments of the shell and file tools.
+type toolArgs struct {
+	Path      string `json:"path"`
+	Workdir   string `json:"workdir"`
+	Command   string `json:"command"`
+	Old       string `json:"old_text"`
+	New       string `json:"new_text"`
+	MaxTokens *int   `json:"max_output_tokens"`
+	Offset    *int   `json:"offset"`
+	Limit     *int   `json:"limit"`
+	Escalate  *bool  `json:"escalate"`
+	Reason    string `json:"justification"`
+	Timeout   *int   `json:"timeout_ms"`
+	Detach    *bool  `json:"run_in_background"`
+}
+
 func (backend *App) runTool(ctx context.Context, root string, call ToolCall, begin func(), emit emitter) (output, diff string, err error) {
+	if call.Function.Name == "search_files" {
+		begin()
+		output, err = searchFiles(ctx, root, call.Function.Arguments)
+		return
+	}
+	if call.Function.Name == "command_output" {
+		begin()
+		output, err = readCommandOutput(ctx, call.Function.Arguments)
+		return
+	}
 	if call.Function.Name == "recall" {
 		begin()
 		output, err = recallConversation(ctx, json.RawMessage(call.Function.Arguments))
+		return
+	}
+	if call.Function.Name == "memory" {
+		return backend.editMemory(ctx, call.Function.Arguments, begin, emit)
+	}
+	if call.Function.Name == "settings" {
+		output, err = backend.changeSettings(ctx, call.Function.Arguments, begin, emit)
+		return
+	}
+	if call.Function.Name == "subchat" {
+		output, err = backend.subchatTool(ctx, call.Function.Arguments, begin, emit)
+		return
+	}
+	if call.Function.Name == "chats" {
+		output, err = backend.chatsTool(ctx, call.Function.Arguments, begin, emit)
+		return
+	}
+	if call.Function.Name == "skill" {
+		begin()
+		output, err = loadSkill(call.Function.Arguments)
 		return
 	}
 	if call.Function.Name == "apply_patch" {
@@ -346,6 +490,11 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 	}
 	if call.Function.Name == "request_user_input" {
 		output, err = backend.askUser(ctx, call.Function.Arguments, begin, emit)
+		return
+	}
+	if call.Function.Name == "change_directory" || call.Function.Name == "request_directory" {
+		cfg, _ := ctx.Value(configContextKey{}).(Config)
+		output, err = backend.moveTool(ctx, cfg, call, begin, emit)
 		return
 	}
 	if call.Function.Name == "request_permissions" {
@@ -373,7 +522,18 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 	if call.Function.Name == "background_task" {
 		begin()
 		tasks, _ := ctx.Value(tasksContextKey{}).(*BackgroundTasks)
-		output, err = backgroundTool(tasks, call.Function.Arguments)
+		output, err = backgroundTool(ctx, tasks, call.Function.Arguments)
+		return
+	}
+	if call.Function.Name == "wrap_up" {
+		state, _ := ctx.Value(todoContextKey{}).(*TodoState)
+		begin()
+		output, err = wrapUp(state, call.Function.Arguments, emit)
+		return
+	}
+	if isGoalTool(call.Function.Name) {
+		begin()
+		output, err = backend.goalTool(ctx, call.Function.Name, call.Function.Arguments, emit)
 		return
 	}
 	if call.Function.Name == "update_todo" {
@@ -390,28 +550,23 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 		data, _ := json.Marshal(items)
 		return string(data), "", nil
 	}
-	var args struct {
-		Path      string `json:"path"`
-		Command   string `json:"command"`
-		Old       string `json:"old_text"`
-		New       string `json:"new_text"`
-		MaxTokens *int   `json:"max_output_tokens"`
-		Offset    *int   `json:"offset"`
-		Limit     *int   `json:"limit"`
-		Escalate  *bool  `json:"escalate"`
-		Reason    string `json:"justification"`
-		Timeout   *int   `json:"timeout_ms"`
-		Detach    *bool  `json:"run_in_background"`
-	}
+	var args toolArgs
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
 		return "", "", err
 	}
 	name := call.Function.Name
+	if machine := machineOf(ctx); machine != nil {
+		return backend.machineTool(ctx, machine, root, call, args, begin, emit)
+	}
 	if name == "shell" {
 		if strings.TrimSpace(args.Command) == "" {
 			return "", "", fmt.Errorf("Empty command")
 		}
-		review, sandboxed, title, preview, problem := shellApproval(ctx, root, args.Command, args.Escalate != nil && *args.Escalate, args.Reason)
+		dir, problem := shellDirectory(ctx, nil, root, args.Workdir)
+		if problem != nil {
+			return "", "", problem
+		}
+		review, sandboxed, title, preview, problem := shellApproval(ctx, dir, args.Command, args.Escalate != nil && *args.Escalate, args.Reason)
 		if problem != nil {
 			return "", "", problem
 		}
@@ -421,13 +576,14 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 		begin()
 		if args.Detach != nil && *args.Detach {
 			tasks, _ := ctx.Value(tasksContextKey{}).(*BackgroundTasks)
-			output, err := startBackground(ctx, tasks, root, args.Command, sandboxed)
+			output, err := startBackground(ctx, tasks, root, dir, args.Command, sandboxed)
 			return output, "", err
 		}
 		timeout, cancel := context.WithTimeout(ctx, shellTimeout(args.Timeout))
 		defer cancel()
 		cmd := platform.ShellCommand(timeout, args.Command)
-		platform.WorkspaceCommand(cmd, root, platform.WorkspaceYOLO(ctx))
+		platform.WorkspaceCommandIn(cmd, root, dir, platform.WorkspaceYOLO(ctx))
+		platform.ApplyProjectEnv(ctx, cmd)
 		if sandboxed {
 			if err := platform.SandboxCommand(cmd, root); err != nil {
 				return "", "", err
@@ -436,22 +592,28 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 		platform.PrepareProcess(cmd)
 		cmd.Cancel = func() error { return platform.KillProcessTree(cmd) }
 		cmd.WaitDelay = time.Second
-		var output outputBuffer
-		cmd.Stdout = &output
-		cmd.Stderr = &output
-		err := cmd.Run()
-		tokens := 10000
-		if args.MaxTokens != nil {
-			tokens = min(50000, max(1000, *args.MaxTokens))
+		output := &liveOutput{}
+		capture := &commandCapture{}
+		cmd.Stdout = io.MultiWriter(&capture.stdout, output)
+		cmd.Stderr = io.MultiWriter(&capture.stderr, output)
+		stop := output.stream(call.ID, emit)
+		err := cmd.Start()
+		if err == nil {
+			platform.OOMFirst(cmd) // a build that fills the memory goes before 1loop (#584)
+			err = cmd.Wait()
 		}
-		text := output.String()
-		if sandboxed && err != nil && sandboxRefusal(text) {
-			text += "\n[1loop: this command ran in the workspace sandbox, which writes only in the workspace, the temporary folders and the build caches. If it must write elsewhere, run it again with escalate: true and a justification.]"
+		stop()
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		if sandboxed && err != nil && sandboxRefusal(output.buffer.String()) {
+			capture.stderr.Write([]byte("\n[1loop: this command ran in the workspace sandbox. If it must write elsewhere, rerun with escalate: true and a justification.]"))
 		}
 		if timeout.Err() != nil {
-			return headAndTail(text, tokens), "", timeout.Err()
+			err = timeout.Err()
 		}
-		return headAndTail(text, tokens), "", err
+		return commandResult(ctx, dir, capture, code, err, args.MaxTokens), "", err
 	}
 	if name != "read_file" && name != "list_directory" && name != "edit_file" {
 		return "", "", fmt.Errorf("Unknown tool: %s", name)
@@ -522,8 +684,9 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 	if err != nil {
 		return "", "", err
 	}
-	if !backend.confirm(ctx, emit, "Apply changes to "+rel+"?", diff) {
-		return "", diff, fmt.Errorf("Edit denied")
+	after, diff, note, err := backend.approveEdit(ctx, emit, rel, before, after, diff, create)
+	if err != nil {
+		return "", diff, err
 	}
 	begin()
 	// Recheck the target after approval: it may have changed while the user reviewed the diff.
@@ -551,5 +714,5 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 	if closeErr != nil {
 		return "", diff, closeErr
 	}
-	return "Changes applied: " + rel + "\n" + diff, diff, nil
+	return "Changes applied: " + rel + "\n" + note + diff, diff, nil
 }

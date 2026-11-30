@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // The phone's view of a chat's side panel: the same tabs as on the computer
@@ -89,10 +91,55 @@ func remoteTabOf(chat *conversation, tab panelTab) remoteapi.Tab {
 	return out
 }
 
+// Home panels keep remote tools usable before the first prompt, without a saved chat.
+// Called on the UI thread, like the other panel lookups.
+func (server *remoteServer) panelChat(id string) *conversation {
+	if id == loopyChatID {
+		return server.ui.loopyHome.chat
+	}
+	workspace, home := strings.CutPrefix(id, "home:")
+	if !home {
+		return server.ui.chatByID(id)
+	}
+	ui := server.ui
+	authorized := false
+	for _, root := range ui.projects {
+		if folder, err := remoteapi.ProjectFolder(root, workspace, false); err == nil && folder == workspace {
+			authorized = true
+			break
+		}
+	}
+	if !authorized {
+		return nil
+	}
+	if chat := server.panelHomes[id]; chat != nil {
+		return chat
+	}
+	if server.panelHomes == nil {
+		server.panelHomes = map[string]*conversation{}
+	}
+	config := ui.cfg
+	config.Workspace, config.MachineID, config.Session, config.RanWith = workspace, "", "", nil // the phone works on this computer
+	chat := &conversation{ID: id, Config: config, panel: &panelState{active: -1}}
+	chat.panel.tabs = []panelTab{ui.panel.changesTab(workspace, "")}
+	server.panelHomes[id] = chat
+	return chat
+}
+
+func (server *remoteServer) takePanelHome(workspace string) *conversation {
+	if server == nil {
+		return nil
+	}
+	id := "home:" + workspace
+	chat := server.panelHomes[id]
+	delete(server.panelHomes, id)
+	return chat
+}
+
 // findTab looks a chat's tab up by its key, on the window's thread.
 func (server *remoteServer) findTab(req *http.Request) (chat *conversation, tab panelTab, ok bool) {
 	server.onUI(func() {
-		chat = server.ui.chatByID(req.PathValue("id"))
+		chat = server.panelChat(req.PathValue("id"))
 		if chat == nil || server.ui.panel == nil {
 			return
 		}
@@ -109,7 +156,7 @@ func (server *remoteServer) findTab(req *http.Request) (chat *conversation, tab 
 func (server *remoteServer) panelTabs(writer http.ResponseWriter, req *http.Request) {
 	var out map[string]any
 	server.onUI(func() {
-		chat := server.ui.chatByID(req.PathValue("id"))
+		chat := server.panelChat(req.PathValue("id"))
 		if chat == nil || server.ui.panel == nil {
 			return
 		}
@@ -138,12 +185,9 @@ func (server *remoteServer) panelTab(writer http.ResponseWriter, req *http.Reque
 	switch {
 	case tab.terminal != nil:
 		t := tab.terminal
+		var text string
+		server.onUI(func() { text = t.widget.Text() })
 		t.mu.Lock()
-		raw := t.output
-		if len(raw) > 48<<10 {
-			raw = raw[len(raw)-48<<10:]
-		}
-		text := remoteapi.PlainTerminal(raw)
 		exited := t.exit != nil
 		t.mu.Unlock()
 		core.WriteJSON(writer, http.StatusOK, map[string]any{"output": text, "cwd": t.dir, "exited": exited})
@@ -285,7 +329,7 @@ func (server *remoteServer) editPanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var chat *conversation
-	server.onUI(func() { chat = server.ui.chatByID(r.PathValue("id")) })
+	server.onUI(func() { chat = server.panelChat(r.PathValue("id")) })
 	if chat == nil {
 		core.Fail(w, 404, "Chat not found")
 		return
@@ -323,10 +367,7 @@ func (server *remoteServer) panelStream(writer http.ResponseWriter, req *http.Re
 		core.Fail(writer, 404, "This browser tab is closed")
 		return
 	}
-	revoked := make(chan struct{})
-	server.mu.Lock()
-	server.streams[revoked] = true
-	server.mu.Unlock()
-	defer func() { server.mu.Lock(); delete(server.streams, revoked); server.mu.Unlock() }()
+	revoked, release := server.hub.Stream()
+	defer release()
 	browser.ServeBrowserStream(writer, req, tab.browser, revoked)
 }

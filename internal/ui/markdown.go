@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
-	"regexp"
+	"image/color"
 	"strconv"
 	"strings"
 	"time"
@@ -12,24 +14,39 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/yuin/goldmark/ast"
+	east "github.com/yuin/goldmark/extension/ast"
 )
 
-// markdownView renders a model answer. The text is cut into blocks
-// (splitMarkdown: prose, fenced code, tables, formulas on their own line);
-// prose is cut again into headings, paragraphs, lists, quotes and rules
-// (renderText), and every line of text is laid out by flowText, which draws
-// the inline styles and knows where each word is, for links and selection.
+// markdownView renders a model answer. goldmark parses it (mdinline.go);
+// each top-level block (a paragraph, a heading, a list, a quote, code, a
+// table, a formula) becomes widgets, and every run of text is laid out by
+// flowText, which draws the inline styles and knows where each word is,
+// for links and selection.
 type markdownView struct {
 	layer  *selectLayer // over the box: selects its text with the mouse
 	box    *fyne.Container
 	blocks []mdBlock
+	starts []int  // where each block starts in source
+	source string // the text last parsed
 	objs   []fyne.CanvasObject
+	codes  map[int]*codeView // live fenced/indented code blocks, grown in place while streaming
+	media  *mdMedia          // draws its images and videos; nil: they are links
 }
 
+type codeView struct {
+	lang string
+	text string
+	code *flowText
+	box  fyne.CanvasObject
+}
+
+// mdBlock identifies a top-level block: while an answer streams, a block
+// whose source did not change keeps its widgets.
 type mdBlock struct {
 	kind string // "text", "code", "table", "math"
-	lang string // code: its language; math: "open" while its end is not written yet
-	text string
+	lang string // math: "open" while its end is not written yet
+	text string // its source
 }
 
 func newMarkdownView(text string) *markdownView {
@@ -38,249 +55,287 @@ func newMarkdownView(text string) *markdownView {
 	return view
 }
 
+// newMarkdownMediaView renders text that GitHub would show with its images
+// and videos, an issue's or a pull request's (markdown_media.go).
+func newMarkdownMediaView(text string, media *mdMedia) *markdownView {
+	view := &markdownView{box: container.New(layout.NewCustomPaddedVBoxLayout(12)), media: media}
+	view.ParseMarkdown(text)
+	return view
+}
+
 // ParseMarkdown re-renders the text. Unchanged blocks keep their widgets:
-// while an answer streams, only its last block is built again.
-func (view *markdownView) ParseMarkdown(text string) {
-	blocks := splitMarkdown(text)
+// while an answer streams, only its last block is built again. It reports
+// whether the layout (block list or a block's height) changed.
+func (view *markdownView) ParseMarkdown(text string) bool {
+	text = hideOpenTag(text)
+	// A streamed answer only grows: the blocks before the last two are
+	// final, only the text from there on is parsed again. Parsing the
+	// whole answer at each delta cost megabytes by the end of a long one.
+	base, keep := 0, 0
+	if n := len(view.blocks); n >= 3 && !strings.Contains(text, "]:") { // no link definitions: they reach back
+		if at := view.starts[n-2]; at > 0 && at <= len(text) && text[at-1] == '\n' && text[:at] == view.source[:at] {
+			base, keep = at, n-2
+		}
+	}
+	source := []byte(text[base:])
+	nodes, fresh, starts := splitMarkdownAt(source)
+	blocks := append(view.blocks[:keep:keep], fresh...)
+	for i := range starts {
+		starts[i] += base
+	}
+	starts = append(view.starts[:keep:keep], starts...)
 	objs := make([]fyne.CanvasObject, len(blocks))
-	reshaped := len(blocks) != len(view.blocks)
-	for i, mdBlock := range blocks {
-		if i < len(view.blocks) && view.blocks[i] == mdBlock {
+	copy(objs, view.objs[:keep])
+	reshaped, grown := len(blocks) != len(view.blocks), false
+	for i := keep; i < len(blocks); i++ {
+		block := blocks[i]
+		if i < len(view.blocks) && view.blocks[i] == block {
 			objs[i] = view.objs[i]
 			continue
 		}
-		objs[i] = renderBlock(mdBlock)
+		// The paragraph being written goes on: the same widget, its text
+		// longer. Building it again cost the whole paragraph at each delta.
+		if text, ok := view.paragraph(i, nodes[i-keep]); ok {
+			before := text.height
+			text.grow(inlineSpans(nodes[i-keep], source))
+			objs[i], grown = text, grown || text.height != before
+			continue
+		}
+		// A code block being written grows in place too, keeping its frame,
+		// scroll container and earlier lines.
+		if cv, codeText, ok := view.codeBlock(i, nodes[i-keep], source); ok {
+			before := cv.code.height
+			cv.text = codeText
+			cv.code.grow(codeSpans(codeText))
+			objs[i], grown = cv.box, grown || cv.code.height != before
+			continue
+		}
+		if lang, codeText, ok := nodeCode(nodes[i-keep], source); ok {
+			cv := newMarkdownCode(lang, codeText)
+			if view.codes == nil {
+				view.codes = map[int]*codeView{}
+			}
+			view.codes[i] = cv
+			objs[i] = cv.box
+			reshaped = true
+			continue
+		}
+		delete(view.codes, i)
+		objs[i] = renderNode(nodes[i-keep], source, colText, view.media)
 		reshaped = true
 	}
+	for i := range view.codes {
+		if i >= len(blocks) {
+			delete(view.codes, i)
+		}
+	}
+	view.starts, view.source = starts, text
 	view.blocks, view.objs = blocks, objs
+	if grown && !reshaped && view.box.Size().Width > 0 {
+		view.box.Layout.Layout(objs, view.box.Size()) // its new height: what comes after it moves
+	}
 	if reshaped {
 		// New widgets are drawn on their own once placed: lay the box out,
 		// without the recursive refresh of Container.Refresh.
 		view.box.Objects = objs
 		view.box.Layout.Layout(objs, view.box.Size())
+		// A new block's text gives its height at a provisional width before
+		// it is laid out (flowRenderer.MinSize), and another once it flows
+		// at its own: lay out again while a block keeps the first. Otherwise
+		// a list keeps gaps between its items, and its end is drawn below
+		// the answer, under the next row, when the answer's height did not
+		// change and nothing lays it out again (#440).
+		for pass := 0; pass < 3 && view.box.Size().Width > 0 && !heightsHold(objs); pass++ {
+			view.box.Layout.Layout(objs, view.box.Size())
+		}
 		canvas.Refresh(view.box)
 	}
 	if view.layer != nil {
 		view.layer.changed()
 	}
+	return grown || reshaped
 }
 
-func renderBlock(mdBlockValue mdBlock) fyne.CanvasObject {
-	switch mdBlockValue.kind {
-	case "code":
-		return markdownCode(mdBlockValue.lang, mdBlockValue.text)
-	case "table":
-		return newMarkdownTable(mdBlockValue.text)
-	case "math":
-		if mdBlockValue.lang == "open" { // still being written: not worth composing yet
-			return markdownCode("latex", mdBlockValue.text)
-		}
-		formula := newFlowText([]span{{math: mdBlockValue.text, text: mdBlockValue.text}}, theme.TextSize(), colText)
-		formula.center = true
-		return padded(4, 4, 0, 0, formula)
+func nodeCode(node ast.Node, source []byte) (lang, text string, ok bool) {
+	switch node := node.(type) {
+	case *ast.FencedCodeBlock:
+		return string(node.Language(source)), codeBlockText(node, source), true
+	case *ast.CodeBlock:
+		return "", codeBlockText(node, source), true
 	}
-	return renderText(mdBlockValue.text)
+	return "", "", false
 }
 
-var tableRule = regexp.MustCompile(`^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$`)
-
-// splitMarkdown cuts the text into prose, fenced code, table and formula
-// blocks. An unterminated fence (still streaming) is code up to the end.
-func splitMarkdown(text string) []mdBlock {
-	lines := strings.Split(text, "\n")
-	var blocks []mdBlock
-	var plain []string
-	flush := func() {
-		for _, part := range paragraphs(plain) {
-			blocks = append(blocks, mdBlock{kind: "text", text: part})
-		}
-		plain = nil
+func (view *markdownView) codeBlock(i int, node ast.Node, source []byte) (*codeView, string, bool) {
+	if i >= len(view.blocks) || view.blocks[i].kind != "code" || view.codes == nil {
+		return nil, "", false
 	}
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			flush()
-			fence := trimmed[:3]
-			lang := strings.TrimSpace(strings.TrimLeft(trimmed, "`~"))
-			indent := len(line) - len(strings.TrimLeft(line, " \t"))
-			var code []string
-			for i++; i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), fence); i++ {
-				row := lines[i]
-				for n := 0; n < indent && len(row) > 0 && (row[0] == ' ' || row[0] == '\t'); n++ {
-					row = row[1:] // a fence indented in a list: its code is too
-				}
-				code = append(code, row)
-			}
-			blocks = append(blocks, mdBlock{kind: "code", lang: lang, text: strings.Join(code, "\n")})
-			continue
-		}
-		// A formula on its own lines: $$ … $$ or \[ … \].
-		if opening, closing := mathFence(trimmed); opening != "" {
-			flush()
-			body := strings.TrimPrefix(trimmed, opening)
-			state := "open"
-			var formula []string
-			for {
-				if end := strings.Index(body, closing); end >= 0 {
-					formula = append(formula, body[:end])
-					state = ""
-					break
-				}
-				formula = append(formula, body)
-				if i++; i >= len(lines) {
-					break
-				}
-				body = lines[i]
-			}
-			blocks = append(blocks, mdBlock{kind: "math", lang: state, text: strings.TrimSpace(strings.Join(formula, "\n"))})
-			continue
-		}
-		if strings.Contains(line, "|") && i+1 < len(lines) && tableRule.MatchString(lines[i+1]) {
-			flush()
-			rows := []string{line}
-			for i += 2; i < len(lines) && strings.Contains(lines[i], "|") && strings.TrimSpace(lines[i]) != ""; i++ {
-				rows = append(rows, lines[i])
-			}
-			i--
-			blocks = append(blocks, mdBlock{kind: "table", text: strings.Join(rows, "\n")})
-			continue
-		}
-		plain = append(plain, line)
+	cv := view.codes[i]
+	if cv == nil || cv.box != view.objs[i] {
+		return nil, "", false
 	}
-	flush()
-	return blocks
+	lang, text, ok := nodeCode(node, source)
+	if !ok || lang != cv.lang {
+		return nil, "", false
+	}
+	return cv, text, true
 }
 
-func mathFence(line string) (opening, closing string) {
-	switch {
-	case strings.HasPrefix(line, "$$"):
-		return "$$", "$$"
-	case strings.HasPrefix(line, `\[`):
-		return `\[`, `\]`
+// paragraph is block i's widget when it is a paragraph drawn by one
+// flowText and node, its new source, is a paragraph too.
+func (view *markdownView) paragraph(i int, node ast.Node) (*flowText, bool) {
+	if i >= len(view.blocks) || view.media != nil || view.blocks[i].kind != "text" {
+		return nil, false
 	}
-	return "", ""
+	switch node.(type) {
+	case *ast.Paragraph, *ast.TextBlock:
+	default:
+		return nil, false
+	}
+	text, ok := view.objs[i].(*flowText)
+	return text, ok
 }
 
-var (
-	listItem   = regexp.MustCompile(`^(\s*)([-*+]|\d+[.)])\s+(.*)$`)
-	headingRow = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
-	ruleRow    = regexp.MustCompile(`^\s*([-*_])(\s*[-*_]){2,}\s*$`)
-)
+// heightsHold tells whether each block is as high as it now measures.
+func heightsHold(objs []fyne.CanvasObject) bool {
+	for _, obj := range objs {
+		if obj.Visible() && obj.Size().Height != obj.MinSize().Height {
+			return false
+		}
+	}
+	return true
+}
 
-// paragraphs splits prose at blank lines and around headings, so the view
-// can space blocks like a page; a list stays in one piece.
-func paragraphs(lines []string) []string {
-	var parts []string
-	var current []string
-	flush := func() {
-		if text := strings.Trim(strings.Join(current, "\n"), "\n"); strings.TrimSpace(text) != "" {
-			parts = append(parts, text)
-		}
-		current = nil
+// hideOpenTag cuts a citation tag still arriving at the end of a streamed
+// answer: it shows once whole.
+func hideOpenTag(text string) string {
+	if at := strings.LastIndex(text, "<cite"); at >= 0 && !strings.Contains(text[at:], ">") {
+		return text[:at]
 	}
-	lastContent := ""
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			next := ""
-			for _, l := range lines[i+1:] {
-				if strings.TrimSpace(l) != "" {
-					next = l
-					break
-				}
+	return text
+}
+
+// splitMarkdown parses the text and gives its top-level blocks, each with
+// its source.
+func splitMarkdown(source []byte) ([]ast.Node, []mdBlock) {
+	nodes, blocks, _ := splitMarkdownAt(source)
+	return nodes, blocks
+}
+
+// splitMarkdownAt is splitMarkdown, with where each block starts.
+func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
+	var nodes []ast.Node
+	for node := parseMarkdown(source).FirstChild(); node != nil; node = node.NextSibling() {
+		nodes = append(nodes, node)
+	}
+	starts := make([]int, len(nodes)+1)
+	starts[len(nodes)] = len(source)
+	for i, node := range nodes {
+		starts[i] = blockStart(node)
+		if i > 0 && starts[i] < starts[i-1] {
+			starts[i] = starts[i-1] // unknown: right after the previous block
+		}
+		starts[i] = max(starts[i], 0)
+	}
+	blocks := make([]mdBlock, len(nodes))
+	for i, node := range nodes {
+		block := mdBlock{kind: "text", text: strings.TrimRight(string(source[starts[i]:max(starts[i], starts[i+1])]), " \t\n")}
+		switch node := node.(type) {
+		case *ast.FencedCodeBlock, *ast.CodeBlock:
+			block.kind = "code"
+		case *east.Table:
+			block.kind = "table"
+		case *mathBlock:
+			block.kind = "math"
+			if !node.closed {
+				block.lang = "open"
 			}
-			inList := listItem.MatchString(lastContent) || strings.HasPrefix(lastContent, "  ")
-			if !(inList && (listItem.MatchString(next) || strings.HasPrefix(next, "  "))) {
-				flush()
-				continue
-			}
 		}
-		if strings.HasPrefix(trimmed, "#") && len(current) > 0 {
-			flush()
-		}
-		current = append(current, line)
-		if trimmed != "" {
-			lastContent = line
-		}
-		if strings.HasPrefix(trimmed, "#") {
-			flush() // a heading is its own block
+		blocks[i] = block
+	}
+	return nodes, blocks, starts[:len(nodes)]
+}
+
+// blockStart is where a block starts in the source, or -1.
+func blockStart(node ast.Node) int {
+	if node.Pos() >= 0 {
+		return node.Pos()
+	}
+	if node.Type() == ast.TypeBlock && node.Lines().Len() > 0 {
+		return node.Lines().At(0).Start
+	}
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		if at := blockStart(child); at >= 0 {
+			return at
 		}
 	}
-	flush()
-	return parts
+	return -1
 }
 
 var headingSizes = [...]float32{22, 19, 16.5, 15, 14, 14}
 
-// renderText lays one block of prose out: its headings, paragraphs, lists,
-// quotes and rules, top to bottom.
-func renderText(text string) fyne.CanvasObject {
+// renderNode lays one block out, its own blocks inside it top to bottom.
+func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) fyne.CanvasObject {
 	size := theme.TextSize()
-	lines := strings.Split(text, "\n")
+	switch node := node.(type) {
+	case *ast.Heading:
+		heading := newFlowText(inlineSpans(node, source), headingSizes[min(max(node.Level, 1), 6)-1], ink)
+		heading.bold = true
+		return padded(6, 0, 0, 0, heading)
+	case *ast.Paragraph, *ast.TextBlock:
+		if media != nil {
+			return media.paragraph(inlineSpans(node, source), size, ink)
+		}
+		return newFlowText(inlineSpans(node, source), size, ink)
+	case *ast.HTMLBlock:
+		var raw strings.Builder
+		for i := 0; i < node.Lines().Len(); i++ {
+			line := node.Lines().At(i)
+			raw.Write(line.Value(source))
+		}
+		if media != nil {
+			return media.paragraph(htmlSpans(raw.String()), size, ink)
+		}
+		return newFlowText(htmlSpans(raw.String()), size, ink)
+	case *ast.ThematicBreak:
+		rule := canvas.NewRectangle(colBorder)
+		rule.SetMinSize(fyne.NewSize(0, 1))
+		return padded(4, 4, 0, 0, rule)
+	case *ast.Blockquote:
+		bar := canvas.NewRectangle(colBorder)
+		bar.SetMinSize(fyne.NewSize(3, 0))
+		bar.CornerRadius = 1.5
+		return container.NewBorder(nil, nil, bar, nil, padded(1, 1, 12, 0, renderChildren(node, source, colMuted, media)))
+	case *ast.List:
+		var last *flowText
+		list := renderList(node, source, 0, ink, &last, media)
+		if last != nil {
+			last.tail = "\n\n"
+		}
+		return list
+	case *ast.FencedCodeBlock:
+		return markdownCode(string(node.Language(source)), codeBlockText(node, source))
+	case *ast.CodeBlock:
+		return markdownCode("", codeBlockText(node, source))
+	case *east.Table:
+		return newMarkdownTable(tableSpans(node, source), media)
+	case *mathBlock:
+		if !node.closed { // still being written: not worth composing yet
+			return markdownCode("latex", node.formula())
+		}
+		formula := newFlowText([]span{{math: node.formula(), text: node.formula()}}, size, colText)
+		formula.center = true
+		return padded(4, 4, 0, 0, formula)
+	}
+	return renderChildren(node, source, ink, media)
+}
+
+// renderChildren stacks a container block's blocks.
+func renderChildren(node ast.Node, source []byte, ink color.Color, media *mdMedia) fyne.CanvasObject {
 	var out []fyne.CanvasObject
-	var para []string
-	flush := func() {
-		if len(para) > 0 {
-			out = append(out, newFlowText(parseInline(strings.Join(para, "\n")), size, colText))
-			para = nil
-		}
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		out = append(out, renderNode(child, source, ink, media))
 	}
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case trimmed == "":
-			flush()
-		case headingRow.MatchString(trimmed):
-			flush()
-			found := headingRow.FindStringSubmatch(trimmed)
-			heading := newFlowText(parseInline(found[2]), headingSizes[len(found[1])-1], colText)
-			heading.bold = true
-			out = append(out, padded(6, 0, 0, 0, heading))
-		case len(para) > 0 && (strings.Trim(trimmed, "=") == "" || strings.Trim(trimmed, "-") == "") && len(trimmed) >= 2:
-			// A line of = or - under a paragraph makes it a heading.
-			level := 1
-			if trimmed[0] == '-' {
-				level = 2
-			}
-			heading := newFlowText(parseInline(strings.Join(para, " ")), headingSizes[level-1], colText)
-			heading.bold = true
-			para = nil
-			out = append(out, padded(6, 0, 0, 0, heading))
-		case ruleRow.MatchString(line):
-			rule := canvas.NewRectangle(colBorder)
-			rule.SetMinSize(fyne.NewSize(0, 1))
-			out = append(out, padded(4, 4, 0, 0, rule))
-		case strings.HasPrefix(trimmed, ">"):
-			flush()
-			var quoted []string
-			for ; i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">"); i++ {
-				quoted = append(quoted, strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(lines[i]), ">"), " "))
-			}
-			i--
-			bar := canvas.NewRectangle(colBorder)
-			bar.SetMinSize(fyne.NewSize(3, 0))
-			bar.CornerRadius = 1.5
-			body := newFlowText(parseInline(strings.Join(quoted, "\n")), size, colMuted)
-			out = append(out, container.NewBorder(nil, nil, bar, nil, padded(1, 1, 12, 0, body)))
-		case listItem.MatchString(line):
-			flush()
-			start := i
-			for i+1 < len(lines) {
-				next := lines[i+1]
-				if listItem.MatchString(next) || strings.TrimSpace(next) == "" || strings.HasPrefix(next, " ") || strings.HasPrefix(next, "\t") {
-					i++
-					continue
-				}
-				break
-			}
-			out = append(out, renderList(lines[start:i+1], size))
-		default:
-			para = append(para, line)
-		}
-	}
-	flush()
 	if len(out) == 1 {
 		return out[0]
 	}
@@ -288,91 +343,129 @@ func renderText(text string) fyne.CanvasObject {
 }
 
 // renderList lays a list out: bullets or numbers in a margin, items that
-// wrap under themselves, sublists indented under their item.
-func renderList(lines []string, size float32) fyne.CanvasObject {
-	type item struct {
-		level  int
-		marker string
-		text   []string
-	}
-	var items []item
-	var indents []int // the indentation of each open level
-	for _, line := range lines {
-		found := listItem.FindStringSubmatch(line)
-		if found == nil {
-			if len(items) > 0 && strings.TrimSpace(line) != "" { // an item going on
-				items[len(items)-1].text = append(items[len(items)-1].text, strings.TrimSpace(line))
-			}
-			continue
-		}
-		indent := len(strings.ReplaceAll(found[1], "\t", "    "))
-		for len(indents) > 0 && indent < indents[len(indents)-1] {
-			indents = indents[:len(indents)-1]
-		}
-		if len(indents) == 0 || indent > indents[len(indents)-1]+1 {
-			indents = append(indents, indent)
-		}
-		level := len(indents) - 1
-		marker, content := found[2], found[3]
-		switch {
-		case strings.HasPrefix(content, "[ ] "):
-			marker, content = "☐", content[4:]
-		case strings.HasPrefix(content, "[x] "), strings.HasPrefix(content, "[X] "):
-			marker, content = "☑", content[4:]
-		case len(marker) == 1: // a bullet
-			marker = [...]string{"•", "◦", "▪"}[min(level, 2)]
-		default:
-			if _, err := strconv.Atoi(marker[:len(marker)-1]); err == nil {
-				marker = marker[:len(marker)-1] + "."
-			}
-		}
-		items = append(items, item{level, marker, []string{content}})
-	}
+// wrap under themselves, sublists and the items' other blocks indented
+// under their item. last is the list's last line of text, which ends it
+// in copied text.
+func renderList(list *ast.List, source []byte, level int, ink color.Color, last **flowText, media *mdMedia) fyne.CanvasObject {
+	size := theme.TextSize()
 	box := container.New(layout.NewCustomPaddedVBoxLayout(6))
-	for n, itemValue := range items {
-		text := strings.TrimSpace(strings.Join(itemValue.text, "\n"))
-		if text == "" {
-			continue // a bullet whose text is not written yet
+	indent := float32(level) * 20
+	number := list.Start
+	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
+		marker := [...]string{"•", "◦", "▪"}[min(level, 2)]
+		if list.IsOrdered() {
+			marker = strconv.Itoa(number) + "."
+			number++
 		}
-		entry := newFlowText(parseInline(text), size, colText)
-		entry.marker, entry.hang, entry.tail = itemValue.marker, 24, "\n"
-		if w, _, _ := measureText(itemValue.marker, size, fyne.TextStyle{}); w+10 > entry.hang {
-			entry.hang = w + 10 // a long number
+		child := item.FirstChild()
+		switch child.(type) {
+		case *ast.Paragraph, *ast.TextBlock:
+			if box, ok := child.FirstChild().(*east.TaskCheckBox); ok {
+				marker = "☐"
+				if box.IsChecked {
+					marker = "☑"
+				}
+			}
+			spans := inlineSpans(child, source)
+			var pictures fyne.CanvasObject // an item's images and videos, under its text (markdown_media.go)
+			if media != nil && hasMedia(spans) {
+				var text, shown []span
+				for _, s := range spans {
+					if s.media == "" {
+						text = append(text, s)
+					} else {
+						shown = append(shown, s)
+					}
+				}
+				spans, pictures = text, media.paragraph(shown, size, ink)
+			}
+			if len(spans) > 0 { // a bullet whose text is not written yet waits
+				entry := newFlowText(spans, size, ink)
+				entry.marker, entry.hang, entry.tail = marker, 24, "\n"
+				if w, _, _ := measureText(marker, size, fyne.TextStyle{}); w+10 > entry.hang {
+					entry.hang = w + 10 // a long number
+				}
+				box.Add(padded(0, 0, indent, 0, entry))
+				*last = entry
+			}
+			if pictures != nil {
+				box.Add(padded(0, 0, indent+24, 0, pictures))
+			}
+			child = child.NextSibling()
 		}
-		if n == len(items)-1 {
-			entry.tail = "\n\n"
+		for ; child != nil; child = child.NextSibling() {
+			if sublist, ok := child.(*ast.List); ok {
+				box.Add(renderList(sublist, source, level+1, ink, last, media))
+				continue
+			}
+			box.Add(padded(0, 0, indent+24, 0, renderNode(child, source, ink, media)))
+			*last = nil
 		}
-		box.Add(padded(0, 0, float32(itemValue.level)*20, 0, entry))
 	}
 	return box
 }
 
-// markdownCode frames a fenced block with its language and a copy button.
-func markdownCode(lang, text string) fyne.CanvasObject {
-	var spans []span
-	for i, line := range strings.Split(text, "\n") {
+// codeBlockText is a code block's text.
+func codeBlockText(node ast.Node, source []byte) string {
+	var code strings.Builder
+	for i := 0; i < node.Lines().Len(); i++ {
+		line := node.Lines().At(i)
+		code.Write(line.Value(source))
+	}
+	return strings.TrimSuffix(code.String(), "\n")
+}
+
+// tableSpans are a table's cells, row by row, the header first.
+func tableSpans(table *east.Table, source []byte) [][][]span {
+	var rows [][][]span
+	for row := table.FirstChild(); row != nil; row = row.NextSibling() {
+		var cells [][]span
+		for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
+			cells = append(cells, inlineSpans(cell, source))
+		}
+		rows = append(rows, cells)
+	}
+	return rows
+}
+
+func codeSpans(text string) []span {
+	lines := strings.Split(text, "\n")
+	spans := make([]span, 0, len(lines)*2)
+	for i, line := range lines {
 		if i > 0 {
 			spans = append(spans, span{hard: true})
 		}
 		spans = append(spans, span{text: line})
 	}
-	code := newFlowText(spans, 13, colText)
+	return spans
+}
+
+// markdownCode frames a fenced block with its language and a copy button.
+func markdownCode(lang, text string) fyne.CanvasObject {
+	return newMarkdownCode(lang, text).box
+}
+
+func newMarkdownCode(lang, text string) *codeView {
+	code := newFlowText(codeSpans(text), 13, colText)
 	code.mono = true
-	scroll := container.NewHScroll(code)
-	if lang == "" {
-		lang = "code"
+	scroll := newSideScroll(code)
+	label := lang
+	if label == "" {
+		label = "code"
 	}
+	cv := &codeView{lang: lang, text: text, code: code}
 	var copyButton *tapRow
 	copyButton = newRow("Copy", iconCopy, styleChip, func() {
-		fyne.CurrentApp().Clipboard().SetContent(text)
+		fyne.CurrentApp().Clipboard().SetContent(cv.text)
 		copyButton.SetText("Copied")
 		time.AfterFunc(1400*time.Millisecond, func() { fyne.Do(func() { copyButton.SetText("Copy") }) })
 	})
-	header := container.NewBorder(nil, nil, padded(0, 0, 10, 0, textLine(lang, 12, colMuted)), copyButton)
+	header := container.NewBorder(nil, nil, padded(0, 0, 10, 0, textLine(label, 12, colMuted)), copyButton)
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
 	body := container.NewBorder(container.NewVBox(padded(2, 2, 0, 2, header), rule), nil, nil, nil, padded(10, 12, 12, 12, scroll))
-	return surface(body, colCode, colBorderSoft, 10, 0)
+	cv.box = surface(body, colCode, colBorderSoft, 10, 0)
+	return cv
 }
 
 // ---------------------------------------------------------------------------
@@ -384,17 +477,11 @@ type markdownTable struct {
 	weights []float32
 	minimum []float32 // widest single word per column: never broken
 	width   float32   // last laid out width, used to size wrapped rows
-}
-
-func splitRow(line string) []string {
-	line = strings.TrimSpace(line)
-	line = strings.TrimPrefix(line, "|")
-	line = strings.TrimSuffix(line, "|")
-	parts := strings.Split(line, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	return parts
+	// pictures are each cell's images, under its text, in the preview of
+	// an issue or a pull request (markdown_media.go); stale says one has
+	// loaded since the rows were measured.
+	pictures [][][]*remoteImage
+	stale    bool
 }
 
 // selPieces gives the selection layer the cells' text, row by row, as
@@ -426,21 +513,36 @@ func (table *markdownTable) linkAt(at fyne.Position) string {
 
 func (table *markdownTable) Tapped(e *fyne.PointEvent) { openLink(table.linkAt(e.Position)) }
 
-func newMarkdownTable(text string) *markdownTable {
+func newMarkdownTable(rows [][][]span, media *mdMedia) *markdownTable {
 	table := &markdownTable{width: 600}
-	rows := strings.Split(text, "\n")
-	columns := len(splitRow(rows[0]))
+	columns := len(rows[0])
 	table.weights = make([]float32, columns)
 	table.minimum = make([]float32, columns)
-	for r, line := range rows {
-		cells := splitRow(line)
+	for r, cells := range rows {
 		var row []*flowText
+		pictures := make([][]*remoteImage, columns)
 		for c := 0; c < columns; c++ {
-			cell := ""
+			var cell []span
 			if c < len(cells) {
 				cell = cells[c]
 			}
-			flow := newFlowText(parseInline(cell), theme.TextSize(), colText)
+			if media != nil && hasMedia(cell) {
+				var text []span
+				for _, s := range cell {
+					if s.media == "" || s.video || videoAddress(s.media) {
+						text = append(text, s) // a video stays a link here
+						continue
+					}
+					picture := newRemoteImage(s, theme.TextSize(), media)
+					picture.loaded = func() { table.stale = true }
+					pictures[c] = append(pictures[c], picture)
+				}
+				cell = text
+				// Room for a picture, as for a long text.
+				table.weights[c] = fyne.Max(table.weights[c], 320)
+				table.minimum[c] = fyne.Max(table.minimum[c], 120)
+			}
+			flow := newFlowText(cell, theme.TextSize(), colText)
 			flow.bold = r == 0 // the header row
 			flow.tail = "\t"
 			if c == columns-1 {
@@ -453,17 +555,36 @@ func newMarkdownTable(text string) *markdownTable {
 			table.minimum[c] = fyne.Max(table.minimum[c], fyne.Min(widest, 320)+4)
 		}
 		table.cells = append(table.cells, row)
+		table.pictures = append(table.pictures, pictures)
 	}
 	table.ExtendBaseWidget(table)
 	return table
 }
 
+// cellHeight is a cell's text and pictures' height in width: the pictures
+// are under the text, 6 apart.
+func (table *markdownTable) cellHeight(r, c int, width float32) float32 {
+	cell := table.cells[r][c]
+	cell.Resize(fyne.NewSize(width, 10))
+	height := float32(0)
+	if len(cell.spans) > 0 || len(table.pictures[r][c]) == 0 {
+		height = cell.MinSize().Height
+	}
+	for _, picture := range table.pictures[r][c] {
+		if height > 0 {
+			height += 6
+		}
+		height += picture.heightAt(width)
+	}
+	return height
+}
+
 func (table *markdownTable) CreateRenderer() fyne.WidgetRenderer {
 	renderer := &tableRenderer{table: table, frame: canvas.NewRectangle(colCode), head: canvas.NewRectangle(colRaised)}
-	renderer.frame.CornerRadius = 10
+	renderer.frame.CornerRadius = rounded(10)
 	renderer.frame.StrokeColor = colBorder
 	renderer.frame.StrokeWidth = 1
-	renderer.head.CornerRadius = 9
+	renderer.head.CornerRadius = rounded(9)
 	for range table.cells[1:] {
 		rule := canvas.NewRectangle(colBorderSoft)
 		renderer.rules = append(renderer.rules, rule)
@@ -506,17 +627,16 @@ func (renderer *tableRenderer) rowHeights(width float32) []float32 {
 	widths := renderer.columns(width)
 	heights := make([]float32, len(renderer.table.cells))
 	for i, row := range renderer.table.cells {
-		for c, cell := range row {
-			cell.Resize(fyne.NewSize(widths[c]-2*cellPadX, 10))
-			heights[i] = fyne.Max(heights[i], cell.MinSize().Height+2*cellPadY)
+		for c := range row {
+			heights[i] = fyne.Max(heights[i], renderer.table.cellHeight(i, c, widths[c]-2*cellPadX)+2*cellPadY)
 		}
 	}
 	return heights
 }
 
 func (renderer *tableRenderer) MinSize() fyne.Size {
-	if renderer.height == 0 || renderer.measuredAt != renderer.table.width {
-		renderer.measuredAt, renderer.height = renderer.table.width, 0
+	if renderer.height == 0 || renderer.measuredAt != renderer.table.width || renderer.table.stale {
+		renderer.measuredAt, renderer.height, renderer.table.stale = renderer.table.width, 0, false
 		for _, h := range renderer.rowHeights(renderer.table.width) {
 			renderer.height += h
 		}
@@ -536,8 +656,25 @@ func (renderer *tableRenderer) Layout(size fyne.Size) {
 	for i, row := range renderer.table.cells {
 		x := float32(0)
 		for c, cell := range row {
+			width := widths[c] - 2*cellPadX
 			cell.Move(fyne.NewPos(x+cellPadX, y+cellPadY))
-			cell.Resize(fyne.NewSize(widths[c]-2*cellPadX, heights[i]-2*cellPadY))
+			at := y + cellPadY
+			if pictures := renderer.table.pictures[i][c]; len(pictures) > 0 {
+				text := float32(0)
+				if len(cell.spans) > 0 {
+					text = cell.MinSize().Height
+					at += text + 6
+				}
+				cell.Resize(fyne.NewSize(width, text))
+				for _, picture := range pictures {
+					h := picture.heightAt(width)
+					picture.Move(fyne.NewPos(x+cellPadX, at))
+					picture.Resize(fyne.NewSize(width, h))
+					at += h + 6
+				}
+			} else {
+				cell.Resize(fyne.NewSize(width, heights[i]-2*cellPadY))
+			}
 			x += widths[c]
 		}
 		if i > 0 {
@@ -560,6 +697,13 @@ func (renderer *tableRenderer) Refresh() {
 			cell.Refresh()
 		}
 	}
+	for _, row := range renderer.table.pictures {
+		for _, pictures := range row {
+			for _, picture := range pictures {
+				picture.Refresh()
+			}
+		}
+	}
 }
 
 func (renderer *tableRenderer) Objects() []fyne.CanvasObject {
@@ -570,6 +714,13 @@ func (renderer *tableRenderer) Objects() []fyne.CanvasObject {
 	for _, row := range renderer.table.cells {
 		for _, cell := range row {
 			objects = append(objects, cell)
+		}
+	}
+	for _, row := range renderer.table.pictures {
+		for _, pictures := range row {
+			for _, picture := range pictures {
+				objects = append(objects, picture)
+			}
 		}
 	}
 	return objects

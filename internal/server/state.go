@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 // The headless server's state: chats, settings and paired devices, kept as
@@ -7,7 +9,9 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,28 +24,52 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/browser"
 	"1loop/internal/core"
+	"1loop/internal/loopy/engine"
+	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
+	"1loop/internal/sshmachine"
+	"1loop/internal/usage"
 )
 
 type serverChat struct {
-	ID           string                  `json:"id"`
-	Title        string                  `json:"title"`
-	Config       agent.Config            `json:"config"`
-	History      []agent.Message         `json:"history"`
-	Items        []agent.ChatItem        `json:"items"`
-	Version      string                  `json:"version,omitempty"`
-	Versions     []agent.ChatVersion     `json:"versions,omitempty"`
-	Todo         *agent.TodoState        `json:"todo"`
-	Cache        *agent.ContextCache     `json:"contextCache,omitempty"`
+	ID       string              `json:"id"`
+	Title    string              `json:"title"`
+	Config   agent.Config        `json:"config"`
+	History  []agent.Message     `json:"history"`
+	Items    []agent.ChatItem    `json:"items"`
+	Version  string              `json:"version,omitempty"`
+	Versions []agent.ChatVersion `json:"versions,omitempty"`
+	Todo     *agent.TodoState    `json:"todo"`
+	Goal     *agent.GoalState    `json:"goal,omitempty"` // its /goal (agent/goal.go)
+	Cache    *agent.ContextCache `json:"contextCache,omitempty"`
+	// Compaction is the one interrupted, and the last ones made (#128).
+	Compaction *agent.CompactionState `json:"compaction,omitempty"`
+	// ContextUsage is Claude Code's last count of the window by category.
+	ContextUsage *agent.ContextUsage     `json:"contextUsage,omitempty"`
 	grants       *agent.PermissionGrants // what request_permissions granted, until the server stops
 	review       *agent.ReviewSession    // the Auto mode reviewer's conversation, until the server stops
 	tasks        *agent.BackgroundTasks  // shell commands run in the background, until the server stops
 	Browsers     []browser.Info          `json:"browsers,omitempty"`
-	run          *serverRun
-	tabs         []*serverTab
-	session      *browser.Session
-	queue, steer []agent.Message
-	handoff      *pendingHandoff // how the next turn's new model receives the chat
+	// Subchat links a subchat to the chat that started it (subchats.go).
+	Subchat *agent.SubchatLink `json:"subchat,omitempty"`
+	// ReportTo: the chats whose message caused the running turn, told when
+	// it ends (chats.go). Saved, so a turn cut off by a restart shows so.
+	ReportTo []string `json:"reportTo,omitempty"`
+	// Working: a turn was running at the last save. Still set when the
+	// server starts, the turn was cut off (agent.CutOffTurn, #584).
+	Working bool `json:"working,omitempty"`
+	// Resumed: 1loop resumed the chat after a restart cut its turn off,
+	// and that turn has not ended yet: cut off again, it waits for a message.
+	Resumed       bool `json:"resumed,omitempty"`
+	hops          int  // messages between chats since the user last wrote (agent.TurnHops)
+	run           *serverRun
+	moving        bool // paused to move to another device: it starts nothing (chat_move.go)
+	tabs          []*serverTab
+	session       *browser.Session
+	queue, steer  []agent.Message
+	QueuedSubchat *agent.Message  `json:"queuedSubchat,omitempty"` // initial brief waiting in server.subchatQueue (#649)
+	QueuedReason  string          `json:"queuedReason,omitempty"`  // why QueuedSubchat is waiting (#649)
+	handoff       *pendingHandoff // how the next turn's new model receives the chat
 }
 
 type serverRun struct {
@@ -51,53 +79,104 @@ type serverRun struct {
 	states       map[int]string
 	index        int
 	used         int
+	pause        *agent.PauseSignal
+	ended        chan struct{} // closed once the run is over
+	paused       bool          // it ended between two steps, to move
 	label, mark  string
+	tool         string // executing now, from tool_exec to its tool_result
 	approval     *remoteapi.Approval
 	question     *remoteapi.Question
+	limit        agent.Activity // a usage limit wait, counted down in label (countLimitDown)
 }
 
 type serverSettings struct {
-	Projects          []string           `json:"projects,omitempty"`
+	Projects          []string           `json:"projects"`
 	Config            agent.Config       `json:"config"`
 	Connections       []agent.Connection `json:"connections"`
 	Keys              map[string]string  `json:"keys"`
 	UserInstructions  string             `json:"userInstructions"`
 	ApprovalMode      string             `json:"approvalMode"`
 	ClassicCompaction bool               `json:"classicCompaction"`
+	MemoryOff         bool               `json:"memoryOff,omitempty"`
+	WrapUpOff         bool               `json:"wrapUpOff,omitempty"`
+	AutoResume        *agent.AutoResume  `json:"autoResume,omitempty"`
+	NamingModel       *agent.NamingModel `json:"namingModel,omitempty"`
+	MaxSubchats       int                `json:"maxSubchats,omitempty"` // 0 = automatic from machine memory (#649)
+	// Worktrees of the projects, by folder: their chats belong to the project.
+	Worktrees map[string]string `json:"worktrees,omitempty"`
+	// SSH machines (machines.go), and the projects that are folders of one.
+	SSHMachines     []serverMachine   `json:"sshMachines,omitempty"`
+	ProjectMachines map[string]string `json:"projectMachines,omitempty"`
+	// Projects' environment variables (#408), by project folder.
+	ProjectEnv map[string]map[string]string `json:"projectEnv,omitempty"`
+	// ProjectModels: each project's default model for its new chats (project_model.go).
+	ProjectModels map[string]remoteapi.ProjectModel `json:"projectModels,omitempty"`
+	// The sidebar's order of its projects and chats, for every client (#699).
+	Sidebar *remoteapi.SidebarOrder `json:"sidebar,omitempty"`
 }
 
 type headlessServer struct {
 	mu                         sync.Mutex
+	loopyMu                    sync.Mutex // Loopy (loopy.go), woken on first use
+	loopy                      *engine.Engine
+	loopyClosed                bool
+	loopyOnce                  sync.Once
+	loopyEvents                chan func()
+	loopyBrowser               *browser.Engine // Loopy's own
+	adminReady                 atomic.Bool     // its admin socket listens: "1loop-server pair" reaches it
+	usage                      *usage.Ledger   // every model call's tokens (internal/usage)
+	prices                     *usage.Prices
 	terminalRevision           uint64
 	closing                    bool
 	ctx                        context.Context
 	shutdown                   context.CancelFunc
 	backend                    *agent.App
 	engine                     *browser.Engine
+	lenders                    *browserLenders // the paired clients lending their browser (lent_browser.go)
 	name, root, dir            string
 	projects                   []string
+	worktrees                  map[string]string                 // worktree folder → project (worktrees.go)
+	machines                   []serverMachine                   // SSH machines (machines.go)
+	projectMachines            map[string]string                 // project folder there → machine ID
+	projectEnv                 map[string]map[string]string      // project folder → its environment variables (project_env.go)
+	projectModels              map[string]remoteapi.ProjectModel // project folder → its new chats' model (project_model.go)
+	connected                  map[string]*sshmachine.Machine    // machines used since the start, by ID
+	trust                      *hostTrust
 	cfg                        agent.Config
 	connections                []agent.Connection
 	keys                       map[string]string
 	instructions, approvalMode string
 	classic                    bool
+	memoryOff                  bool                   // the agent's memory tool turned off
+	wrapUpOff                  bool                   // the next-step card (wrap_up tool) turned off
+	autoResume                 *agent.AutoResume      // what a rate limit does to a run, for every chat
+	namingModel                *agent.NamingModel     // the model that names new chats, nil for none
+	maxSubchats                int                    // 0 = automatic from machine memory (#649)
+	sidebar                    remoteapi.SidebarOrder // pinned projects and chats, and their ranks (#699)
+	readMemory                 func() platform.MemoryStatus
+	subchatQueue               []*serverChat // subchats waiting for a slot or memory (#649)
+	subchatQueueTimer          *time.Timer
+	subchatQueuePoll           time.Duration
+	panelHomes                 map[string]*serverChat // project panels before the first prompt; not persisted
 	chats                      []*serverChat
 	devices                    []remoteapi.PairedDevice
-	pairs                      map[string]*serverPair
-	subs                       map[chan serverEvent]bool
-	streams                    map[chan struct{}]bool
+	pairing                    *remoteapi.PairingBook // the pairings waiting (security.go)
+	hub                        *remoteapi.Events      // the clients' event and browser streams
 	choices                    map[string]agent.ModelChoice
 	modelReload                sync.Mutex
 	modelRevision              uint64
 	modelProblems              map[string]string
 	limitsCache                map[string]agent.AccountLimits
 	logins                     map[string]*mobileLogin
+	webLeases                  map[string]*webLease // ChatGPT (Web) pages the phone's panel shows, by chat
 	claudeLogin                *mobileLogin
 	loading                    bool
 	local                      bool
 	bridge                     *mobileBridge
 	phoneAvailable             atomic.Bool
 	saveTimer                  *time.Timer
+	saveLock                   sync.Mutex // one state write at a time, the newest last
+	saveCount, saveDone        int        // states taken (under mu), the newest written (under saveLock)
 	// Local phone mode: the phone app's token hash, apart from the paired
 	// network devices, and the network listener while the phone is shared.
 	localHash   string
@@ -106,58 +185,65 @@ type headlessServer struct {
 	fingerprint string
 	handler     http.Handler
 	tlsConfig   *tls.Config
+	webDir      string // the browser client, served at /app/ (web.go)
+	// While no device is paired: the secret of the one-time setup link,
+	// which pairs the first device without the console (security.go).
+	setup     string
+	setupPort int
+	// proxied: a reverse proxy reaches it over plain HTTP (-http-listen),
+	// so the setup link names the proxy's address (proxy.go).
+	proxied bool
 	// Changes waiting for the next flush to the clients: a streamed answer
 	// reaches them at most ten times a second, as the desktop sends it.
 	pending  map[*serverChat]map[int]bool
 	flushing bool
-}
-
-type serverEvent struct {
-	kind string
-	data []byte
+	installs map[string]*installJob // Install Chromium / Claude Code (install.go)
+	// The turns the last stop cut off, resumed and reported once the
+	// models are loaded (resumeCutOffLocked).
+	cutOffs []cutOffTurn
 }
 
 func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*headlessServer, error) {
 	host, _ := os.Hostname()
 	server := &headlessServer{
-		ctx:          ctx,
-		name:         host,
-		root:         root,
-		dir:          dir,
-		backend:      &agent.App{Approvals: map[string]chan bool{}},
-		keys:         map[string]string{},
-		pairs:        map[string]*serverPair{},
-		subs:         map[chan serverEvent]bool{},
-		streams:      map[chan struct{}]bool{},
-		choices:      map[string]agent.ModelChoice{},
-		approvalMode: "approval",
-		loading:      true,
-		cfg:          agent.Config{Provider: "compatible", Workspace: root},
+		ctx:              ctx,
+		name:             host,
+		root:             root,
+		dir:              dir,
+		usage:            usage.Open(filepath.Join(dir, "usage.jsonl")),
+		prices:           usage.OpenPrices(filepath.Join(dir, "usage-prices.json")),
+		backend:          &agent.App{Approvals: map[string]chan agent.ApprovalAnswer{}},
+		keys:             map[string]string{},
+		pairing:          &remoteapi.PairingBook{Slots: maxPendingPairings, PerClient: pairingsPerAddress, Approval: true},
+		hub:              remoteapi.NewEvents(ctx),
+		choices:          map[string]agent.ModelChoice{},
+		approvalMode:     "approval",
+		loading:          true,
+		trust:            &hostTrust{out: os.Stderr},
+		cfg:              agent.Config{Provider: "compatible", Workspace: root},
+		readMemory:       platform.ReadMemory,
+		subchatQueuePoll: defaultSubchatQueuePoll,
 	}
-	var saved struct {
-		Chats   []*serverChat
-		Devices []remoteapi.PairedDevice
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if err == nil {
-		if err = json.Unmarshal(data, &saved); err != nil {
-			return nil, err
-		}
-	} else if !os.IsNotExist(err) {
+	var err error
+	if server.chats, server.devices, err = readServerState(filepath.Join(dir, "state.json")); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	server.chats, server.devices = saved.Chats, saved.Devices
 	customConfig := configPath != ""
 	if configPath == "" {
 		configPath = filepath.Join(dir, "config.json")
 	}
-	data, err = os.ReadFile(configPath)
+	data, err := os.ReadFile(configPath)
 	if err == nil {
 		var settings serverSettings
 		if err = json.Unmarshal(data, &settings); err != nil {
 			return nil, err
 		}
 		server.projects = settings.Projects
+		server.worktrees = settings.Worktrees
+		server.machines = settings.SSHMachines
+		server.projectMachines = settings.ProjectMachines
+		server.projectEnv = settings.ProjectEnv
+		server.projectModels = settings.ProjectModels
 		server.cfg = settings.Config
 		server.connections = settings.Connections
 		if settings.Keys != nil {
@@ -165,15 +251,28 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		}
 		server.instructions = settings.UserInstructions
 		server.classic = settings.ClassicCompaction
+		server.memoryOff = settings.MemoryOff
+		server.wrapUpOff = settings.WrapUpOff
+		server.autoResume = settings.AutoResume
+		server.namingModel = settings.NamingModel
+		server.maxSubchats = settings.MaxSubchats
+		if settings.Sidebar != nil {
+			server.sidebar = *settings.Sidebar
+		}
 		if settings.ApprovalMode != "" {
 			server.approvalMode = settings.ApprovalMode
 		}
 	} else if customConfig || !os.IsNotExist(err) {
 		return nil, err
 	}
-	server.cfg.Workspace = root
-	if !slices.Contains(server.projects, root) {
-		server.projects = append([]string{root}, server.projects...)
+	if server.projects == nil {
+		server.projects = []string{root}
+	}
+	if !slices.Contains(server.projects, server.cfg.Workspace) && server.worktrees[server.cfg.Workspace] == "" {
+		server.cfg.Workspace = ""
+		if len(server.projects) > 0 {
+			server.cfg.Workspace = server.projects[0]
+		}
 	}
 	if server.connections == nil && (server.cfg.Model != "" || server.cfg.BaseURL != "") {
 		server.connections = []agent.Connection{{
@@ -186,13 +285,16 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		}}
 		server.cfg.ConnectionID = server.connections[0].ID
 	}
-	browser.BrowserProfileOverride = filepath.Join(dir, "browser")
+	browser.BrowserProfileOverride = filepath.Join(dir, "browser") // and Install Chromium's, beside it
+	agent.ClaudeInstallDir = filepath.Join(dir, "claude-code")
 	server.engine = browser.NewBrowserEngine(ctx)
+	server.lenders = &browserLenders{changed: server.lentBrowserChanged}
+	server.engine.Remote = server.lenders
 	for _, chat := range server.chats {
 		if chat.Config.Workspace == "" {
 			chat.Config.Workspace = root
 		}
-		if !slices.Contains(server.projects, chat.Config.Workspace) {
+		if !chat.Config.InScratch() && !slices.Contains(server.projects, chat.Config.Workspace) && server.worktrees[chat.Config.Workspace] == "" {
 			server.projects = append(server.projects, chat.Config.Workspace)
 		}
 		if chat.Todo == nil {
@@ -201,11 +303,51 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		if chat.Cache == nil {
 			chat.Cache = &agent.ContextCache{}
 		}
+		if chat.Compaction == nil {
+			chat.Compaction = &agent.CompactionState{}
+		}
+		chat.Versions = agent.ExpandVersions(chat.Versions, chat.History, chat.Items)
+		// A queued subchat has not started its turn yet: keep its brief and
+		// ReportTo and re-enqueue it instead of marking it interrupted (#649).
+		if chat.QueuedSubchat != nil {
+			server.subchatQueue = append(server.subchatQueue, chat)
+			chat.Working, chat.Resumed = false, false
+			continue
+		}
+		// A turn that was working (or, saved before Working, reporting) was
+		// cut off: it shows so at once, and goes on or is told once the
+		// models are loaded (#584).
+		if cutOff := chat.Working || len(chat.ReportTo) > 0; cutOff {
+			resume := chat.Subchat != nil || len(chat.ReportTo) > 0
+			turn := agent.CutOffTurn(chat.Config, serverRestarted, resume, chat.Resumed)
+			server.addLocked(chat, turn.Item)
+			server.cutOffs = append(server.cutOffs, cutOffTurn{chat: chat, reportTo: chat.ReportTo, resume: turn.Resume})
+			chat.Subchat.Restored(true)
+		}
+		chat.Working, chat.Resumed = false, false
+		chat.ReportTo = nil
 	}
 	return server, nil
 }
 
 func (server *headlessServer) saveLocked() error {
+	return server.stateLocked()()
+}
+
+// saveOutsideLocked saves the state with server.mu released while it is
+// encoded and written (#520), and takes the lock back: whoever calls it
+// must check, after it, what another request may have changed meanwhile.
+func (server *headlessServer) saveOutsideLocked() error {
+	write := server.stateLocked()
+	server.mu.Unlock()
+	defer server.mu.Lock()
+	return write()
+}
+
+// stateLocked takes the state to save, under the lock, and returns what
+// writes it: encoding and writing every chat can take seconds, during which
+// the phone's requests and the agents' events must not wait for the lock.
+func (server *headlessServer) stateLocked() (write func() error) {
 	for _, chat := range server.chats {
 		// Unopened chats still hold their saved tabs; no live session owns them yet.
 		if chat.session == nil {
@@ -218,10 +360,93 @@ func (server *headlessServer) saveLocked() error {
 			}
 		}
 	}
-	return saveServerJSON(filepath.Join(server.dir, "state.json"), struct {
-		Chats   []*serverChat            `json:"chats"`
-		Devices []remoteapi.PairedDevice `json:"devices"`
-	}{server.chats, server.devices})
+	// Messages are never edited in place: copying the lists is enough.
+	chats := make([]*serverChat, len(server.chats))
+	for i, chat := range server.chats {
+		var queued *agent.Message
+		if chat.QueuedSubchat != nil {
+			msg := *chat.QueuedSubchat
+			queued = &msg
+		}
+		chats[i] = &serverChat{ID: chat.ID, Title: chat.Title, Config: chat.Config, History: append([]agent.Message{}, chat.History...),
+			Items: append([]agent.ChatItem{}, chat.Items...), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions),
+			Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(), ContextUsage: chat.ContextUsage, Browsers: append([]browser.Info{}, chat.Browsers...),
+			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...), // its parent: forgetting it detached every subchat on restart (#356)
+			Working: chat.Working, Resumed: chat.Resumed, QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
+	}
+	devices := append([]remoteapi.PairedDevice{}, server.devices...)
+	server.saveCount++
+	count, path := server.saveCount, filepath.Join(server.dir, "state.json")
+	return func() error {
+		server.saveLock.Lock()
+		defer server.saveLock.Unlock()
+		if count < server.saveDone {
+			return nil // a newer state is already on disk
+		}
+		server.saveDone = count
+		return core.WriteFileStreamed(path, 0600, false, func(w io.Writer) error { return writeServerState(w, chats, devices) })
+	}
+}
+
+// writeServerState writes the state, message by message (agent.WriteChatJSON):
+// encoded whole, it took several times its size in memory at every save.
+func writeServerState(w io.Writer, chats []*serverChat, devices []remoteapi.PairedDevice) error {
+	writer := core.NewJSONWriter(w)
+	writer.Raw([]byte(`{"chats":`))
+	core.WriteJSONList(writer, chats, func(chat **serverChat) {
+		copied := **chat
+		copied.Versions = agent.CompactVersions(copied.Versions, copied.History, copied.Items)
+		agent.WriteChatJSON(writer, &copied, &copied.History, &copied.Items, &copied.Versions)
+	})
+	writer.Raw([]byte(`,"devices":`))
+	writer.Value(devices)
+	writer.Raw([]byte{'}'})
+	return writer.Err()
+}
+
+// readServerState reads it the same way; what is found several times (a
+// picture, a tool's output) is kept once.
+func readServerState(path string) (chats []*serverChat, devices []remoteapi.PairedDevice, err error) {
+	type savedServer struct {
+		Chats   []*serverChat
+		Devices []remoteapi.PairedDevice
+	}
+	var saved savedServer
+	err = func() error {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		reader := core.NewJSONReader(file)
+		rest, err := reader.Object(map[string]func() error{"chats": func() (err error) {
+			saved.Chats, err = core.ReadJSONList(reader, func(read **serverChat) error {
+				chat := &serverChat{}
+				null, err := agent.ReadChatJSON(reader, chat, &chat.History, &chat.Items, &chat.Versions)
+				if !null {
+					*read = chat
+				}
+				return err
+			})
+			return err
+		}})
+		if err == nil && rest != nil {
+			err = json.Unmarshal(rest, &saved)
+		}
+		if err == nil {
+			err = reader.End()
+		}
+		return err
+	}()
+	if err != nil && !os.IsNotExist(err) {
+		// What is wrong with it is encoding/json's to say, from the whole file.
+		var data []byte
+		if data, err = os.ReadFile(path); err == nil {
+			saved = savedServer{}
+			err = json.Unmarshal(data, &saved)
+		}
+	}
+	return saved.Chats, saved.Devices, err
 }
 
 func (server *headlessServer) scheduleSaveLocked() {
@@ -230,14 +455,16 @@ func (server *headlessServer) scheduleSaveLocked() {
 	}
 	server.saveTimer = time.AfterFunc(400*time.Millisecond, func() {
 		server.mu.Lock()
-		defer server.mu.Unlock()
-		if err := server.saveLocked(); err != nil {
+		write := server.stateLocked()
+		server.mu.Unlock()
+		if err := write(); err != nil {
 			fmt.Fprintln(os.Stderr, "Save:", err)
 		}
 	})
 }
 
 func (server *headlessServer) close() {
+	server.closeLoopy()
 	server.mu.Lock()
 	server.closing = true
 	shared := server.sharing
@@ -245,17 +472,22 @@ func (server *headlessServer) close() {
 	if server.saveTimer != nil {
 		server.saveTimer.Stop()
 	}
+	if server.subchatQueueTimer != nil {
+		server.subchatQueueTimer.Stop()
+		server.subchatQueueTimer = nil
+	}
 	for _, chat := range server.chats {
 		if chat.run != nil {
 			chat.run.cancel()
 		}
 		chat.tasks.StopAll() // a background server must not outlive this one
 	}
+	agent.StopEveryClaude()
 	if err := server.saveLocked(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	var tabs []*serverTab
-	for _, chat := range server.chats {
+	for _, chat := range server.panelContextsLocked() {
 		tabs = append(tabs, chat.tabs...)
 		chat.tabs = nil
 	}
@@ -269,6 +501,7 @@ func (server *headlessServer) close() {
 	}
 	server.engine.Cancel()
 	server.engine.WaitClosed()
+	server.backend.CloseChatGPTWeb()
 }
 
 func (server *headlessServer) chatLocked(id string) *serverChat {
@@ -299,6 +532,7 @@ func (server *headlessServer) loadModels() {
 			continue
 		}
 		rows, err := server.backend.ConnectionModels(server.ctx, connection, keys[connection.ID])
+		server.prices.Learn(agent.ListedPrices(rows)) // what the catalog says its models cost
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Models unavailable for %q: %v\n", connection.Name, err)
 			problems[connection.ID] = "Models unavailable"
@@ -322,6 +556,20 @@ func (server *headlessServer) loadModels() {
 		return
 	}
 	server.choices = choices
+	normalize := func(cfg *agent.Config) {
+		for _, choice := range choices {
+			if cfg.Model == "default" && choice.ID == cfg.Model && choice.Connection.ID == cfg.ConnectionID {
+				cfg.DefaultPreset = len(choice.Connection.DefaultModels) > 0
+				if cfg.DefaultPreset && !agent.Contains(choice.Efforts, cfg.Effort) {
+					cfg.Effort = choice.DefaultEffort
+				}
+			}
+		}
+	}
+	normalize(&server.cfg)
+	for _, chat := range server.chats {
+		normalize(&chat.Config)
+	}
 	server.modelProblems = problems
 	server.loading = false
 	if server.cfg.Model == "" {
@@ -346,10 +594,12 @@ func (server *headlessServer) configFor(choice agent.ModelChoice, previous agent
 	}
 	cfg := choice.Connection.Config(workspace)
 	cfg.Model = choice.ID
+	cfg.DefaultPreset = choice.IsDefaultPreset()
 	cfg.Effort = previous.Effort
 	cfg.ServiceTier = agent.TierFor(choice, previous.ServiceTier)
 	cfg.ReasoningMode = choice.ReasoningMode
-	cfg.Session, cfg.SessionMark = previous.Session, previous.SessionMark
+	cfg.InheritSession(previous)
+	cfg.WebConversation = previous.WebConversation
 	cfg.RanWith = previous.RanWith // its next turn knows the model changed
 	if cfg.RanWith == nil && previous.Provider != "" && previous.Model != "" {
 		identity := agent.IdentityOf(previous)
@@ -377,30 +627,53 @@ func (server *headlessServer) labelLocked(cfg agent.Config) string {
 func (server *headlessServer) settingsLocked() map[string]any {
 	models := []remoteapi.Model{}
 	for label, choice := range server.choices {
-		model := remoteapi.Model{Label: label, Name: choice.Display(), Detail: choice.Connection.Name, Account: choice.Connection.ID, Efforts: []remoteapi.Effort{}, ServiceTiers: choice.ServiceTiers, DefaultServiceTier: choice.DefaultServiceTier}
+		model := remoteapi.Model{ID: choice.ID, Label: label, Name: choice.Display(), Detail: choice.Connection.Name, Account: choice.Connection.ID, Family: agent.FamilyOf(choice).Name, Efforts: []remoteapi.Effort{}, DefaultEffort: choice.DefaultEffort, ServiceTiers: choice.ServiceTiers, DefaultServiceTier: choice.DefaultServiceTier}
+		if connection, ok := server.connectionLocked(choice.Connection.ID); ok {
+			model.CompactAt = connection.ModelOptions[choice.ID].CompactAt
+			cfg := connection.Config("")
+			cfg.Model = choice.ID
+			model.CompactDefault, _ = agent.CompactDefault(cfg)
+			model.CompactHelp = agent.CompactHelp(cfg)
+			model.CompactSupported = connection.Provider != "chatgptweb" && !choice.IsDefaultPreset()
+		}
 		for _, effort := range choice.Efforts {
-			model.Efforts = append(model.Efforts, remoteapi.Effort{Value: effort, Label: agent.EffortLabel(effort)})
+			model.Efforts = append(model.Efforts, remoteapi.Effort{Value: effort, Label: agent.EffortLabel(effort), About: choice.DefaultAbout(effort)})
 		}
 		models = append(models, model)
 	}
 	slices.SortFunc(models, func(left, right remoteapi.Model) int {
+		if left.Account != right.Account {
+			return strings.Compare(left.Account, right.Account)
+		}
+		if order := agent.CompareModels(server.choices[left.Label], server.choices[right.Label]); order != 0 {
+			return order
+		}
 		return strings.Compare(left.Label, right.Label)
 	})
 	accounts := []remoteapi.Account{}
 	for _, connection := range server.connections {
 		if connection.Enabled {
-			accounts = append(accounts, remoteapi.Account{ID: connection.ID, Name: connection.Name, Provider: connection.Provider, Kind: agent.ProviderName(connection.Provider), Problem: server.modelProblems[connection.ID]})
+			accounts = append(accounts, remoteapi.Account{ID: connection.ID, Name: connection.Name, Provider: connection.Provider, Kind: agent.ProviderName(connection.Provider), Problem: server.modelProblems[connection.ID], DefaultModels: connection.DefaultModels})
 		}
 	}
 	return map[string]any{
+		"defaultPresets":      true,
+		"autoResume":          server.autoResume,
+		"namingModel":         server.namingModel,
+		"maxSubchats":         server.maxSubchats,
+		"defaultMaxSubchats":  server.defaultMaxSubchats(),
+		"memoryTotalBytes":    server.memoryStatus().TotalBytes,
 		"userPreferences":     server.instructions,
 		"preferencesEditable": true,
+		"memory":              !server.memoryOff,
+		"wrapUp":              !server.wrapUpOff,
+		"dynamicCompaction":   !server.classic,
 		"models":              models,
 		"accounts":            accounts,
 		"model":               server.labelLocked(server.cfg),
 		"effort":              server.cfg.Effort,
 		"tier":                server.cfg.ServiceTier,
-		"window":              agent.ModelContextWindow(server.cfg),
+		"window":              agent.ModelContextWindow(server.resolveModelLocked(server.cfg)),
 		"approvalMode":        server.approvalMode,
 		"autoMode":            agent.AutoModeOffered(server.cfg),
 		"loading":             server.loading,
@@ -410,10 +683,35 @@ func (server *headlessServer) settingsLocked() map[string]any {
 	}
 }
 
+// chatsEventLocked is the "chats" event: the chats and the sidebar's order.
+func (server *headlessServer) chatsEventLocked() map[string]any {
+	return map[string]any{"chats": server.summariesLocked(), "sidebar": server.sidebarLocked()}
+}
+
+// sidebarLocked is the sidebar's order as clients read it: never null.
+func (server *headlessServer) sidebarLocked() remoteapi.SidebarOrder {
+	order := server.sidebar
+	if order.Pinned == nil {
+		order.Pinned = []string{}
+	}
+	if order.Rank == nil {
+		order.Rank = map[string]int64{}
+	}
+	return order
+}
+
 func (server *headlessServer) summariesLocked() []remoteapi.Chat {
 	out := []remoteapi.Chat{}
 	for _, chat := range server.chats {
-		out = append(out, remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Running: chat.run != nil, Items: len(chat.Items)})
+		status, blocked := agent.WrapUpStatus(chat.Items)
+		summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Machine: server.machineLabelLocked(chat.Config.MachineID), Running: chat.run != nil, Queued: chat.QueuedSubchat != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+		if chat.Subchat != nil {
+			summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
+			if server.subchatWorktreeLocked(chat) != "" {
+				summary.Branch = chat.Subchat.Branch
+			}
+		}
+		out = append(out, summary)
 	}
 	return out
 }
@@ -429,15 +727,16 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		Model:   server.labelLocked(chat.Config),
 		Effort:  chat.Config.Effort,
 		Tier:    chat.Config.ServiceTier,
-		Window:  agent.ModelContextWindow(chat.Config),
+		Window:  agent.ModelContextWindow(server.resolveModelLocked(chat.Config)),
 		Todo:    []remoteapi.Todo{},
 		Tasks:   append([]agent.BackgroundTaskInfo{}, chat.tasks.Snapshot()...),
 	}
+	meta.Provider = chat.Config.Provider
 	for _, m := range chat.queue {
-		meta.Queue = append(meta.Queue, m.Content)
+		meta.Queue = append(meta.Queue, m.Typed())
 	}
 	for _, m := range chat.steer {
-		meta.Steer = append(meta.Steer, m.Content)
+		meta.Steer = append(meta.Steer, m.Typed())
 	}
 	for _, task := range chat.Todo.Snapshot() {
 		item := remoteapi.Todo{ID: task.ID, Text: task.Text, Status: task.Status}
@@ -449,33 +748,53 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		}
 		meta.Todo = append(meta.Todo, item)
 	}
+	meta.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
 	meta.Used = agent.HistoryEstimate(chat.History) + agent.ContextOverhead(chat.Config)
+	if chat.Config.Provider == "claudecode" && chat.ContextUsage != nil {
+		meta.Used = chat.ContextUsage.Used // Claude Code keeps its own history
+	}
 	if chat.run != nil {
 		meta.Label, meta.Mark, meta.Approval, meta.Question = chat.run.label, chat.run.mark, chat.run.approval, chat.run.question
+		meta.Tool = chat.run.tool
 		if chat.run.used > 0 {
 			meta.Used = chat.run.used
 		}
+	} else if chat.QueuedSubchat != nil {
+		meta.Label, meta.Mark = queuedSubchatLabel(chat.QueuedReason), "wait"
+	}
+	if parent := server.parentLocked(chat); parent != nil {
+		meta.Parent, meta.ParentTitle = parent.ID, parent.Title
+	}
+	for _, sub := range server.subchatsLocked(chat) {
+		meta.Subchats = append(meta.Subchats, server.subchatInfoLocked(sub))
 	}
 	meta.ContextStatus = agent.TaskContextText(chat.Config, meta.Used, meta.Window, server.classic, meta.Mark)
+	meta.ContextUsage = agent.ChatContextUsage(chat.Config, chat.History, chat.ContextUsage, server.classic).Summary()
+	meta.Spent = server.usage.ChatSpend(server.prices, chat.ID)
 	return meta
 }
 
 func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.Item {
 	state := chat.branching()
-	state.IdentifyMessages()
-	chat.applyBranch(state)
+	if chat.Items[index].ID == "" { // the whole chat: per item, a page cost its square
+		state.IdentifyMessages()
+		chat.applyBranch(state)
+	}
 	item := chat.Items[index]
 	out := remoteapi.Item{
 		ID:       item.ID,
 		Versions: remoteapi.ItemVersions(&state, index),
 		Kind:     item.Kind,
-		Text:     item.Text,
-		Images:   len(item.Images),
+		Text:     agent.ToolText(item),
+		Images:   agent.ToolImageCount(item),
+		Files:    remoteapi.FileNames(item.Files),
 		Tool:     item.Tool,
 		Args:     item.Args,
 		Diff:     item.Diff,
 		Millis:   item.Millis,
 		Failed:   item.Failed,
+		From:     item.From,
+		Until:    item.Until,
 		State:    "done",
 	}
 	if chat.run != nil {
@@ -487,6 +806,7 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 		return out
 	}
 	out.Verb, out.Target, out.Mono = agent.DescribeTool(item, out.State != "done")
+	out.Questions, _ = agent.AskedQuestions(item)
 	if item.Failed != "" {
 		out.Meta, out.Tone = item.Failed, "danger"
 	}
@@ -494,29 +814,11 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 }
 
 func (server *headlessServer) broadcastLocked(kind string, value any) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return
-	}
-	for channel := range server.subs {
-		select {
-		case channel <- serverEvent{kind, data}:
-		default:
-			close(channel)
-			delete(server.subs, channel)
-		}
-	}
+	server.hub.Broadcast(kind, value)
 }
 
 func (server *headlessServer) disconnectStreamsLocked() {
-	for channel := range server.subs {
-		close(channel)
-		delete(server.subs, channel)
-	}
-	for done := range server.streams {
-		close(done)
-		delete(server.streams, done)
-	}
+	server.hub.Disconnect()
 }
 
 // changedLocked queues a chat's change (an item, or only its meta when
@@ -585,15 +887,7 @@ func (server *headlessServer) chatTasksLocked(chat *serverChat) *agent.Backgroun
 			OnFinish: func(_ agent.BackgroundTaskInfo, message agent.Message) {
 				server.mu.Lock()
 				defer server.mu.Unlock()
-				if server.chatLocked(chat.ID) != chat || server.closing || server.ctx.Err() != nil {
-					return
-				}
-				if chat.run != nil {
-					chat.steer = append(chat.steer, message)
-					server.changedLocked(chat, -1)
-					return
-				}
-				server.runLocked(chat, message)
+				server.wakeLocked(chat, message)
 			},
 			OnChange: func() {
 				server.mu.Lock()
@@ -611,13 +905,43 @@ func (server *headlessServer) chatTasksLocked(chat *serverChat) *agent.Backgroun
 // secrets, preferences and tools.
 func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities chan struct{}) agent.Config {
 	cfg := chat.Config
+	if connection, ok := server.connectionLocked(cfg.ConnectionID); ok {
+		cfg = agent.ResolveDefault(cfg, connection, server.choices)
+		cfg.CompactAt = connection.ModelOptions[cfg.Model].CompactAt
+		cfg.ConnectionName = connection.Name
+	}
 	cfg.APIKey = server.keys[cfg.ConnectionID]
+	if machine := server.machineLocked(cfg.MachineID); machine != nil {
+		cfg.Machine = machine // else the run refuses: its machine was removed
+	}
+	cfg.Env = server.projectEnvLocked(cfg.Workspace)
 	cfg.UserInstructions = server.instructions
+	cfg.WrapUpOff = server.wrapUpOff
+	if !server.memoryOff {
+		cfg.Preferences = server.updatePreferences
+	}
+	cfg.Settings = server.settingsAccess()
+	cfg.Subchats = server.subchatAccess(chat)
+	cfg.Chats = server.chatAccess(chat)
 	cfg.ApprovalMode = agent.ApprovalFor(server.approvalMode, cfg)
+	if cfg.InScratch() { // change_directory; the phone has no folder picker for request_directory yet
+		cfg.Move = &agent.WorkspaceMove{}
+		if server.local {
+			cfg.Move.Within = server.projectBase()
+		}
+		cfg.RecentProjects = append([]string(nil), server.projects...)
+	}
 	cfg.ClassicCompaction = server.classic
 	cfg.Todo = chat.Todo
+	if chat.Goal == nil {
+		chat.Goal = &agent.GoalState{}
+	}
+	cfg.Goal = chat.Goal
 	cfg.Tasks = server.chatTasksLocked(chat)
-	cfg.Cache = chat.Cache
+	if chat.Compaction == nil {
+		chat.Compaction = &agent.CompactionState{}
+	}
+	cfg.Cache, cfg.Compaction = chat.Cache, chat.Compaction
 	if chat.grants == nil {
 		chat.grants = &agent.PermissionGrants{}
 	}
@@ -627,6 +951,13 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 	}
 	cfg.Review = chat.review
 	cfg.ContextKey = chat.ID + chat.Version
+	cfg.Usage = &agent.UsageTag{Ledger: server.usage, Chat: chat.ID}
+	if chat.Subchat != nil {
+		cfg.Usage.Parent = chat.Subchat.Parent
+	}
+	if connection, ok := server.connectionLocked(cfg.ConnectionID); ok && cfg.Provider == "chatgptweb" {
+		cfg.WebSettings = connection.WebSettings // the tunnel as last saved, not as when the model was chosen
+	}
 	cfg.Browser = server.browserTools(chat)
 	cfg.Terminal = server.terminalTools(chat)
 	if server.bridge != nil {
@@ -635,6 +966,8 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		cfg.Packages = server.bridge.packageTools
 		cfg.ToolAllowed = func(name string) bool {
 			switch {
+			case agent.IsAPKTool(name):
+				return true // the installer, not ADB: no Shizuku, and one approval per call even in Approval mode
 			case name == "phone_use" || name == "adb_shell":
 				// Android publishes grant/connection changes; a slow bridge must
 				// not silently remove tools from a model request. In Approval
@@ -654,23 +987,59 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		defer server.mu.Unlock()
 		return append([]agent.ChatItem{}, chat.Items...), ctx.Err()
 	}
+	cfg.AutoResume = server.autoResume
+	cfg.ResumeModel = func(ctx context.Context, step agent.ResumeStep) (agent.Config, error) {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		if ctx.Err() != nil {
+			return agent.Config{}, ctx.Err()
+		}
+		for _, choice := range server.choices {
+			if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
+				return agent.ResumeConfig(server.runConfigLocked(chat, capabilities), choice, server.keys[choice.Connection.ID], step.Effort), nil
+			}
+		}
+		return agent.Config{}, fmt.Errorf("the selected model is no longer available")
+	}
+	cfg.ResumeSwitched = func(ctx context.Context, next agent.Config) error {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		identity := agent.IdentityOf(next)
+		chat.Config = agent.ResumeStoredConfig(next)
+		chat.Config.RanWith = &identity
+		server.changedLocked(chat, -1)
+		server.scheduleSaveLocked()
+		return nil
+	}
 	return cfg
 }
 
 func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message, id string) {
-	chat.History = append(chat.History, m)
-	item := agent.ChatItem{ID: id, Kind: "user", Text: m.Content, Images: m.Images}
-	if m.Internal { // a background task's end: a note, not the user's words
-		item = agent.ChatItem{ID: id, Kind: "note", Text: agent.WakeSummary(m)}
+	if chat.moving { // it goes on with the chat, wherever that is
+		chat.queue = append(chat.queue, m)
+		return
 	}
-	index := server.addLocked(chat, item)
+	chat.History = append(chat.History, m)
+	chat.hops = agent.TurnHops(chat.hops, false, m)
+	chat.Working = true
+	// The user's words, another chat's under its name, or a note for
+	// 1loop's own (a task's end, a report).
+	index := server.addLocked(chat, agent.MessageItem(id, m))
 	ctx, cancel := context.WithCancel(server.ctx)
-	run := &serverRun{cancel: cancel, capabilities: make(chan struct{}, 1), calls: map[string]int{}, states: map[int]string{}, index: -1, label: "Waiting for the model…", mark: "wait"}
+	run := &serverRun{cancel: cancel, capabilities: make(chan struct{}, 1), calls: map[string]int{}, states: map[int]string{}, index: -1, label: "Waiting for the model…", mark: "wait",
+		pause: agent.NewPauseSignal(), ended: make(chan struct{})}
 	chat.run = run
+	if parent := server.parentLocked(chat); parent != nil { // its state in the parent's Tasks
+		server.broadcastLocked("meta", server.metaLocked(parent))
+	}
 	cfg := server.runConfigLocked(chat, run.capabilities)
+	cfg.Pause = run.pause
 	history := append([]agent.Message{}, chat.History...)
 	server.changedLocked(chat, index)
-	server.broadcastLocked("chats", map[string]any{"chats": server.summariesLocked()})
+	server.broadcastLocked("chats", server.chatsEventLocked())
 	inboxValue := agent.Inbox{Steer: func() []agent.Message {
 		server.mu.Lock()
 		defer server.mu.Unlock()
@@ -726,17 +1095,66 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 			return
 		}
 		chat.run = nil
-		if err != nil {
-			server.addLocked(chat, agent.ChatItem{Kind: "error", Text: err.Error()})
+		defer close(run.ended)
+		if server.ctx.Err() != nil && err != nil {
+			// The server stops: the turn stays working in the state it
+			// saves, cut off, which its next start shows (#584).
+			return
 		}
+		chat.Working = false
+		ended := agent.SubchatDone
+		paused := errors.Is(err, agent.ErrPaused)
+		if paused {
+			run.paused = true
+		} else if err != nil {
+			ended = agent.SubchatFailed
+			text := err.Error()
+			if ctx.Err() == context.Canceled { // the user's Stop, as on the desktop (#687)
+				ended, text = agent.SubchatStopped, agent.StoppedText
+			}
+			server.addLocked(chat, agent.ChatItem{Kind: "error", Text: text})
+		}
+		moved := server.finishMoveLocked(chat, cfg.Move)
 		server.broadcastLocked("replace", map[string]string{"chat": chat.ID})
 		server.broadcastLocked("meta", server.metaLocked(chat))
-		server.broadcastLocked("chats", map[string]any{"chats": server.summariesLocked()})
+		server.broadcastLocked("chats", server.chatsEventLocked())
 		server.scheduleSaveLocked()
-		if len(chat.queue) > 0 && server.ctx.Err() == nil {
+		// The turn used the account: its limits are asked again the next
+		// time someone looks at them, as on the desktop.
+		if limits, ok := server.limitsCache[chat.Config.ConnectionID]; ok {
+			limits.Checked = time.Time{}
+			server.limitsCache[chat.Config.ConnectionID] = limits
+		}
+		// And noted for the Usage page's pace, at most every 10 minutes.
+		if connection, ok := server.connectionLocked(chat.Config.ConnectionID); ok {
+			go server.noteLimits(connection, server.keys[connection.ID], 10*time.Minute)
+		}
+		if server.ctx.Err() != nil || paused || chat.moving {
+			return
+		}
+		if moved != "" { // the agent goes on in the new folder
+			server.runLocked(chat, agent.Message{Role: "user", Internal: true, Content: moved})
+			return
+		}
+		// A message can arrive after the agent's last look at its inbox and
+		// before this: it starts the next turn rather than wait unseen. So
+		// does one a failed turn never read: a subchat's report, left there,
+		// was never heard (#584). After a stop, it waits for the next turn.
+		if len(chat.steer) > 0 && ended != agent.SubchatStopped {
+			next := chat.steer[0]
+			chat.steer = chat.steer[1:]
+			server.runLocked(chat, next)
+		} else if len(chat.queue) > 0 {
 			next := chat.queue[0]
 			chat.queue = chat.queue[1:]
 			server.runLocked(chat, next)
+		} else if next, ok := chat.Goal.Next(chat.Config.Provider); ok && err == nil {
+			server.runLocked(chat, next) // the goal's next turn (agent/goal.go)
+		}
+		if chat.run == nil { // the last turn of the chain: it reports to who caused it
+			server.loopyEnded(chat, ended)
+			server.turnEndedLocked(chat, ended)
+			server.drainSubchatQueueLocked()
 		}
 	}()
 }
@@ -748,6 +1166,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		return
 	}
 	index := -1
+	run.limit = agent.Activity{} // anything new ends the countdown
 	switch kind {
 	case "delta":
 		if run.index < 0 {
@@ -756,21 +1175,35 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = run.index
 		chat.Items[index].Text += value.(string)
 		run.label, run.mark = "Writing…", "write"
+	case "text": // the streaming answer rewritten as a whole (ChatGPT (Web))
+		if run.index < 0 {
+			run.index = server.addLocked(chat, agent.ChatItem{Kind: "assistant"})
+		}
+		index = run.index
+		chat.Items[index].Text = value.(string)
 	case "message_end":
 		run.index = -1
 	case "history":
 		chat.History = value.([]agent.Message)
 	case "injected":
 		m := value.(agent.Message)
-		if m.Internal {
-			index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: agent.WakeSummary(m)})
-		} else {
-			index = server.addLocked(chat, agent.ChatItem{Kind: "user", Text: m.Content, Images: m.Images})
-		}
+		chat.hops = agent.TurnHops(chat.hops, true, m)
+		index = server.addLocked(chat, agent.MessageItem("", m))
 	case "activity":
+		// In the desktop's words (agent.ActivityLabel), with its ring glyphs.
 		status := value.(agent.Activity)
-		run.mark = status.State
-		run.label = strings.TrimSpace(status.State + " " + status.Tool + " " + status.Detail)
+		run.mark, run.label = status.State, agent.ActivityLabel(status, time.Now())+"…"
+		switch status.State {
+		case "call":
+			run.mark = agent.CallMark(status.Tool)
+		case "question":
+			run.mark = "approval"
+		case "background":
+			run.mark = "wait"
+		case "limit":
+			run.mark, run.limit = "wait", status
+			go server.countLimitDown(chat, run, status)
+		}
 	case "tool":
 		outcome := value.(agent.ToolOutcome)
 		index = server.addLocked(chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args})
@@ -783,8 +1216,21 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 			run.states[index] = "running"
 		}
 		run.approval = nil
+		run.tool = outcome.Name
+		// The row's own words, as the desktop says them (agent.DescribeTool).
+		verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: outcome.Name, Args: outcome.Args}, true)
+		run.mark, run.label = agent.CallMark(outcome.Name), strings.TrimSpace(verb+" "+target)+"…"
+	case "tool_output": // a running command's output so far
+		outcome := value.(agent.ToolOutcome)
+		if at, ok := run.calls[outcome.ID]; ok {
+			index = at
+			chat.Items[index].Text = outcome.Output
+		}
 	case "tool_result":
 		outcome := value.(agent.ToolOutcome)
+		if run.tool == outcome.Name {
+			run.tool = ""
+		}
 		if at, ok := run.calls[outcome.ID]; ok {
 			index = at
 			item := &chat.Items[index]
@@ -795,28 +1241,71 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 			delete(run.states, index)
 		}
 		run.approval, run.question = nil, nil
+		// The model takes over once every call it sent has its result.
+		running := false
+		for _, state := range run.states {
+			running = running || state == "running"
+		}
+		if !running {
+			run.mark, run.label = "wait", agent.ActivityLabel(agent.Activity{State: "wait"}, time.Now())+"…"
+		}
 	case "question":
 		request := value.(agent.QuestionRequest)
 		run.question = &remoteapi.Question{Chat: chat.ID, ID: request.ID, Questions: request.Questions}
 		run.mark, run.label = "approval", "Waiting for your answer"
 	case "approval":
 		data := value.(map[string]any)
-		run.approval = &remoteapi.Approval{Chat: chat.ID, ID: fmt.Sprint(data["id"]), Title: fmt.Sprint(data["title"]), Preview: fmt.Sprint(data["preview"])}
+		run.approval = &remoteapi.Approval{Chat: chat.ID, ID: fmt.Sprint(data["id"]), Title: fmt.Sprint(data["title"]), Preview: fmt.Sprint(data["preview"]), Review: data["review"] == true}
 		run.mark, run.label = "approval", "Waiting for your approval"
 	case "context_note", "note":
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})
+	case "wait_note": // a usage limit wait: each client counts it down (agent.LiveNoteText)
+		index = server.addLocked(chat, value.(agent.ChatItem))
 	case "usage":
 		run.used = value.(int)
-	case "session":
-		chat.Config.Session = value.(string)
-	case "session_synced": // the session has seen everything shown so far
-		if chat.Config.Session != "" {
-			chat.Config.SessionMark = len(chat.Items)
+		if chat.Config.Provider == "claudecode" { // its own count comes when the turn ends
+			chat.ContextUsage = chat.ContextUsage.At(run.used)
 		}
+	case "context_usage":
+		usage := value.(agent.ContextUsage)
+		chat.ContextUsage = &usage
+	case "web_session": // the ChatGPT (Web) conversation the next turn continues
+		web := value.(agent.WebConversation)
+		chat.Config.WebConversation = &web
+	case "session":
+		chat.Config.SetClaudeSession(value.(string))
+	case "session_synced": // the session has seen everything shown so far
+		chat.Config.SyncClaudeSession(len(chat.Items))
 	case "notice":
 		run.label = value.(string)
+	case "goal": // its state, time or tokens changed: the meta goes out with the change
 	}
+	server.loopyFollow(chat, run, kind)
 	server.changedLocked(chat, index)
+}
+
+// countLimitDown rewrites the line of a chat waiting for usage to come back
+// each second, so the phone shows the time left, until the wait is over.
+func (server *headlessServer) countLimitDown(chat *serverChat, run *serverRun, wait agent.Activity) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-run.ended:
+			return
+		case <-server.ctx.Done():
+			return
+		case now := <-tick.C:
+			server.mu.Lock()
+			if chat.run != run || run.limit != wait {
+				server.mu.Unlock()
+				return
+			}
+			run.label = agent.ActivityLabel(wait, now) + "…"
+			server.changedLocked(chat, -1)
+			server.mu.Unlock()
+		}
+	}
 }
 
 func (server *headlessServer) saveSettingsLocked() error {
@@ -828,5 +1317,86 @@ func (server *headlessServer) saveSettingsLocked() error {
 		UserInstructions:  server.instructions,
 		ApprovalMode:      server.approvalMode,
 		ClassicCompaction: server.classic,
+		MemoryOff:         server.memoryOff,
+		WrapUpOff:         server.wrapUpOff,
+		AutoResume:        server.autoResume,
+		NamingModel:       server.namingModel,
+		MaxSubchats:       server.maxSubchats,
+		Worktrees:         server.worktrees,
+		SSHMachines:       server.machines,
+		ProjectMachines:   server.projectMachines,
+		ProjectEnv:        server.projectEnv,
+		ProjectModels:     server.projectModels,
+		Sidebar:           &server.sidebar,
 	})
+}
+
+func (server *headlessServer) resolveModelLocked(cfg agent.Config) agent.Config {
+	if connection, ok := server.connectionLocked(cfg.ConnectionID); ok {
+		return agent.ResolveDefault(cfg, connection, server.choices)
+	}
+	return cfg
+}
+
+// usageNames names the chats and connections the usage ledger keeps by id.
+func (server *headlessServer) usageNames(group, key string) string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if group == "connection" {
+		if connection, ok := server.connectionLocked(key); ok {
+			return connection.Name
+		}
+		return ""
+	}
+	if chat := server.chatLocked(key); chat != nil {
+		return chat.Title
+	}
+	return ""
+}
+
+// accountDisabled says whether a connection is kept but turned off: its
+// limits are not shown on the Usage page.
+func (server *headlessServer) accountDisabled(id string) bool {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	connection, ok := server.connectionLocked(id)
+	return ok && !connection.Enabled
+}
+
+// noteLimits reads a subscription's usage windows into the usage ledger
+// (agent.App.NoteLimits) and keeps them as the account's current limits.
+func (server *headlessServer) noteLimits(connection agent.Connection, key string, every time.Duration) {
+	ctx, cancel := context.WithTimeout(server.ctx, 15*time.Second)
+	defer cancel()
+	limits, ok := server.backend.NoteLimits(ctx, connection, key, server.usage, every)
+	if !ok {
+		return
+	}
+	server.mu.Lock()
+	if server.limitsCache == nil {
+		server.limitsCache = map[string]agent.AccountLimits{}
+	}
+	server.limitsCache[connection.ID] = limits
+	server.mu.Unlock()
+}
+
+// noteAllLimits reads every subscription's windows that were not read in
+// the last minutes, before the Usage page shows their pace.
+func (server *headlessServer) noteAllLimits() {
+	server.mu.Lock()
+	connections := append([]agent.Connection(nil), server.connections...)
+	keys := make(map[string]string, len(server.keys))
+	for id, key := range server.keys {
+		keys[id] = key
+	}
+	server.mu.Unlock()
+	var wait sync.WaitGroup
+	for _, connection := range connections {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			server.noteLimits(connection, keys[connection.ID], 2*time.Minute)
+		}()
+	}
+	wait.Wait()
 }

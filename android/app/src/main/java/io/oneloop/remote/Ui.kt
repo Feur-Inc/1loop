@@ -1,12 +1,32 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package io.oneloop.remote
 
 import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,12 +37,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,8 +72,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,24 +88,29 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -84,6 +119,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.input.key.Key
@@ -93,19 +131,29 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
@@ -118,8 +166,9 @@ fun Pill(text: String, primary: Boolean = false, enabled: Boolean = true, icon: 
     val shape = RoundedCornerShape(50)
     val base = if (primary) Modifier.background(if (enabled) Palette.amber else Palette.raised, shape)
     else Modifier.border(1.dp, Palette.border, shape)
+    val press = remember { MutableInteractionSource() }
     Row(
-        base.clip(shape).clickable(enabled = enabled, onClick = onClick).height(44.dp).padding(horizontal = 20.dp),
+        Modifier.pressScale(press).then(base).clip(shape).clickable(press, ripple(), enabled = enabled, onClick = onClick).height(44.dp).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val ink = if (primary) Palette.ink else Palette.muted
@@ -130,8 +179,9 @@ fun Pill(text: String, primary: Boolean = false, enabled: Boolean = true, icon: 
 
 @Composable
 fun RoundButton(icon: ImageVector, fill: Color, ink: Color, description: String, modifier: Modifier = Modifier, size: Dp = 40.dp, iconSize: Dp = 20.dp, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
     Box(
-        modifier.size(size).clip(CircleShape).background(fill).clickable(onClick = onClick),
+        modifier.pressScale(press, 0.9f).size(size).clip(CircleShape).background(fill).clickable(press, ripple(), onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, tint = ink, modifier = Modifier.size(iconSize)) }
 }
@@ -161,6 +211,16 @@ fun CopyChip(text: () -> String) {
 
 @Composable
 fun Root(app: RemoteApp) {
+    val focus = LocalFocusManager.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, focus) {
+        val observer = LifecycleEventObserver { _, event ->
+            // A retained text field must not reopen the IME when the app returns.
+            if (event == Lifecycle.Event.ON_STOP) focus.clearFocus(force = true)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(app.updates.latest?.code, app.screen == Screen.Launch) {
         val release = app.updates.latest
         if (app.screen != Screen.Launch && app.updates.available && release != null && app.updateOffered != release.code) {
@@ -168,14 +228,22 @@ fun Root(app: RemoteApp) {
             app.updateAsked = true
         }
     }
-    Box(Modifier.fillMaxSize().background(Palette.background)) {
-        Crossfade(app.screen::class, animationSpec = tween(220), label = "screen") { kind ->
+    FrostedBox(glassCover(), Modifier.fillMaxSize().background(Palette.background), read = Glass.open > 0 || Glass.menus > 0, publish = true) {
+        AnimatedContent(
+            app.screen::class, label = "screen",
+            // A new step settles into place as the last one fades.
+            transitionSpec = { (fadeIn(tween(260, 60)) + scaleIn(tween(320, 60, FastOutSlowInEasing), initialScale = 0.96f)) togetherWith fadeOut(tween(160)) },
+        ) { kind ->
             when (kind) {
-                Screen.Mode::class -> ModeScreen(app::chooseTarget)
+                Screen.Mode::class -> ModeScreen(app::chooseTarget, app.linked, app.backFromLinking())
                 Screen.Servers::class -> ServersScreen(app)
                 Screen.LocalSetup::class -> {
                     val status by app.local.status.collectAsState()
-                    LocalSetupScreen(status, app::prepareLocal, app::startLocal, app::switchTarget, app.starting, app.problem)
+                    if (app.linuxOpen) LinuxScreen(app) { app.linuxOpen = false }
+                    else LocalSetupScreen(
+                        status, app::prepareLocal, app::startLocal, app::switchTarget, app.starting, app.problem,
+                        onManageLinux = if (app.local.debianInstalled) ({ app.linuxOpen = true }) else null,
+                    )
                 }
                 Screen.Pair::class -> (app.screen as? Screen.Pair)?.let { PairScreen(app, it) }
                 Screen.Chat::class -> ChatScreen(app)
@@ -188,6 +256,7 @@ fun Root(app: RemoteApp) {
             UpdateCard(app, Modifier.align(Alignment.BottomCenter))
         }
         if (app.updateAsked) UpdateDialog(app) { app.updateAsked = false }
+        if (app.screen != Screen.Launch) app.crashReport?.let { CrashReportDialog(it) { app.crashReport = null } }
     }
 }
 
@@ -209,15 +278,44 @@ private fun UpdateCard(app: RemoteApp, modifier: Modifier) {
 // ---------------------------------------------------------------------------
 // Computers on the network
 
+// From Android 17, an app that targets it reaches the devices on the local
+// network (a computer on this Wi-Fi, its discovery) only once allowed to.
+private fun localNetworkAllowed(context: Context) =
+    Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+
 // Remote desktop: the computers on this Wi-Fi, found or scanned from their
 // QR code; Remote server: the HTTPS servers added by address.
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ServersScreen(app: RemoteApp) {
     var adding by remember { mutableStateOf(false) }
+    var forgetting by remember { mutableStateOf<Server?>(null) } // a paired one, asked first (#428)
+    var settingUp by remember { mutableStateOf(false) } // Add a server: does one run, or how to set one up (#443)
     val desktop = app.target != ExecutionTarget.RemoteServer
     val shown = app.servers.filter { it.desktop == desktop }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let(app::pairFromLink) }
+    val context = LocalContext.current
+    var lanAllowed by remember { mutableStateOf(localNetworkAllowed(context)) }
+    var lanAsked by remember { mutableStateOf(0) }
+    val askLan = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        lanAllowed = granted
+        if (granted) app.scan()
+    }
+    val allowLan = {
+        // Android stops asking after two refusals: the setting is then in the app's details.
+        if (lanAsked < 2) {
+            lanAsked++
+            askLan.launch(android.Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else {
+            context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+        }
+    }
+    LaunchedEffect(desktop) { if (desktop && !lanAllowed) allowLan() }
+    // Back from the app's settings: allowed there.
+    LifecycleResumeEffect(Unit) {
+        if (!lanAllowed && localNetworkAllowed(context)) { lanAllowed = true; app.scan() }
+        onPauseOrDispose {}
+    }
     BackHandler { app.switchTarget() }
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
@@ -243,7 +341,7 @@ fun ServersScreen(app: RemoteApp) {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)
                         .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp))
-                        .combinedClickable(onClick = { app.choose(server) }, onLongClick = { app.forget(server) })
+                        .combinedClickable(onClick = { app.choose(server) }, onLongClick = { forgetting = server })
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -261,7 +359,15 @@ fun ServersScreen(app: RemoteApp) {
                     Icon(Icons.chevronRight, null, tint = Palette.faint, modifier = Modifier.size(18.dp))
                 }
             }
-            if (desktop && app.scanning) {
+            if (desktop && !lanAllowed) {
+                Text(
+                    "1loop needs access to devices on your local network to find and reach your computer on this Wi-Fi.",
+                    style = Type.small, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    Pill("Allow local network access", primary = true) { allowLan() }
+                }
+            } else if (desktop && app.scanning) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     WorkRing("wait", 26.dp)
                     Spacer(Modifier.width(12.dp))
@@ -269,8 +375,8 @@ fun ServersScreen(app: RemoteApp) {
                 }
             } else if (shown.isEmpty()) {
                 Text(
-                    if (desktop) "No 1loop found. Open 1loop on your computer, on the same Wi-Fi, and check Settings → Phone remote."
-                    else "No server yet. Add one by its address.",
+                    if (desktop) "No 1loop found. Open 1loop on your computer, on the same Wi-Fi, and check Settings → Remote."
+                    else "No server yet. Add one, or set one up.",
                     style = Type.small, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                 )
             }
@@ -279,15 +385,17 @@ fun ServersScreen(app: RemoteApp) {
             }
         }
         app.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp)) }
+        forgetting?.let { ForgetServerDialog(app, it) { forgetting = null } }
         Spacer(Modifier.height(24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (desktop) Pill("Search again", icon = Icons.refresh, enabled = !app.scanning) { app.scan() }
-            Pill("Add by address", icon = Icons.plus, primary = !desktop) { adding = true }
+            if (desktop) Pill("Add by address", icon = Icons.plus) { adding = true }
+            else Pill("Add a server", icon = Icons.plus, primary = true) { settingUp = true }
         }
         if (desktop) {
             Spacer(Modifier.height(10.dp))
             Pill("Scan QR code", primary = true, enabled = !app.busy) {
-                scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Scan the code shown in 1loop on the computer: Settings → Phone remote → Pair a phone").setBeepEnabled(false).setOrientationLocked(false))
+                scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Scan the code shown in 1loop on the computer: Settings → Remote → Pair a phone").setBeepEnabled(false).setOrientationLocked(false))
             }
             if (app.busy) {
                 Spacer(Modifier.height(12.dp))
@@ -297,6 +405,7 @@ fun ServersScreen(app: RemoteApp) {
         Spacer(Modifier.height(32.dp))
     }
     if (adding) AddressSheet(onDone = { adding = false }) { app.addManually(it.first, it.second) }
+    if (settingUp) ServerSetupSheet(onDone = { settingUp = false }) { adding = true }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -305,7 +414,8 @@ private fun AddressSheet(onDone: () -> Unit, onAdd: (Pair<String, String>) -> Un
     var address by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassBackdrop()
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding()) {
             Text("Add by address", style = Type.title)
             Spacer(Modifier.height(6.dp))
@@ -327,7 +437,7 @@ private fun AddressSheet(onDone: () -> Unit, onAdd: (Pair<String, String>) -> Un
 fun Field(value: String, onChange: (String) -> Unit, placeholder: String, keyboard: KeyboardType, modifier: Modifier = Modifier, password: Boolean = false) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val border by animateColorAsState(if (focused) Palette.borderHot.copy(alpha = 1f) else Palette.border, tween(160), label = "border")
+    val border by animateColorAsState(if (focused) Palette.borderHover.copy(alpha = 1f) else Palette.border, tween(160), label = "border")
     BasicTextField(
         value, onChange, modifier.fillMaxWidth(), singleLine = true, textStyle = Type.body,
         cursorBrush = SolidColor(Palette.amber), keyboardOptions = KeyboardOptions(keyboardType = keyboard), interactionSource = interaction,
@@ -351,9 +461,9 @@ fun Field(value: String, onChange: (String) -> Unit, placeholder: String, keyboa
 fun PairScreen(app: RemoteApp, pair: Screen.Pair) {
     var code by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    BackHandler { app.screen = Screen.Servers }
+    val back = predictiveBack { app.screen = Screen.Servers }
     Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 24.dp),
+        back.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -364,14 +474,19 @@ fun PairScreen(app: RemoteApp, pair: Screen.Pair) {
         Spacer(Modifier.height(20.dp))
         Text("Pair with ${pair.server.name}", style = Type.headline, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text(if (pair.phone) "On that phone, type this code in 1loop's request and tap Allow, then tap Connect:\n${pair.consoleCode}" else if (pair.consoleCode.isNotEmpty()) "Enter this command in the server console, then tap Connect:\npair ${pair.pairing} ${pair.consoleCode}" else "Type the code 1loop shows on your computer.", style = Type.small.copy(fontSize = 15.sp), textAlign = TextAlign.Center)
+        Text(
+            if (pair.phone) "On that phone, type this code in 1loop's request and tap Allow:\n${pair.consoleCode}"
+            else if (pair.consoleCode.isNotEmpty()) "Approve this phone in 1loop on a device already paired with the server: it asks for ${pair.consoleCode}. Or approve it on the server with:\n${pair.serverCommand}\nThis connects by itself once approved."
+            else "Type the code 1loop shows on your computer.",
+            style = Type.small.copy(fontSize = 15.sp), textAlign = TextAlign.Center,
+        )
         if (pair.server.desktop && pair.server.fingerprint.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Text("The computer must show the same check:\n${fingerprintCheck(pair.server.fingerprint)}", style = Type.small.copy(fontFamily = Type.mono.fontFamily), textAlign = TextAlign.Center)
         }
         Spacer(Modifier.height(32.dp))
         if (pair.consoleCode.isNotEmpty()) {
-            if (!pair.phone) CopyChip { "pair ${pair.pairing} ${pair.consoleCode}" }
+            if (!pair.phone) CopyChip { pair.serverCommand }
             Spacer(Modifier.height(16.dp))
             Pill("Connect after approval", primary = true, enabled = !app.busy) { app.confirm(pair, pair.consoleCode) }
         } else BasicTextField(
@@ -400,11 +515,24 @@ fun PairScreen(app: RemoteApp, pair: Screen.Pair) {
         app.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), textAlign = TextAlign.Center) }
         Spacer(Modifier.height(20.dp))
         Text(
-            "A paired phone can send messages and approve commands on the computer.",
+            "A paired phone can send messages and approve commands on ${pair.server.name}.",
             style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 320.dp),
         )
     }
     LaunchedEffect(Unit) { if (pair.consoleCode.isEmpty()) focus.requestFocus() }
+    LaunchedEffect(pair) { // connects as soon as the pairing is approved
+        while (pair.consoleCode.isNotEmpty()) {
+            delay(2000)
+            try {
+                if (app.awaitApproval(pair)) break
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                app.problem = failure.message
+                break
+            }
+        }
+    }
     LaunchedEffect(app.problem) { if (app.problem != null) code = "" }
 }
 
@@ -413,15 +541,62 @@ fun PairScreen(app: RemoteApp, pair: Screen.Pair) {
 
 @Composable
 fun ChatScreen(app: RemoteApp) {
-    if (app.server?.localPhone == true) PairingRequestDialog(app) // a device asking to use this phone
+    PairingRequestDialog(app) // a device asking to use this phone, or the server
     app.handoffAsk?.let { HandoffDialog(it) } // the chat continues with another model
     SharedFilesDialog(app) // files shared to 1loop from another app
-    if (app.settingsOpen) {
-        MobileSettings(app) { app.settingsOpen = false }
-        if (app.connectionsOpen) ConnectionsSheet(app) { app.connectionsOpen = false }
-        return
+    val page = app.repositoryOpen?.let { ChatPage("repository", it) }
+        ?: if (app.searchOpen) ChatPage("search")
+        else if (app.usageOpen) ChatPage("usage") // from Settings or from the drawer (#701)
+        else if (!app.settingsOpen) ChatPage(if (app.loopyOpen) "loopy" else "chat")
+        else if (app.extensionsOpen) ChatPage("extensions")
+        else if (app.linuxOpen) ChatPage("linux")
+        else ChatPage("settings")
+    AnimatedContent(
+        page, label = "page",
+        // Deeper pages slide in from the right, and back out the way they came.
+        transitionSpec = {
+            val deeper = targetState.depth > initialState.depth
+            val enter = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { if (deeper) it / 5 else -it / 5 } + fadeIn(tween(240, 40))
+            val exit = slideOutHorizontally(tween(300, easing = FastOutSlowInEasing)) { if (deeper) -it / 10 else it / 10 } + fadeOut(tween(160))
+            enter togetherWith exit
+        },
+    ) { shown ->
+        when (shown.name) {
+            "repository" -> RepositoryScreen(app, shown.project!!) { app.repositoryOpen = null }
+            "extensions" -> ExtensionsScreen(app) { app.extensionsOpen = false }
+            "linux" -> LinuxScreen(app) { app.linuxOpen = false }
+            "usage" -> UsageScreen(app) { app.usageOpen = false }
+            "settings" -> MobileSettings(app) { app.settingsOpen = false }
+            "search" -> SearchScreen(app) { app.searchOpen = false }
+            "loopy" -> LoopyScreen(app)
+            else -> ChatMain(app)
+        }
     }
-    var panel by remember(app.current) { mutableStateOf(false) }
+    // Sheets open over a page: outside its animation, shown for the page they belong to.
+    if (page.name == "settings" && app.connectionsOpen) ConnectionsSheet(app) { app.connectionsOpen = false }
+    if (page.name != "chat") return
+    val approval = app.approvals.values.firstOrNull()
+    if (approval != null) ApprovalSheet(app, approval)
+    val question = app.questions.values.firstOrNull { it.id in app.questionsOpen }
+    // A sheet per request: closing one shows the next with its own state, not the last one's Hidden.
+    if (approval == null && question != null) key(question.id) { QuestionSheet(app, question) }
+    if (app.connectionsOpen) ConnectionsSheet(app) { app.connectionsOpen = false }
+    if (app.projectsOpen) ProjectsSheet(app) { app.projectsOpen = false }
+}
+
+/** A page of the connected app: the chat, Settings or one of its pages, a project's repository. */
+private data class ChatPage(val name: String, val project: String? = null) {
+    val depth get() = when (name) { "chat", "loopy" -> 0; "settings", "repository", "search" -> 1; else -> 2 }
+}
+
+@Composable
+private fun ChatMain(app: RemoteApp) {
+    var panel by remember(app.current, app.selectedProject, app.server?.key) { mutableStateOf(false) }
+    // The open chat's project, for a theme of its own (#704).
+    val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject
+    val project = workspace?.takeIf { it != NO_FOLDER }?.let { app.worktrees[it] ?: it }?.let { "${app.server?.key}|$it" }
+    SideEffect { ThemeChoice.project = project }
+    ChatGPTWebLease(app)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth >= 720.dp) {
             Row(Modifier.fillMaxSize()) {
@@ -436,88 +611,16 @@ fun ChatScreen(app: RemoteApp) {
                 drawerState = drawer,
                 gesturesEnabled = drawer.isOpen || !panel,
                 drawerContent = {
-                    ModalDrawerSheet(drawerContainerColor = Palette.sidebar, drawerShape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)) {
+                    ModalDrawerSheet(drawerContainerColor = Palette.sidebar.copy(alpha = 0.9f), drawerShape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp)) {
                         ChatsPane(app, Modifier.fillMaxHeight()) { scope.launch { drawer.close() } }
                     }
                 },
             ) {
-                Conversation(app, onMenu = { scope.launch { drawer.open() } }, Modifier.fillMaxSize(), panel) { panel = it }
-            }
-        }
-    }
-    val approval = app.approvals.values.firstOrNull()
-    if (approval != null) ApprovalSheet(app, approval)
-    val question = app.questions.values.firstOrNull()
-    if (approval == null && question != null) QuestionSheet(app, question)
-    if (app.connectionsOpen) ConnectionsSheet(app) { app.connectionsOpen = false }
-    if (app.projectsOpen) ProjectsSheet(app) { app.projectsOpen = false }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) {
-    var deleting by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
-    Column(modifier.background(Palette.sidebar).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 12.dp)) {
-        Image(painterResource(R.drawable.logo), "1loop", modifier = Modifier.padding(start = 6.dp, top = 14.dp, bottom = 14.dp).height(28.dp))
-        NavRow("New chat", Icons.plus, selected = app.current == null) { app.open(null); onPicked() }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Projects", style = Type.small.copy(color = Palette.faint), modifier = Modifier.weight(1f).padding(start = 10.dp))
-                if (app.projectManagement) RoundButton(Icons.plus, Color.Transparent, Palette.muted, description = "Add project") { app.projectsOpen = true }
-            }
-            for (workspace in (app.projects + app.chats.map { it.workspace }).distinct()) {
-                val selected = workspace == app.selectedProject
-                NavRow(projectName(workspace), Icons.folder, selected = selected) { app.selectProject(workspace) }
-                if (selected) {
-                    val chats = app.chats.filter { it.workspace == workspace }
-                    Column(Modifier.padding(start = 16.dp)) {
-                        for (chat in chats) NavRow(
-                            chat.title, null, selected = chat.id == app.current, running = chat.running,
-                            onLongClick = { deleting = chat },
-                        ) { app.open(chat.id); onPicked() }
-                        if (chats.isEmpty()) Text("No chats in this project", style = Type.caption, modifier = Modifier.padding(10.dp))
-                    }
-                }
-            }
-        }
-        val localPhone = app.server?.localPhone == true
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).clickable { if (localPhone) app.switchTarget() else app.leave() }
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(if (localPhone) Icons.phone else Icons.computer, null, tint = Palette.muted, modifier = Modifier.size(18.dp))
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(app.server?.name.orEmpty(), style = Type.body.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (!app.connected) "Reconnecting…" else if (localPhone) "Connected" else "Connected · change computer",
-                    style = Type.caption.copy(color = if (app.connected) Palette.muted else Palette.amber),
-                )
-            }
-        }
-        NavRow("Settings", Icons.document, selected = false) { app.settingsOpen = true; onPicked() }
-        NavRow("Switch execution target", Icons.refresh, selected = false) { app.switchTarget() }
-        Spacer(Modifier.height(8.dp))
-    }
-    deleting?.let { chat ->
-        ModalBottomSheet(
-            onDismissRequest = { deleting = null },
-            containerColor = Palette.surface,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-                Text("Delete chat?", style = Type.title)
-                Spacer(Modifier.height(12.dp))
-                Text("“${chat.title}” will be permanently deleted. Its running tasks and tabs will stop. Project files are kept.", style = Type.body)
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Pill("Cancel") { deleting = null }
-                    Spacer(Modifier.width(10.dp))
-                    Pill("Delete", primary = true) {
-                        app.deleteChat(chat.id)
-                        deleting = null
-                    }
+                // The conversation frosts as the drawer slides over it, following the finger.
+                val width = with(LocalDensity.current) { 300.dp.toPx() }
+                val cover = { (1f + drawer.currentOffset / width).takeIf { !it.isNaN() }?.coerceIn(0f, 1f) ?: 0f }
+                FrostedBox(cover, Modifier.fillMaxSize(), hidden = { width * cover() }) { // the drawer covers its left part
+                    Conversation(app, onMenu = { scope.launch { drawer.open() } }, Modifier.fillMaxSize(), panel) { panel = it }
                 }
             }
         }
@@ -525,41 +628,106 @@ private fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) 
 }
 
 @Composable
-private fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    val fill by animateColorAsState(if (selected) Palette.selected else Color.Transparent, motion(tween(180)), label = "row")
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (selected) Palette.selected else Color.Transparent)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Delete chat").padding(horizontal = 10.dp, vertical = 10.dp),
+        Modifier.pressScale(press, 0.97f).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(fill)
+            .combinedClickable(press, ripple(), onClick = onClick, onLongClick = onLongClick, onLongClickLabel = longClickLabel).padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (chevron != null) {
+            Icon(chevron, null, tint = Palette.faint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
         if (icon != null) {
             Icon(icon, null, tint = Palette.text, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
         }
-        Text(text, style = Type.body.copy(fontSize = 14.sp, color = if (selected) Palette.text else Color(0xFFB4B4B4)), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (running) Box(Modifier.size(7.dp).clip(CircleShape).background(Palette.amber))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text, style = Type.body.copy(fontSize = 14.sp, color = if (selected) Palette.text else Palette.textSoft), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                // The target of a project not on this phone, after its name (Targets.kt).
+                mark?.let { Icon(it, markLabel, tint = Palette.muted, modifier = Modifier.padding(start = 6.dp).size(14.dp)) }
+            }
+            // Its last wrap-up's recap, while the agent is not at work on it.
+            if (status.isNotEmpty() && !running) Text(status, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        trailing?.let { Text(it, style = Type.caption, maxLines = 1, modifier = Modifier.padding(start = 8.dp)) }
+        if (running) Box(Modifier.padding(start = 8.dp).size(7.dp).clip(CircleShape).background(Palette.amber))
+        else if (blocked) Box(Modifier.padding(start = 8.dp).size(8.dp).border(1.5.dp, Palette.amber, CircleShape)) // waits on the user
+        // The row's menu, as the desktop's "…": a long press opens it too.
+        onMore?.let { more ->
+            Icon(
+                Icons.more, moreLabel, tint = Palette.faint,
+                // Its 28 dp target overlaps the row's padding instead of making the row taller.
+                modifier = Modifier.padding(start = 4.dp).layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                    layout(placeable.width, 0) { placeable.place(0, -placeable.height / 2) }
+                }.size(28.dp).clip(CircleShape).clickable(onClick = more).padding(5.dp),
+            )
+        }
     }
 }
 
 @Composable
 private fun Conversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: Modifier, panel: Boolean, onPanelChange: (Boolean) -> Unit) {
+    val focus = LocalFocusManager.current
+    val citeScope = rememberCoroutineScope()
+    val context = LocalContext.current
     val meta = app.meta
     val running = meta?.running == true
     var tool by remember { mutableStateOf<Item?>(null) }
-    Box(modifier) {
+    val changePanel by rememberUpdatedState(onPanelChange)
+    Box(modifier.pointerInput(panel) {
+        if (!panel) {
+            val edge = 24.dp.toPx()
+            val threshold = 48.dp.toPx()
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                // Only claim a leftward edge swipe; leave scrolling and text selection alone.
+                if (down.position.x < size.width - edge) return@awaitEachGesture
+                var distance = 0f
+                val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                    if (overSlop < 0) {
+                        distance = -overSlop
+                        change.consume()
+                    }
+                }
+                if (drag != null) {
+                    val released = horizontalDrag(drag.id) { change ->
+                        distance -= change.positionChange().x
+                        change.consume()
+                    }
+                    if (released && distance >= threshold) {
+                        focus.clearFocus()
+                        changePanel(true)
+                    }
+                }
+            }
+        }
+    }) {
     Column(Modifier.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         // Title bar
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onMenu != null) RoundButton(Icons.sidebar, Color.Transparent, Palette.muted, description = "Chats", onClick = onMenu)
+            if (onMenu != null) RoundButton(Icons.chats, Color.Transparent, Palette.muted, description = "Chats", onClick = onMenu)
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 val title = app.chats.firstOrNull { it.id == app.current }?.title ?: "New chat"
                 Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
+                val parent = meta?.takeIf { it.chat == app.current && it.parent.isNotEmpty() }
+                if (parent != null && app.connected) Text(
+                    "Subchat of ${parent.parentTitle}", style = Type.caption.copy(color = Palette.amber), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(onClickLabel = "Open the parent chat") { app.open(parent.parent) },
+                ) else Text(
                     if (app.connected) app.chatModel?.name ?: app.server?.name.orEmpty() else "Reconnecting to ${app.server?.name}…",
                     style = Type.caption.copy(color = if (app.connected) Palette.faint else Palette.amber), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (app.current != null) Box {
-                RoundButton(Icons.panel, Color.Transparent, Palette.muted, description = "Panel: tasks, browser, terminal") { onPanelChange(true) }
+            Box {
+                RoundButton(Icons.panel, Color.Transparent, Palette.muted, description = "Panel: tasks, browser, terminal") {
+                    focus.clearFocus(force = true)
+                    onPanelChange(true)
+                }
                 // A task in progress: the panel has news.
                 if (meta?.todo?.any { it.status == "in_progress" } == true) {
                     Box(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).size(7.dp).clip(CircleShape).background(Palette.amber))
@@ -568,26 +736,48 @@ private fun Conversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: Modifi
             RoundButton(Icons.plus, Color.Transparent, Palette.muted, description = "New chat") { app.open(null) }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (app.current == null) Welcome(app) else Transcript(app, running) { tool = it }
-            // The conversation fades under the composer instead of a hard edge.
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(18.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Palette.background))))
+            if (app.current == null) Welcome(app) else Transcript(app, running, onCite = { citation ->
+                focus.clearFocus(force = true)
+                val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject ?: app.workspace
+                // Code: the file, its lines marked, in the panel's Files tab.
+                fun show() {
+                    app.fileFocus = citation
+                    onPanelChange(true)
+                }
+                if (citation.start > 0) show() else citeScope.launch {
+                    // Not text (an image, a program…): the phone's app for it.
+                    val preview = try { app.filePreview(workspace, citation.path) } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (failure: Exception) { null }
+                    if (preview == null || !(preview.optBoolean("binary") || preview.optBoolean("image"))) return@launch show()
+                    try { app.openWithApp(workspace, citation.path) } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (failure: Exception) {
+                        android.widget.Toast.makeText(context, failure.message ?: "The file did not open.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }) { item ->
+                // A task list update opens the panel on Tasks, not its raw call (#702).
+                if (todoTool(item.tool)) {
+                    focus.clearFocus(force = true)
+                    app.panelFocus = "tasks"
+                    onPanelChange(true)
+                } else tool = item
+            }
         }
         Composer(app, running)
     }
     // The panel slides in from the right, over the chat, as on the computer.
-    val chat = app.current
-    var shownChat by remember { mutableStateOf(chat) }
-    if (chat != null) shownChat = chat
+    val panelContext = app.current ?: "home:" + (app.selectedProject ?: app.workspace)
+    var shownContext by remember { mutableStateOf(panelContext) }
+    if (panel) shownContext = panelContext
     AnimatedVisibility(
-        panel && chat != null,
+        panel,
         // Opaque and only moved: no transparency to composite at each frame.
         enter = slideInHorizontally(tween(300, easing = CssEase)) { it },
         exit = slideOutHorizontally(tween(240, easing = CssEase)) { it },
     ) {
-        shownChat?.let { PanelScreen(app, it) { onPanelChange(false) } }
+        PanelScreen(app, shownContext) { onPanelChange(false) }
     }
     }
-    tool?.let { ToolSheet(app, it) { tool = null } }
+    // The call as it is now: a running command's output keeps arriving.
+    tool?.let { shown -> ToolSheet(app, app.items.firstOrNull { shown.id.isNotEmpty() && it.id == shown.id } ?: shown) { tool = null } }
 }
 
 @Composable
@@ -601,16 +791,24 @@ private fun Welcome(app: RemoteApp) {
     }
 }
 
+/** The error row of a turn the user stopped, as every engine writes it (agent.StoppedText). */
+private const val STOPPED_TEXT = "Response stopped."
+
 @Composable
-private fun Transcript(app: RemoteApp, running: Boolean, onTool: (Item) -> Unit) {
-    val list = rememberLazyListState()
-    var follow by remember { mutableStateOf(true) }
+private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citation) -> Unit, onTool: (Item) -> Unit) {
+    // The list and following live in the app (#686): a Transcript composed
+    // again (back from Settings, a rotation) takes up where it was.
+    val list = app.transcript
+    var follow by app::followEnd
     val items = app.items
     val lastUser by remember { derivedStateOf { items.indexOfLast { it.kind == "user" } } }
     var editing by remember { mutableStateOf<Pair<Int, String>?>(null) } // a user message being edited: its index in the whole chat
+    var comparing by remember { mutableStateOf<String?>(null) } // a compaction note being compared
     // Following the newest line until the reader scrolls up, like the desktop.
+    // Only a scroll that ends decides it: the first value is no scroll at all,
+    // and a list composed again is not at its end yet.
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.collect { scrolling -> if (!scrolling) follow = !list.canScrollForward }
+        snapshotFlow { list.isScrollInProgress }.drop(1).collect { scrolling -> if (!scrolling) follow = !list.canScrollForward }
     }
     // Scrolled near the top of a long chat: the page before it, the view kept
     // on the same message. Not while following the end: a chat shown again
@@ -626,8 +824,22 @@ private fun Transcript(app: RemoteApp, running: Boolean, onTool: (Item) -> Unit)
         }
     }
     val tail by remember { derivedStateOf { items.size to (items.lastOrNull()?.text?.length ?: 0) } }
-    LaunchedEffect(tail, running, app.meta?.label) {
-        if (follow && items.isNotEmpty()) list.scrollToItem(items.size + 1, 0)
+    // Steered while the agent works: greyed at the end until the agent takes them in.
+    // Queued ones wait in the tray above the composer (QueueTray) for the task's end (#433).
+    val pending = app.meta?.steer.orEmpty()
+    LaunchedEffect(tail, running, app.meta?.label, pending.size, follow) {
+        if (follow && items.isNotEmpty()) list.scrollToItem(items.size + 1 + pending.size, 0)
+    }
+    // Items from fresh on arrived after the chat opened; older ones loaded above reset it.
+    var fresh by remember(app.current) { mutableIntStateOf(items.size) }
+    val appeared = remember(app.current) { mutableSetOf<Int>() }
+    val first = items.firstOrNull()
+    LaunchedEffect(first) { fresh = items.size; appeared.clear() }
+    var referencing by remember { mutableStateOf<String?>(null) } // an issue or pull request cited, being read (#698)
+    referencing?.let { ref ->
+        // #12 is the project's repository: the chat's project, a worktree's own.
+        val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject ?: app.workspace
+        ReferenceSheet(app, app.worktrees[workspace] ?: workspace, ref) { referencing = null }
     }
     LazyColumn(
         state = list, modifier = Modifier.fillMaxSize(),
@@ -636,46 +848,138 @@ private fun Transcript(app: RemoteApp, running: Boolean, onTool: (Item) -> Unit)
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         itemsIndexed(items, contentType = { _, item -> item.kind }) { index, item ->
-            Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-                when (item.kind) {
-                    "user" -> UserBubble(item, images = { if (item.images > 0) ItemImages(app, app.firstItem + index, item.images) }) {
-                        MessageActions(app, item, running) { editing = app.firstItem + index to item.text }
-                    }
-                    "assistant" -> Column {
-                        Markdown(item.text)
-                        // One Copy per finished answer: under its last text, not while it runs.
-                        val endsTurn = (index + 1 until items.size).takeWhile { items[it].kind != "user" }.none { items[it].kind == "assistant" }
-                        if (endsTurn && !(running && index > lastUser)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CopyChip { answerText(items, index) }
-                                MessageActions(app, item, running) { app.retryMessage(index) }
+            // A message that arrives while the chat is on screen rises into place; those already there do not move.
+            val rise = remember { index >= fresh && appeared.add(index) }
+            Box(Modifier.fillMaxWidth().appear(rise), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                    when (item.kind) {
+                        "user" -> if (item.fromId.isNotEmpty()) FromChatCard(item) { app.open(item.fromId) } else Column {
+                            // The question this message answers stays above it.
+                            WrapUp.answered(items, index)?.let { NextStepCard(it, null, item.text); Spacer(Modifier.height(12.dp)) }
+                            UserBubble(item, images = { if (item.images > 0) ItemImages(app, app.firstItem + index, item.images) }) {
+                                MessageActions(app, item, running) { editing = app.firstItem + index to item.text }
                             }
                         }
+                        "assistant" -> Column {
+                            Markdown(item.text, onCite = onCite, onRef = { referencing = it })
+                            // One Copy per finished answer: under its last text, not while it runs.
+                            val endsTurn = (index + 1 until items.size).takeWhile { items[it].kind != "user" }.none { items[it].kind == "assistant" }
+                            if (endsTurn && !(running && index > lastUser)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CopyChip { answerText(items, index) }
+                                    MessageActions(app, item, running) { app.retryMessage(index) }
+                                }
+                            }
+                        }
+                        "tool" -> if (!WrapUp.isTool(item.tool)) Column { // a wrap_up is drawn as the next-step card
+                            ToolRow(item) { onTool(item) }
+                            if (item.tool == "imagegen" && item.state == "running") {
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                        .background(Palette.code).padding(20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    WorkRing("wait", 28.dp)
+                                    Text("Creating your image…", style = Type.body)
+                                }
+                            }
+                            // What the tool showed the model (a screenshot), as Codex shows it.
+                            if (item.images > 0) ItemImages(app, app.firstItem + index, item.images, Modifier.padding(start = 32.dp, top = 2.dp))
+                        }
+                        "error" -> Column {
+                            // The user's Stop (agent.StoppedText) is not a failure (#687).
+                            Text(item.text, style = Type.body.copy(color = if (item.text == STOPPED_TEXT) Palette.muted else Palette.danger))
+                            if (!(running && index > lastUser)) MessageActions(app, item, running) { app.retryMessage(index) }
+                        }
+                        "note" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                liveNote(item), style = Type.caption, textAlign = TextAlign.Center,
+                                // Another chat's report opens that chat.
+                                modifier = Modifier.fillMaxWidth().then(
+                                    if (item.fromId.isEmpty()) Modifier else Modifier.clickable(onClickLabel = "Open the chat") { app.open(item.fromId) }
+                                ),
+                            )
+                            // A compaction of 1loop's: its context before and after (#697).
+                            if (compactionNote(item)) Text(
+                                "Compare", style = Type.caption.copy(color = Palette.amber),
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { comparing = item.text }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
-                    "tool" -> Column {
-                        ToolRow(item) { onTool(item) }
-                        // What the tool showed the model (a screenshot), as Codex shows it.
-                        if (item.images > 0) ItemImages(app, app.firstItem + index, item.images, Modifier.padding(start = 32.dp, top = 2.dp))
-                    }
-                    "error" -> Column {
-                        Text(item.text, style = Type.body.copy(color = Palette.danger))
-                        if (!(running && index > lastUser)) MessageActions(app, item, running) { app.retryMessage(index) }
-                    }
-                    "note" -> Text(item.text, style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 }
+        
+            }
+        }
+        // The turn's next-step card, under its last message until the user answers.
+        val live = WrapUp.live(items)
+        val liveChat = app.current
+        if (live != null) item {
+            Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                NextStepCard(live, onReply = { if (liveChat != null) app.reply(liveChat, it) else app.send(it) })
             }
         }
         item {
-            AnimatedVisibility(running, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(
+                running,
+                enter = fadeIn(motion(tween(180))) + expandVertically(motion(tween(180, easing = CssEase))),
+                exit = fadeOut(motion(tween(140))) + shrinkVertically(motion(tween(180, easing = CssEase))),
+            ) {
                 Row(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     WorkRing(app.meta?.mark?.ifEmpty { "wait" } ?: "wait", 38.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text(app.meta?.label.orEmpty(), style = Type.body.copy(color = Palette.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // Each new activity rises in as the last one rises out.
+                    AnimatedContent(
+                        app.meta?.label.orEmpty(), label = "status",
+                        transitionSpec = {
+                            (slideInVertically(motion(tween(180, easing = CssEase))) { it / 3 } + fadeIn(motion(tween(180)))) togetherWith
+                                (slideOutVertically(motion(tween(180, easing = CssEase))) { -it / 3 } + fadeOut(motion(tween(120))))
+                        },
+                    ) { label ->
+                        Text(label, style = Type.body.copy(color = Palette.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
+        items(pending.size) { i ->
+            Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) { PendingBubble(pending[i], running) }
+        }
     }
+    TranscriptFade(list)
+    JumpToEnd(shown = !follow && list.canScrollForward) { follow = true } // the effect above scrolls
     editing?.let { (index, text) -> EditSheet(text, onSend = { app.editMessage(index, it) }) { editing = null } }
+    comparing?.let { note -> app.current?.let { chat -> CompactionSheet(app, chat, note) { comparing = null } } }
+}
+
+// The jump to the end (#692, the desktop's #605): while the conversation is
+// scrolled up, a small round down arrow sits just above the composer, at its
+// right end. A tap brings the conversation back to its end and follows the
+// live answer again.
+@Composable
+private fun BoxScope.JumpToEnd(shown: Boolean, onJump: () -> Unit) {
+    AnimatedVisibility(
+        shown, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp),
+        enter = fadeIn(motion(tween(160))) + scaleIn(motion(tween(160)), initialScale = 0.8f),
+        exit = fadeOut(motion(tween(120))),
+    ) {
+        RoundButton(
+            Icons.arrowDown, Palette.surface, Palette.muted, description = "Jump to the end",
+            modifier = Modifier.border(1.dp, Palette.border, CircleShape), size = 34.dp, iconSize = 16.dp, onClick = onJump,
+        )
+    }
+}
+
+// The conversation fades under the composer instead of a hard edge, while
+// more of it lies below: scrolled to the end, nothing is hidden and nothing
+// is veiled. The fade waits a moment before it comes in: an answer being
+// written grows a frame before the view follows it, which must not flicker.
+@Composable
+private fun BoxScope.TranscriptFade(list: LazyListState) {
+    val more = list.canScrollForward
+    val shown = animateFloatAsState(if (more) 1f else 0f, if (more) tween(160, delayMillis = 90) else tween(120), label = "fade")
+    val fade = remember { Brush.verticalGradient(listOf(Color.Transparent, Palette.background)) }
+    // Drawn, not recomposed, at each frame of the transition.
+    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(18.dp).drawBehind { if (shown.value > 0f) drawRect(fade, alpha = shown.value) })
 }
 
 private fun answerText(items: List<Item>, index: Int): String {
@@ -688,11 +992,38 @@ private fun answerText(items: List<Item>, index: Int): String {
     return parts.joinToString("\n\n")
 }
 
+/** A message sent while the agent works: greyed until the agent takes it in at its next step. */
+@Composable
+private fun PendingBubble(text: String, running: Boolean) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Box(Modifier.widthIn(max = 560.dp).fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
+            Text(
+                text,
+                style = Type.body.copy(color = Palette.muted),
+                modifier = Modifier.background(Palette.raised.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                    .border(1.dp, Palette.borderSoft, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+        Text(
+            if (running) "Sent at the next step" else "Not sent yet",
+            style = Type.caption.copy(color = Palette.faint), modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+        )
+    }
+}
+
 @Composable
 private fun UserBubble(item: Item, images: @Composable () -> Unit = {}, actions: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         images()
-        if (item.text.isNotEmpty()) Box(Modifier.widthIn(max = 560.dp).fillMaxWidth(0.85f).padding(top = if (item.images > 0) 6.dp else 0.dp), contentAlignment = Alignment.CenterEnd) {
+        for (name in item.files) Row(
+            Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).background(Palette.raised)
+                .border(1.dp, Palette.border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.document, null, tint = Palette.muted, modifier = Modifier.size(16.dp))
+            Text(name, style = Type.small.copy(color = Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp).padding(start = 8.dp))
+        }
+        if (item.text.isNotEmpty()) Box(Modifier.widthIn(max = 560.dp).fillMaxWidth(0.85f).padding(top = if (item.images > 0 || item.files.isNotEmpty()) 6.dp else 0.dp), contentAlignment = Alignment.CenterEnd) {
             Text(
                 item.text,
                 style = Type.body,
@@ -720,9 +1051,13 @@ private fun ToolRow(item: Item, onClick: () -> Unit) {
             item.target, style = if (item.mono) Type.mono else Type.body.copy(fontSize = 14.sp), maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
         )
-        if (item.meta.isNotEmpty()) {
-            Spacer(Modifier.width(10.dp))
-            Text(item.meta, style = Type.caption.copy(fontSize = 12.5.sp, color = toneColor(item.tone)), maxLines = 1)
+        // The call's outcome (+3 −1, 2 s, Failed) slides in beside it as it ends.
+        AnimatedVisibility(
+            item.meta.isNotEmpty(),
+            enter = fadeIn(motion(tween(180))) + slideInHorizontally(motion(tween(180, easing = CssEase))) { -it / 4 },
+            exit = fadeOut(motion(tween(120))),
+        ) {
+            Text(item.meta, style = Type.caption.copy(fontSize = 12.5.sp, color = toneColor(item.tone)), maxLines = 1, modifier = Modifier.padding(start = 10.dp))
         }
     }
 }
@@ -760,70 +1095,121 @@ private fun Composer(app: RemoteApp, running: Boolean) {
         steps++
     }
     var models by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) app.attach(uris, project)
+    // The message box as a tall editor over the chat, its lines numbered (#33):
+    // the same draft; sending it, its button or Back put it back.
+    var editor by remember { mutableStateOf(false) }
+    BackHandler(enabled = editor) { editor = false }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val editorScroll = rememberScrollState()
+    // An "@" mention being typed: the chat's mentions, asked once the menu opens.
+    val typing = mentionTyped(value)
+    var mentions by remember(app.current, app.server) { mutableStateOf<List<Mention>?>(null) }
+    var mentionsFailed by remember(app.current, app.server) { mutableStateOf(false) } // asked again at the next "@"
+    // A mention picked with the keyboard closed: the field takes the focus
+    // back with the cursor after it (a tap would put it before the space).
+    val promptFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(typing != null, app.current, app.server) {
+        if (typing != null && mentions == null) {
+            mentionsFailed = false
+            runCatching { app.mentions(app.current) }.onSuccess { mentions = it }.onFailure { mentionsFailed = true }
+        }
     }
     // Another chat may be in another project: keep only the files its message can carry.
     // An open chat is judged by its own workspace, once known; a new one by the project chosen.
     val chatWorkspace = app.current?.let { id -> app.chats.firstOrNull { it.id == id }?.workspace }
     LaunchedEffect(app.current, chatWorkspace, project) {
         when {
-            app.current == null -> app.retainAttachments(project ?: app.workspace)
-            chatWorkspace != null -> app.retainAttachments(chatWorkspace)
+            app.current == null -> app.retainAttachments(draft, project ?: app.workspace)
+            chatWorkspace != null -> app.retainAttachments(draft, chatWorkspace)
             // Not listed yet: nothing is removed on a guess.
         }
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val border by animateColorAsState(if (focused) Palette.borderHot else Palette.border, tween(160), label = "card")
+    val border by animateColorAsState(if (focused) Palette.borderHover else Palette.overlay.copy(alpha = 0.11f), tween(160), label = "card")
     Column(
-        Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp).padding(bottom = 10.dp),
+        Modifier.fillMaxWidth().then(if (editor) Modifier.fillMaxHeight() else Modifier)
+            .animateContentSize(tween(280, easing = FastOutSlowInEasing))
+            .navigationBarsPadding().imePadding().padding(horizontal = 12.dp).padding(bottom = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val meta = app.meta
-        if (meta != null && (meta.queue.isNotEmpty() || meta.steer.isNotEmpty())) QueueTray(meta)
+        if (typing != null && !mentionsFailed) {
+            val matches = mentions?.let { matchMentions(it, typing.second) }
+            if (matches == null || matches.isNotEmpty()) {
+                MentionTray(matches) {
+                    edit(completeMention(value, typing.first, it.name))
+                    promptFocus.requestFocus()
+                    keyboard?.show()
+                }
+            }
+        }
+        if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
+        // The chat's question waits here, above the composer; Answer opens its sheet.
+        app.current?.let { app.questions[it] }?.takeIf { it.id !in app.questionsOpen }?.let { request ->
+            QuestionTray(request) { app.questionsOpen.add(request.id) }
+        }
         app.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), modifier = Modifier.padding(bottom = 6.dp)) }
         // The desktop's context line: the project and the computer.
         Row(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             ProjectChip(app, project) {
-                if (it != project) app.clearAttachments() // sent to the other project's folder
-                app.selectProject(it)
+                app.selectProject(it) // the files picked stay with this project's draft
             }
             Spacer(Modifier.width(4.dp))
-            Icon(Icons.computer, null, tint = Palette.muted, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(app.server?.name.orEmpty(), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            TargetChip(app)
         }
         Column(
-            Modifier.widthIn(max = 760.dp).fillMaxWidth().background(Palette.surface, RoundedCornerShape(18.dp))
+            // Focused, the card lifts in a soft amber glow.
+            Modifier.widthIn(max = 760.dp).fillMaxWidth().then(if (editor) Modifier.weight(1f) else Modifier)
+                .shadow(animateDpAsState(if (focused) 14.dp else 0.dp, tween(220), label = "glow").value, RoundedCornerShape(18.dp), ambientColor = Palette.amber, spotColor = Palette.amber)
+                .background(Palette.surface, RoundedCornerShape(18.dp))
+                // Glass catching the light: a sheen over its upper half, a hairline edge.
+                .background(Brush.verticalGradient(listOf(Palette.overlay.copy(alpha = 0.06f), Color.Transparent)), RoundedCornerShape(18.dp))
                 .border(1.dp, border, RoundedCornerShape(18.dp)).padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 8.dp),
         ) {
-            if (app.attachments.isNotEmpty()) AttachmentTray(app)
-            BasicTextField(
-                value, ::edit,
-                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp, end = 6.dp).onPreviewKeyEvent { event ->
-                    // A hardware keyboard: Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, as on the desktop.
-                    if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed) false
-                    else when {
-                        event.key == Key.Z && !event.isShiftPressed -> { walk(true); true }
-                        event.key == Key.Y || (event.key == Key.Z && event.isShiftPressed) -> { walk(false); true }
-                        else -> false
-                    }
-                },
-                textStyle = Type.body, cursorBrush = SolidColor(Palette.amber), maxLines = 8, interactionSource = interaction,
-                decorationBox = { inner ->
-                    Box {
-                        if (text.isEmpty()) Text(if (running) "Queue a message…" else "Describe what you want to build…", style = Type.body.copy(color = Palette.faint))
-                        inner()
-                    }
-                },
-            )
+            val staged = app.staged(draft)
+            if (staged.isNotEmpty()) AttachmentTray(app, staged)
+            Row(if (editor) Modifier.weight(1f) else Modifier) {
+                // Open, the text and its line numbers scroll together.
+                Row(Modifier.weight(1f).then(if (editor) Modifier.verticalScroll(editorScroll) else Modifier)) {
+                    if (editor) LineGutter(text, textLayout)
+                    BasicTextField(
+                        value, ::edit,
+                        Modifier.weight(1f).padding(top = 8.dp, bottom = 6.dp, end = 6.dp).focusRequester(promptFocus).onPreviewKeyEvent { event ->
+                            // A hardware keyboard: Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, as on the desktop.
+                            if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed) false
+                            else when {
+                                event.key == Key.Z && !event.isShiftPressed -> { walk(true); true }
+                                event.key == Key.Y || (event.key == Key.Z && event.isShiftPressed) -> { walk(false); true }
+                                else -> false
+                            }
+                        },
+                        textStyle = Type.body, cursorBrush = SolidColor(Palette.amber), maxLines = if (editor) Int.MAX_VALUE else 8, interactionSource = interaction,
+                        onTextLayout = { textLayout = it },
+                        decorationBox = { inner ->
+                            Box {
+                                if (text.isEmpty()) Text(if (running) "Queue a message…" else "Describe what you want to build…", style = Type.body.copy(color = Palette.faint))
+                                inner()
+                            }
+                        },
+                    )
+                }
+                RoundButton(
+                    if (editor) Icons.collapseEditor else Icons.expandEditor, Color.Transparent, Palette.faint, size = 30.dp, iconSize = 15.dp,
+                    description = if (editor) "Back to the message box" else "Expand the editor",
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    editor = !editor
+                    promptFocus.requestFocus()
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // The chips take what the buttons leave, and the buttons sit
                 // against the right edge: a long model name shrinks, not them.
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     if (app.attachmentsEnabled) {
-                        RoundButton(Icons.plus, Color.Transparent, Palette.muted, size = 32.dp, iconSize = 18.dp, description = "Attach files") { picker.launch(arrayOf("*/*")) }
+                        AttachButton(app, project) // the media sheet (MediaSheet.kt)
                     }
                     ApprovalChip(app)
                     Spacer(Modifier.width(4.dp))
@@ -834,11 +1220,10 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                     if (history.undo.isNotEmpty()) RoundButton(Icons.undo, Color.Transparent, Palette.muted, size = 32.dp, iconSize = 17.dp, description = "Undo") { walk(true) }
                     if (history.redo.isNotEmpty()) RoundButton(Icons.redo, Color.Transparent, Palette.muted, size = 32.dp, iconSize = 17.dp, description = "Redo") { walk(false) }
                 }
-                val meta = app.meta
-                ContextRing(meta?.used?.takeIf { app.current != null } ?: 0, meta?.window?.takeIf { app.current != null && it > 0 } ?: app.defaultWindow)
                 // Not while a file is still on its way, or one failed and is still listed.
-                val blocked = app.attachments.any { it.sending || it.problem != null }
-                val ready = !blocked && (text.isNotBlank() || app.attachments.isNotEmpty())
+                val staged = app.staged(draft)
+                val blocked = staged.any { it.sending || it.problem != null }
+                val ready = !blocked && (text.isNotBlank() || staged.isNotEmpty())
                 val send = { mode: String ->
                     if (ready) {
                         app.send(text, mode, project)
@@ -847,16 +1232,23 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                         app.drafts.save(draft, "")
                         value = TextFieldValue("")
                         steps++
+                        editor = false
                     }
                 }
                 if (running) {
                     if (ready) {
-                        RoundButton(Icons.arrowTurn, Palette.raised, Palette.amber, size = 36.dp, iconSize = 18.dp, description = "Steer now") { send("steer") }
+                        // With text, the right end sends as it always does, here
+                        // queueing for when the task ends (#433); Stop steps aside so
+                        // that a tap where Send usually is never stops the run (#688).
+                        // The arrow joins the running task at its next step, shown greyed until then.
+                        RoundButton(Icons.close, Palette.raised, Palette.text, size = 36.dp, iconSize = 18.dp, description = "Stop") { app.stop() }
                         Spacer(Modifier.width(8.dp))
-                        RoundButton(Icons.send, Palette.amber, Palette.ink, size = 36.dp, description = "Queue") { send("queue") }
+                        RoundButton(Icons.arrowTurn, Palette.raised, Palette.text, size = 36.dp, iconSize = 18.dp, description = "Steer: send at the next step") { send("steer") }
                         Spacer(Modifier.width(8.dp))
+                        RoundButton(Icons.send, Palette.amber, Palette.ink, size = 36.dp, description = "Queue: send when the task ends") { send("queue") }
+                    } else {
+                        RoundButton(Icons.close, Palette.text, Palette.ink, size = 36.dp, iconSize = 18.dp, description = "Stop") { app.stop() }
                     }
-                    RoundButton(Icons.close, Palette.text, Palette.ink, size = 36.dp, iconSize = 18.dp, description = "Stop") { app.stop() }
                 } else {
                     RoundButton(Icons.send, if (ready) Palette.amber else Palette.raised, if (ready) Palette.ink else Palette.faint, size = 36.dp, description = "Send") { send("send") }
                 }
@@ -880,15 +1272,56 @@ private fun ProjectChip(app: RemoteApp, chosen: String?, onChoose: (String) -> U
         ) {
             Icon(Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(projectName(path), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+            val machine = app.machineOf(path.takeIf { it != NO_FOLDER })
+            Text(app.folderName(path) + (machine?.let { " · on ${it.label}" } ?: ""), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
         }
-        DropdownMenu(open, { open = false }, containerColor = Palette.popover) {
+        if (open) GlassMenuOpen()
+        DropdownMenu(open, { open = false }, containerColor = Color.Transparent, modifier = Modifier.glassMenu(Palette.popover), border = GlassEdge, shape = GlassMenuShape) {
             for (p in app.projects) DropdownMenuItem(
-                text = { Text(projectName(p), style = Type.body) },
+                text = { Text(projectName(p) + (app.machineOf(p)?.let { " · on ${it.label}" } ?: ""), style = Type.body) },
                 onClick = { onChoose(p); open = false },
                 leadingIcon = { Icon(if (p == path) Icons.check else Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp)) },
             )
+            DropdownMenuItem(
+                text = { Text("No folder", style = Type.body) },
+                onClick = { onChoose(NO_FOLDER); open = false },
+                leadingIcon = { Icon(if (path == NO_FOLDER) Icons.check else Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp)) },
+            )
             if (app.projectManagement) DropdownMenuItem(text = { Text("Add project…", style = Type.body) }, onClick = { open = false; app.projectsOpen = true })
+        }
+    }
+}
+
+// The target a new chat runs on: another linked one can be picked, which
+// opens it with the same choice of folder when it has it (no folder stays
+// no folder). An open chat stays on its own.
+@Composable
+private fun TargetChip(app: RemoteApp) {
+    var open by remember { mutableStateOf(false) }
+    val here = app.server
+    val icon = { kind: TargetKind -> when (kind) { TargetKind.Phone -> Icons.phone; TargetKind.Desktop -> Icons.computer; TargetKind.Server -> Icons.server } }
+    val others = app.linked.filter { it.key != here?.key }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = app.current == null && others.isNotEmpty()) { open = true }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon(here?.targetKind ?: TargetKind.Desktop), null, tint = Palette.muted, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (here?.localPhone == true) "This phone" else here?.name.orEmpty(), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (open) GlassMenuOpen()
+        DropdownMenu(open, { open = false }, containerColor = Color.Transparent, modifier = Modifier.glassMenu(Palette.popover), border = GlassEdge, shape = GlassMenuShape) {
+            for (target in others) DropdownMenuItem(
+                text = { Text(target.name + if (app.reaches[target.key] == Reach.Offline) " · ${offlineMark(target.kind)}" else "", style = Type.body) },
+                onClick = {
+                    open = false
+                    app.clearAttachments() // sent to this target's folder
+                    app.openOn(target.key, app.selectedProject.takeIf { it == NO_FOLDER })
+                },
+                leadingIcon = { Icon(icon(target.kind), null, tint = Palette.muted, modifier = Modifier.size(16.dp)) },
+            )
         }
     }
 }
@@ -900,12 +1333,24 @@ private fun QueueTray(meta: Meta) {
             .border(1.dp, Palette.borderSoft, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            if (meta.queue.isEmpty()) "Steering the current task" else "${meta.queue.size} queued" + if (meta.steer.isNotEmpty()) " · ${meta.steer.size} steering" else "",
-            style = Type.caption.copy(color = Palette.muted),
-        )
-        for (s in meta.steer) QueueLine(s, null)
+        Text("${meta.queue.size} queued for the next turn", style = Type.caption.copy(color = Palette.muted))
         meta.queue.forEachIndexed { i, q -> QueueLine(q, i + 1) }
+    }
+}
+
+@Composable
+private fun QuestionTray(request: Questions, onOpen: () -> Unit) {
+    Row(
+        Modifier.widthIn(max = 728.dp).fillMaxWidth().background(Palette.popover, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .border(1.dp, Palette.borderHover, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            request.questions.firstOrNull()?.text ?: "1loop has a question", style = Type.body.copy(fontSize = 14.sp, color = Palette.muted),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Pill("Answer", primary = true, onClick = onOpen)
     }
 }
 
@@ -928,7 +1373,8 @@ private fun QueueLine(text: String, number: Int?) {
 @Composable
 private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
     val args = remember(item.args) { runCatching { JSONObject(item.args) }.getOrDefault(JSONObject()) }
-    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassBackdrop()
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.forTool(item.tool), null, tint = Palette.text, modifier = Modifier.size(20.dp))
@@ -945,10 +1391,11 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                     else -> "Done" to Palette.added
                 }
                 Text(status, style = Type.small.copy(color = color))
-                if (item.tool == "edit_file" && item.meta.isNotEmpty()) Text(item.meta, style = Type.small.copy(color = Palette.added))
+                if (item.diff.isNotEmpty() && item.failed.isEmpty() && item.meta.isNotEmpty()) Text(item.meta, style = Type.small.copy(color = Palette.added))
                 if (item.millis > 0) Text(elapsed(item.millis), style = Type.small)
             }
-            if (item.tool != "shell" && item.args.isNotBlank()) CodeWell(toolPreviewText(item.args), "Arguments", wrap = true)
+            if (item.questions.isNotEmpty()) QuestionsPreview(item.questions, item.state != "done")
+            else if (item.tool != "shell" && item.args.isNotBlank()) CodeWell(toolPreviewText(item.args), "Arguments", wrap = true)
             val at = app.items.indexOf(item)
             if (item.images > 0 && at >= 0) ItemImages(app, app.firstItem + at, item.images)
             val running = item.state != "done"
@@ -957,10 +1404,11 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                     CodeWell(args.optString("command"), "Command", wrap = true)
                     Section("Output", item.text, if (running) "Waiting for the result…" else "No output")
                 }
-                "edit_file" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Text("No diff recorded", style = Type.small)
+                "edit_file", "apply_patch" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Text("No diff recorded", style = Type.small)
                 "read_file" -> Section("Content", item.text, if (running) "Waiting for the result…" else "Empty file")
                 "list_directory" -> Section("Entries", item.text, if (running) "Waiting for the result…" else "Empty directory")
-                else -> Section("Output", item.text, "No output")
+                "memory" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Section("Memory", item.text, if (running) "Waiting for the result…" else "Nothing saved")
+                else -> if (item.questions.isEmpty()) Section("Output", item.text, "No output") // a question call: its answers are above
             }
             if (item.failed.isNotEmpty() && item.failed != "Stopped") CodeWell(item.failed, "Error", wrap = true)
         }
@@ -978,16 +1426,21 @@ private fun elapsed(ms: Long) = when {
     else -> "${ms / 60000}m ${(ms / 1000 % 60).toString().padStart(2, '0')}s"
 }
 
-// The model's questions: an option per question, or the user's own words
-// on the "Other" line; sent once every question has an answer.
+// The model's questions, one at a time: each option a choice card, then the
+// user's own words in the "Other" field; the send button says what is still
+// missing until every question has an answer.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuestionSheet(app: RemoteApp, request: Questions) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { true })
     val title = app.chats.firstOrNull { it.id == request.chat }?.title.orEmpty()
-    val answers = remember(request.id) { mutableStateMapOf<String, String>() }
-    val others = remember(request.id) { mutableStateMapOf<String, String>() }
-    ModalBottomSheet(onDismissRequest = {}, sheetState = state, containerColor = Palette.surface) {
+    val draft = app.questionDraft(request) // survives the sheet being set aside
+    val index = draft.page.coerceIn(0, (request.questions.size - 1).coerceAtLeast(0))
+    val question = request.questions.getOrNull(index) ?: return
+    // Closing (swipe, back, outside tap) puts the questions back above the
+    // composer: the run keeps waiting for them.
+    GlassBackdrop()
+    ModalBottomSheet(onDismissRequest = { app.questionsOpen.remove(request.id) }, sheetState = state, containerColor = Palette.surface, scrimColor = GlassScrim) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WorkRing("approval", 34.dp)
@@ -997,33 +1450,87 @@ private fun QuestionSheet(app: RemoteApp, request: Questions) {
                     Text(title, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            for (question in request.questions) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (question.header.isNotEmpty()) Text(question.header.uppercase(), style = Type.caption.copy(color = Palette.faint, fontWeight = FontWeight.SemiBold))
-                    Text(question.text, style = Type.body)
-                    for (option in question.options) {
-                        val selected = answers[question.id] == option.label
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (selected) Palette.selected else Color.Transparent)
-                                .clickable { answers[question.id] = option.label; others.remove(question.id) }.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(option.label, style = Type.body.copy(fontSize = 14.5.sp))
-                                if (option.description.isNotEmpty()) Text(option.description, style = Type.caption.copy(color = Palette.muted))
-                            }
-                            if (selected) Icon(Icons.check, null, tint = Palette.amber, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Field(others[question.id].orEmpty(), { text ->
-                        others[question.id] = text
-                        if (text.isNotBlank()) answers[question.id] = Questions.OTHER + text.trim() else if (answers[question.id]?.startsWith(Questions.OTHER) == true) answers.remove(question.id)
-                    }, "Other: your own answer", KeyboardType.Text)
+            QuestionPage(request, question, index, draft)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (index > 0) Pill("Back") { draft.page = index - 1 }
+                Spacer(Modifier.weight(1f))
+                if (index + 1 < request.questions.size) Pill("Next") { draft.page = index + 1 }
+                val missing = draft.firstMissing(request)
+                // Until all are answered it names what is missing, and takes the user there.
+                Pill(draft.sendLabel(request), primary = missing < 0) {
+                    if (missing >= 0) draft.page = missing else app.answer(request, draft.answers(request))
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Pill("Send answers", primary = true, enabled = request.questions.all { answers.containsKey(it.id) }) { app.answer(request, answers.toMap()) }
+        }
+    }
+}
+
+/** A question: its header as a tag and its place among the others, the question, its options and Other. */
+@Composable
+private fun QuestionPage(request: Questions, question: Question, index: Int, draft: QuestionDraft) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (question.header.isNotEmpty()) Tag(question.header, Palette.muted, Palette.selected)
+            Spacer(Modifier.weight(1f))
+            if (request.questions.size > 1) Text("${index + 1}/${request.questions.size}", style = Type.caption.copy(color = Palette.muted))
+        }
+        Text(question.text, style = Type.body.copy(fontWeight = FontWeight.SemiBold))
+        Text(if (question.multiSelect) "Pick any that apply, or add your own" else "Pick one, or write your own", style = Type.caption.copy(color = Palette.faint))
+        val chosen = draft.picked[question.id].orEmpty()
+        for (option in question.options) {
+            val (label, recommended) = recommendedLabel(option.label)
+            ChoiceCard(option.label in chosen, question.multiSelect, onClick = { draft.pick(question, option.label) }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(label, style = Type.body.copy(fontSize = 14.5.sp), modifier = Modifier.weight(1f, fill = false))
+                    if (recommended) Tag("Recommended", Palette.amber, Palette.amber.copy(alpha = 0.14f))
+                }
+                if (option.description.isNotEmpty()) Text(option.description, style = Type.caption.copy(color = Palette.muted))
             }
+        }
+        val own = draft.others[question.id].orEmpty()
+        val focus = remember { FocusRequester() }
+        ChoiceCard(own.isNotBlank(), question.multiSelect, onClick = { focus.requestFocus() }) {
+            Field(own, { draft.write(question, it) }, "Other: type your own answer", KeyboardType.Text, Modifier.focusRequester(focus))
+        }
+    }
+}
+
+/** A small rounded label: a question's header, the Recommended badge. */
+@Composable
+fun Tag(text: String, ink: Color, fill: Color) {
+    Text(
+        text, style = Type.caption.copy(fontSize = 11.sp, color = ink, fontWeight = FontWeight.SemiBold),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(fill).padding(horizontal = 7.dp, vertical = 2.dp),
+    )
+}
+
+/** An option: a radio (a checkbox on a multi-select) beside its content, lit with the accent once picked. */
+@Composable
+fun ChoiceCard(picked: Boolean, multi: Boolean, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(if (picked) Palette.amber.copy(alpha = 0.10f) else Palette.code)
+            .border(1.dp, if (picked) Palette.amber else Palette.border, shape)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChoiceMark(picked, multi)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@Composable
+private fun ChoiceMark(picked: Boolean, multi: Boolean) {
+    val shape = if (multi) RoundedCornerShape(4.dp) else CircleShape
+    Box(
+        Modifier.size(18.dp).clip(shape).background(if (multi && picked) Palette.amber else Color.Transparent)
+            .border(1.5.dp, if (picked) Palette.amber else Palette.borderHover, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            multi && picked -> Icon(Icons.check, null, tint = Palette.ink, modifier = Modifier.size(14.dp))
+            picked -> Box(Modifier.size(9.dp).clip(CircleShape).background(Palette.amber))
         }
     }
 }
@@ -1031,9 +1538,13 @@ private fun QuestionSheet(app: RemoteApp, request: Questions) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ApprovalSheet(app: RemoteApp, approval: Approval) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { true })
+    var reviewing by remember(approval.id) { mutableStateOf(false) }
+    if (reviewing) return ReviewSheet(app, approval) { reviewing = false }
+    // Only Deny or Allow close it: a hidden sheet left in place would block every touch.
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden })
     val title = app.chats.firstOrNull { it.id == approval.chat }?.title.orEmpty()
-    ModalBottomSheet(onDismissRequest = {}, sheetState = state, containerColor = Palette.surface) {
+    GlassBackdrop()
+    ModalBottomSheet(onDismissRequest = {}, sheetState = state, containerColor = Palette.surface, scrimColor = GlassScrim) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WorkRing("approval", 34.dp)
@@ -1043,10 +1554,13 @@ private fun ApprovalSheet(app: RemoteApp, approval: Approval) {
                     Text(title, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text("1loop needs your approval to perform this action on the computer.", style = Type.small)
+            // Named after the target: a server or this phone may run it, not always a computer (#689).
+            Text(app.server?.name?.let { "1loop needs your approval to do this on $it." } ?: "1loop needs your approval to do this.", style = Type.small)
             CodeWell(approval.preview, "Preview", diff = approval.preview.startsWith("---"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 Pill("Deny") { app.answer(approval, false) }
+                // An edit: its files read whole and changed before approving (#690).
+                if (approval.review) Pill("Review…") { reviewing = true }
                 Pill("Allow", primary = true) { app.answer(approval, true) }
             }
         }
@@ -1093,7 +1607,8 @@ private fun ActionChip(icon: ImageVector, label: String, onClick: () -> Unit) {
 private fun EditSheet(original: String, onSend: (String) -> Unit, onDone: () -> Unit) {
     var text by remember { mutableStateOf(original) }
     val focus = remember { FocusRequester() }
-    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    GlassBackdrop()
+    ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding()) {
             Text("Edit message", style = Type.title)
             Spacer(Modifier.height(6.dp))
@@ -1122,3 +1637,43 @@ internal fun toolPreviewText(text: String): String = runCatching {
         else -> text
     }
 }.getOrDefault(text)
+
+/** Another chat's message: a card under its sender's title, which opens the sender, apart from the user's own bubbles (no Edit, no Retry). */
+@Composable
+private fun FromChatCard(item: Item, onOpen: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.code)
+                .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "From the chat “${item.fromTitle}”", style = Type.caption.copy(color = Palette.amber), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(onClickLabel = "Open the chat that sent it", onClick = onOpen),
+            )
+            Text(item.text, style = Type.body)
+        }
+        CopyChip { item.text }
+    }
+}
+
+// The open editor's line numbers: a line that wraps over several rows has its
+// number on its first row, read from the text's own layout.
+@Composable
+private fun LineGutter(text: String, layout: TextLayoutResult?) {
+    val lines = text.split('\n')
+    val digits = lines.size.toString().length.coerceAtLeast(2)
+    Box(Modifier.width((digits * 9 + 12).dp).padding(top = 8.dp)) {
+        if (layout == null) return@Box
+        var offset = 0
+        lines.forEachIndexed { index, line ->
+            val row = layout.getLineForOffset(offset.coerceAtMost(text.length))
+            val top = layout.getLineTop(row).toInt()
+            Text(
+                "${index + 1}", style = Type.body.copy(color = Palette.faint, fontFamily = FontFamily.Monospace), textAlign = TextAlign.End, maxLines = 1,
+                modifier = Modifier.fillMaxWidth().padding(end = 8.dp).offset { IntOffset(0, top) },
+            )
+            offset += line.length + 1
+        }
+    }
+}

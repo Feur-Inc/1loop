@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // Terminal Use on the desktop: the model's terminal tools act on the chat's
@@ -48,8 +50,7 @@ func (terminal *panelTerminal) read(offset, limit int64) string {
 	terminal.mu.Lock()
 	defer terminal.mu.Unlock()
 	first := terminal.total - int64(len(terminal.output))
-	offset = max(first, min(offset, terminal.total))
-	end := min(terminal.total, offset+limit)
+	offset, end := agent.TerminalSpan(terminal.output, terminal.total, offset, limit)
 	data, _ := json.Marshal(map[string]any{
 		"session_id":     terminal.id,
 		"cwd":            terminal.dir,
@@ -60,6 +61,27 @@ func (terminal *panelTerminal) read(offset, limit int64) string {
 		"exit_code":      terminal.exit,
 	})
 	return string(data)
+}
+
+// command is terminal_command's result: what the shell wrote since offset,
+// when command was sent.
+func (terminal *panelTerminal) command(command string, offset int64) string {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	first := terminal.total - int64(len(terminal.output))
+	offset = max(first, offset)
+	result := agent.TerminalCommandResult(command, terminal.output[offset-first:], offset)
+	result["session_id"], result["cwd"], result["exit_code"], result["total"], result["available_from"] = terminal.id, terminal.dir, terminal.exit, terminal.total, first
+	data, _ := json.Marshal(result)
+	return string(data)
+}
+
+// since is what the shell wrote from offset on.
+func (terminal *panelTerminal) since(offset int64) []byte {
+	terminal.mu.Lock()
+	defer terminal.mu.Unlock()
+	first := terminal.total - int64(len(terminal.output))
+	return append([]byte(nil), terminal.output[max(first, offset)-first:]...)
 }
 
 func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
@@ -78,9 +100,35 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 		if err := decoder.Decode(&args); err != nil {
 			return agent.PanelToolResult{}, err
 		}
+		// The folder of a new terminal is resolved first, outside the UI
+		// thread: on an SSH machine it is looked up there.
+		dir := ""
+		if name == "terminal_tabs" && args.Action == "open" {
+			var workspace string
+			var machine agent.Machine
+			missing := false
+			ui.onUI(ctx, func() {
+				workspace = chat.Config.Workspace
+				if id := chat.Config.MachineID; id != "" {
+					if found := ui.machineFor(id); found != nil {
+						machine = found
+					} else {
+						missing = true
+					}
+				}
+			})
+			if missing {
+				return agent.PanelToolResult{}, fmt.Errorf("This conversation's SSH machine is no longer in Settings → General")
+			}
+			var err error
+			if dir, err = agent.TerminalDir(ctx, machine, workspace, args.Cwd); err != nil {
+				return agent.PanelToolResult{}, err
+			}
+		}
 		var term *panelTerminal
 		var problem error
 		var list []map[string]any
+		var ids []string
 		var screen image.Image
 		ui.onUI(ctx, func() {
 			panel := ui.panel
@@ -93,22 +141,14 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 			for i, tab := range tabs {
 				if tab.terminal != nil {
 					list = append(list, map[string]any{"session_id": tab.terminal.id, "cwd": tab.terminal.dir})
+					ids = append(ids, tab.terminal.id)
 					if tab.terminal.id == args.SessionID {
 						at = i
 					}
 				}
 			}
 			if args.SessionID == "" {
-				if active >= 0 && active < len(tabs) && tabs[active].terminal != nil {
-					at = active
-				} else {
-					for i := len(tabs) - 1; i >= 0; i-- {
-						if tabs[i].terminal != nil {
-							at = i
-							break
-						}
-					}
-				}
+				at = toolTab(tabs, active, state.lastTerminal, terminalID)
 			}
 			update := func() {
 				state.tabs, state.active, state.open = tabs, active, true
@@ -127,14 +167,7 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 				case "list":
 					return
 				case "open":
-					dir := chat.Config.Workspace
-					if args.Cwd != "" {
-						dir, problem = agent.WorkspacePath(dir, args.Cwd)
-						if problem != nil {
-							return
-						}
-					}
-					tab, err := panel.terminalTab(dir)
+					tab, err := panel.terminalTab(dir, chat.Config.MachineID)
 					if err != nil {
 						problem = err
 						return
@@ -143,12 +176,12 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 					at = len(tabs) - 1
 				case "close":
 					if at < 0 {
-						problem = fmt.Errorf("No terminal with this ID in this chat")
+						problem = agent.NoTerminal(args.SessionID, ids)
 						return
 					}
 					tabs[at].dispose()
 					tabs = append(tabs[:at], tabs[at+1:]...)
-					active = min(active, len(tabs)-1)
+					active = activeAfterClose(active, at, len(tabs))
 					update()
 					return
 				case "select":
@@ -158,10 +191,14 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 				}
 			}
 			if at < 0 {
-				problem = fmt.Errorf("No terminal in this chat; open one with terminal_tabs first")
+				problem = agent.NoTerminal(args.SessionID, ids)
 				return
 			}
 			term = tabs[at].terminal
+			state.lastTerminal = term.id
+			if name == "terminal_read" {
+				return // reading its output doesn't change the tab on show
+			}
 			active = at
 			update()
 			if name == "terminal_screen" {
@@ -226,9 +263,8 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 		switch name {
 		case "terminal_command":
 			text = args.Command + "\r"
-		case "terminal_write":
+		case "terminal_write", "terminal_keys": // terminal_write's text, then its keys (terminal_keys in chats before #447)
 			text = args.Text
-		case "terminal_keys":
 			for _, name := range args.Keys {
 				key, err := agent.TerminalKey(name)
 				if err != nil {
@@ -249,16 +285,23 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 		if _, err := io.WriteString(term.file, text); err != nil {
 			return agent.PanelToolResult{}, err
 		}
-		if args.WaitMS > 0 {
-			timer := time.NewTimer(time.Duration(min(args.WaitMS, 5000)) * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-term.done:
-			case <-ctx.Done():
-				return agent.PanelToolResult{}, ctx.Err()
+		if name != "terminal_command" {
+			if args.WaitMS > 0 {
+				timer := time.NewTimer(time.Duration(min(args.WaitMS, 5000)) * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-term.done:
+				case <-ctx.Done():
+					return agent.PanelToolResult{}, ctx.Err()
+				}
 			}
+			return agent.PanelToolResult{Text: term.read(offset, 8192)}, nil
 		}
-		return agent.PanelToolResult{Text: term.read(offset, 8192)}, nil
+		agent.WaitForCommand(ctx, args.WaitMS, func() bool { return agent.CommandFinished(args.Command, term.since(offset)) }, term.done)
+		if ctx.Err() != nil {
+			return agent.PanelToolResult{}, ctx.Err()
+		}
+		return agent.PanelToolResult{Text: term.command(args.Command, offset)}, nil
 	}
 }

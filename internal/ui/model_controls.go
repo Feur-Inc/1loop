@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -54,17 +56,24 @@ func (ui *desktopUI) modelMenu() {
 	lists := [3]*fyne.Container{}
 	scrolls := [3]*kineticScroll{}
 	columns := make([]fyne.CanvasObject, 3)
+	// The speed button sits on the REASONING caption's line: below the
+	// effort track, the column has no room left and it would spill out.
+	speed := container.NewStack()
 	for i, title := range []string{"ACCOUNT", "MODEL", "REASONING"} {
 		lists[i] = container.New(layout.NewCustomPaddedVBoxLayout(0))
 		var body fyne.CanvasObject = lists[i]
 		if i < 2 {
-			scrolls[i] = newKineticVScroll(lists[i])
+			scrolls[i] = newKineticVScroll(clearOfBar(lists[i]))
 			scrolls[i].SetMinSize(fyne.NewSize(0, 276-modelLimitsStripHeight))
 			body = scrolls[i]
 		}
 		caption := textLine(title, 11, colFaint)
 		caption.TextStyle = fyne.TextStyle{Bold: true}
-		column := padded(7, 5, 3, 3, container.NewBorder(padded(0, 8, 9, 9, caption), nil, nil, nil, body))
+		var header fyne.CanvasObject = caption
+		if i == 2 {
+			header = container.New(captionActionLayout{}, caption, speed)
+		}
+		column := padded(7, 5, 3, 3, container.NewBorder(padded(0, 8, 9, 9, header), nil, nil, nil, body))
 		if i > 0 {
 			line := canvas.NewRectangle(colBorderSoft)
 			line.SetMinSize(fyne.NewSize(1, 0))
@@ -130,7 +139,7 @@ func (ui *desktopUI) modelMenu() {
 		})
 		if problem := ui.modelUnavailable[account.ID]; problem != "" {
 			r.detail = problem
-			if account.Provider == "vllm" {
+			if account.Provider == "vllm" && problem != keyNeeded { // its page stays a click away
 				r.Disable()
 			}
 		}
@@ -138,7 +147,7 @@ func (ui *desktopUI) modelMenu() {
 		if values[account.ID].Checked.IsZero() {
 			values[account.ID] = agent.AccountLimits{Note: "Loading limits…"}
 		}
-		if r.disabled {
+		if r.disabled || ui.modelUnavailable[account.ID] == keyNeeded {
 			values[account.ID] = agent.AccountLimits{Note: r.detail}
 		}
 		groups[0] = append(groups[0], r)
@@ -149,9 +158,20 @@ func (ui *desktopUI) modelMenu() {
 			shown = accountID
 			groups[1] = nil
 			lists[1].RemoveAll()
-			for _, label := range catalog[shown] {
+			// Models come sorted by family, newest first; each family gets a
+			// caption once the account has more than one.
+			labels := catalog[shown]
+			grouped := slices.ContainsFunc(labels, func(label string) bool {
+				return agent.FamilyOf(ui.choices[label]).Name != agent.FamilyOf(ui.choices[labels[0]]).Name
+			})
+			family := ""
+			for _, label := range labels {
 				label := label
 				choice := ui.choices[label]
+				if name := agent.FamilyOf(choice).Name; grouped && name != family {
+					family = name
+					lists[1].Add(modelFamilyCaption(name, len(groups[1]) == 0))
+				}
 				r := row(choice.Name, choice.ID, nil, func() { choose(label) })
 				groups[1] = append(groups[1], r)
 				lists[1].Add(r)
@@ -162,7 +182,11 @@ func (ui *desktopUI) modelMenu() {
 				if problem := ui.modelUnavailable[shown]; problem != "" {
 					message = problem
 				}
-				lists[1].Add(padded(7, 7, 9, 9, note(message)))
+				if message == keyNeeded {
+					lists[1].Add(padded(7, 7, 9, 9, ui.keyNeededNote(shown, menu.dismiss)))
+				} else {
+					lists[1].Add(padded(7, 7, 9, 9, note(message)))
+				}
 			}
 		}
 		refreshStrip()
@@ -186,7 +210,7 @@ func (ui *desktopUI) modelMenu() {
 		}
 		title := textLine(agent.EffortLabel(efforts[index]), 18, colAmber)
 		title.Alignment, title.TextStyle = fyne.TextAlignCenter, fyne.TextStyle{Bold: true}
-		about := textLine(modelEffortAbout(efforts[index]), 12, colMuted)
+		about := textLine(fitText(choiceEffortAbout(choice, efforts[index]), 12, fyne.TextStyle{}, 180), 12, colMuted)
 		about.Alignment = fyne.TextAlignCenter
 		if disabled {
 			title.Text, about.Text = "None", "No reasoning"
@@ -198,7 +222,7 @@ func (ui *desktopUI) modelMenu() {
 			}
 			ui.cfg.Effort = efforts[index]
 			ui.selectModel(choice)
-			title.Text, about.Text = agent.EffortLabel(ui.cfg.Effort), modelEffortAbout(ui.cfg.Effort)
+			title.Text, about.Text = agent.EffortLabel(ui.cfg.Effort), fitText(choiceEffortAbout(choice, ui.cfg.Effort), 12, fyne.TextStyle{}, 180)
 			title.Refresh()
 			about.Refresh()
 			for i, label := range groups[2] {
@@ -220,9 +244,11 @@ func (ui *desktopUI) modelMenu() {
 		}
 		lists[2].Add(padded(10, 3, 6, 6, container.New(layout.NewCustomPaddedVBoxLayout(3), title, about)))
 		lists[2].Add(padded(14, 9, 5, 5, container.New(modelReasoningLayout{}, controls...)))
+		speed.Objects = nil
 		if ok && shown == ui.cfg.ConnectionID && len(choice.ServiceTiers) > 0 {
-			lists[2].Add(ui.speedChips(choice))
+			speed.Objects = []fyne.CanvasObject{ui.speedToggle(choice)}
 		}
+		speed.Refresh()
 		menu.items = groups[column]
 		menu.active = -1
 	}
@@ -282,6 +308,9 @@ func (ui *desktopUI) modelMenu() {
 		}
 	}
 	initial := ui.cfg.ConnectionID
+	if conn, ok := ui.keyNeededConnection(); ok && ui.cfg.Model == "" {
+		initial = conn.ID // what stands between the user and a model
+	}
 	if !slices.ContainsFunc(accounts, func(conn agent.Connection) bool { return conn.ID == initial }) {
 		initial = accounts[0].ID
 	}
@@ -292,7 +321,7 @@ func (ui *desktopUI) modelMenu() {
 	ui.window.Canvas().Focus(menu)
 	for i, account := range accounts {
 		account := account
-		if groups[0][i].disabled {
+		if groups[0][i].disabled || ui.modelUnavailable[account.ID] == keyNeeded {
 			continue
 		}
 		ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
@@ -325,48 +354,53 @@ func (ui *desktopUI) modelMenu() {
 
 }
 
-// speedChips are the speeds the ChatGPT plan offers for the model: Standard
-// and its tiers (Fast, Ultrafast…). Absent when the plan offers none.
-func (ui *desktopUI) speedChips(choice agent.ModelChoice) fyne.CanvasObject {
-	current := agent.TierFor(choice, ui.cfg.ServiceTier)
-	if current == "" {
-		current = choice.DefaultServiceTier
-	}
-	chips := container.New(layout.NewCustomPaddedHBoxLayout(4))
-	var rows []*tapRow
-	add := func(id, name, detail string) {
-		var row *tapRow
-		row = newRow(name, nil, styleChip, func() {
-			ui.cfg.ServiceTier = id
-			if ui.current != nil {
-				ui.current.Config.ServiceTier = id
-			}
-			for _, other := range rows {
-				other.accent = other == row
-				other.Refresh()
-			}
-			ui.model.row.SetTrailing(modelTrailing(choice, ui.cfg))
-			ui.save()
-			ui.remote.metaChanged(ui.current)
-		})
-		row.size, row.accent = 12, id == current || id == agent.StandardTier && current == ""
-		if detail != "" {
-			row.detail = detail
-		}
-		rows = append(rows, row)
-		chips.Add(row)
-	}
+// speedToggle is the speed the ChatGPT plan offers for the model, as one
+// bolt button: each tap moves to the next speed, Standard then its tiers
+// (Fast, Ultrafast…), then Standard again. Absent when the plan offers none.
+func (ui *desktopUI) speedToggle(choice agent.ModelChoice) fyne.CanvasObject {
 	standard := ""
 	if choice.DefaultServiceTier != "" {
 		standard = agent.StandardTier
 	}
-	add(standard, "Standard", "")
+	ids, names := []string{standard}, []string{"Standard"}
 	for _, tier := range choice.ServiceTiers {
-		add(tier.ID, tier.Name, "")
+		ids, names = append(ids, tier.ID), append(names, tier.Name)
 	}
-	caption := textLine("SPEED", 11, colFaint)
-	caption.TextStyle = fyne.TextStyle{Bold: true}
-	return padded(0, 6, 9, 9, container.NewVBox(caption, chips))
+	current := agent.TierFor(choice, ui.cfg.ServiceTier)
+	if current == "" {
+		current = choice.DefaultServiceTier
+	}
+	index := max(0, slices.Index(ids, current))
+	var row *tapRow
+	row = newRow(names[index], iconBolt, styleChip, func() {
+		index = (index + 1) % len(ids)
+		ui.cfg.ServiceTier = ids[index]
+		if ui.current != nil {
+			ui.current.Config.ServiceTier = ids[index]
+		}
+		row.text, row.accent = names[index], index > 0
+		row.Refresh()
+		ui.showModelTrailing(choice, ui.cfg)
+		ui.save()
+		ui.remote.metaChanged(ui.current)
+	})
+	row.size, row.accent = 12, index > 0
+	return row
+}
+
+// captionActionLayout puts a column's action at the end of its caption's
+// line, centered on it, without making the line taller.
+type captionActionLayout struct{}
+
+func (captionActionLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	return objects[0].MinSize()
+}
+
+func (captionActionLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	objects[0].Resize(size)
+	action := objects[1].MinSize()
+	objects[1].Move(fyne.NewPos(size.Width-action.Width, (size.Height-action.Height)/2))
+	objects[1].Resize(action)
 }
 
 // modelTrailing is what follows the model's name in the composer: its
@@ -380,6 +414,17 @@ func modelTrailing(choice agent.ModelChoice, cfg agent.Config) string {
 		parts = append(parts, name)
 	}
 	return strings.Join(parts, " · ")
+}
+
+// showModelTrailing shows this computer's effort and speed after the model's
+// name on the composer's chip, except while the window shows a server's
+// chat: that chip is the server's (remoteDesktop.showModel), and a change
+// made here, or from the phone, must not write over it (#581).
+func (ui *desktopUI) showModelTrailing(choice agent.ModelChoice, cfg agent.Config) {
+	if ui.server != nil {
+		return
+	}
+	ui.model.row.SetTrailing(modelTrailing(choice, cfg))
 }
 
 type modelColumnsLayout struct{}
@@ -421,9 +466,20 @@ func (modelReasoningLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) 
 	}
 }
 
+// modelFamilyCaption heads a family's models in the picker (GPT, Claude Opus…).
+func modelFamilyCaption(name string, first bool) fyne.CanvasObject {
+	caption := textLine(name, 11, colMuted)
+	caption.TextStyle = fyne.TextStyle{Bold: true}
+	top := float32(8)
+	if first {
+		top = 0
+	}
+	return padded(top, 0, 9, 9, caption)
+}
+
 func modelAccountBadge(provider string) fyne.Resource {
 	switch provider {
-	case "openai", "claudecode", "openrouter", "vllm":
+	case "openai", "claudecode", "antigravity", "openrouter", "vllm", "chatgptweb":
 		data, _ := assets.Artwork.ReadFile("provider-" + provider + ".svg")
 		return fyne.NewStaticResource("1loop-account-"+provider+".svg", data)
 	default:
@@ -474,6 +530,9 @@ func (ui *desktopUI) updateApprovalControl() {
 		return
 	}
 	mode := agent.ApprovalFor(ui.approvalMode, ui.cfg)
+	if ui.server != nil {
+		mode = ui.server.approvalMode
+	}
 	ui.approvalControl.icon = iconShield
 	ui.approvalControl.danger = mode == "yolo"
 	ui.approvalControl.SetText("Approval required")
@@ -514,4 +573,11 @@ func (ui *desktopUI) approvalMenu() {
 	actions = append(actions, menuAction{label: "YOLO mode", detail: "Run commands and edits automatically", icon: iconBolt,
 		checked: mode == "yolo", run: set("yolo")})
 	showMenu(ui.window, ui.approvalControl, actions)
+}
+
+func choiceEffortAbout(choice agent.ModelChoice, effort string) string {
+	if about := choice.DefaultAbout(effort); about != "" {
+		return about
+	}
+	return modelEffortAbout(effort)
 }

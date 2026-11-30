@@ -1,0 +1,318 @@
+package agent
+
+// Antigravity connection. As with Claude Code (claudecode.go), 1loop does not
+// replace the harness: it starts the user's own Antigravity CLI, installed on
+// this computer and unmodified, in its Agent Client Protocol (ACP) mode
+//
+//	agy acp
+//
+// and only displays and drives it. agy keeps its own Google sign-in, tools,
+// settings and MCP servers. 1loop never reads or reuses its credentials,
+// never calls Antigravity's backend itself, and runs it only for the person
+// at this computer.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"1loop/internal/platform"
+)
+
+// agySessionPrefix marks an Antigravity conversation in Config.Session, the
+// field a Claude Code chat keeps its session in: a chat that goes from one
+// to the other never resumes the wrong one.
+const agySessionPrefix = "agy:"
+
+// HarnessSession is the chat's session in the connection's own harness:
+// its Claude Code session or its Antigravity conversation, "" when it has
+// none there.
+func HarnessSession(cfg Config) string {
+	switch cfg.Provider {
+	case "claudecode":
+		if strings.HasPrefix(cfg.Session, agySessionPrefix) {
+			return ""
+		}
+		return cfg.ClaudeSession()
+	case "antigravity":
+		if id, found := strings.CutPrefix(cfg.Session, agySessionPrefix); found {
+			return id
+		}
+	}
+	return ""
+}
+
+// HarnessMark is how many of the chat's items that session has seen.
+func HarnessMark(cfg Config) int {
+	if cfg.Provider == "claudecode" {
+		return cfg.ClaudeMark()
+	}
+	return cfg.SessionMark
+}
+
+// CLIHarness says whether a provider runs in a coding agent's own harness
+// (Claude Code, Antigravity) rather than in 1loop's agent loop: the CLI keeps
+// the session, its tools and its context compaction.
+func CLIHarness(provider string) bool {
+	return provider == "claudecode" || provider == "antigravity"
+}
+
+// agyHost is the Flatpak's launcher for the host's agy (host-run linked as agy).
+const agyHost = "/app/lib/1loop/host/agy"
+
+// AgyExecutable is the agy command: on PATH, else in ~/.local/bin. In the
+// Flatpak it is the host's, started through host-run.
+func AgyExecutable() (string, error) {
+	if os.Getenv("ONELOOP_FLATPAK") != "" {
+		if exec.Command("/app/lib/1loop/host/host-run", "sh", "-c", "command -v agy >/dev/null").Run() == nil {
+			return agyHost, nil
+		}
+		return "", fmt.Errorf("Antigravity CLI is not installed on the system: no agy command was found on the host")
+	}
+	if path, err := exec.LookPath("agy"); err == nil {
+		return path, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		path := filepath.Join(home, ".local", "bin", "agy")
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("Antigravity CLI is not installed: no agy command was found")
+}
+
+// AgyTerms is what the connection's settings page and the docs say about
+// how 1loop uses agy.
+const AgyTerms = "1loop starts the Antigravity CLI installed on this computer, unmodified, in its documented ACP mode (agy acp), for you only. It never reads or reuses agy's sign-in, never contacts Antigravity's servers itself and never shares agy with other people."
+
+// agyProcess prepares an agy process. The environment is the user's minus
+// API keys, so the run uses the account agy is signed in with.
+func agyProcess(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
+	path, err := AgyExecutable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = dir
+	for _, pair := range os.Environ() {
+		name, _, _ := strings.Cut(pair, "=")
+		if name == "GEMINI_API_KEY" || name == "GOOGLE_API_KEY" {
+			continue
+		}
+		cmd.Env = append(cmd.Env, pair)
+	}
+	platform.ApplyProjectEnv(ctx, cmd)
+	platform.PrepareProcess(cmd)
+	cmd.Cancel = func() error { return platform.InterruptProcess(cmd) }
+	cmd.WaitDelay = 3 * time.Second
+	return cmd, nil
+}
+
+// agyLimits asks agy itself for its usage limits: /usage in print mode is
+// answered by agy without a model turn (no tokens). 1loop still never reads
+// agy's sign-in.
+func agyLimits(ctx context.Context) (AccountLimits, error) {
+	limits := AccountLimits{Note: NoLimitsNote}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return limits, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, err := agyProcess(ctx, home, "--output-format", "json", "-p=/usage")
+	if err != nil {
+		return limits, err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return limits, err
+	}
+	return parseAgyUsage(out)
+}
+
+// agyGroupName is a model group's name short enough for a limit gauge's
+// caption: "Gemini Models" is "Gemini", "Claude and GPT models" is
+// "Claude/GPT", "Gemini 4 Argon" is "Argon".
+func agyGroupName(name string) string {
+	name = strings.TrimSuffix(strings.TrimSuffix(name, " Models"), " models")
+	name = strings.ReplaceAll(name, " and ", "/")
+	if fields := strings.Fields(name); len(fields) > 1 && strings.HasPrefix(name, "Gemini ") {
+		name = fields[len(fields)-1] // a named Gemini model (Gemini 4 Argon): its name
+	}
+	return name
+}
+
+// parseAgyUsage reads agy's /usage result: model groups, each with its
+// usage windows (5 hours, a week), shortest window first in each group.
+func parseAgyUsage(out []byte) (AccountLimits, error) {
+	limits := AccountLimits{Note: NoLimitsNote}
+	var result struct {
+		Command struct {
+			Name string `json:"name"`
+			Data struct {
+				Groups []struct {
+					Name    string `json:"name"`
+					Buckets []struct {
+						Window    string    `json:"window"`
+						Remaining *float64  `json:"remaining_fraction"`
+						ResetAt   time.Time `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(out, &result); err != nil {
+		return limits, err
+	}
+	if result.Command.Name != "usage" {
+		return limits, fmt.Errorf("agy did not answer /usage")
+	}
+	for _, group := range result.Command.Data.Groups {
+		var windows []AccountLimitWindow
+		for _, bucket := range group.Buckets {
+			if bucket.Remaining == nil {
+				continue
+			}
+			period := map[string]string{"weekly": "7d", "daily": "1d"}[bucket.Window]
+			if period == "" {
+				period = bucket.Window
+			}
+			name := agyGroupName(group.Name)
+			windows = append(windows, AccountLimitWindow{Label: name + " · " + period, used: 100 * (1 - *bucket.Remaining), ResetAt: bucket.ResetAt, Group: name})
+		}
+		// agy lists the weekly limit first; the 5-hour one comes first here,
+		// as for Claude Code.
+		sort.SliceStable(windows, func(i, j int) bool {
+			return strings.HasSuffix(windows[i].Label, " · 5h") && !strings.HasSuffix(windows[j].Label, " · 5h")
+		})
+		limits.Windows = append(limits.Windows, windows...)
+	}
+	return limits, nil
+}
+
+// agyModel is a model of `agy models`, its effort variants grouped: agy
+// lists gemini-3.8-flash-low, -medium and -high, and takes
+// --model gemini-3.8-flash --effort low.
+type agyModel struct {
+	ID, Name string
+	Efforts  []string
+}
+
+var agyEffortSuffix = regexp.MustCompile(`^(.*)-(minimal|low|medium|high|xhigh|max)$`)
+var agyNameEffort = regexp.MustCompile(`\s*\((Minimal|Low|Medium|High|Extra high|Xhigh|Max)\)\s*$`)
+
+// parseAgyModels reads `agy models`: a line per model, its ID and its name
+// separated by a tab.
+func parseAgyModels(output string) []agyModel {
+	var models []agyModel
+	index := map[string]int{}
+	for _, line := range strings.Split(output, "\n") {
+		id, name, found := strings.Cut(strings.TrimSpace(line), "\t")
+		if !found || id == "" || strings.ContainsAny(id, " :") {
+			continue
+		}
+		base, effort := id, ""
+		if m := agyEffortSuffix.FindStringSubmatch(id); m != nil {
+			base, effort = m[1], m[2]
+		}
+		name = strings.TrimSpace(agyNameEffort.ReplaceAllString(name, ""))
+		if name == "" {
+			name = base
+		}
+		i, seen := index[base]
+		if !seen {
+			i = len(models)
+			index[base] = i
+			models = append(models, agyModel{ID: base, Name: name})
+		}
+		if effort != "" && !Contains(models[i].Efforts, effort) {
+			models[i].Efforts = append(models[i].Efforts, effort)
+		}
+	}
+	for i := range models {
+		models[i].Efforts = sortedEfforts(models[i].Efforts)
+	}
+	return models
+}
+
+// agyModels asks the installed agy which models the account can use.
+func agyModels(ctx context.Context) ([]agyModel, error) {
+	path, err := AgyExecutable()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "models")
+	cmd.Dir = os.TempDir()
+	platform.PrepareProcess(cmd)
+	var stderr outputBuffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	models := parseAgyModels(string(out))
+	if len(models) > 0 {
+		return models, nil
+	}
+	if text := strings.TrimSpace(stderr.String() + "\n" + string(out)); text != "" && err != nil {
+		return nil, fmt.Errorf("Antigravity CLI: %s", FirstLine(text))
+	}
+	return nil, fmt.Errorf("Antigravity CLI listed no model: run agy once in a terminal to sign in")
+}
+
+// agyParameters are the arguments of agy's tools 1loop shows.
+type agyParameters struct {
+	CommandLine   string `json:"CommandLine"`
+	Path          string `json:"Path"`
+	AbsolutePath  string `json:"AbsolutePath"`
+	TargetFile    string `json:"TargetFile"`
+	DirectoryPath string `json:"DirectoryPath"`
+	SearchPath    string `json:"SearchPath"`
+}
+
+func (p agyParameters) path() string {
+	for _, path := range []string{p.Path, p.AbsolutePath, p.TargetFile, p.DirectoryPath, p.SearchPath} {
+		if path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+// agyTool translates an agy tool call into the row 1loop shows: commands,
+// reads, listings and edits use 1loop's own rows; every other tool keeps its
+// name and arguments.
+func agyTool(root, name string, input json.RawMessage) (tool, args string) {
+	var in agyParameters
+	_ = json.Unmarshal(input, &in)
+	path := in.path()
+	if rel, err := filepath.Rel(root, path); err == nil && path != "" && !strings.HasPrefix(rel, "..") {
+		path = rel
+	}
+	encode := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	switch name {
+	case "run_command":
+		return "shell", encode(map[string]string{"command": in.CommandLine})
+	case "read_file", "view_file":
+		return "read_file", encode(map[string]string{"path": path})
+	case "list_dir", "list_directory":
+		return "list_directory", encode(map[string]string{"path": path})
+	case "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file":
+		return "edit_file", encode(map[string]string{"path": path, "old_text": "", "new_text": ""})
+	}
+	if len(input) == 0 {
+		input = json.RawMessage("{}")
+	}
+	return name, string(input)
+}
+
+// runAntigravity runs one task in agy over ACP (Agent Client Protocol).
+func (backend *App) runAntigravity(ctx context.Context, cfg Config, history []Message, inboxValue Inbox, emit emitter) error {
+	return backend.runAntigravityACP(ctx, cfg, history, inboxValue, emit)
+}

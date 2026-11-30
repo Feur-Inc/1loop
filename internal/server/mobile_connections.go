@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package server
 
 import (
@@ -17,11 +19,12 @@ import (
 )
 
 type mobileLogin struct {
-	State   string `json:"state"`
-	URL     string `json:"url,omitempty"`
-	Problem string `json:"problem,omitempty"`
-	cancel  context.CancelFunc
-	input   io.WriteCloser
+	State      string `json:"state"`
+	URL        string `json:"url,omitempty"`
+	Problem    string `json:"problem,omitempty"`
+	cancel     context.CancelFunc
+	input      io.WriteCloser
+	connection string // Claude Code: the connection signing in, "" for one not saved yet
 }
 
 func (server *headlessServer) connectionLocked(id string) (agent.Connection, bool) {
@@ -31,6 +34,17 @@ func (server *headlessServer) connectionLocked(id string) (agent.Connection, boo
 		}
 	}
 	return agent.Connection{}, false
+}
+
+// profileUsedLocked tells whether a ChatGPT connection still signs in
+// with this account profile.
+func (server *headlessServer) profileUsedLocked(profile string) bool {
+	for _, connection := range server.connections {
+		if connection.Provider == "openai" && connection.AuthProfile == profile {
+			return true
+		}
+	}
+	return false
 }
 
 func (server *headlessServer) localConnections(w http.ResponseWriter, r *http.Request) {
@@ -51,19 +65,37 @@ func (server *headlessServer) localConnections(w http.ResponseWriter, r *http.Re
 			}
 		}
 		if connection.Provider == "claudecode" {
-			row["signedIn"] = mobileClaudeSignedIn()
-			if server.claudeLogin != nil {
+			row["signedIn"] = agent.ClaudeSignedIn(connection)
+			row["email"] = agent.ClaudeAccountOf(connection).Email
+			if server.claudeLogin != nil && server.claudeLogin.connection == connection.ID {
 				row["login"] = server.claudeLogin
 			}
+		}
+		if connection.Provider == "chatgptweb" {
+			_, err := os.Stat(server.webKeyFile(connection.ID))
+			row["hasKey"] = err == nil
 		}
 		rows = append(rows, row)
 	}
 	_, installed := exec.LookPath("claude")
 	_, ready := os.Stat(filepath.Join(server.dir, "claude.ready"))
-	core.WriteJSON(w, 200, map[string]any{"connections": rows, "claudeInstalled": installed == nil && ready == nil})
+	// chatGPTSignIn: a paired device can sign a ChatGPT account in
+	// (networkConnectionLogin); an older server refuses one.
+	core.WriteJSON(w, 200, map[string]any{"connections": rows, "claudeInstalled": installed == nil && ready == nil, "chatGPTSignIn": !server.local})
 }
 
 func (server *headlessServer) saveLocalConnection(w http.ResponseWriter, r *http.Request) {
+	server.saveConnection(w, r, true)
+}
+
+// saveNetworkConnection is a paired device's. ChatGPT (Web) rides the
+// phone's web view, so it is not added from another device; a ChatGPT
+// account is, and signs in through networkConnectionLogin.
+func (server *headlessServer) saveNetworkConnection(w http.ResponseWriter, r *http.Request) {
+	server.saveConnection(w, r, false)
+}
+
+func (server *headlessServer) saveConnection(w http.ResponseWriter, r *http.Request, signIns bool) {
 	var args struct {
 		Connection agent.Connection `json:"connection"`
 		APIKey     *string          `json:"apiKey"`
@@ -93,15 +125,33 @@ func (server *headlessServer) saveLocalConnection(w http.ResponseWriter, r *http
 			core.Fail(w, 404, "Connection not found")
 			return
 		}
-		if strings.TrimSpace(connection.Name) == "" || !agent.Contains([]string{"openai", "claudecode", "compatible", "openrouter", "vllm"}, connection.Provider) {
+		if !signIns && connection.Provider == "chatgptweb" && (!found || existing.Provider != connection.Provider) {
+			core.Fail(w, 400, "Add a ChatGPT (Web) connection where the server runs: it signs in in a browser there")
+			return
+		}
+		if strings.TrimSpace(connection.Name) == "" || !agent.Contains([]string{"openai", "claudecode", "antigravity", "compatible", "openrouter", "vllm", "chatgptweb"}, connection.Provider) {
 			core.Fail(w, 400, "Choose a connection name and supported provider")
 			return
 		}
 		if !found {
 			connection.ID = core.Identifier()
 			connection.AuthProfile = connection.ID
+			connection.ClaudeLogin = ""
+			if connection.Provider == "claudecode" {
+				connection.ClaudeLogin = agent.NewClaudeLogin(server.connections, connection.ID)
+			}
 		} else {
 			connection.AuthProfile = existing.AuthProfile
+			connection.ClaudeLogin = existing.ClaudeLogin
+			if connection.Provider != existing.Provider {
+				connection.ClaudeLogin = ""
+				if connection.Provider == "claudecode" {
+					connection.ClaudeLogin = agent.NewClaudeLogin(server.connections, connection.ID)
+				}
+			}
+		}
+		if connection.Provider == "chatgptweb" {
+			server.webConnectionLocked(&connection)
 		}
 	}
 	// Save a candidate first, so a storage failure leaves the active settings intact.
@@ -127,14 +177,44 @@ func (server *headlessServer) saveLocalConnection(w http.ResponseWriter, r *http
 	} else if found && connection.Provider != existing.Provider {
 		delete(keys, connection.ID)
 	}
+	var tunnelKey *string // ChatGPT (Web)'s: in its own private file, never in the settings
 	if !args.Remove && args.APIKey != nil {
-		keys[connection.ID] = *args.APIKey
+		if connection.Provider == "chatgptweb" {
+			tunnelKey = args.APIKey
+		} else {
+			keys[connection.ID] = *args.APIKey
+		}
 	}
 	server.connections, server.keys = next, keys
 	if err := server.saveSettingsLocked(); err != nil {
 		server.connections, server.keys = previous, previousKeys
 		core.Fail(w, 500, "Unable to save the connection")
 		return
+	}
+	if tunnelKey != nil {
+		path := server.webKeyFile(connection.ID)
+		// WriteFile keeps an existing file's mode: the key must stay private.
+		if err := os.WriteFile(path, []byte(strings.TrimSpace(*tunnelKey)+"\n"), 0600); err != nil || os.Chmod(path, 0600) != nil {
+			core.Fail(w, 500, "Unable to save the tunnel key")
+			return
+		}
+	}
+	if args.Remove && existing.Provider == "chatgptweb" {
+		_ = os.Remove(server.webKeyFile(existing.ID))
+	}
+	if args.Remove && existing.Provider == "claudecode" && existing.ClaudeHome() != "" {
+		go func() { // its own login only: the system one is the user's
+			ctx, cancel := context.WithTimeout(server.ctx, 25*time.Second)
+			defer cancel()
+			_ = agent.SignOutClaude(ctx, existing)
+		}()
+	}
+	if args.Remove && existing.Provider == "openai" && existing.AuthProfile != "" && !server.profileUsedLocked(existing.AuthProfile) {
+		go func() { // its tokens would stay on the disk: sign out, as Settings does
+			ctx, cancel := context.WithTimeout(server.ctx, 25*time.Second)
+			defer cancel()
+			_, _ = server.backend.DisconnectOpenAI(ctx, existing.AuthProfile)
+		}()
 	}
 	if login := server.logins[connection.ID]; login != nil && login.cancel != nil {
 		login.cancel()
@@ -165,7 +245,7 @@ func (server *headlessServer) draftLocalConnectionModels(w http.ResponseWriter, 
 		Connection agent.Connection `json:"connection"`
 		APIKey     *string          `json:"apiKey"`
 	}
-	if core.ReadJSON(r, &args) != nil || !agent.Contains([]string{"openai", "claudecode", "compatible", "openrouter", "vllm"}, args.Connection.Provider) {
+	if core.ReadJSON(r, &args) != nil || !agent.Contains([]string{"openai", "claudecode", "antigravity", "compatible", "openrouter", "vllm", "chatgptweb"}, args.Connection.Provider) {
 		core.Fail(w, 400, "Choose a supported provider")
 		return
 	}
@@ -177,7 +257,10 @@ func (server *headlessServer) draftLocalConnectionModels(w http.ResponseWriter, 
 		if args.Connection.Provider == existing.Provider {
 			key = server.keys[existing.ID]
 		}
-	} else if args.Connection.Provider == "openai" {
+		if args.Connection.Provider == "chatgptweb" {
+			server.webConnectionLocked(&args.Connection)
+		}
+	} else if args.Connection.Provider == "openai" || args.Connection.Provider == "chatgptweb" {
 		server.mu.Unlock()
 		core.Fail(w, 409, "Save the ChatGPT connection and sign in first")
 		return
@@ -199,6 +282,9 @@ func (server *headlessServer) writeConnectionModels(w http.ResponseWriter, r *ht
 	}
 	models := []map[string]string{}
 	for _, choice := range choices {
+		if choice.IsDefaultPreset() {
+			continue
+		}
 		models = append(models, map[string]string{"id": choice.ID, "name": choice.Name})
 	}
 	core.WriteJSON(w, 200, map[string]any{"models": models})
@@ -246,6 +332,59 @@ func (server *headlessServer) localConnectionLogin(w http.ResponseWriter, r *htt
 		}
 	}()
 	core.WriteJSON(w, 200, login)
+}
+
+// networkConnectionLogin starts a ChatGPT sign-in for a paired device:
+// its browser runs there, and OpenAI sends it back to that device's
+// localhost:1455, which hands the code to networkConnectionLoginComplete.
+// The verifier and the tokens never leave the server.
+func (server *headlessServer) networkConnectionLogin(w http.ResponseWriter, r *http.Request) {
+	server.mu.Lock()
+	connection, found := server.connectionLocked(r.PathValue("id"))
+	server.mu.Unlock()
+	if !found || connection.Provider != "openai" {
+		core.Fail(w, 400, "Choose a ChatGPT connection")
+		return
+	}
+	link, state, err := server.backend.BeginOpenAIRelay(connection.AuthProfile)
+	if err != nil {
+		core.Fail(w, 400, err.Error())
+		return
+	}
+	core.WriteJSON(w, 200, map[string]string{"url": link, "state": state})
+}
+
+func (server *headlessServer) networkConnectionLoginComplete(w http.ResponseWriter, r *http.Request) {
+	var args struct{ State, Code string }
+	if core.ReadJSON(r, &args) != nil {
+		core.Fail(w, 400, "Invalid sign-in")
+		return
+	}
+	server.mu.Lock()
+	connection, found := server.connectionLocked(r.PathValue("id"))
+	server.mu.Unlock()
+	if !found || connection.Provider != "openai" {
+		core.Fail(w, 400, "Choose a ChatGPT connection")
+		return
+	}
+	if err := server.backend.CompleteOpenAI(r.Context(), connection.AuthProfile, args.State, args.Code); err != nil {
+		core.Fail(w, 400, err.Error())
+		return
+	}
+	email := ""
+	if auth, err := server.backend.GetOpenAI(connection.AuthProfile); err == nil {
+		auth.Mu.Lock()
+		email = auth.Account.Email
+		auth.Mu.Unlock()
+	}
+	server.mu.Lock()
+	delete(server.limitsCache, connection.ID)
+	server.modelRevision++ // a reading begun before the sign-in is stale
+	server.loading = true
+	server.broadcastLocked("settings", server.settingsLocked())
+	server.mu.Unlock()
+	go server.loadModels()
+	core.WriteJSON(w, 200, map[string]any{"signedIn": true, "email": email})
 }
 
 func (server *headlessServer) localConnectionDisconnect(w http.ResponseWriter, r *http.Request) {
@@ -306,9 +445,16 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 			defer wait.Done()
 			value, err := server.backend.ConnectionLimits(r.Context(), connection, keys[connection.ID])
 			if err != nil {
-				value = agent.AccountLimits{Note: "Limits unavailable"}
+				value = agent.LimitsAfterError(cached[connection.ID], err) // last good numbers, and why they are old
+			} else {
+				value.Checked = time.Now()
+				if agent.SubscriptionLimits(connection.Provider) {
+					server.usage.NoteLimits(connection.ID, value.UsageWindows(), value.Checked)
+				}
 			}
-			value.Checked = time.Now()
+			if value.Checked.IsZero() {
+				value.Checked = time.Now()
+			}
 			results[index] = value
 		}()
 	}
@@ -324,7 +470,7 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		server.limitsCache[connection.ID] = results[index]
-		value := remoteapi.Limits{Account: connection.ID, Note: results[index].Note, Windows: []remoteapi.LimitWindow{}}
+		value := remoteapi.Limits{Account: connection.ID, Note: results[index].Note, Windows: []remoteapi.LimitWindow{}, Checked: results[index].Checked.UnixMilli()}
 		for _, window := range results[index].Windows {
 			reset := int64(0)
 			if !window.ResetAt.IsZero() {

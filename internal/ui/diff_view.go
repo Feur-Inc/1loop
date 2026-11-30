@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 import (
@@ -19,7 +21,7 @@ import (
 )
 
 type diffLine struct {
-	kind           byte // f: file, h: hunk, space: context, + or -: change, m: metadata
+	kind           byte // f: file, h: hunk, space: context, + or -: change, m: metadata, c: cited
 	text           string
 	old, next      int
 	added, removed int
@@ -209,19 +211,23 @@ type diffRowRenderer struct {
 	row       *diffRow
 	bg, mark  *canvas.Rectangle
 	old, next *canvas.Text
+	icon      *canvas.Image // the file's type, on a file row
 	code      []*canvas.Text
 }
 
 func (row *diffRow) CreateRenderer() fyne.WidgetRenderer {
 	old, next := textLine("", outputTextSize, colFaint), textLine("", outputTextSize, colFaint)
 	old.TextStyle.Monospace, next.TextStyle.Monospace = true, true
-	return &diffRowRenderer{row: row, bg: canvas.NewRectangle(colCode), mark: canvas.NewRectangle(color.Transparent), old: old, next: next}
+	icon := canvas.NewImageFromResource(nil)
+	icon.FillMode = canvas.ImageFillContain
+	icon.Hide()
+	return &diffRowRenderer{row: row, bg: canvas.NewRectangle(colCode), mark: canvas.NewRectangle(color.Transparent), old: old, next: next, icon: icon}
 }
 
 func (renderer *diffRowRenderer) MinSize() fyne.Size { return fyne.NewSize(renderer.row.width, 24) }
 func (renderer *diffRowRenderer) Destroy()           {}
 func (renderer *diffRowRenderer) Objects() []fyne.CanvasObject {
-	o := []fyne.CanvasObject{renderer.bg, renderer.mark, renderer.old, renderer.next}
+	o := []fyne.CanvasObject{renderer.bg, renderer.mark, renderer.old, renderer.next, renderer.icon}
 	for _, text := range renderer.code {
 		o = append(o, text)
 	}
@@ -238,6 +244,11 @@ func (renderer *diffRowRenderer) Layout(size fyne.Size) {
 	x := float32(102)
 	if renderer.row.line.kind == 'f' || renderer.row.line.kind == 'h' || renderer.row.line.kind == 'm' {
 		x = 14
+	}
+	if renderer.row.line.kind == 'f' {
+		renderer.icon.Resize(fyne.NewSize(18, 18))
+		renderer.icon.Move(fyne.NewPos(x, (size.Height-18)/2))
+		x += 26
 	}
 	for _, text := range renderer.code {
 		if !text.Visible() {
@@ -261,11 +272,14 @@ func (renderer *diffRowRenderer) Refresh() {
 	}
 	switch line.kind {
 	case '+':
-		renderer.bg.FillColor = color.NRGBA{R: 0x1c, G: 0x33, B: 0x23, A: 0xff}
+		renderer.bg.FillColor = colDiffAdded
 		renderer.mark.FillColor, renderer.next.Color = colAdded, colAdded
 	case '-':
-		renderer.bg.FillColor = color.NRGBA{R: 0x40, G: 0x21, B: 0x1d, A: 0xff}
+		renderer.bg.FillColor = colDiffRemoved
 		renderer.mark.FillColor, renderer.old.Color = colDanger, colDanger
+	case 'c':
+		renderer.bg.FillColor = colRaised
+		renderer.mark.FillColor, renderer.next.Color = colAmber, colAmber
 	case 'f':
 		renderer.bg.FillColor = colSurface
 	case 'h', 'm':
@@ -276,6 +290,13 @@ func (renderer *diffRowRenderer) Refresh() {
 		tokens = []chroma.Token{{Type: chroma.Text, Value: line.text}}
 	}
 	if line.kind == 'f' {
+		renderer.icon.Resource = fileTypeIcon(line.text, false)
+		renderer.icon.Show()
+		renderer.icon.Refresh()
+	} else {
+		renderer.icon.Hide()
+	}
+	if line.kind == 'f' {
 		tokens = []chroma.Token{{Type: chroma.Text, Value: line.text + "   "},
 			{Type: chroma.GenericInserted, Value: fmt.Sprintf("+%d  ", line.added)},
 			{Type: chroma.GenericDeleted, Value: fmt.Sprintf("−%d", line.removed)}}
@@ -283,14 +304,14 @@ func (renderer *diffRowRenderer) Refresh() {
 	for len(renderer.code) < len(tokens) {
 		renderer.code = append(renderer.code, textLine("", outputTextSize, colText))
 	}
-	style := styles.Get("monokai")
+	style := styles.Get(syntaxStyle())
 	for i, text := range renderer.code {
 		if i >= len(tokens) {
 			text.Hide()
 			continue
 		}
 		text.Text = strings.TrimRight(tokens[i].Value, "\r\n")
-		text.TextStyle = fyne.TextStyle{Monospace: line.kind == ' ' || line.kind == '+' || line.kind == '-', Bold: line.kind == 'f'}
+		text.TextStyle = fyne.TextStyle{Monospace: line.kind == ' ' || line.kind == '+' || line.kind == '-' || line.kind == 'c', Bold: line.kind == 'f'}
 		text.Color = colText
 		if line.kind == 'f' && tokens[i].Type == chroma.GenericInserted {
 			text.Color = colAdded

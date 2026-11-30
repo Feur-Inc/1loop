@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // Package update keeps 1loop up to date from its release page: a signed
 // manifest lists the latest version and a file for each platform. The
 // desktop and the server replace their own binaries; the phone app reads
@@ -28,9 +30,18 @@ import (
 // update themselves.
 var Version = "dev"
 
+// Packaged names the package format this build was made for (deb, AppImage,
+// Flatpak, Nix), set at build time like Version. Those builds are updated
+// by the way they were installed, never by replacing their own files.
+var Packaged = ""
+
 // ManifestURL is the release page's manifest. ONELOOP_UPDATE_URL replaces
 // it, to test a release before publishing it.
-const ManifestURL = "https://tpm28.github.io/1loop/updates/latest.json"
+const ManifestURL = "https://feur-inc.github.io/1loop/updates/latest.json"
+
+// BetaManifestURL is the betas' manifest: the newest beta, or the stable
+// release once it is out (release.sh copies it there).
+const BetaManifestURL = "https://feur-inc.github.io/1loop/updates/beta.json"
 
 // publicKey verifies the manifest's signature: only the holder of the
 // matching private key (kept off the repository) can publish an update.
@@ -48,12 +59,13 @@ type File struct {
 
 // Manifest is the latest release.
 type Manifest struct {
-	Version string          `json:"version"`
-	Code    int             `json:"code"`
-	Date    string          `json:"date"`
-	Notes   string          `json:"notes"`
-	Page    string          `json:"page"` // where to download by hand
-	Files   map[string]File `json:"files"`
+	Version     string          `json:"version"`
+	Code        int             `json:"code"`
+	AndroidCode int             `json:"androidCode,omitempty"` // the phone's versionCode; apps before 0.4 read Code
+	Date        string          `json:"date"`
+	Notes       string          `json:"notes"`
+	Page        string          `json:"page"` // where to download by hand
+	Files       map[string]File `json:"files"`
 }
 
 // signed is the manifest as published: the exact bytes that were signed,
@@ -63,9 +75,11 @@ type signed struct {
 	Signature string `json:"signature"`
 }
 
-// Code orders versions: "1.2.3" is 10203. Anything else is 0.
+// Code orders versions: "1.2.3" is 10203, and its alphas and betas,
+// "1.2.3-alpha.4" or "1.2.3-beta.2", have the same code. Anything else is 0.
 func Code(version string) int {
-	parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(version), "v"), ".")
+	version, _, _ = strings.Cut(strings.TrimPrefix(strings.TrimSpace(version), "v"), "-")
+	parts := strings.Split(version, ".")
 	if len(parts) != 3 {
 		return 0
 	}
@@ -80,6 +94,45 @@ func Code(version string) int {
 	return code
 }
 
+// Rank orders the builds of one Code: N for the beta "1.2.3-beta.N" (1 to
+// 998), 999 for the stable release, 0 for an alpha or any other build.
+func Rank(version string) int {
+	_, suffix, prerelease := strings.Cut(strings.TrimSpace(version), "-")
+	if !prerelease {
+		return 999
+	}
+	number, found := strings.CutPrefix(suffix, "beta.")
+	n, err := strconv.Atoi(number)
+	if !found || err != nil || n < 1 {
+		return 0
+	}
+	return min(n, 998)
+}
+
+// Newer reports whether version is an update for current: a higher Code, or
+// for a beta, the next beta or the stable release of the same Code.
+func Newer(version, current string) bool {
+	if code, now := Code(version), Code(current); code != now {
+		return code > now
+	}
+	return isBeta(current) && Rank(version) > Rank(current)
+}
+
+func isBeta(version string) bool {
+	rank := Rank(version)
+	return rank > 0 && rank < 999
+}
+
+// AndroidCode is the phone app's versionCode, Code×1000 + Rank: "1.2.3-beta.2"
+// is 10203002 and "1.2.3" 10203999, so a beta updates to the next beta, then
+// to the stable release (android/app/build.gradle.kts computes the same).
+func AndroidCode(version string) int {
+	if Code(version) == 0 {
+		return 0
+	}
+	return Code(version)*1000 + Rank(version)
+}
+
 // Platform names this binary's file in the manifest: "desktop" or
 // "server", then the system and architecture.
 func Platform(kind string) string {
@@ -89,6 +142,9 @@ func Platform(kind string) string {
 func manifestURL() string {
 	if url := os.Getenv("ONELOOP_UPDATE_URL"); url != "" {
 		return url
+	}
+	if isBeta(Version) {
+		return BetaManifestURL
 	}
 	return ManifestURL
 }
@@ -148,7 +204,8 @@ func Verify(data []byte, keyPEM string) (Manifest, error) {
 	if err := json.Unmarshal(payload, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("Invalid update manifest")
 	}
-	if manifest.Code != Code(manifest.Version) || manifest.Code == 0 {
+	if manifest.Code != Code(manifest.Version) || manifest.Code == 0 ||
+		manifest.AndroidCode != 0 && manifest.AndroidCode != AndroidCode(manifest.Version) {
 		return Manifest{}, fmt.Errorf("Invalid update version")
 	}
 	return manifest, nil
@@ -174,13 +231,17 @@ func Check(ctx context.Context, kind string) (Status, Manifest) {
 		return status, manifest
 	}
 	status.Latest, status.Notes, status.Page = manifest.Version, manifest.Notes, manifest.Page
-	status.Available = manifest.Code > Code(Version)
+	status.Available = Newer(manifest.Version, Version)
 	if _, ok := manifest.Files[Platform(kind)]; !ok {
 		status.Problem = "No download for " + Platform(kind) + " in this release: download it from the release page."
 		return status, manifest
 	}
 	if Code(Version) == 0 {
 		status.Problem = "This is a development build: it does not update itself."
+		return status, manifest
+	}
+	if Packaged != "" {
+		status.Problem = packagedProblem()
 		return status, manifest
 	}
 	status.CanUpdate = status.Available
@@ -223,4 +284,11 @@ func Download(ctx context.Context, file File, destination string) error {
 		os.Remove(destination)
 	}
 	return err
+}
+
+func packagedProblem() string {
+	if Packaged == "Docker" {
+		return "This 1loop runs from its Docker image: pull the new image and recreate the container."
+	}
+	return "This 1loop was installed from its " + Packaged + " package: update it the way you installed it."
 }

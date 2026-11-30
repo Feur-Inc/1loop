@@ -14,7 +14,7 @@ VERSION_FLAG  := -X 1loop/internal/update.Version=$(VERSION)
 # Release builds: no local paths and no debug symbols in the binaries.
 RELEASE_FLAGS := -trimpath -ldflags="-s -w $(VERSION_FLAG)"
 
-.PHONY: build run dev server release clean
+.PHONY: build run dev server web release clean linux-binaries tarball deb appimage flatpak nix
 
 build:
 	go build -ldflags="$(VERSION_FLAG)" -o $(BIN)/1loop ./cmd/1loop
@@ -33,6 +33,18 @@ dev: build
 server:
 	CGO_ENABLED=0 go build -ldflags="$(VERSION_FLAG)" -o $(BIN)/1loop-server ./cmd/1loop-server
 
+# The browser client (issue #267, a spike): the desktop's remote mode for
+# GOOS=js, in $(BIN)/web, served with 1loop-server -web-dir $(BIN)/web at /app/.
+web:
+	mkdir -p $(BIN)/web
+	GOOS=js GOARCH=wasm go build $(RELEASE_FLAGS) -o $(BIN)/web/1loop.wasm ./cmd/1loop-web
+	# Go 1.24 moved wasm_exec.js from misc/wasm to lib/wasm; a toolchain
+	# downloaded by GOTOOLCHAIN has neither.
+	exec_js="$$(ls "$$(go env GOROOT)"/lib/wasm/wasm_exec.js "$$(go env GOROOT)"/misc/wasm/wasm_exec.js 2>/dev/null | head -1)"; \
+	test -n "$$exec_js" || { echo "wasm_exec.js is missing from $$(go env GOROOT): use a full Go install" >&2; exit 1; }; \
+	cp "$$exec_js" cmd/1loop-web/index.html $(BIN)/web/
+	gzip -9kf $(BIN)/web/1loop.wasm
+
 # Everything to hand out, in dist/: the Linux desktop (X11 and Wayland) and
 # the headless server in one archive, and the phone app's release APK.
 release:
@@ -45,6 +57,28 @@ release:
 	tar -C $(DIST) -czf $(DIST)/1loop-$(VERSION)-linux-x86_64.tar.gz 1loop-$(VERSION)
 	rm -rf $(DIST)/1loop-$(VERSION)
 	cp android/app/build/outputs/apk/release/app-release.apk $(DIST)/1loop-remote-$(VERSION).apk
+
+# The Linux downloads, in dist/ (packaging/linux/build.sh): binaries built
+# with this machine's libraries, then the archive, the .deb and the
+# AppImage (with a pinned appimagetool it downloads), each with the launcher
+# entry and the icons.
+linux-binaries:
+	packaging/linux/build.sh binaries
+
+tarball deb appimage: linux-binaries
+	packaging/linux/build.sh $@
+
+# The Flatpak, built from the sources by flatpak-builder (with the
+# org.freedesktop.Sdk.Extension.golang//25.08 extension), as a bundle.
+FLATPAK_ID := io.github.Feur_Inc.OneLoop
+flatpak:
+	flatpak-builder --force-clean --repo=$(BIN)/flatpak-repo --state-dir=$(BIN)/flatpak-state $(BIN)/flatpak-build packaging/flatpak/$(FLATPAK_ID).yml
+	mkdir -p $(DIST)
+	flatpak build-bundle $(BIN)/flatpak-repo $(DIST)/1loop-$(VERSION).flatpak $(FLATPAK_ID)
+
+# Nix: the flake's package, in ./result (nix build .#default).
+nix:
+	nix build .#default
 
 clean:
 	rm -rf $(BIN) $(DIST)

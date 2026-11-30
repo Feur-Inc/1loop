@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // Package browser drives the agent's Chromium: pages, input, frames and
 // the phone's live view.
 package browser
@@ -7,10 +9,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
 	_ "image/png"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,6 +35,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 
 	"1loop/internal/core"
+	"1loop/internal/keys"
 	"1loop/internal/platform"
 )
 
@@ -45,6 +50,7 @@ type Info struct {
 	Adaptive   bool    `json:"adaptive"`
 	Mobile     bool    `json:"mobile"`
 	Error      string  `json:"error,omitempty"`
+	Status     string  `json:"status,omitempty"` // what the page waits for (Chromium's first download)
 }
 
 type browserLog struct {
@@ -59,6 +65,10 @@ type browserLog struct {
 // final tab closes; another tab starts a fresh generation using the profile.
 type Engine struct {
 	Native    NativeHost
+	Remote    RemoteHost // a browser a paired client lends, where there is none here (remote.go)
+	lent      atomic.Bool
+	Profile   string // a separate persistent profile, when this is not Browser Use
+	Language  string // native pages' requests and navigator.language (WebView follows the phone's)
 	ctx       context.Context
 	Cancel    func()
 	mu        sync.Mutex
@@ -75,6 +85,9 @@ type Engine struct {
 	closed    chan struct{} // closed after the current Chrome generation exits
 }
 
+// browserStartTimeout is how long Chrome has to say where its DevTools are.
+const browserStartTimeout = 60 * time.Second
+
 func NewBrowserEngine(parent context.Context) *Engine {
 	ctx, cancel := context.WithCancel(parent)
 	runCtx, runCancel := context.WithCancel(ctx)
@@ -82,9 +95,27 @@ func NewBrowserEngine(parent context.Context) *Engine {
 }
 
 func (engine *Engine) start() error {
+	// The browser is found, and the first time downloaded, outside
+	// engine.mu: closing a tab must not wait minutes for a download.
+	var binary browserBinary
+	var lookup error
+	engine.mu.Lock()
+	if engine.lentGone() {
+		engine.stopLocked() // a new connection, to the client lending its browser now
+	}
+	stopped := engine.Native == nil && !engine.lends() && engine.root == nil && engine.err == nil
+	engine.mu.Unlock()
+	if stopped {
+		binary, lookup = findBrowser(engine.ctx)
+	}
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	engine.once.Do(func() {
+		if engine.Native == nil && engine.lends() {
+			engine.lent.Store(true)
+			engine.err = engine.startLent()
+			return
+		}
 		if engine.Native != nil {
 			address, id, err := engine.Native.Connect(engine.runCtx)
 			if err != nil {
@@ -101,23 +132,34 @@ func (engine *Engine) start() error {
 			}
 			return
 		}
-		executable := browserExecutable()
-		if executable == "" {
-			engine.err = fmt.Errorf("Install Chromium or Google Chrome to use browser tabs")
+		if !stopped { // stopped since the check above
+			binary, lookup = findBrowser(engine.ctx)
+		}
+		if lookup != nil {
+			engine.err = lookup
 			return
 		}
 		opts := append(chromedp.DefaultExecAllocatorOptions[:],
-			chromedp.ExecPath(executable),
+			chromedp.ExecPath(binary.path),
+			chromedp.Env(binary.env...),
 			chromedp.Flag("headless", "new"),
 			chromedp.Flag("disable-dev-shm-usage", true),
 			chromedp.Flag("enable-automation", false),
 			chromedp.Flag("disable-blink-features", "AutomationControlled"),
+			// chromedp waits 20 s for Chrome's DevTools address: a busy
+			// machine (a CI runner, a laptop at login) starting a fresh
+			// profile takes longer, and the browser failed to start.
+			chromedp.WSURLReadTimeout(browserStartTimeout),
 		)
 		var contextOptions []chromedp.ContextOption
 		// One profile, kept between sessions: the agent's browser stays
 		// logged in, with its cookies and history, until the user clears
-		// it (Settings → General → Browser).
-		if dir := ProfileDir(); dir != "" {
+		// it (Settings → Tools & extensions → Browser).
+		dir := engine.Profile
+		if dir == "" {
+			dir = ProfileDir()
+		}
+		if dir != "" {
 			if _, err := os.Stat(dir + ".clear"); err == nil {
 				os.RemoveAll(dir)
 				os.Remove(dir + ".clear")
@@ -133,16 +175,36 @@ func (engine *Engine) start() error {
 		}
 		// Read native client hints before a process-wide UA override suppresses
 		// them. The process-wide UA also covers a popup's very first request.
-		profileAlloc, stopProfileAlloc := chromedp.NewExecAllocator(engine.runCtx, opts...)
-		profileRoot, stopProfileRoot := chromedp.NewContext(profileAlloc, contextOptions...)
 		var native struct {
 			UserAgent string
 			Metadata  *emulation.UserAgentMetadata
 		}
-		engine.err = chromedp.Run(profileRoot, chromedp.Navigate("chrome://version"), chromedp.Evaluate(`(async()=>({userAgent:navigator.userAgent,metadata:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','platformVersion','fullVersionList','model','wow64']):null}))()`, &native, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
-		stopProfileRoot()
-		stopProfileAlloc()
+		probe := func() error {
+			profileAlloc, stopProfileAlloc := chromedp.NewExecAllocator(engine.runCtx, opts...)
+			profileRoot, stopProfileRoot := chromedp.NewContext(profileAlloc, contextOptions...)
+			defer stopProfileAlloc()
+			defer stopProfileRoot()
+			return chromedp.Run(profileRoot, chromedp.Navigate("chrome://version"), chromedp.Evaluate(`(async()=>({userAgent:navigator.userAgent,metadata:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','platformVersion','fullVersionList','model','wow64']):null}))()`, &native, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
+		}
+		if os.Getenv("ONELOOP_CHROMIUM_NO_SANDBOX") == "1" {
+			// A container (the server's Docker image) is the browser's
+			// isolation: its default profile grants neither the user
+			// namespaces nor the privileges Chromium's sandboxes need.
+			opts = append(opts, chromedp.NoSandbox)
+		}
+		engine.err = probe()
+		if engine.err != nil && binary.own && strings.Contains(engine.err.Error(), "No usable sandbox") {
+			// Its sandbox needs user namespaces, which some systems (Ubuntu
+			// since 23.10, containers) allow only to browsers installed by
+			// the administrator, or a setuid helper only root can install.
+			platform.Devf("browser", "1loop's Chromium has no usable sandbox here: starting it without")
+			opts = append(opts, chromedp.NoSandbox)
+			engine.err = probe()
+		}
 		if engine.err != nil {
+			if binary.own {
+				engine.err = chromiumStartError(engine.err)
+			}
 			return
 		}
 		engine.userAgent = strings.ReplaceAll(native.UserAgent, "HeadlessChrome/", "Chrome/")
@@ -183,6 +245,10 @@ func (engine *Engine) stopIfIdle() {
 	if engine.refs.Load() != 0 {
 		return
 	}
+	engine.stopLocked()
+}
+
+func (engine *Engine) stopLocked() {
 	if engine.root == nil && engine.err == nil {
 		return
 	}
@@ -195,6 +261,7 @@ func (engine *Engine) stopIfIdle() {
 	waitBrowserClosed(engine.closed)
 	engine.once = sync.Once{}
 	engine.root, engine.err, engine.closed = nil, nil, nil
+	engine.lent.Store(false)
 	engine.runCtx, engine.runCancel = context.WithCancel(engine.ctx)
 }
 
@@ -279,6 +346,8 @@ type Page struct {
 	closeOnce    sync.Once
 	OnPopup      func(target.ID, string)
 	OnClosed     func()
+	requests     *requestLog // kept when Record was called (requests.go)
+	used         time.Time   // the user's last input
 }
 
 func NewBrowserPage(session *Session, info Info) *Page {
@@ -313,6 +382,17 @@ func NewBrowserPage(session *Session, info Info) *Page {
 	session.refs++
 	session.engine.refs.Add(1)
 	return browser
+}
+
+// Started says whether the page started: false while it starts, and for
+// good when its browser could not.
+func (browser *Page) Started() bool {
+	select {
+	case <-browser.ready:
+		return browser.Ctx != nil
+	default:
+		return false
+	}
 }
 
 func (browser *Page) Snapshot() Info {
@@ -359,9 +439,18 @@ func (browser *Page) LogSnapshot(after int) []browserLog {
 }
 
 func (browser *Page) Start() {
+	var waiting atomic.Bool
+	stop := watchChromium(func(text string) {
+		waiting.Store(true)
+		browser.change(func(info *Info) { info.Status = text })
+	})
 	err := browser.Session.start()
+	stop()
+	if waiting.Load() {
+		browser.change(func(info *Info) { info.Status = "" })
+	}
 	native := browser.Session.engine.Native
-	if err == nil && native != nil {
+	if err == nil && (native != nil || browser.Session.engine.lent.Load()) {
 		err = nativeURL(browser.Snapshot().URL)
 	}
 	if err == nil && native != nil {
@@ -380,6 +469,14 @@ func (browser *Page) Start() {
 		actions := []chromedp.Action{runtime.Enable(), log.Enable(), network.Enable()}
 		if native == nil {
 			actions = append(actions, emulation.SetUserAgentOverride(browser.Session.userAgent).WithUserAgentMetadata(browser.Session.metadata), browserMetrics(info.Width, info.Height, info.PixelRatio, info.Mobile))
+		} else if language := browser.Session.engine.Language; language != "" {
+			actions = append(actions, chromedp.ActionFunc(func(ctx context.Context) error {
+				var agent string
+				if err := chromedp.Evaluate(`navigator.userAgent`, &agent).Do(ctx); err != nil {
+					return err
+				}
+				return emulation.SetUserAgentOverride(agent).WithAcceptLanguage(language).Do(ctx)
+			}))
 		}
 		err = chromedp.Run(ctx, actions...)
 	}
@@ -398,6 +495,15 @@ func (browser *Page) Start() {
 	}
 	if err != nil {
 		browser.change(func(browserInfoValue *Info) { browserInfoValue.Error = err.Error() })
+	} else {
+		// The page's own title, before anyone reads the tab: until then
+		// Chrome gives its address as its title.
+		titled, stop := context.WithTimeout(browser.Ctx, 5*time.Second)
+		var title, location string
+		if chromedp.Run(titled, chromedp.Title(&title), chromedp.Location(&location)) == nil {
+			browser.change(func(info *Info) { info.Title = title; info.URL = location })
+		}
+		stop()
 	}
 	close(browser.ready)
 	go browser.frameLoop()
@@ -425,6 +531,7 @@ func (browser *Page) Start() {
 }
 
 func (browser *Page) event(event any) {
+	browser.record(event)
 	switch e := event.(type) {
 	case *page.EventScreencastFrame:
 		// Event handlers must not issue synchronous CDP commands: that would
@@ -576,6 +683,7 @@ func (browser *Page) Input(action chromedp.Action) {
 		}
 	}
 	browser.inputs = append(browser.inputs, action)
+	browser.used = time.Now()
 	browser.inputMu.Unlock()
 	browser.wakeInput()
 }
@@ -691,6 +799,11 @@ func (browser *Page) refreshTitle() {
 	}
 }
 
+// URL is the address to open for what was typed or given: a full URL, an
+// absolute path (a local file) or a host with no scheme, which gets https,
+// or plain http when it is this machine. A relative path or a file name is
+// refused rather than sent out as a web request: README.md is also a host
+// name, in Moldova.
 func URL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -699,18 +812,31 @@ func URL(raw string) (string, error) {
 	if filepath.IsAbs(raw) {
 		return (&url.URL{Scheme: "file", Path: raw}).String(), nil
 	}
-	if !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "about:") && !strings.HasPrefix(raw, "data:") {
-		scheme := "https://"
-		if strings.HasPrefix(raw, "localhost") || strings.HasPrefix(raw, "127.") || strings.HasPrefix(raw, "[::1]") {
-			scheme = "http://"
+	if !hasScheme(raw) {
+		if strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "~") || strings.Contains(raw, `\`) {
+			return "", fmt.Errorf("%s is a path, not a web address: give a full URL (https://…), or an absolute path for a local file", raw)
 		}
-		raw = scheme + raw
+		parsed, err := url.Parse("https://" + raw)
+		if err != nil {
+			return "", err
+		}
+		host := parsed.Hostname()
+		switch {
+		case localHost(host):
+			raw = "http://" + raw
+		case !strings.Contains(host, ".") && parsed.Port() == "":
+			return "", fmt.Errorf("%s is not a web address: give a full URL such as https://example.com", raw)
+		case parsed.Port() == "" && strings.Trim(parsed.Path, "/") == "" && fileExtensions[strings.ToLower(host[strings.LastIndex(host, ".")+1:])]:
+			return "", fmt.Errorf("%s looks like a file name, not a web address: give a full URL (https://%s) to open a site of that name", raw, raw)
+		default:
+			raw = "https://" + raw
+		}
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return "", err
 	}
-	switch parsed.Scheme {
+	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
 		if parsed.Host == "" {
 			return "", fmt.Errorf("Enter a valid URL")
@@ -722,12 +848,54 @@ func URL(raw string) (string, error) {
 	return raw, nil
 }
 
+// hasScheme says whether an address starts with its scheme (https:,
+// file:, about:...), and not with a host and its port (localhost:3000).
+func hasScheme(raw string) bool {
+	colon := strings.Index(raw, ":")
+	if colon <= 0 {
+		return false
+	}
+	for i, r := range raw[:colon] {
+		letter := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		if !letter && (i == 0 || !(r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.')) {
+			return false
+		}
+	}
+	port, _, _ := strings.Cut(raw[colon+1:], "/")
+	_, err := strconv.Atoi(port)
+	return port == "" && strings.HasPrefix(raw[colon+1:], "/") || err != nil
+}
+
+// localHost is this machine: only these get plain http without asking.
+func localHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// fileExtensions end file names that are also host names a web request
+// would go to (.md, .py, .sh are countries): without a scheme, they are files.
+var fileExtensions = map[string]bool{}
+
+func init() {
+	for _, extension := range strings.Fields("md markdown txt log json jsonl yaml yml toml ini cfg conf env lock mod sum go py rb rs js mjs cjs ts tsx jsx java kt kts swift c h cc cpp hpp cs php pl sh bash zsh fish ps1 bat sql html htm css scss xml svg png jpg jpeg gif webp ico pdf csv tsv zip tar gz tgz deb rpm apk exe dll so wasm") {
+		fileExtensions[extension] = true
+	}
+}
+
 func (browser *Page) Navigate(ctx context.Context, action, raw string) error {
 	var job chromedp.Action
 	switch action {
 	case "navigate":
+		if strings.TrimSpace(raw) == "" {
+			// about:blank is for a new tab: here it would wipe the page.
+			return fmt.Errorf("Give the address to open")
+		}
 		u, err := URL(raw)
-		if err == nil && browser.Session.engine.Native != nil {
+		if err == nil && (browser.Session.engine.Native != nil || browser.Session.engine.lent.Load()) {
 			err = nativeURL(u)
 		}
 		if err != nil {
@@ -763,22 +931,109 @@ func (browser *Page) Navigate(ctx context.Context, action, raw string) error {
 
 func (browser *Page) Evaluate(ctx context.Context, expression string) (json.RawMessage, error) {
 	var value json.RawMessage
-	err := browser.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		result, exception, err := runtime.Evaluate(expression).WithAwaitPromise(true).WithReturnByValue(true).WithUserGesture(true).WithReplMode(true).Do(ctx)
-		if err != nil {
-			return err
-		}
-		if exception != nil {
-			return fmt.Errorf("JavaScript: %s", exception.Error())
-		}
-		if result.Value == nil {
-			value = json.RawMessage(`null`)
-		} else {
-			value = append(json.RawMessage{}, result.Value...)
-		}
-		return nil
+	err := browser.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) (err error) {
+		value, err = evaluate(ctx, expression)
+		return err
 	}))
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// Run's own limit, not the caller's: say what it means here.
+		err = fmt.Errorf("JavaScript: the expression didn't finish within 30 s (a promise that never settles, or a loop)")
+	}
 	return value, err
+}
+
+// settle awaits what an expression returned and gives it as JSON: REPL mode
+// awaits a top-level await, not a promise the expression returns. Numbers
+// and BigInts JSON cannot hold are given as text ("NaN", "42n").
+// A reference back to an object being given is "[Circular]", a DOM node
+// its HTML (cut at 300 characters) instead of {}.
+const settle = `async function() {
+	const value = await this;
+	if (value === undefined) return null;
+	const ancestors = [];
+	try {
+		return JSON.parse(JSON.stringify(value, function (key, item) {
+			if (typeof item === "bigint") return item + "n";
+			if (typeof item === "number" && !isFinite(item)) return String(item);
+			if (typeof item !== "object" || item === null) return item;
+			if (typeof Node !== "undefined" && item instanceof Node) {
+				const html = item.outerHTML ?? item.textContent ?? item.nodeName;
+				return html.length > 300 ? html.slice(0, 300) + "…" : html;
+			}
+			while (ancestors.length > 0 && ancestors.at(-1) !== this) ancestors.pop();
+			if (ancestors.includes(item)) return "[Circular]";
+			ancestors.push(item);
+			return item;
+		}));
+	} catch (error) {
+		return "[Not serializable: " + error.message + "]";
+	}
+}`
+
+// evaluate runs expression in the page in REPL mode (top-level await, let
+// redeclared from one call to the next), awaits a returned promise and
+// returns the result as JSON. A thrown error or a rejected promise is an
+// error.
+func evaluate(ctx context.Context, expression string) (json.RawMessage, error) {
+	result, exception, err := runtime.Evaluate(expression).WithAwaitPromise(true).WithUserGesture(true).WithReplMode(true).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if exception != nil {
+		return nil, javaScriptError(exception)
+	}
+	if result.ObjectID == "" { // a primitive
+		switch {
+		case result.UnserializableValue != "":
+			return json.Marshal(string(result.UnserializableValue))
+		case result.Value == nil:
+			return json.RawMessage(`null`), nil
+		}
+		return append(json.RawMessage{}, result.Value...), nil
+	}
+	defer runtime.ReleaseObject(result.ObjectID).Do(ctx)
+	settled, exception, err := runtime.CallFunctionOn(settle).WithObjectID(result.ObjectID).WithAwaitPromise(true).WithReturnByValue(true).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if exception != nil {
+		return nil, javaScriptError(exception)
+	}
+	if settled.Value == nil {
+		return json.RawMessage(`null`), nil
+	}
+	return append(json.RawMessage{}, settled.Value...), nil
+}
+
+// javaScriptError is a thrown error or a rejection with its reason, which
+// the exception's text leaves out when it isn't an Error object: a
+// rejected Promise.reject("why") said only "Uncaught (in promise)".
+func javaScriptError(exception *runtime.ExceptionDetails) error {
+	reason := ""
+	if thrown := exception.Exception; thrown != nil {
+		switch {
+		case thrown.Description != "":
+			reason = thrown.Description
+		case len(thrown.Value) > 0:
+			reason = string(thrown.Value)
+		case thrown.UnserializableValue != "":
+			reason = string(thrown.UnserializableValue)
+		default:
+			reason = string(thrown.Type)
+		}
+	}
+	text := strings.TrimSuffix(strings.TrimSpace(exception.Text), ":")
+	first, stack, _ := strings.Cut(reason, "\n")
+	switch {
+	case reason == "":
+		return fmt.Errorf("JavaScript: %s", text)
+	case strings.HasSuffix(text, first): // "Uncaught Error: boom", then its stack
+		reason = stack
+	}
+	if reason == "" {
+		return fmt.Errorf("JavaScript: %s", text)
+	}
+	return fmt.Errorf("JavaScript: %s: %s", text, strings.TrimSpace(reason))
 }
 
 func browserMetrics(width, height int, ratio float64, mobile bool) *emulation.SetDeviceMetricsOverrideParams {
@@ -870,9 +1125,17 @@ func (browser *Page) Interact(ctx context.Context, action, selector, text string
 				return err
 			}
 		}
+		// Text sent with nothing focused goes nowhere, and would be reported typed.
+		focused, err := browser.Evaluate(ctx, `(()=>{const e=document.activeElement;return document.designMode==="on"||!!e&&(e.isContentEditable||e!==document.body&&e!==document.documentElement)})()`)
+		if err == nil && string(focused) == "false" {
+			return fmt.Errorf("Nothing is focused to type into: click the field first, or give its selector")
+		}
 		return browser.Run(ctx, input.InsertText(text))
 	case "key":
-		key, modifiers := browserKeyChord(text)
+		key, modifiers, err := browserKeyChord(text)
+		if err != nil {
+			return err
+		}
 		return browser.Run(ctx, chromedp.KeyEvent(key, chromedp.KeyModifiers(modifiers...)))
 	default:
 		return fmt.Errorf("Unknown browser interaction")
@@ -893,48 +1156,37 @@ func (browser *Page) Capture(ctx context.Context, full bool) (core.ImagePart, er
 	return core.ImagePart{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(data)}, err
 }
 
-func browserKeyChord(text string) (string, []input.Modifier) {
-	parts := strings.Split(text, "+")
+// browserKeyChord is the key event for a key name (see keys.Parse). An
+// unknown name is an error, not letters typed into the page.
+func browserKeyChord(text string) (string, []input.Modifier, error) {
+	chord, err := keys.Parse(text)
+	if err != nil {
+		return "", nil, err
+	}
 	var mods []input.Modifier
-	for _, part := range parts[:len(parts)-1] {
-		switch strings.ToLower(part) {
-		case "ctrl", "control":
-			mods = append(mods, input.ModifierCtrl)
-		case "shift":
-			mods = append(mods, input.ModifierShift)
-		case "alt":
-			mods = append(mods, input.ModifierAlt)
-		case "meta", "super":
-			mods = append(mods, input.ModifierMeta)
+	for _, held := range []struct {
+		on       bool
+		modifier input.Modifier
+	}{{chord.Ctrl, input.ModifierCtrl}, {chord.Shift, input.ModifierShift}, {chord.Alt, input.ModifierAlt}, {chord.Meta, input.ModifierMeta}} {
+		if held.on {
+			mods = append(mods, held.modifier)
 		}
 	}
-	key := parts[len(parts)-1]
-	if special := NamedKey(key); special != "" {
-		return special, mods
+	named := map[string]string{
+		"Enter": kb.Enter, "Tab": kb.Tab, "Escape": kb.Escape, "Backspace": kb.Backspace,
+		"Delete": kb.Delete, "Insert": kb.Insert, "Home": kb.Home, "End": kb.End,
+		"PageUp": kb.PageUp, "PageDown": kb.PageDown, "ArrowUp": kb.ArrowUp,
+		"ArrowDown": kb.ArrowDown, "ArrowLeft": kb.ArrowLeft, "ArrowRight": kb.ArrowRight,
+		"Space": " ", "F1": kb.F1, "F2": kb.F2, "F3": kb.F3, "F4": kb.F4, "F5": kb.F5,
+		"F6": kb.F6, "F7": kb.F7, "F8": kb.F8, "F9": kb.F9, "F10": kb.F10, "F11": kb.F11, "F12": kb.F12,
 	}
-	aliases := map[string]string{
-		"enter":      kb.Enter,
-		"return":     kb.Enter,
-		"tab":        kb.Tab,
-		"escape":     kb.Escape,
-		"backspace":  kb.Backspace,
-		"delete":     kb.Delete,
-		"arrowleft":  kb.ArrowLeft,
-		"arrowright": kb.ArrowRight,
-		"arrowup":    kb.ArrowUp,
-		"arrowdown":  kb.ArrowDown,
-		"home":       kb.Home,
-		"end":        kb.End,
-		"pageup":     kb.PageUp,
-		"pagedown":   kb.PageDown,
-		"space":      " ",
+	if key, ok := named[chord.Key]; ok {
+		return key, mods, nil
 	}
-	if special := aliases[strings.ToLower(key)]; special != "" {
-		key = special
-	} else if len(mods) > 0 {
-		key = strings.ToLower(key)
+	if len(mods) > 0 {
+		return strings.ToLower(chord.Key), mods, nil
 	}
-	return key, mods
+	return chord.Key, mods, nil
 }
 
 // mainLoading follows the loading of the page itself (not of its frames),

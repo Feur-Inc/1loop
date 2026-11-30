@@ -15,6 +15,17 @@ import (
 	"fyne.io/fyne/v2/internal/scale"
 )
 
+const (
+	idleRate  = 60                     // turns a second while nothing moves
+	busyFor   = 500 * time.Millisecond // how long the loop keeps the screen's rate after input or motion
+	movingGap = 50 * time.Millisecond  // frames this close together are something moving
+	motionMin = 150 * time.Millisecond // how long it must move to count without input
+)
+
+// inputAt is when the user last moved the pointer, scrolled or typed; set
+// by the window's callbacks, on the loop's own goroutine.
+var inputAt time.Time
+
 type funcData struct {
 	f    func()
 	done chan struct{} // Zero allocation signalling channel
@@ -57,7 +68,8 @@ func runOnMainWithWait(f func(), wait bool) {
 	}
 }
 
-func (d *gLDriver) drawSingleFrame() {
+// drawSingleFrame tells whether it drew a window (1loop: the loop's pace).
+func (d *gLDriver) drawSingleFrame() bool {
 	refreshed := false
 	for _, win := range d.windowList() {
 		w := win.(*window)
@@ -96,6 +108,7 @@ func (d *gLDriver) drawSingleFrame() {
 		})
 	}
 	cache.Clean(refreshed)
+	return refreshed
 }
 
 func (d *gLDriver) runGL() {
@@ -108,9 +121,17 @@ func (d *gLDriver) runGL() {
 		d.trayStart()
 	}
 
+	driver.Recoloured = d.recoloured // 1loop
 	fyne.CurrentApp().Settings().AddListener(func(set fyne.Settings) {
-		painter.ClearFontCache()
-		cache.ResetThemeCaches()
+		if app.VariantOnly { // 1loop: the theme is the same (internal/app.VariantOnly)
+			return
+		}
+		if driver.KeepFonts {
+			cache.ResetThemeColourCaches()
+		} else {
+			painter.ClearFontCache()
+			cache.ResetThemeCaches()
+		}
 		app.ApplySettingsWithCallback(set, fyne.CurrentApp(), func(w fyne.Window) {
 			c, ok := w.Canvas().(*glCanvas)
 			if !ok {
@@ -125,7 +146,15 @@ func (d *gLDriver) runGL() {
 		f()
 	}
 
-	eventTick := time.NewTicker(time.Second / 60)
+	// The loop turns at the screen's refresh rate while the user acts
+	// (pointer, wheel, keys: hovers, presses, scrolling follow) or
+	// something has been moving for a while (frames drawn back to back
+	// for longer than motionMin: the work ring, a long transition), and at
+	// 60 Hz otherwise (1loop). The caret's 100 ms fade, twice a second,
+	// stays at 60: turning faster for it cost ten times the idle CPU.
+	rate := idleRate
+	var drawn, moving, busy time.Time
+	eventTick := time.NewTicker(time.Second / time.Duration(rate))
 	for {
 		select {
 		case <-d.done:
@@ -155,6 +184,7 @@ func (d *gLDriver) runGL() {
 		case <-eventTick.C:
 			cache.Tick(time.Now())
 			d.pollEvents()
+
 			for i := 0; i < len(d.windows); i++ {
 				w := d.windows[i].(*window)
 				if w.viewport == nil {
@@ -182,9 +212,54 @@ func (d *gLDriver) runGL() {
 				}
 			}
 
+			if driver.TurnHook != nil {
+				driver.TurnHook()
+			}
 			d.animation.TickAnimations()
-			d.drawSingleFrame()
+			now := time.Now()
+			if d.drawSingleFrame() {
+				switch {
+				case now.Sub(drawn) >= movingGap:
+					moving = time.Time{}
+				case moving.IsZero():
+					moving = drawn
+				case now.Sub(moving) >= motionMin:
+					busy = now
+				}
+				drawn = now
+			}
+			if inputAt.After(busy) {
+				busy = inputAt
+			}
+			want := idleRate
+			if now.Sub(busy) < busyFor {
+				want = d.refreshRate()
+			}
+			if want != rate {
+				rate = want
+				eventTick.Reset(time.Second / time.Duration(rate))
+			}
 		}
+	}
+}
+
+// recoloured is driver.Recoloured (1loop): what a change of colours makes
+// stale is dropped, and the windows are painted again.
+func (d *gLDriver) recoloured(objects []fyne.CanvasObject) {
+	cache.ResetThemeColourCaches()
+	for _, win := range d.windowList() {
+		w := win.(*window)
+		if w.view() == nil || w.canvas.Painter() == nil {
+			continue
+		}
+		w.RunWithContext(func() {
+			for _, obj := range objects {
+				if c, ok := cache.TextureCanvas(obj); ok && c == w.canvas {
+					w.canvas.Painter().Free(obj)
+				}
+			}
+		})
+		w.canvas.SetDirty()
 	}
 }
 
@@ -215,7 +290,35 @@ func (d *gLDriver) repaintWindow(w *window) bool {
 	sized := time.Now()
 
 	updateGLContext(w)
-	canvas.paint(canvas.Size())
+	// 1loop: the frame is painted into a texture kept from frame to frame,
+	// and when only small shapes or images were refreshed (the caret, the work
+	// ring), only where they are (damage.go).
+	damaged, full := canvas.TakeDamage()
+	var area damageArea
+	canPartial := false
+	if w.retention.held && !full {
+		area, canPartial = canvas.damageOf(damaged)
+	}
+	held, retained := false, false
+	if w.retention.retains(started, canPartial) {
+		held, retained = canvas.Painter().StartRetained()
+	} else {
+		canvas.Painter().ForgetRetained()
+	}
+	partial := false
+	if held && canPartial {
+		canvas.paintArea(canvas.Size(), &area)
+		driver.PartialFrames.Add(1)
+		partial = true
+	}
+	if !partial {
+		canvas.paint(canvas.Size())
+		cache.ExpireStaleTextTexturesFor(canvas, 15*time.Second)
+	}
+	if retained {
+		canvas.Painter().EndRetained()
+	}
+	w.retention = retention{last: started, partial: partial, held: retained}
 	painted := time.Now()
 
 	view := w.viewport

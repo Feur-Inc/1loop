@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package ui
 
 // The side panel's terminal, changes and files tabs on the desktop.
@@ -14,12 +16,13 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	fyneterm "github.com/fyne-io/terminal"
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 	"1loop/internal/terminal"
+	fyneterm "1loop/internal/termwidget"
 )
 
 type panelTerminal struct {
@@ -41,20 +44,35 @@ func (terminal *panelTerminal) close() {
 }
 
 func (panel *toolPanel) openTerminal() {
-	tab, err := panel.terminalTab(panel.ui.cfg.Workspace)
+	tab, err := panel.terminalTab(panel.ui.cfg.Workspace, panel.ui.cfg.MachineID)
 	if err != nil {
 		panel.ui.notice("Terminal", err.Error())
 		return
 	}
+	tab.title = panel.nextTitle(tab.kind, tab.title)
 	panel.tabs = append(panel.tabs, tab)
 	panel.choose(len(panel.tabs) - 1)
 	panel.unfold()
 }
 
-// terminalTab starts a shell in dir and returns its tab.
-func (panel *toolPanel) terminalTab(dir string) (panelTab, error) {
-	ctx, cancel := context.WithCancel(panel.ui.ctx)
-	file, err := terminal.NewTerminalProcess(ctx, dir)
+// terminalTab starts a shell in dir, on this computer or on an SSH
+// machine, and returns its tab.
+func (panel *toolPanel) terminalTab(dir, machineID string) (panelTab, error) {
+	ctx, cancel := context.WithCancel(platform.WithProjectEnv(panel.ui.ctx, panel.ui.folderEnv(dir, machineID)))
+	var file terminal.Process
+	var err error
+	var failed chan error
+	if machineID != "" {
+		machine := panel.ui.machineFor(machineID)
+		if machine == nil {
+			cancel()
+			return panelTab{}, fmt.Errorf("This SSH machine is no longer in Settings → Remote")
+		}
+		failed = make(chan error, 1)
+		file = newLazyTerminal(ctx, machine, dir, func(err error) { failed <- err })
+	} else {
+		file, err = terminal.NewTerminalProcess(ctx, dir)
+	}
 	if err != nil {
 		cancel()
 		return panelTab{}, err
@@ -63,7 +81,23 @@ func (panel *toolPanel) terminalTab(dir string) (panelTab, error) {
 	w.SetStartDir(dir)
 	w.Resize(fyne.NewSize(600, 400))
 	panelTerminalValue := &panelTerminal{widget: w, file: file, cancel: cancel, id: core.Identifier()[:16], dir: dir, done: make(chan struct{})}
-	status := textLine(dir, 11, colMuted)
+	where := dir
+	if machineID != "" {
+		where = panel.ui.targetLabelOf(machineID) + ": " + dir
+	}
+	status := textLine(where, 11, colMuted)
+	if failed != nil {
+		go func() {
+			select {
+			case err := <-failed:
+				fyne.Do(func() {
+					status.Text, status.Color = err.Error(), colDanger
+					status.Refresh()
+				})
+			case <-ctx.Done():
+			}
+		}()
+	}
 	configs := make(chan fyneterm.Config, 4)
 	w.AddListener(configs)
 	go func() {
@@ -107,13 +141,14 @@ func (panel *toolPanel) openChanges() {
 			return
 		}
 	}
-	panel.tabs = append(panel.tabs, panel.changesTab(panel.ui.cfg.Workspace))
+	panel.tabs = append(panel.tabs, panel.changesTab(panel.ui.cfg.Workspace, panel.ui.cfg.MachineID))
 	panel.choose(len(panel.tabs) - 1)
 	panel.unfold()
 }
 
 // changesTab returns the tab of the Git changes of root, already loading.
-func (panel *toolPanel) changesTab(root string) panelTab {
+func (panel *toolPanel) changesTab(root, machineID string) panelTab {
+	machine := panel.ui.machineFor(machineID)
 	ctx, cancel := context.WithCancel(panel.ui.ctx)
 	body := container.NewStack(note("Loading changes…"))
 	mode := newPicker(panel.ui.window, "Changes", styleChip, nil)
@@ -128,7 +163,16 @@ func (panel *toolPanel) changesTab(root string) panelTab {
 		staged := mode.Selected == "Staged"
 		refresh.Disable()
 		go func() {
-			diff, err := agent.WorkspaceDiff(ctx, root, staged)
+			var diff string
+			var err error
+			switch {
+			case machineID == "":
+				diff, err = agent.WorkspaceDiff(ctx, root, staged)
+			case machine == nil:
+				err = fmt.Errorf("This SSH machine is no longer in Settings → Remote")
+			default:
+				diff, err = agent.MachineDiff(ctx, machine, root, staged)
+			}
 			fyne.Do(func() {
 				if ctx.Err() != nil || current != generation {
 					return
@@ -157,6 +201,17 @@ func (panel *toolPanel) changesTab(root string) panelTab {
 		content: container.NewBorder(header, nil, nil, nil, body)}
 }
 
+// openFileAt shows a citation: the file in the Files tab, its lines marked.
+func (panel *toolPanel) openFileAt(file string, from, to int) {
+	panel.openFiles()
+	for _, tab := range panel.tabs {
+		if tab.kind == "files" && tab.files != nil {
+			tab.files.showLines(file, from, to)
+			return
+		}
+	}
+}
+
 func (panel *toolPanel) openFiles() {
 	for i, tab := range panel.tabs {
 		if tab.kind == "files" {
@@ -165,14 +220,17 @@ func (panel *toolPanel) openFiles() {
 			return
 		}
 	}
-	panel.tabs = append(panel.tabs, panel.filesTab(panel.ui.cfg.Workspace))
+	panel.tabs = append(panel.tabs, panel.filesTab(panel.ui.cfg.Workspace, panel.ui.cfg.MachineID))
 	panel.choose(len(panel.tabs) - 1)
 	panel.unfold()
 }
 
-// filesTab browses the project's files on this computer.
-func (panel *toolPanel) filesTab(root string) panelTab {
+// filesTab browses the project's files, on this computer or an SSH machine.
+func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 	ui := panel.ui
+	if machine := ui.machineFor(machineID); machine != nil {
+		return panel.machineFilesTab(machine, root)
+	}
 	ctx, cancel := context.WithCancel(ui.ctx)
 	source := fileSource{
 		name: filepath.Base(root),
@@ -250,6 +308,6 @@ func (panel *toolPanel) filesTab(root string) panelTab {
 		home, _ := os.UserHomeDir()
 		ui.pick(pickRequest{title: "Add files to the project", start: home, multiple: true}, done)
 	}
-	return panelTab{kind: "files", title: "Files", icon: iconFolder, cancel: cancel, workspace: root,
-		content: newFileBrowser(ctx, ui.window, source, actions, pick)}
+	files := buildFileBrowser(ctx, ui.window, source, actions, pick)
+	return panelTab{kind: "files", title: "Files", icon: iconFolder, cancel: cancel, workspace: root, content: files.content, files: files}
 }

@@ -1,15 +1,23 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"1loop/internal/platform"
+	"1loop/internal/sse"
+	"1loop/internal/usage"
 )
+
+// ErrEmptyAnswer is returned when a model finishes a response with neither text
+// nor tool calls.
+var ErrEmptyAnswer = errors.New("The model answered with nothing. Send your message again.")
 
 // responsesInput converts stored messages into Responses API input items.
 func responsesInput(messages []Message) []any {
@@ -114,38 +122,40 @@ func responsesCompletion(ctx context.Context, cfg Config, messages []Message, to
 // tool call or text was dropped without a word.
 func readResponses(stream io.Reader, emit emitter) (Message, error) {
 	out := Message{Role: "assistant"}
-	scanner := bufio.NewScanner(stream)
-	scanner.Buffer(make([]byte, 4096), 8<<20)
-	var data []string
 	var arrived []json.RawMessage // the items, as each was completed
 	completed := false
 	status := &announcer{emit: emit}
 	calls := map[string]*struct{ name, args string }{} // function calls being streamed, by item id
-	consume := func() error {
-		if len(data) == 0 {
+	consume := func(raw string) error {
+		if strings.TrimSpace(raw) == "" {
 			return nil
 		}
-		raw := strings.Join(data, "\n")
-		data = nil
 		var event struct {
 			Type    string          `json:"type"`
 			Delta   string          `json:"delta"`
 			ItemID  string          `json:"item_id"`
 			RawItem json.RawMessage `json:"item"`
 			Error   struct {
+				Code    string `json:"code"`
 				Message string `json:"message"`
 			} `json:"error"`
 			Response struct {
 				Status string            `json:"status"`
 				Output []json.RawMessage `json:"output"`
 				Error  struct {
+					Code    string `json:"code"`
 					Message string `json:"message"`
 				} `json:"error"`
+				Model string `json:"model"`
 				Usage struct {
-					InputTokens int `json:"input_tokens"`
-					Details     struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+					Details      struct {
 						CachedTokens *int `json:"cached_tokens"`
 					} `json:"input_tokens_details"`
+					Output struct {
+						ReasoningTokens int `json:"reasoning_tokens"`
+					} `json:"output_tokens_details"`
 				} `json:"usage"`
 			} `json:"response"`
 		}
@@ -195,6 +205,12 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 				if what == "" {
 					what = search.Action.URL
 				}
+				// OpenAI's search also computes ("calculator: 2*3"): the
+				// chat says it was a calculation, not a search.
+				if expression, ok := strings.CutPrefix(what, "calculator:"); ok {
+					emit("note", strings.TrimSpace("Calculated with web search · "+strings.TrimSpace(expression)))
+					break
+				}
 				emit("note", strings.TrimSpace("Searched the web · "+what))
 			case "tool_search_output":
 				var loaded struct {
@@ -221,9 +237,10 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 			status.last = Activity{State: "write"} // the delta itself tells the interface
 			emit("delta", event.Delta)
 		case "response.failed", "response.incomplete":
-			return fmt.Errorf("OpenAI response interrupted: %s %s", event.Response.Status, event.Response.Error.Message)
+			failure := fmt.Errorf("OpenAI response interrupted: %s %s", event.Response.Status, event.Response.Error.Message)
+			return streamLimit(event.Response.Error.Code, event.Response.Error.Message, failure)
 		case "error":
-			return fmt.Errorf("OpenAI : %s", event.Error.Message)
+			return streamLimit(event.Error.Code, event.Error.Message, fmt.Errorf("OpenAI : %s", event.Error.Message))
 		case "response.completed":
 			if event.Response.Status != "completed" {
 				return fmt.Errorf("Incomplete OpenAI response")
@@ -239,6 +256,15 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 			out.Responses = output
 			out.Usage = event.Response.Usage.InputTokens
 			out.CachedTokens = event.Response.Usage.Details.CachedTokens
+			cached := 0
+			if out.CachedTokens != nil {
+				cached = *out.CachedTokens
+			}
+			spent := event.Response.Usage
+			out.spent = &spentTokens{model: event.Response.Model, tokens: usage.Tokens{
+				Input: max(0, spent.InputTokens-cached), CacheRead: cached,
+				Output: spent.OutputTokens, Reasoning: spent.Output.ReasoningTokens,
+			}}
 			for _, rawItem := range output {
 				var item struct {
 					Type      string          `json:"type"`
@@ -266,29 +292,21 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 			if out.Content == "" && len(out.ToolCalls) == 0 {
 				// Nothing to show and nothing to run: say so rather than
 				// end the turn in silence.
-				return fmt.Errorf("The model answered with nothing. Send your message again.")
+				return ErrEmptyAnswer
 			}
 		}
 		return nil
 	}
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if err := consume(); err != nil {
-				return out, err
-			}
-			if completed {
-				return out, nil
-			}
-		} else if strings.HasPrefix(line, "data:") {
-			data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+	for event, err := range sse.Events(stream, 8<<20) {
+		if err != nil {
+			return out, err
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return out, err
-	}
-	if err := consume(); err != nil {
-		return out, err
+		if err := consume(event.Data); err != nil {
+			return out, err
+		}
+		if completed {
+			return out, nil
+		}
 	}
 	if !completed {
 		return out, fmt.Errorf("OpenAI stream interrupted before the response completed")

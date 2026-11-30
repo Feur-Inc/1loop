@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 package agent
 
 // How Auto mode sorts a shell command before running it, as Codex does
@@ -36,10 +38,26 @@ func (class commandClass) String() string {
 // classifyCommand is the most severe class among every program the command
 // may start, including in pipes, lists, substitutions and `bash -c` scripts.
 func classifyCommand(command string) commandClass {
+	// A terminal reads control characters as keys: \r is Enter and runs
+	// what follows, which the parser takes for the same word or comment.
+	// Such a command is never safe, and is judged as if they were new lines.
+	if strings.IndexFunc(command, controlKey) >= 0 {
+		return worst(commandOther, classifyCommand(strings.Map(func(r rune) rune {
+			if controlKey(r) {
+				return '\n'
+			}
+			return r
+		}, command)))
+	}
 	if runtime.GOOS == "windows" {
 		return classifyPowerShell(command)
 	}
 	return classifyScript(command, 0)
+}
+
+// controlKey is a control character other than tab and newline.
+func controlKey(r rune) bool {
+	return r < 0x20 && r != '\t' && r != '\n' || r == 0x7f
 }
 
 func classifyScript(script string, depth int) commandClass {
@@ -467,13 +485,18 @@ func powerShellDangerous(words []string) bool {
 // reviewer unless it only creates in the workspace.
 func shellApproval(ctx context.Context, root, command string, escalate bool, reason string) (review, sandboxed bool, title, preview string, err error) {
 	title, preview = "Run command?", root+"\n\n$ "+command
+	// On an SSH machine there is no sandbox: what is not plainly safe is reviewed.
+	machine := machineOf(ctx)
+	if machine != nil {
+		preview = machine.Label() + ": " + preview
+	}
 	policy, _ := ctx.Value(approvalContextKey{}).(approvalPolicy)
 	if policy.review == nil {
 		return true, false, title, preview, nil
 	}
 	class := classifyCommand(command)
 	switch {
-	case escalate:
+	case escalate && machine == nil:
 		if os.Getenv("ONELOOP_PROJECT_LAUNCHER") != "" {
 			return false, false, "", "", fmt.Errorf("On the phone, commands always stay in the project outside YOLO mode")
 		}
@@ -485,9 +508,9 @@ func shellApproval(ctx context.Context, root, command string, escalate bool, rea
 		return true, false, title, preview, nil
 	case class == commandSafe:
 		return false, false, title, preview, nil
-	case platform.SandboxAvailable():
+	case machine == nil && platform.SandboxAvailable():
 		return false, true, title, preview, nil
-	case runtime.GOOS != "windows" && createsOnly(root, command):
+	case machine == nil && runtime.GOOS != "windows" && createsOnly(root, command):
 		return false, false, title, preview, nil
 	}
 	return true, false, title, preview, nil

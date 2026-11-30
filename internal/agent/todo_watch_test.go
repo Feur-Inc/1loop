@@ -37,14 +37,23 @@ func TestTodoWatchRemindsOnce(t *testing.T) {
 		t.Fatalf("no end check: %q", text)
 	}
 	if watch.endReminder(cfg) != "" {
-		t.Fatal("end check twice")
+		t.Fatal("end check twice with nothing done since")
+	}
+	// Going on is the rule; no leave to end the turn.
+	if text := (&todoWatch{calls: 1, work: 1}).endReminder(cfg); !strings.Contains(text, "go on with the others now") || strings.Contains(text, "Then end the turn") {
+		t.Fatalf("the check offers to stop: %q", text)
+	}
+	// The model worked again (a background task woke it): a new check.
+	watch.observe("Bash")
+	if text := watch.endReminder(cfg); !strings.Contains(text, "pending: test") {
+		t.Fatalf("no check after new work: %q", text)
 	}
 	// A list all done ends quietly, as does a turn without tools or list.
 	done := Config{Todo: &TodoState{items: []TodoItem{{ID: "a", Text: "x", Status: "completed"}}}}
-	if (&todoWatch{calls: 5}).endReminder(done) != "" {
+	if (&todoWatch{calls: 5, work: 5}).endReminder(done) != "" {
 		t.Fatal("end check on a completed list")
 	}
-	if (&todoWatch{}).endReminder(cfg) != "" || (&todoWatch{calls: 5}).endReminder(Config{}) != "" {
+	if (&todoWatch{}).endReminder(cfg) != "" || (&todoWatch{calls: 5, work: 5}).endReminder(Config{}) != "" {
 		t.Fatal("end check without work or list")
 	}
 }

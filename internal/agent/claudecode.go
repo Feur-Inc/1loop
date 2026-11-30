@@ -994,6 +994,16 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		todoSent = todoSnapshot(cfg)
 	}
 	var todo todoWatch
+	// endCheck is the TODO check at a turn's end, but not while Claude Code
+	// waits for what it left running: that work wakes the model, and the
+	// check comes at the end of the turn it starts. Sent before, it told the
+	// model to stop while it waited.
+	endCheck := func() string {
+		if len(background) > 0 {
+			return ""
+		}
+		return todo.endReminder(cfg)
+	}
 	inject := func(messageValue Message) {
 		idle = false
 		messages = append(messages, messageValue)
@@ -1366,7 +1376,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				for _, extra := range extras {
 					inject(extra)
 				}
-			} else if reminder := todo.endReminder(cfg); reminder != "" {
+			} else if reminder := endCheck(); reminder != "" {
 				message := Message{Role: "user", Internal: true, Content: reminder}
 				messages = append(messages, message)
 				send(claudePrompt(message, ""))

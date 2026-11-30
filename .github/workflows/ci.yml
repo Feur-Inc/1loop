@@ -57,7 +57,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          npx --no semantic-release --dry-run
+          # Without "--", npx takes --dry-run for itself: semantic-release then
+          # tags and publishes a release before the builds, without files.
+          npx --no -- semantic-release --dry-run
           # .releaserc.yaml writes the next version in VERSION.
           git diff --quiet -- VERSION || echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
 
@@ -411,7 +413,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # .releaserc.yaml stops if the version is no longer the downloads'.
           EXPECTED_VERSION: ${{ needs.version.outputs.version }}
-        run: npx --no semantic-release
+        run: npx --no -- semantic-release
 
       # Only alpha prereleases count: the former alpha-N and the
       # v0.4.0-alpha.N. Their tags stay: semantic-release numbers the next

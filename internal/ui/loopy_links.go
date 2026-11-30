@@ -40,19 +40,6 @@ func loopyTabOf(key string) string {
 	return loopyTabGeneral
 }
 
-func (ui *desktopUI) loopyTabBar(show func()) fyne.CanvasObject {
-	bar := container.NewHBox()
-	for _, tab := range loopyTabs {
-		chip := newRow(tab, nil, styleChip, func() {
-			ui.loopyTab, ui.loopyLink = tab, ""
-			show()
-		})
-		chip.SetSelected(ui.loopyTab == tab)
-		bar.Add(chip)
-	}
-	return padded(8, 2, 0, 0, bar)
-}
-
 // linkState is an AutoLink's state in a word, and its colour.
 func linkState(link loopy.AutoLink) (string, color.Color) {
 	switch {

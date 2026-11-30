@@ -84,7 +84,6 @@ var subPages = map[string]string{
 	"Extensions":           registry.Tools,
 	"Connectors":           registry.Tools,
 	registry.ShortcutsPage: registry.General,
-	loopySettingsPage:      registry.Agent,
 }
 
 // pageAliases are pages of earlier versions, still named by links and
@@ -144,6 +143,8 @@ type settingsView struct {
 	serverRow  *tapRow                    // and its row
 	servers    map[string]*settingsServer // the settings' own connections, by address
 	waiting    bool                       // the server's page shows only that it connects or does not answer
+
+	oneloopPage string // the 1loop section shown last, for the logo's menu (settings_spaces.go)
 }
 
 func (ui *desktopUI) buildSettings() {
@@ -151,6 +152,7 @@ func (ui *desktopUI) buildSettings() {
 	back := newRow("Back to 1loop", iconChevronLeft, styleNav, view.close)
 	view.leave = back
 	nav := container.New(layout.NewCustomPaddedVBoxLayout(1))
+	nav.Add(settingsGroup(false)) // 1loop's sections, then Loopy's pages (settings_spaces.go)
 	for _, section := range registry.Sections() {
 		name := section.Title
 		if !settingsSectionShown(name) {
@@ -164,6 +166,13 @@ func (ui *desktopUI) buildSettings() {
 			view.rows[UsagePage] = usage
 			nav.Add(usage)
 		}
+	}
+	nav.Add(settingsGroup(true))
+	for _, p := range loopyPages {
+		page := p.page
+		row := newRow(p.label, map[string]fyne.Resource{loopySettingsPage: iconSliders, loopyLinksPage: iconBolt, loopyVaultPage: iconShield}[page], styleNav, func() { view.show(page) })
+		view.rows[page] = row
+		nav.Add(row)
 	}
 	view.search = widget.NewEntry()
 	view.search.SetPlaceHolder("Search settings")
@@ -241,6 +250,7 @@ func (view *settingsView) closeNow() {
 	if view.panelOn {
 		ui.panelToggle.Show()
 	}
+	ui.showBrand(false) // 1loop's sidebar's own logo again
 	ui.windowOf().panel.redraw()
 	ui = ui.focused() // the pane with the focus, in a split window (panes.go)
 	ui.updateHeader()
@@ -308,8 +318,12 @@ func (view *settingsView) showNow(page string) {
 	if page != section {
 		view.frames = append(view.frames, settingsFrame{content: view.build(page)})
 	}
+	if !loopyPage(page) && view.server == "" {
+		view.oneloopPage = page
+	}
 	view.present()
 	view.keepInView()
+	view.syncSpace()
 }
 
 // build makes a page from what is stored now.
@@ -336,8 +350,8 @@ func (view *settingsView) build(page string) fyne.CanvasObject {
 		return ui.advancedSettings()
 	case registry.ShortcutsPage:
 		return ui.shortcutSettings()
-	case loopySettingsPage:
-		return ui.loopySettings()
+	case loopySettingsPage, loopyLinksPage, loopyVaultPage:
+		return ui.loopySettings(page)
 	case "Extensions":
 		return ui.extensionSettings(localExtensions{ui}, container.NewVBox(view.pageTitle("Extensions", "Tools & extensions", nil), view.scope()))
 	case "Connectors":

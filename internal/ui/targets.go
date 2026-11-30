@@ -527,6 +527,7 @@ func (ui *desktopUI) setProjectsOn(target projectTarget, projects []string) {
 //	Project memory…             ✓            ✓             ✓
 //	Theme…                      ✓            ✓             ✓
 //	Environment variables…      ✓            ✓             ✓
+//	Default model…              ✓            ✓             ✓
 //	Rename                      ✓            —             —
 //	Remove from 1loop           ✓            ✓             —
 //
@@ -537,7 +538,7 @@ func (ui *desktopUI) setProjectsOn(target projectTarget, projects []string) {
 func (ui *desktopUI) projectActionsOn(group targetGroup, project string) []menuAction {
 	target := group.target
 	actions := ui.repositoryActionsOn(group, project)
-	actions = append(actions, ui.projectMemoryAction(target, project), ui.projectThemeAction(project), ui.projectEnvAction(target, project))
+	actions = append(actions, ui.projectMemoryAction(target, project), ui.projectThemeAction(project), ui.projectEnvAction(target, project), ui.projectModelAction(target, project))
 	if target.kind == targetLocal {
 		actions = append(actions, menuAction{label: "Rename", icon: iconRename, run: func() { ui.renameProject(project) }})
 	}

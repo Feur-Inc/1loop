@@ -109,6 +109,8 @@ type serverSettings struct {
 	ProjectMachines map[string]string `json:"projectMachines,omitempty"`
 	// Projects' environment variables (#408), by project folder.
 	ProjectEnv map[string]map[string]string `json:"projectEnv,omitempty"`
+	// ProjectModels: each project's default model for its new chats (project_model.go).
+	ProjectModels map[string]remoteapi.ProjectModel `json:"projectModels,omitempty"`
 	// The sidebar's order of its projects and chats, for every client (#699).
 	Sidebar *remoteapi.SidebarOrder `json:"sidebar,omitempty"`
 }
@@ -133,11 +135,12 @@ type headlessServer struct {
 	lenders                    *browserLenders // the paired clients lending their browser (lent_browser.go)
 	name, root, dir            string
 	projects                   []string
-	worktrees                  map[string]string              // worktree folder → project (worktrees.go)
-	machines                   []serverMachine                // SSH machines (machines.go)
-	projectMachines            map[string]string              // project folder there → machine ID
-	projectEnv                 map[string]map[string]string   // project folder → its environment variables (project_env.go)
-	connected                  map[string]*sshmachine.Machine // machines used since the start, by ID
+	worktrees                  map[string]string                 // worktree folder → project (worktrees.go)
+	machines                   []serverMachine                   // SSH machines (machines.go)
+	projectMachines            map[string]string                 // project folder there → machine ID
+	projectEnv                 map[string]map[string]string      // project folder → its environment variables (project_env.go)
+	projectModels              map[string]remoteapi.ProjectModel // project folder → its new chats' model (project_model.go)
+	connected                  map[string]*sshmachine.Machine    // machines used since the start, by ID
 	trust                      *hostTrust
 	cfg                        agent.Config
 	connections                []agent.Connection
@@ -240,6 +243,7 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		server.machines = settings.SSHMachines
 		server.projectMachines = settings.ProjectMachines
 		server.projectEnv = settings.ProjectEnv
+		server.projectModels = settings.ProjectModels
 		server.cfg = settings.Config
 		server.connections = settings.Connections
 		if settings.Keys != nil {
@@ -1322,6 +1326,7 @@ func (server *headlessServer) saveSettingsLocked() error {
 		SSHMachines:       server.machines,
 		ProjectMachines:   server.projectMachines,
 		ProjectEnv:        server.projectEnv,
+		ProjectModels:     server.projectModels,
 		Sidebar:           &server.sidebar,
 	})
 }

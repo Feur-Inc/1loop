@@ -76,6 +76,15 @@ type ProjectEnv struct {
 	Env  map[string]string `json:"env"`
 }
 
+// ProjectModel is a project's default model (#771): its new chats start on
+// that account, model and effort; none (Model empty) keeps the usual choice.
+type ProjectModel struct {
+	Path    string `json:"path"`
+	Account string `json:"account,omitempty"` // the connection's ID
+	Model   string `json:"model,omitempty"`   // the model's ID on it
+	Effort  string `json:"effort,omitempty"`  // "" is the model's own default
+}
+
 type ProjectChange struct {
 	Path    string
 	Name    string

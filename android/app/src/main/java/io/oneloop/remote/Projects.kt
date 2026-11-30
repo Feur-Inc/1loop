@@ -128,6 +128,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                 "theme" -> "Theme"
                 "rename" -> "Rename project"
                 "env" -> "Environment variables"
+                "model" -> "Default model"
                 "memory" -> "Project memory"
                 "delete" -> "Delete project?"
                 else -> projectName(path)
@@ -156,6 +157,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                     }
                 }
                 "env" -> ProjectEnvEditor(app, path) { action = "" }
+                "model" -> ProjectModelEditor(app, path) { action = "" }
                 "memory" -> ProjectMemoryEditor(app, path) { action = "" }
                 "delete" -> {
                     Text("Permanently deletes this folder, ALL its files and subfolders, and its chats. This cannot be undone. Stop its agents and close its terminals first.", style = Type.body)
@@ -174,6 +176,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                     }
                     // As in the desktop's project menu (#693, #694).
                     Pill("Environment variables", icon = Icons.terminal) { action = "env" }
+                    Pill("Default model", icon = Icons.sliders) { action = "model" }
                     Pill("Project memory", icon = Icons.document) { action = "memory" }
                     if (app.projectActions) {
                         Pill("Rename") { action = "rename" }
@@ -234,6 +237,67 @@ private fun ProjectEnvEditor(app: RemoteApp, path: String, onDone: () -> Unit) {
                 try { app.saveProjectEnv(path, env); onDone() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { problem = failure.message ?: "Could not save the variables." }
+                finally { busy = false }
+            }
+        }
+    }
+    problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
+}
+
+/**
+ * A project's default model: its new chats start on that account, model
+ * and effort, as on the desktop ("Default model…"). Chats already made keep
+ * theirs; with none, a new chat takes the model last chosen.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ProjectModelEditor(app: RemoteApp, path: String, onDone: () -> Unit) {
+    var account by remember(path) { mutableStateOf("") }
+    var model by remember(path) { mutableStateOf("") }
+    var effort by remember(path) { mutableStateOf("") }
+    var loaded by remember(path) { mutableStateOf(false) }
+    var problem by remember(path) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(path) {
+        try {
+            val reply = app.projectModel(path)
+            account = reply.optString("account"); model = reply.optString("model"); effort = reply.optString("effort")
+            loaded = true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { problem = failure.message ?: "Could not read the default model." }
+    }
+    Text("New chats of this project start on this model. Chats already made keep theirs. With none, a new chat takes the model last chosen.", style = Type.body)
+    if (!loaded) {
+        if (problem == null) WorkRing("wait", 24.dp)
+    } else {
+        val chosen = app.models.firstOrNull { it.account == account && it.id == model }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("None", primary = chosen == null) { account = ""; model = ""; effort = "" }
+            for (option in app.models.sortedBy { it.label }) {
+                Pill(option.label, primary = option == chosen) {
+                    account = option.account; model = option.id
+                    if (option.efforts.none { it.value == effort }) effort = ""
+                }
+            }
+        }
+        if (chosen != null && chosen.efforts.isNotEmpty()) {
+            Text("Effort", style = Type.small)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("The model's default", primary = effort.isEmpty()) { effort = "" }
+                for (option in chosen.efforts) Pill(option.label, primary = option.value == effort) { effort = option.value }
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Pill("Back", enabled = !busy, onClick = onDone)
+        Pill("Save", primary = true, enabled = !busy && loaded) {
+            busy = true
+            problem = null
+            scope.launch {
+                try { app.saveProjectModel(path, account, model, effort); onDone() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { problem = failure.message ?: "Could not save the default model." }
                 finally { busy = false }
             }
         }

@@ -10,8 +10,9 @@ tagFormat: v${version}
 # branch while main publishes betas: it starts at v0.3.2 and nobody pushes
 # to it. To make main the stable branch, replace main's line by
 #   - main
-# in a pull request into dev, then delete the release branch and merge dev
-# into main (CONTRIBUTING.md, in this order).
+# in a pull request into dev, then delete the release branch (and the
+# ruleset that keeps it) and merge dev into main (CONTRIBUTING.md, in this
+# order).
 branches:
   - release
   - { name: main, prerelease: beta, channel: beta }

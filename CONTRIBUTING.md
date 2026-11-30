@@ -53,11 +53,13 @@ checks and builds it.
 
 ## Merging
 
-- **Pull requests into `dev`: "Squash and merge".** The squashed commit takes
-  the pull request's title ("Default commit message: Pull request title"), so
+- **Pull requests into `dev`: "Squash and merge"**, the only method allowed
+  there. The squashed commit takes the pull request's title (the repository's
+  default commit message is "Pull request title"), so
   the commits of the branch can be written freely and each pull request is
   one line in the notes.
-- **`dev` into `main`: always "Create a merge commit", never a squash**, so
+- **`dev` into `main`: "Create a merge commit"**, the only method allowed
+  there, never a squash, so
   that `main` keeps each pull request: the beta gets the right version and
   complete notes. Title: `chore(release): beta 0.4.0`; `chore` does not count
   for the version. semantic-release reads the title in the merge commit's
@@ -88,7 +90,8 @@ To make `main` publish the stable releases, in this order:
 
 1. A pull request into `dev`, `chore(release): main publishes the stable
    releases`, that replaces `main`'s line in `.releaserc.yaml` by `- main`.
-2. Delete the `release` branch on GitHub.
+2. Delete the `release` branch on GitHub: first delete the ruleset that keeps
+   it, "Keep the release branch" (Settings → Rules → Rulesets).
 3. Merge `dev` into `main` (merge commit): the CI publishes `v0.4.0`.
 4. Merge `main` into `dev`, so that the next alphas start from `0.4.0`
    (`0.5.0-alpha.1`), no longer from `0.3.2`.

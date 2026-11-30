@@ -116,7 +116,8 @@ type run struct {
 	stream  string // the message being written
 	steer   []string
 	said    bool   // it wrote something or showed a card
-	quiet   bool   // it has nothing to say (loopy_quiet)
+	quiet   bool   // it has nothing to say (loopy_quiet or silent loopy_react)
+	reacted bool   // it reacted to the user's message (loopy_react)
 	link    string // the AutoLink that woke it
 	stopped bool
 	answer  strings.Builder
@@ -889,6 +890,9 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 		e.event(r, "message_end", nil)
 	}
 	stopped := ctx.Err() != nil
+	if (r.quiet || r.reacted) && errors.Is(err, agent.ErrEmptyAnswer) {
+		err = nil
+	}
 	for id, ch := range e.takeWaits() { // cards nobody waits for any more
 		close(ch)
 		e.update(id, func(m *loopy.Message) {

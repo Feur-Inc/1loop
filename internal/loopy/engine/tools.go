@@ -60,8 +60,11 @@ func tools(e *Engine) []map[string]any {
 	}
 	plain := map[string]any{"type": "string"}
 	out := []map[string]any{
-		define("loopy_react", "React to the user's latest message instead of answering words such as \"ok\".",
-			map[string]any{"reaction": one("", reactions...)}, "reaction"),
+		define("loopy_react", "React to the user's latest message. Set quiet to true when the reaction is your whole answer (no message will be sent), or false if you also want to reply with words.",
+			map[string]any{
+				"reaction": one("", reactions...),
+				"quiet":    map[string]any{"type": "boolean", "description": "True to end without sending a message; false to also send a reply."},
+			}, "reaction", "quiet"),
 		define("loopy_remember", "Keep something about the user for good, in one short sentence complete on its own, in their language (\"Préfère les trains avant 10 h\"). kind \"instruction\": a rule for you; \"style\": how to answer them or write for them. When it changes or corrects a fact you were given, name that fact in replaces. Never a password, code, card or ID number.",
 			map[string]any{"fact": text("One sentence."), "kind": one("", memory.Kinds...), "pinned": map[string]any{"type": "boolean", "description": "It matters in most conversations."}, "replaces": text("The id of the fact it replaces, or empty.")}, "fact", "kind", "pinned", "replaces"),
 		define("loopy_forget", "Forget facts for good: by id, or those whose text holds these words. exchanges also removes the conversation they come from.",
@@ -132,7 +135,7 @@ type toolArgs struct {
 	UserField                                                        string `json:"user_field"`
 	PasswordField                                                    string `json:"password_field"`
 	CodeField                                                        string `json:"code_field"`
-	Pinned, Exchanges, Watch, Unread                                 bool
+	Pinned, Exchanges, Watch, Unread, Quiet                          bool
 	Line, Seconds                                                    int
 	Queries, Actions                                                 []string
 	Name, About, Input, Code, Do, Level, Picture, Selector, Match    string
@@ -191,7 +194,12 @@ func (e *Engine) tool(ctx context.Context, name string, arguments json.RawMessag
 		if _, ok := e.update(id, func(m *loopy.Message) { m.Reaction = args.Reaction }); !ok {
 			return "", errors.New("the user has written nothing yet")
 		}
-		return "Reacted. If nothing else is needed, end your turn without words.", nil
+		r.reacted = true
+		if args.Quiet {
+			r.quiet = true
+			return "Reacted silently. End your turn; any text you output will not be shown.", nil
+		}
+		return "Reacted. You may now send a reply if needed, or end your turn without words.", nil
 	case "loopy_remember":
 		return e.remember(r, args)
 	case "loopy_forget":

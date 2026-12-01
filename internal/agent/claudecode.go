@@ -202,10 +202,14 @@ func claudeCommand(ctx context.Context, home, dir string, extra ...string) (*exe
 	if os.Getenv("ONELOOP_PROJECT_LAUNCHER") != "" {
 		// The API client retains its private login. All model-controlled
 		// project operations go through 1loop's MCP tools and launcher.
-		// WebSearch stays: it runs on Anthropic's servers and touches
-		// nothing on the phone, and without it the model searches the web
-		// by driving the browser (#161).
-		args = append(args, "--tools", "WebSearch", "--disable-slash-commands")
+		// WebSearch stays for coding chats: it runs on Anthropic's servers and
+		// touches nothing on the phone, and without it the model searches the
+		// web by driving the browser (#161). Assistant sessions (Loopy) pass
+		// their own --tools "" and must keep it (#785).
+		if !slices.Contains(extra, "--tools") {
+			args = append(args, "--tools", "WebSearch")
+		}
+		args = append(args, "--disable-slash-commands")
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir

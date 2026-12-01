@@ -202,10 +202,10 @@ func claudeCommand(ctx context.Context, home, dir string, extra ...string) (*exe
 	if os.Getenv("ONELOOP_PROJECT_LAUNCHER") != "" {
 		// The API client retains its private login. All model-controlled
 		// project operations go through 1loop's MCP tools and launcher.
-		// WebSearch stays for coding chats: it runs on Anthropic's servers and
-		// touches nothing on the phone, and without it the model searches the
-		// web by driving the browser (#161). Assistant sessions (Loopy) pass
-		// their own --tools "" and must keep it (#785).
+		// WebSearch stays: it runs on Anthropic's servers and touches
+		// nothing on the phone, and without it the model searches the web
+		// by driving the browser (#161). Avoid duplicating --tools when
+		// the caller already passed it (#785).
 		if !slices.Contains(extra, "--tools") {
 			args = append(args, "--tools", "WebSearch")
 		}
@@ -762,8 +762,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		// WebSearch runs on Anthropic's servers, as on the phone (claudeCommand).
 		args = append(args, "--tools", "WebSearch")
 	}
-	if cfg.Assistant != nil { // its tools are the host's only (claudeMCPDefinitions)
-		args = append(args, "--tools", "")
+	if cfg.Assistant != nil { // its tools are the host's plus Anthropic's WebSearch
+		args = append(args, "--tools", "WebSearch")
 	} else if claudeDisabledTools != "" {
 		args = append(args, "--disallowedTools", claudeDisabledTools)
 	}
@@ -787,7 +787,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	}
 	appendPrompt += claudeCodeGuidance(cfg)
 	if cfg.Assistant != nil {
-		args = append(args, "--append-system-prompt", "\n\n"+cfg.Assistant.Prompt+"\n\nYou are not a coding agent in this session: what the prompt above says of software tasks does not apply. Your tools are the mcp__1loop_todo__ ones.")
+		args = append(args, "--append-system-prompt", "\n\n"+cfg.Assistant.Prompt+"\n\nYou are not a coding agent in this session: what the prompt above says of software tasks does not apply. Your tools are the mcp__1loop_todo__ ones and WebSearch.")
 	} else if appendPrompt != "" {
 		// 1loop's rules under their own heading, the user's text after them
 		// under its own: one must not read as the other (#211).
@@ -1279,7 +1279,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				return answer.Allow
 			}
 			projectRead := cfg.ProjectTools != nil && (name == "read_file" || name == "list_directory" || name == "search_files" || name == "command_output" || name == "recall" || name == "request_user_input")
-			if projectRead || claudeEventValue.Request.ToolName == "mcp__1loop_todo__update_todo" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__wrap_up" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__memory" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__settings" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__subchat" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__chats" || name == "change_directory" || name == "request_directory" || isGoalTool(name) || cfg.Assistant.has(name) || (claudeEventValue.Request.ToolName == "mcp__1loop_todo__computer_use" && !computerNeedsApproval(claudeEventValue.Request.Input)) || strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__browser_") || (strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__terminal_") && !terminalNeedsApproval(strings.TrimPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__"), claudeEventValue.Request.Input)) || ask() {
+			if projectRead || claudeEventValue.Request.ToolName == "WebSearch" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__update_todo" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__wrap_up" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__memory" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__settings" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__subchat" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__chats" || name == "change_directory" || name == "request_directory" || isGoalTool(name) || cfg.Assistant.has(name) || (claudeEventValue.Request.ToolName == "mcp__1loop_todo__computer_use" && !computerNeedsApproval(claudeEventValue.Request.Input)) || strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__browser_") || (strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__terminal_") && !terminalNeedsApproval(strings.TrimPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__"), claudeEventValue.Request.Input)) || ask() {
 				response = map[string]any{"behavior": "allow", "updatedInput": claudeEventValue.Request.Input}
 				if edited != nil {
 					response["updatedInput"] = edited

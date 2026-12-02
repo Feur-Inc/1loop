@@ -263,7 +263,8 @@
   };
   const names = { linux: "Linux", windows: "Windows", android: "Android" };
   const size = (bytes) => (bytes > 1e6 ? (bytes / 1e6).toFixed(bytes > 1e8 ? 0 : 1) + " MB" : Math.round(bytes / 1e3) + " kB");
-  const channelOf = (release) => (!release.prerelease ? "stable" : /-beta/.test(release.tag_name) ? "beta" : /-alpha/.test(release.tag_name) ? "alpha" : "");
+  // From the tag: a beta published without the prerelease flag stays a beta.
+  const channelOf = (release) => (/-beta/.test(release.tag_name) ? "beta" : /-alpha/.test(release.tag_name) ? "alpha" : /^v\d+\.\d+\.\d+$/.test(release.tag_name) ? "stable" : "");
   const releaseLine = $("#release");
   const heroLabel = $("#hero-label");
   const hero = $("#hero-download");
@@ -288,6 +289,10 @@
         none.className = "none";
         none.textContent = "Not in this release";
         box.replaceChildren(none);
+        if (platform === os) { // nor the hero's download
+          hero.href = "#download";
+          heroLabel.textContent = "Download 1loop";
+        }
         continue;
       }
       box.replaceChildren(...found.map(({ asset, title, kind }, i) => {

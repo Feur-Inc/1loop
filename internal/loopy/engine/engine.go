@@ -640,7 +640,7 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 		Steer: func() []agent.Message { return e.takeSteer(r) },
 		Next:  func() (agent.Message, bool) { return agent.Message{}, false },
 	}
-	err = e.host.Backend().Run(ctx, cfg, history, inbox, func(kind string, data any) { e.event(r, kind, data) })
+	err = e.host.Backend().Run(ctx, cfg, history, inbox, func(kind string, data any) { e.event(ctx, r, kind, data) })
 	e.finish(ctx, r, err)
 }
 
@@ -707,7 +707,7 @@ func (e *Engine) takeSteer(r *run) []agent.Message {
 }
 
 // event is one of the agent's.
-func (e *Engine) event(r *run, kind string, data any) {
+func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 	switch kind {
 	case "delta", "text":
 		text, _ := data.(string)
@@ -803,6 +803,68 @@ func (e *Engine) event(r *run, kind string, data any) {
 		if outcome, ok := data.(agent.ToolOutcome); ok && strings.HasPrefix(outcome.Name, "browser_") {
 			e.tell(nil, nil, true)
 		}
+	case "approval":
+		m, _ := data.(map[string]any)
+		id, _ := m["id"].(string)
+		if id == "" {
+			return
+		}
+		title, _ := m["title"].(string)
+		if title == "" {
+			title = "Allow action"
+		}
+		preview, _ := m["preview"].(string)
+		go func() {
+			answer, err := e.ask(ctx, loopy.Card{
+				Kind:    "approval",
+				Title:   title,
+				Body:    preview,
+				Actions: []string{"Allow", "Deny"},
+			})
+			if backend := e.host.Backend(); backend != nil {
+				backend.Approve(id, err == nil && answer.Answer == "Allow")
+			}
+		}()
+	case "question":
+		req, ok := data.(agent.QuestionRequest)
+		if !ok || req.ID == "" {
+			return
+		}
+		go func() {
+			answers := map[string]string{}
+			for _, q := range req.Questions {
+				card := loopy.Card{
+					Kind:     "choice",
+					Title:    q.Question,
+					Subtitle: q.Header,
+				}
+				if len(q.Options) > 0 {
+					for _, opt := range q.Options {
+						card.Options = append(card.Options, loopy.Option{Label: opt.Label, Detail: opt.Description})
+					}
+					card.Actions = []string{"Skip"}
+				} else {
+					card.Kind = "needs_you"
+					card.Ask = "Your answer"
+					card.Actions = []string{"Send", "Skip"}
+				}
+				ans, err := e.ask(ctx, card)
+				if err != nil || ans.Answer == "Skip" {
+					if backend := e.host.Backend(); backend != nil {
+						backend.Answer(req.ID, nil)
+					}
+					return
+				}
+				if len(q.Options) > 0 {
+					answers[q.ID] = ans.Answer
+				} else {
+					answers[q.ID] = strings.TrimSpace(ans.Text)
+				}
+			}
+			if backend := e.host.Backend(); backend != nil {
+				backend.Answer(req.ID, answers)
+			}
+		}()
 	}
 }
 
@@ -887,7 +949,7 @@ func toolActivity(tool, detail string) (state, label string) {
 // finish closes a run; what waits starts next.
 func (e *Engine) finish(ctx context.Context, r *run, err error) {
 	if r.stream != "" { // cut while it wrote
-		e.event(r, "message_end", nil)
+		e.event(ctx, r, "message_end", nil)
 	}
 	stopped := ctx.Err() != nil
 	if (r.quiet || r.reacted) && errors.Is(err, agent.ErrEmptyAnswer) {

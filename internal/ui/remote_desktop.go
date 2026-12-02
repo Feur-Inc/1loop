@@ -925,10 +925,17 @@ func (remote *remoteDesktop) fetchImages(conv *conversation, items []remoteapi.I
 	}
 }
 
+// remoteImagesWanted tells whether the server's pictures of an item are
+// fetched: a user's attachments, and a tool's (a read of an image, a
+// generated one). The server lists them without their data.
+func remoteImagesWanted(item remoteapi.Item) bool {
+	return item.Kind == "user" || item.Kind == "tool"
+}
+
 // fetchImage loads the pictures of the chat's item at index, if it has
 // some not fetched yet.
 func (remote *remoteDesktop) fetchImage(conv *conversation, index int, item remoteapi.Item) {
-	if (item.Kind != "user" && item.Tool != "imagegen") || item.Images == 0 || (index < len(conv.Items) && len(conv.Items[index].Images) > 0) {
+	if !remoteImagesWanted(item) || item.Images == 0 || (index < len(conv.Items) && len(conv.Items[index].Images) > 0) {
 		return
 	}
 	if conv.fetching == nil {

@@ -150,6 +150,9 @@ type selectLayer struct {
 	hand    bool    // the pointer is on a link
 	onBar   bool    // the pointer is on a scrollbar (#633)
 	grabbed *selTap // the scrollbar the press was on: it gets the drag
+	// menu, when set, opens on a right click while no text is selected: a
+	// Loopy bubble's reactions (loopy_cards.go).
+	menu func()
 }
 
 func newSelectLayer(ui *desktopUI, under fyne.CanvasObject) *selectLayer {
@@ -562,6 +565,10 @@ func (selection *selectLayer) MouseDown(e *desktop.MouseEvent) {
 	selection.plain = false
 	switch e.Button {
 	case desktop.MouseButtonSecondary:
+		if selection.menu != nil && (selection.ui.selected == nil || selection.ui.selected.selectedText() == "") {
+			selection.menu()
+			return
+		}
 		selection.ui.chatSel.menu(e.AbsolutePosition)
 		return
 	case desktop.MouseButtonPrimary:

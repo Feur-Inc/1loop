@@ -25,7 +25,7 @@ func scrollFixture(t *testing.T, wide bool) (*kineticScroll, *sideScroll) {
 	side := newSideScroll(code)
 	tall := canvas.NewRectangle(nil)
 	tall.SetMinSize(fyne.NewSize(300, 2000))
-	outer := newKineticVScroll(container.NewVBox(side, tall))
+	outer := newKineticVScroll(container.NewVBox(container.New(&codeFrame{scroll: side}, side), tall))
 	window := test.NewTempWindow(t, outer)
 	window.Resize(fyne.NewSize(300, 500))
 	outer.Resize(fyne.NewSize(300, 500))

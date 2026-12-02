@@ -885,6 +885,8 @@ func measureTranscriptText(object fyne.CanvasObject, measuring bool) {
 		if !measuring && !object.Visible() {
 			object.release()
 		}
+	case *container.ThemeOverride: // a code block's scroll
+		measureTranscriptText(object.Content, measuring)
 	case *sideScroll:
 		measureTranscriptText(object.Content, measuring)
 	case *fyne.Container:
@@ -900,6 +902,8 @@ func releaseTranscriptText(object fyne.CanvasObject) {
 	switch object := object.(type) {
 	case *flowText:
 		object.release()
+	case *container.ThemeOverride: // a code block's scroll
+		releaseTranscriptText(object.Content)
 	case *sideScroll:
 		releaseTranscriptText(object.Content)
 	case *fyne.Container:

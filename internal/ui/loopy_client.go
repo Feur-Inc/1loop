@@ -65,6 +65,9 @@ func (ui *desktopUI) loopyClient(at string) (loopy.Client, error) {
 }
 
 func (ui *desktopUI) loopyRemote(at string) (*remoteClient, error) {
+	if ui.server != nil && ui.server.client.address.URL == at && ui.server.client.address.Token != "" {
+		return ui.server.client, nil
+	}
 	for _, address := range loadServerAddresses() {
 		if address.URL == at && address.Token != "" {
 			return newRemoteClient(address)
@@ -115,10 +118,15 @@ func (ui *desktopUI) setLoopyAt(at string) {
 	ui.loopyAt = at
 	ui.loopyDoing = loopy.Change{} // the other one says what it does
 	ui.syncPresence()
+	if ui.home != "" {
+		saveWebLoopyAt(at)
+	}
 	ui.save()
 	ui.linkLoopy()
 	for _, view := range ui.windows {
 		if view.loopy != nil {
+			view.loopy.loaded = false
+			view.loopy.rows, view.loopy.order, view.loopy.drafts = map[string]*loopyRow{}, nil, map[string]*loopyDraft{}
 			view.loopy.reload()
 		}
 	}

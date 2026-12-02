@@ -110,6 +110,8 @@ type loopyRow struct {
 func (ui *desktopUI) openLoopy() {
 	if ui.loopy == nil {
 		ui.loopy = newLoopyMode(ui)
+	} else if !ui.inLoopy {
+		ui.loopy.reload()
 	}
 	ui.showSpace(true)
 }

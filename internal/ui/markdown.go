@@ -449,6 +449,8 @@ func newMarkdownCode(lang, text string) *codeView {
 	code := newFlowText(codeSpans(text), 13, colText)
 	code.mono = true
 	scroll := newSideScroll(code)
+	bar := newCodeBar(scroll, false)
+	upright := newCodeBar(scroll, true)
 	label := lang
 	if label == "" {
 		label = "code"
@@ -463,7 +465,11 @@ func newMarkdownCode(lang, text string) *codeView {
 	header := container.NewBorder(nil, nil, padded(0, 0, 10, 0, textLine(label, 12, colMuted)), copyButton)
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
-	body := container.NewBorder(container.NewVBox(padded(2, 2, 0, 2, header), rule), nil, nil, nil, padded(10, 12, 12, 12, scroll))
+	// The block's own bars are hidden: codeBar under the text is the one bar.
+	hidden := container.NewThemeOverride(scroll, chatScrollTheme{flatScrollTheme{loopTheme{theme.DefaultTheme()}}})
+	frame := container.New(&codeFrame{scroll: scroll}, hidden)
+	body := container.NewBorder(container.NewVBox(padded(2, 2, 0, 2, header), rule), nil, nil, nil,
+		padded(10, 12, 12, 12, container.NewBorder(nil, bar, nil, upright, frame)))
 	cv.box = surface(body, colCode, colBorderSoft, 10, 0)
 	return cv
 }

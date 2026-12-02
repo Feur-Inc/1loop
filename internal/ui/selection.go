@@ -273,6 +273,8 @@ func eachFlow(object fyne.CanvasObject, f func(*flowText)) {
 		eachFlow(o.Content, f)
 	case *sideScroll:
 		eachFlow(o.Content, f)
+	case *container.ThemeOverride:
+		eachFlow(o.Content, f)
 	}
 }
 
@@ -305,6 +307,8 @@ func (selection *selectLayer) collect(object fyne.CanvasObject, origin fyne.Posi
 	case *kineticScroll:
 		selection.collect(o.Content, origin.Add(o.Content.Position()), clip)
 	case *container.Scroll:
+		selection.collect(o.Content, origin.Add(o.Content.Position()), clip)
+	case *container.ThemeOverride: // a code block's scroll, which draws no bar of its own
 		selection.collect(o.Content, origin.Add(o.Content.Position()), clip)
 	case *sideScroll: // a code block: its lines scroll sideways
 		shown := [2]float32{origin.X, origin.X + o.Size().Width}

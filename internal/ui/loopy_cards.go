@@ -182,11 +182,13 @@ func newLoopyBubble(ui *desktopUI, text string, mine bool, reaction string) *loo
 		bg = bubble.glass.object()
 	}
 	bubble.layer = newSelectLayer(ui, bubble.text)
-	// The tap lies over the layer for the right click only: the layer
-	// below still takes the presses, drags and hovering.
+	bubble.layer.menu = bubble.menu
+	// The tap takes the right click on the bubble's margins only: the
+	// window gives a press to the topmost object taking taps or the mouse,
+	// so over the text it would leave the layer only the hovering (#789).
 	tap := &bubbleTap{bubble: bubble}
 	tap.ExtendBaseWidget(tap)
-	bubble.box = container.NewStack(bg, padded(8, 8, 13, 13, container.NewStack(bubble.text, bubble.layer)), tap)
+	bubble.box = container.NewStack(bg, tap, padded(8, 8, 13, 13, container.NewStack(bubble.text, bubble.layer)))
 	var avatar fyne.CanvasObject = spacer(0, 0)
 	if !mine {
 		bubble.avatar = newLoopyFace(26, "idle", false, true)
@@ -252,8 +254,18 @@ func (bubble *loopyBubble) dim() {
 	bubble.fill.FillColor = withAlpha(colAmber, 0.5)
 }
 
-// bubbleTap opens a bubble's reactions on a right click, unless text is
+// menu opens the bubble's reactions on a right click, unless text is
 // selected: the selection's menu opens then (selectionMenu).
+func (bubble *loopyBubble) menu() {
+	if ui := bubble.ui; ui != nil && ui.selected != nil && ui.selected.selectedText() != "" {
+		return
+	}
+	if bubble.onMenu != nil {
+		bubble.onMenu()
+	}
+}
+
+// bubbleTap takes a right click on the bubble around its text.
 type bubbleTap struct {
 	widget.BaseWidget
 	bubble *loopyBubble
@@ -261,14 +273,7 @@ type bubbleTap struct {
 
 func (tap *bubbleTap) CreateRenderer() fyne.WidgetRenderer { return emptyRenderer{} }
 func (tap *bubbleTap) Tapped(*fyne.PointEvent)             {}
-func (tap *bubbleTap) TappedSecondary(*fyne.PointEvent) {
-	if ui := tap.bubble.ui; ui != nil && ui.selected != nil && ui.selected.selectedText() != "" {
-		return
-	}
-	if tap.bubble.onMenu != nil {
-		tap.bubble.onMenu()
-	}
-}
+func (tap *bubbleTap) TappedSecondary(*fyne.PointEvent)    { tap.bubble.menu() }
 
 // loopyBubbleLayout sets the face, the bubble as wide as its text up to a
 // limit, and the reaction on the bubble's bottom edge.

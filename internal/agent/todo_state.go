@@ -266,7 +266,7 @@ func todoToolDefinition() map[string]any {
 			"advance": map[string]any{"type": "boolean", "description": "Complete the in_progress step and start the next pending one, after the other changes."},
 			"updates": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
 				"id":     map[string]string{"type": "string", "description": "A task ID, or +1, +2... for the tasks this call adds (e.g. +1 in_progress starts the first one)."},
-				"status": map[string]any{"type": []string{"string", "null"}, "enum": []any{"pending", "in_progress", "completed", nil}},
+				"status": map[string]any{"type": []string{"string", "null"}, "enum": []string{"pending", "in_progress", "completed"}},
 				"text":   map[string]any{"type": []string{"string", "null"}},
 			}, "required": []string{"id", "status", "text"}, "additionalProperties": false}},
 		}, "required": []string{"add", "updates", "remove", "order", "clear", "advance"}, "additionalProperties": false},

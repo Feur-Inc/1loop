@@ -14,6 +14,8 @@ package agent
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	"1loop/internal/extensions"
@@ -268,6 +270,60 @@ func strictTool(function map[string]any) bool {
 	return true
 }
 
+// strictParameters adapts a tool's parameter schema for OpenAI's strict
+// mode: nullable string enums must list null in enum there, while Gemini's
+// GenerateContentRequest rejects null/empty entries in enum (#800).
+func strictParameters(schema any) any {
+	out, _ := addNullToStrictEnums(schema)
+	return out
+}
+
+func addNullToStrictEnums(schema any) (any, bool) {
+	m, ok := schema.(map[string]any)
+	if !ok {
+		return schema, false
+	}
+	var out map[string]any
+	ensure := func() map[string]any {
+		if out == nil {
+			out = maps.Clone(m)
+		}
+		return out
+	}
+	if types, ok := m["type"].([]string); ok && slices.Contains(types, "null") {
+		if values, ok := m["enum"].([]string); ok {
+			withNull := make([]any, len(values)+1)
+			for i, v := range values {
+				withNull[i] = v
+			}
+			ensure()["enum"] = withNull
+		}
+	}
+	if props, ok := m["properties"].(map[string]any); ok {
+		var copied map[string]any
+		for k, v := range props {
+			if next, changed := addNullToStrictEnums(v); changed {
+				if copied == nil {
+					copied = maps.Clone(props)
+				}
+				copied[k] = next
+			}
+		}
+		if copied != nil {
+			ensure()["properties"] = copied
+		}
+	}
+	if items, ok := m["items"]; ok {
+		if next, changed := addNullToStrictEnums(items); changed {
+			ensure()["items"] = next
+		}
+	}
+	if out != nil {
+		return out, true
+	}
+	return schema, false
+}
+
 type errUnknownGroup string
 
 func (e errUnknownGroup) Error() string { return "No tool group named " + string(e) }
@@ -277,7 +333,12 @@ func responsesFunctions(definitions []map[string]any) []map[string]any {
 	var tools []map[string]any
 	for _, definition := range definitions {
 		f := definition["function"].(map[string]any)
-		tools = append(tools, map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"], "strict": strictTool(f)})
+		strict := strictTool(f)
+		params := f["parameters"]
+		if strict {
+			params = strictParameters(params)
+		}
+		tools = append(tools, map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": params, "strict": strict})
 	}
 	return tools
 }
@@ -289,7 +350,12 @@ func responsesTools(cfg Config) []map[string]any {
 	var tools []map[string]any
 	function := func(definition map[string]any, deferred bool) map[string]any {
 		f := definition["function"].(map[string]any)
-		tool := map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"], "strict": strictTool(f)}
+		strict := strictTool(f)
+		params := f["parameters"]
+		if strict {
+			params = strictParameters(params)
+		}
+		tool := map[string]any{"type": "function", "name": f["name"], "description": f["description"], "parameters": params, "strict": strict}
 		if deferred {
 			tool["defer_loading"] = true
 		}

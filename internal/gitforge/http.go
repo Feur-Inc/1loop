@@ -23,7 +23,9 @@ func Handlers() map[string]http.HandlerFunc {
 			answer(w, nil)
 		},
 		"POST /api/git/servers/enable": func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ Enabled bool `json:"enabled"` }
+			var body struct {
+				Enabled bool `json:"enabled"`
+			}
 			if core.ReadJSON(r, &body) != nil {
 				core.Fail(w, http.StatusBadRequest, "Invalid Git servers state")
 				return
@@ -51,7 +53,9 @@ func Handlers() map[string]http.HandlerFunc {
 			answer(w, Default.SetServerEnabled(body.ID, body.Enabled))
 		},
 		"POST /api/git/servers/delete": func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ ID string `json:"id"` }
+			var body struct {
+				ID string `json:"id"`
+			}
 			if core.ReadJSON(r, &body) != nil {
 				core.Fail(w, http.StatusBadRequest, "Invalid Git server delete request")
 				return
@@ -59,7 +63,9 @@ func Handlers() map[string]http.HandlerFunc {
 			answer(w, Default.DeleteServer(body.ID))
 		},
 		"POST /api/git/servers/test": func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ ID string `json:"id"` }
+			var body struct {
+				ID string `json:"id"`
+			}
 			if core.ReadJSON(r, &body) != nil {
 				core.Fail(w, http.StatusBadRequest, "Invalid Git server test request")
 				return

@@ -153,7 +153,9 @@ func (s Server) Test(ctx context.Context) (string, error) {
 	switch s.Kind {
 	case KindGitea:
 		if s.Auth == AuthNone {
-			var v struct{ Version string `json:"version"` }
+			var v struct {
+				Version string `json:"version"`
+			}
 			if err := s.doJSON(ctx, http.MethodGet, "/version", nil, &v); err != nil {
 				return "", err
 			}
@@ -174,20 +176,26 @@ func (s Server) Test(ctx context.Context) (string, error) {
 
 	case KindGitLab:
 		if s.Auth == AuthNone {
-			var v struct{ Version string `json:"version"` }
+			var v struct {
+				Version string `json:"version"`
+			}
 			if err := s.doJSON(ctx, http.MethodGet, "/version", nil, &v); err != nil {
 				return "", err
 			}
 			return "Connected to GitLab " + v.Version, nil
 		}
-		var u struct{ Username string `json:"username"` }
+		var u struct {
+			Username string `json:"username"`
+		}
 		if err := s.doJSON(ctx, http.MethodGet, "/user", nil, &u); err != nil {
 			return "", err
 		}
 		return "Connected as @" + u.Username, nil
 
 	case KindGitHub:
-		var u struct{ Login string `json:"login"` }
+		var u struct {
+			Login string `json:"login"`
+		}
 		if err := s.doJSON(ctx, http.MethodGet, "/user", nil, &u); err != nil {
 			return "", err
 		}
@@ -354,7 +362,9 @@ func (s Server) ListBranches(ctx context.Context, repo string) ([]string, error)
 		if repo == "" {
 			return nil, errors.New("repo (owner/name) is required")
 		}
-		var list []struct{ Name string `json:"name"` }
+		var list []struct {
+			Name string `json:"name"`
+		}
 		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/branches", nil, &list); err != nil {
 			return nil, err
 		}
@@ -367,7 +377,9 @@ func (s Server) ListBranches(ctx context.Context, repo string) ([]string, error)
 		if repo == "" {
 			return nil, errors.New("repo (group/project) is required")
 		}
-		var list []struct{ Name string `json:"name"` }
+		var list []struct {
+			Name string `json:"name"`
+		}
 		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo)+"/repository/branches", nil, &list); err != nil {
 			return nil, err
 		}
@@ -415,7 +427,9 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 			State   string `json:"state"`
 			HTMLURL string `json:"html_url"`
 			Body    string `json:"body"`
-			User    struct{ Login string `json:"login"` } `json:"user"`
+			User    struct {
+				Login string `json:"login"`
+			} `json:"user"`
 		}
 		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/issues?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
@@ -438,7 +452,9 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 			State       string `json:"state"`
 			WebURL      string `json:"web_url"`
 			Description string `json:"description"`
-			Author      struct{ Username string `json:"username"` } `json:"author"`
+			Author      struct {
+				Username string `json:"username"`
+			} `json:"author"`
 		}
 		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo)+"/issues?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
@@ -458,7 +474,9 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 			HTMLURL     string          `json:"html_url"`
 			Body        string          `json:"body"`
 			PullRequest json.RawMessage `json:"pull_request"`
-			User        struct{ Login string `json:"login"` } `json:"user"`
+			User        struct {
+				Login string `json:"login"`
+			} `json:"user"`
 		}
 		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/issues?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
@@ -543,9 +561,15 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 			Title   string `json:"title"`
 			State   string `json:"state"`
 			HTMLURL string `json:"html_url"`
-			User    struct{ Login string `json:"login"` } `json:"user"`
-			Head    struct{ Ref string `json:"ref"` } `json:"head"`
-			Base    struct{ Ref string `json:"ref"` } `json:"base"`
+			User    struct {
+				Login string `json:"login"`
+			} `json:"user"`
+			Head struct {
+				Ref string `json:"ref"`
+			} `json:"head"`
+			Base struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
 		}
 		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/pulls?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
@@ -568,7 +592,9 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 			WebURL       string `json:"web_url"`
 			SourceBranch string `json:"source_branch"`
 			TargetBranch string `json:"target_branch"`
-			Author       struct{ Username string `json:"username"` } `json:"author"`
+			Author       struct {
+				Username string `json:"username"`
+			} `json:"author"`
 		}
 		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo)+"/merge_requests?"+q.Encode(), nil, &list); err != nil {
 			return nil, err

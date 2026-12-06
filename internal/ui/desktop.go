@@ -877,6 +877,7 @@ func (ui *desktopUI) build() fyne.CanvasObject {
 	// Links in any window act on the window the user works in (windows.go).
 	openCitation = func(link string) { ui.activeView().openCitation(link) }
 	openReference = func(link string) { ui.activeView().openReference(link) }
+	openFileLink = func(link string) { ui.activeView().openFileLink(link) }
 	hoverReference = func(link string, at fyne.Position) { ui.activeView().hoverReference(link, at) }
 	refRepository = func() string { return ui.activeView().chatRepository() }
 	ui.buildTitleBar(sidebar)

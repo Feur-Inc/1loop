@@ -659,7 +659,7 @@ func (flow *flowText) Tapped(e *fyne.PointEvent) {
 	openLink(flow.linkAt(e.Position))
 }
 
-// openLink opens a web or mail address with the desktop's application.
+// openLink opens a web, mail, citation, GitHub reference or local file link.
 func openLink(address string) {
 	if address == "" {
 		return
@@ -672,7 +672,11 @@ func openLink(address string) {
 		openReference(address)
 		return
 	}
-	openInBrowser(address)
+	if target, err := url.Parse(address); err == nil && (target.Scheme == "http" || target.Scheme == "https" || target.Scheme == "mailto") {
+		openInBrowser(address)
+		return
+	}
+	openFileLink(address)
 }
 
 // openInBrowser opens a web or mail address with the desktop's
@@ -691,7 +695,12 @@ func openInBrowser(address string) {
 }
 
 // openURL hands an address to the desktop (replaced in tests).
-var openURL = func(target *url.URL) error { return fyne.CurrentApp().OpenURL(target) }
+var openURL = func(target *url.URL) error {
+	if browserClient {
+		return fyne.CurrentApp().OpenURL(target)
+	}
+	return platform.OpenExternal(target.String())
+}
 
 func (flow *flowText) CreateRenderer() fyne.WidgetRenderer {
 	return &flowRenderer{flow}

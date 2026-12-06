@@ -28,9 +28,10 @@ func (ui *desktopUI) contextUsage(chat *conversation) *agent.ContextUsage {
 
 // contextUsageState is what the user opened, kept across redraws.
 type contextUsageState struct {
-	closed    bool // the rows put away under the header
-	toolsOpen bool
-	tools     []agent.ContextTool // the MCP tools' list, when it comes apart from the usage
+	closed          bool // the rows put away under the header
+	toolsOpen       bool
+	tools           []agent.ContextTool // the MCP tools' list, when it comes apart from the usage
+	claudeToolsOpen bool                // Claude Code's own tools, closed until asked (#808)
 }
 
 // contextColors are the categories' colors; the others are greys.
@@ -137,15 +138,25 @@ func contextUsageView(usage *agent.ContextUsage, state *contextUsageState, tools
 	if len(deferred.Objects) > 0 {
 		box.Add(padded(6, 0, 0, 0, deferred))
 	}
+	for _, part := range append(mcpToolsView(usage, state, tools, changed), claudeToolsView(usage, state, changed)...) {
+		box.Add(part)
+	}
+	return box
+}
+
+// mcpToolsView is the MCP tools' row and, opened, their list with their
+// sizes.
+func mcpToolsView(usage *agent.ContextUsage, state *contextUsageState, tools func(), changed func()) []fyne.CanvasObject {
 	list := usage.MCPTools
 	if list == nil {
 		list = state.tools
 	}
 	count := len(usage.MCPTools) + usage.MCPToolCount
 	if count == 0 {
-		return box
+		return nil
 	}
-	chevron = iconChevronRight
+	var out []fyne.CanvasObject
+	chevron := iconChevronRight
 	if state.toolsOpen {
 		chevron = iconChevron
 	}
@@ -156,10 +167,10 @@ func contextUsageView(usage *agent.ContextUsage, state *contextUsageState, tools
 		}
 		changed()
 	})
-	box.Add(padded(4, 0, 0, 0, container.NewHBox(toggle)))
+	out = append(out, padded(4, 0, 0, 0, container.NewHBox(toggle)))
 	if state.toolsOpen {
 		if list == nil {
-			box.Add(textLine("Loading…", 12, colMuted))
+			out = append(out, textLine("Loading…", 12, colMuted))
 		}
 		names := container.New(layout.NewCustomPaddedVBoxLayout(3))
 		for _, tool := range list {
@@ -173,7 +184,35 @@ func contextUsageView(usage *agent.ContextUsage, state *contextUsageState, tools
 		// its own instead of pushing the panel's top out.
 		scroll := container.NewVScroll(clearOfBar(names))
 		scroll.SetMinSize(fyne.NewSize(0, min(names.MinSize().Height, 180)))
-		box.Add(scroll)
+		out = append(out, scroll)
 	}
-	return box
+	return out
+}
+
+// claudeToolsView is a small row naming Claude Code's own tools, the ones
+// its "System tools" count: closed by default, opened to see why a chat's
+// tools take what they take, which differs by system and setup (#808).
+func claudeToolsView(usage *agent.ContextUsage, state *contextUsageState, changed func()) []fyne.CanvasObject {
+	if len(usage.ClaudeTools) == 0 {
+		return nil
+	}
+	chevron := iconChevronRight
+	if state.claudeToolsOpen {
+		chevron = iconChevron
+	}
+	toggle := newRow(fmt.Sprintf("Claude Code tools · %d", len(usage.ClaudeTools)), chevron, styleChip, func() {
+		state.claudeToolsOpen = !state.claudeToolsOpen
+		changed()
+	})
+	out := []fyne.CanvasObject{padded(2, 0, 0, 0, container.NewHBox(toggle))}
+	if state.claudeToolsOpen {
+		names := container.New(layout.NewCustomPaddedVBoxLayout(3))
+		for _, name := range usage.ClaudeTools {
+			names.Add(textLine(name, 11.5, colMuted))
+		}
+		scroll := container.NewVScroll(clearOfBar(names))
+		scroll.SetMinSize(fyne.NewSize(0, min(names.MinSize().Height, 180)))
+		out = append(out, scroll)
+	}
+	return out
 }

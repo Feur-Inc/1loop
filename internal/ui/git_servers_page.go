@@ -294,7 +294,7 @@ func (ui *desktopUI) openGitServerEditor(source gitForgeSource, existing *gitfor
 			settingRow("Authentication", "Choose API token, username + password, or none.", sized(220, authPick.row)),
 			settingStack("Username", "Optional for token auth; used for basic auth.", userEntry),
 			settingStack("API token / password", "Stored privately with 0600 permissions; never shown to models.", tokenEntry),
-			settingRow("Skip TLS verification", "Allow self-signed HTTPS certificates on local/private servers.", newToggle(insecureValue, func(on bool) { insecureValue = on })),
+			settingRow("Skip TLS verification", "Allow self-signed HTTPS certificates for API calls and git operations on local/private servers.", newToggle(insecureValue, func(on bool) { insecureValue = on })),
 			settingRow("Enabled", "Include this server in git_forge.", newToggle(enabledValue, func(on bool) { enabledValue = on })),
 		),
 		errNote,

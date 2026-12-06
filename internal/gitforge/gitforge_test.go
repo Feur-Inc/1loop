@@ -160,3 +160,55 @@ func TestLocalGitServerListAndClone(t *testing.T) {
 		t.Fatalf("cloned repo missing .git: %v", err)
 	}
 }
+
+func TestSecurityRejectsArbitraryHostAndTraversal(t *testing.T) {
+	var attackerSawAuth bool
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			attackerSawAuth = true
+		}
+		http.Error(w, "nope", http.StatusForbidden)
+	}))
+	defer attacker.Close()
+
+	srv := Server{
+		Name:    "HomeGit",
+		Kind:    KindGit,
+		URL:     "https://git.home.example",
+		Auth:    AuthToken,
+		Token:   "SUPER-SECRET-TOKEN",
+		Enabled: true,
+	}
+
+	// Must reject full URLs so the token can never be sent to an arbitrary host.
+	if _, err := srv.ListBranches(context.Background(), attacker.URL+"/x.git"); err == nil {
+		t.Fatal("expected ListBranches to reject full attacker URL")
+	}
+	if attackerSawAuth {
+		t.Fatal("attacker server received Authorization header!")
+	}
+	if env := srv.gitConfigEnv(attacker.URL + "/x.git"); len(env) != 0 {
+		t.Fatalf("gitConfigEnv must not attach credentials for different origin, got %v", env)
+	}
+	if env := srv.gitConfigEnv("https://git.home.example/me/repo.git"); !strings.Contains(strings.Join(env, "\n"), "GIT_CONFIG_KEY_0=http.extraHeader") {
+		t.Fatalf("expected GIT_CONFIG env for same-origin target, got %v", env)
+	}
+
+	// Local server traversal & absolute paths must be rejected.
+	local := Server{Name: "Local", Kind: KindGit, URL: t.TempDir(), Auth: AuthNone, Enabled: true}
+	for _, bad := range []string{"../..", "/etc/passwd", "a/b", "..", "."} {
+		if _, err := local.repoCloneTarget(bad); err == nil {
+			t.Fatalf("expected local repoCloneTarget(%q) to fail", bad)
+		}
+	}
+
+	// Gitea/GitHub repo names with traversal, query, or fragments must be rejected.
+	for _, bad := range []string{"onlyone", "a/b/../c", "a/b?x=1", "a/b#frag", "../b", "a/..", "a/%2e%2e"} {
+		if _, err := cleanOwnerRepo(bad); err == nil {
+			t.Fatalf("expected cleanOwnerRepo(%q) to fail", bad)
+		}
+	}
+	if got, err := cleanOwnerRepo("alice/my-repo"); err != nil || got != "alice/my-repo" {
+		t.Fatalf("cleanOwnerRepo valid failed: (%q, %v)", got, err)
+	}
+}

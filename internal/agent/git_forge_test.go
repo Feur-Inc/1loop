@@ -87,3 +87,27 @@ func TestGitForgeAndGitHubHiddenWhenDisabledOrDisconnected(t *testing.T) {
 		t.Fatalf("repos call unexpected: out=%q err=%v", out.Output, out.Err)
 	}
 }
+
+func TestResolveCloneDestAndApprovalPreviews(t *testing.T) {
+	ws := t.TempDir()
+	for _, bad := range []string{"../outside", "/tmp/outside", "a/../../outside", "."} {
+		if _, err := resolveCloneDest(ws, "demo", bad); err == nil {
+			t.Fatalf("expected resolveCloneDest(%q) to fail", bad)
+		}
+	}
+	got, err := resolveCloneDest(ws, "me/demo", "sub/demo")
+	if err != nil || !strings.HasPrefix(got, ws) {
+		t.Fatalf("resolveCloneDest valid failed: (%q, %v)", got, err)
+	}
+
+	srv := gitforge.Server{Name: "Home", Kind: gitforge.KindGitea}
+	if p := gitForgeApprovalPreview(srv, "issue_comment", "a/b", 42, "", "Hello comment", "", "", ""); !strings.Contains(p, "#42") || !strings.Contains(p, "Hello comment") {
+		t.Fatalf("issue_comment preview missing number/body: %q", p)
+	}
+	if p := gitForgeApprovalPreview(srv, "pull_create", "a/b", 0, "Fix", "PR body", "feat", "main", ""); !strings.Contains(p, "feat -> main") || !strings.Contains(p, "PR body") {
+		t.Fatalf("pull_create preview missing branches/body: %q", p)
+	}
+	if p := gitForgeApprovalPreview(srv, "clone", "a/b", 0, "", "", "", "", got); !strings.Contains(p, got) {
+		t.Fatalf("clone preview missing destination: %q", p)
+	}
+}

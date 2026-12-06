@@ -66,6 +66,66 @@ func gitForgeGroup(cfg Config) *toolGroup {
 	}
 }
 
+// resolveCloneDest resolves dest strictly inside workspace, rejecting absolute
+// paths and any traversal outside the workspace.
+func resolveCloneDest(workspace, repo, dest string) (string, error) {
+	if strings.TrimSpace(workspace) == "" {
+		return "", fmt.Errorf("a workspace folder is required to clone into")
+	}
+	dest = strings.TrimSpace(dest)
+	if dest == "" {
+		base := strings.TrimSuffix(filepath.Base(strings.TrimSpace(repo)), ".git")
+		if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+			base = "repo"
+		}
+		dest = base
+	}
+	if filepath.IsAbs(dest) || (len(dest) >= 2 && dest[1] == ':') {
+		return "", fmt.Errorf("clone destination %q must be a relative path inside the workspace", dest)
+	}
+	root := filepath.Clean(workspace)
+	joined := filepath.Clean(filepath.Join(root, filepath.FromSlash(dest)))
+	rel, err := filepath.Rel(root, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("clone destination %q escapes the workspace", dest)
+	}
+	return joined, nil
+}
+
+func gitForgeApprovalPreview(srv gitforge.Server, action, repo string, number int, title, body, head, base, dest string) string {
+	var lines []string
+	lines = append(lines, fmt.Sprintf("Server: %s (%s)", srv.Name, srv.Kind))
+	if repo != "" {
+		lines = append(lines, "Repo: "+repo)
+	}
+	switch action {
+	case "issue_create":
+		lines = append(lines, "Title: "+title)
+		if body != "" {
+			lines = append(lines, "\n"+body)
+		}
+	case "issue_comment":
+		lines = append(lines, fmt.Sprintf("Issue: #%d", number))
+		if body != "" {
+			lines = append(lines, "\n"+body)
+		}
+	case "pull_create":
+		lines = append(lines, "Title: "+title)
+		lines = append(lines, fmt.Sprintf("Branches: %s -> %s", head, base))
+		if body != "" {
+			lines = append(lines, "\n"+body)
+		}
+	case "pull_comment":
+		lines = append(lines, fmt.Sprintf("Pull/Merge request: #%d", number))
+		if body != "" {
+			lines = append(lines, "\n"+body)
+		}
+	case "clone":
+		lines = append(lines, "Destination: "+dest)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (backend *App) callGitForge(ctx context.Context, cfg Config, call ToolCall, begin func(), emit emitter) (string, []core.ImagePart, error) {
 	if !gitforge.Default.Available() {
 		return "", nil, fmt.Errorf("Custom Git servers tool is disabled or no server is enabled")
@@ -99,11 +159,20 @@ func (backend *App) callGitForge(ctx context.Context, cfg Config, call ToolCall,
 		return "", nil, err
 	}
 
-	// Mutating operations require approval according to the chat's policy.
+	var cloneDest string
+	if args.Action == "clone" {
+		cloneDest, err = resolveCloneDest(cfg.Workspace, args.Repo, args.Dest)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+
+	// Mutating operations require approval according to the chat's policy,
+	// showing the full payload (body, branches, or destination) before sending.
 	switch args.Action {
 	case "issue_create", "issue_comment", "pull_create", "pull_comment", "clone":
 		title := fmt.Sprintf("Git (%s): %s", srv.Name, args.Action)
-		preview := strings.TrimSpace(fmt.Sprintf("Server: %s (%s)\nRepo: %s\n%s", srv.Name, srv.Kind, args.Repo, args.Title))
+		preview := gitForgeApprovalPreview(srv, args.Action, args.Repo, args.Number, args.Title, args.Body, args.Head, args.Base, cloneDest)
 		if !backend.confirmEdits(ctx, emit, title, preview, nil).Allow {
 			return "", nil, fmt.Errorf("The user denied this Git server action")
 		}
@@ -131,18 +200,8 @@ func (backend *App) callGitForge(ctx context.Context, cfg Config, call ToolCall,
 		err = srv.CommentPull(ctx, args.Repo, args.Number, args.Body)
 		result = map[string]any{"ok": err == nil}
 	case "clone":
-		dest := strings.TrimSpace(args.Dest)
-		if dest == "" {
-			dest = strings.TrimSuffix(filepath.Base(args.Repo), ".git")
-		}
-		if dest == "" || dest == "." || dest == string(filepath.Separator) {
-			dest = "repo"
-		}
-		if !filepath.IsAbs(dest) && cfg.Workspace != "" {
-			dest = filepath.Join(cfg.Workspace, dest)
-		}
 		var cloned string
-		cloned, err = srv.Clone(ctx, args.Repo, dest)
+		cloned, err = srv.Clone(ctx, args.Repo, cloneDest)
 		result = map[string]any{"cloned": cloned}
 	default:
 		return "", nil, fmt.Errorf("unknown git_forge action %q", args.Action)

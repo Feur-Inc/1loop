@@ -108,6 +108,50 @@ func (s Server) applyAuth(req *http.Request) {
 	}
 }
 
+// cleanOwnerRepo validates that repo is exactly two clean segments ("owner/name")
+// with no path traversal, query, or fragment characters, and returns the escaped path.
+func cleanOwnerRepo(repo string) (string, error) {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return "", errors.New("repo (owner/name) is required")
+	}
+	if strings.ContainsAny(repo, "?#\\") {
+		return "", fmt.Errorf("invalid repository name %q", repo)
+	}
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 {
+		return "", fmt.Errorf("repository %q must be in owner/name format", repo)
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "%") {
+			return "", fmt.Errorf("invalid repository name %q", repo)
+		}
+	}
+	return url.PathEscape(parts[0]) + "/" + url.PathEscape(parts[1]), nil
+}
+
+// cleanGitLabProject validates a GitLab group/project path (allowing nested subgroups)
+// without traversal, query, or fragment characters, and returns its escaped path.
+func cleanGitLabProject(repo string) (string, error) {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return "", errors.New("repo (group/project) is required")
+	}
+	if strings.ContainsAny(repo, "?#\\") {
+		return "", fmt.Errorf("invalid repository path %q", repo)
+	}
+	parts := strings.Split(repo, "/")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("repository %q must include group/project", repo)
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "%") {
+			return "", fmt.Errorf("invalid repository path %q", repo)
+		}
+	}
+	return url.PathEscape(repo), nil
+}
+
 func (s Server) doJSON(ctx context.Context, method, path string, payload any, out any) error {
 	var body io.Reader
 	if payload != nil {
@@ -212,7 +256,7 @@ func (s Server) Test(ctx context.Context) (string, error) {
 			}
 			return "Local Git folder reachable", nil
 		}
-		out, err := s.gitRun(ctx, "", "ls-remote", "--heads", s.URL)
+		out, err := s.gitRun(ctx, "", s.URL, "ls-remote", "--heads", "--", s.URL)
 		if err != nil {
 			return "", err
 		}
@@ -359,13 +403,14 @@ func (s Server) ListRepos(ctx context.Context, query string, limit int) ([]Repo,
 func (s Server) ListBranches(ctx context.Context, repo string) ([]string, error) {
 	switch s.Kind {
 	case KindGitea, KindGitHub:
-		if repo == "" {
-			return nil, errors.New("repo (owner/name) is required")
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return nil, err
 		}
 		var list []struct {
 			Name string `json:"name"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/branches", nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+escaped+"/branches", nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]string, len(list))
@@ -374,13 +419,14 @@ func (s Server) ListBranches(ctx context.Context, repo string) ([]string, error)
 		}
 		return out, nil
 	case KindGitLab:
-		if repo == "" {
-			return nil, errors.New("repo (group/project) is required")
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return nil, err
 		}
 		var list []struct {
 			Name string `json:"name"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo)+"/repository/branches", nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+escaped+"/repository/branches", nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]string, len(list))
@@ -389,8 +435,11 @@ func (s Server) ListBranches(ctx context.Context, repo string) ([]string, error)
 		}
 		return out, nil
 	case KindGit:
-		target := s.repoCloneTarget(repo)
-		out, err := s.gitRun(ctx, "", "ls-remote", "--heads", target)
+		target, err := s.repoCloneTarget(repo)
+		if err != nil {
+			return nil, err
+		}
+		out, err := s.gitRun(ctx, "", target, "ls-remote", "--heads", "--", target)
 		if err != nil {
 			return nil, err
 		}
@@ -409,9 +458,6 @@ func (s Server) ListBranches(ctx context.Context, repo string) ([]string, error)
 
 // ListIssues lists issues in a repository.
 func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) ([]Issue, error) {
-	if repo == "" {
-		return nil, errors.New("repo is required")
-	}
 	if state == "" {
 		state = "open"
 	}
@@ -420,6 +466,10 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 	}
 	switch s.Kind {
 	case KindGitea:
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return nil, err
+		}
 		q := url.Values{"state": {state}, "type": {"issues"}, "limit": {fmt.Sprint(limit)}}
 		var list []struct {
 			Number  int    `json:"number"`
@@ -431,7 +481,7 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 				Login string `json:"login"`
 			} `json:"user"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/issues?"+q.Encode(), nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+escaped+"/issues?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]Issue, 0, len(list))
@@ -441,6 +491,10 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 		return out, nil
 
 	case KindGitLab:
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return nil, err
+		}
 		glState := state
 		if glState == "open" {
 			glState = "opened"
@@ -456,7 +510,7 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 				Username string `json:"username"`
 			} `json:"author"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo)+"/issues?"+q.Encode(), nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+escaped+"/issues?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]Issue, 0, len(list))
@@ -466,6 +520,10 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 		return out, nil
 
 	case KindGitHub:
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return nil, err
+		}
 		q := url.Values{"state": {state}, "per_page": {fmt.Sprint(limit)}}
 		var list []struct {
 			Number      int             `json:"number"`
@@ -478,7 +536,7 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 				Login string `json:"login"`
 			} `json:"user"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/issues?"+q.Encode(), nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+escaped+"/issues?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]Issue, 0, len(list))
@@ -496,29 +554,37 @@ func (s Server) ListIssues(ctx context.Context, repo, state string, limit int) (
 
 // CreateIssue opens a new issue on the server.
 func (s Server) CreateIssue(ctx context.Context, repo, title, body string) (Issue, error) {
-	if repo == "" || strings.TrimSpace(title) == "" {
-		return Issue{}, errors.New("repo and title are required")
+	if strings.TrimSpace(title) == "" {
+		return Issue{}, errors.New("title is required")
 	}
 	switch s.Kind {
 	case KindGitea, KindGitHub:
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return Issue{}, err
+		}
 		var res struct {
 			Number  int    `json:"number"`
 			Title   string `json:"title"`
 			State   string `json:"state"`
 			HTMLURL string `json:"html_url"`
 		}
-		if err := s.doJSON(ctx, http.MethodPost, "/repos/"+repo+"/issues", map[string]string{"title": title, "body": body}, &res); err != nil {
+		if err := s.doJSON(ctx, http.MethodPost, "/repos/"+escaped+"/issues", map[string]string{"title": title, "body": body}, &res); err != nil {
 			return Issue{}, err
 		}
 		return Issue{Number: res.Number, Title: res.Title, State: res.State, URL: res.HTMLURL}, nil
 	case KindGitLab:
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return Issue{}, err
+		}
 		var res struct {
 			IID    int    `json:"iid"`
 			Title  string `json:"title"`
 			State  string `json:"state"`
 			WebURL string `json:"web_url"`
 		}
-		if err := s.doJSON(ctx, http.MethodPost, "/projects/"+url.PathEscape(repo)+"/issues", map[string]string{"title": title, "description": body}, &res); err != nil {
+		if err := s.doJSON(ctx, http.MethodPost, "/projects/"+escaped+"/issues", map[string]string{"title": title, "description": body}, &res); err != nil {
 			return Issue{}, err
 		}
 		return Issue{Number: res.IID, Title: res.Title, State: res.State, URL: res.WebURL}, nil
@@ -529,14 +595,22 @@ func (s Server) CreateIssue(ctx context.Context, repo, title, body string) (Issu
 
 // CommentIssue adds a comment to an issue (or pull request on Gitea/GitHub).
 func (s Server) CommentIssue(ctx context.Context, repo string, number int, body string) error {
-	if repo == "" || number <= 0 || strings.TrimSpace(body) == "" {
-		return errors.New("repo, number and body are required")
+	if number <= 0 || strings.TrimSpace(body) == "" {
+		return errors.New("number and body are required")
 	}
 	switch s.Kind {
 	case KindGitea, KindGitHub:
-		return s.doJSON(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", repo, number), map[string]string{"body": body}, nil)
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return err
+		}
+		return s.doJSON(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", escaped, number), map[string]string{"body": body}, nil)
 	case KindGitLab:
-		return s.doJSON(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/issues/%d/notes", url.PathEscape(repo), number), map[string]string{"body": body}, nil)
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return err
+		}
+		return s.doJSON(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/issues/%d/notes", escaped, number), map[string]string{"body": body}, nil)
 	default:
 		return fmt.Errorf("commenting on issues is not supported on %q servers", s.Kind)
 	}
@@ -544,9 +618,6 @@ func (s Server) CommentIssue(ctx context.Context, repo string, number int, body 
 
 // ListPulls lists pull requests (or merge requests on GitLab).
 func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([]Pull, error) {
-	if repo == "" {
-		return nil, errors.New("repo is required")
-	}
 	if state == "" {
 		state = "open"
 	}
@@ -555,6 +626,10 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 	}
 	switch s.Kind {
 	case KindGitea, KindGitHub:
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return nil, err
+		}
 		q := url.Values{"state": {state}, "per_page": {fmt.Sprint(limit)}, "limit": {fmt.Sprint(limit)}}
 		var list []struct {
 			Number  int    `json:"number"`
@@ -571,7 +646,7 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 				Ref string `json:"ref"`
 			} `json:"base"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+repo+"/pulls?"+q.Encode(), nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/repos/"+escaped+"/pulls?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]Pull, 0, len(list))
@@ -580,6 +655,10 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 		}
 		return out, nil
 	case KindGitLab:
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return nil, err
+		}
 		glState := state
 		if glState == "open" {
 			glState = "opened"
@@ -596,7 +675,7 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 				Username string `json:"username"`
 			} `json:"author"`
 		}
-		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+url.PathEscape(repo)+"/merge_requests?"+q.Encode(), nil, &list); err != nil {
+		if err := s.doJSON(ctx, http.MethodGet, "/projects/"+escaped+"/merge_requests?"+q.Encode(), nil, &list); err != nil {
 			return nil, err
 		}
 		out := make([]Pull, 0, len(list))
@@ -611,29 +690,37 @@ func (s Server) ListPulls(ctx context.Context, repo, state string, limit int) ([
 
 // CreatePull opens a pull/merge request.
 func (s Server) CreatePull(ctx context.Context, repo, title, body, head, base string) (Pull, error) {
-	if repo == "" || strings.TrimSpace(title) == "" || head == "" || base == "" {
-		return Pull{}, errors.New("repo, title, head and base are required")
+	if strings.TrimSpace(title) == "" || head == "" || base == "" {
+		return Pull{}, errors.New("title, head and base are required")
 	}
 	switch s.Kind {
 	case KindGitea, KindGitHub:
+		escaped, err := cleanOwnerRepo(repo)
+		if err != nil {
+			return Pull{}, err
+		}
 		var res struct {
 			Number  int    `json:"number"`
 			Title   string `json:"title"`
 			State   string `json:"state"`
 			HTMLURL string `json:"html_url"`
 		}
-		if err := s.doJSON(ctx, http.MethodPost, "/repos/"+repo+"/pulls", map[string]string{"title": title, "body": body, "head": head, "base": base}, &res); err != nil {
+		if err := s.doJSON(ctx, http.MethodPost, "/repos/"+escaped+"/pulls", map[string]string{"title": title, "body": body, "head": head, "base": base}, &res); err != nil {
 			return Pull{}, err
 		}
 		return Pull{Number: res.Number, Title: res.Title, State: res.State, Head: head, Base: base, URL: res.HTMLURL}, nil
 	case KindGitLab:
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return Pull{}, err
+		}
 		var res struct {
 			IID    int    `json:"iid"`
 			Title  string `json:"title"`
 			State  string `json:"state"`
 			WebURL string `json:"web_url"`
 		}
-		if err := s.doJSON(ctx, http.MethodPost, "/projects/"+url.PathEscape(repo)+"/merge_requests", map[string]string{
+		if err := s.doJSON(ctx, http.MethodPost, "/projects/"+escaped+"/merge_requests", map[string]string{
 			"title": title, "description": body, "source_branch": head, "target_branch": base,
 		}, &res); err != nil {
 			return Pull{}, err
@@ -646,68 +733,120 @@ func (s Server) CreatePull(ctx context.Context, repo, title, body, head, base st
 
 // CommentPull adds a comment to a pull/merge request.
 func (s Server) CommentPull(ctx context.Context, repo string, number int, body string) error {
-	if repo == "" || number <= 0 || strings.TrimSpace(body) == "" {
-		return errors.New("repo, number and body are required")
+	if number <= 0 || strings.TrimSpace(body) == "" {
+		return errors.New("number and body are required")
 	}
 	switch s.Kind {
 	case KindGitea, KindGitHub:
 		return s.CommentIssue(ctx, repo, number, body)
 	case KindGitLab:
-		return s.doJSON(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/merge_requests/%d/notes", url.PathEscape(repo), number), map[string]string{"body": body}, nil)
+		escaped, err := cleanGitLabProject(repo)
+		if err != nil {
+			return err
+		}
+		return s.doJSON(ctx, http.MethodPost, fmt.Sprintf("/projects/%s/merge_requests/%d/notes", escaped, number), map[string]string{"body": body}, nil)
 	default:
 		return fmt.Errorf("commenting on pull requests is not supported on %q servers", s.Kind)
 	}
 }
 
 // Clone clones a repository from this server into destDir without storing
-// credentials in .git/config or exposing them to the caller.
+// credentials in .git/config or passing secrets in process argv.
 func (s Server) Clone(ctx context.Context, repo, destDir string) (string, error) {
 	if destDir == "" {
 		return "", errors.New("destination path is required")
 	}
-	target := s.repoCloneTarget(repo)
-	if _, err := s.gitRun(ctx, "", "clone", target, destDir); err != nil {
+	target, err := s.repoCloneTarget(repo)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.gitRun(ctx, "", target, "clone", "--", target, destDir); err != nil {
 		return "", err
 	}
 	return destDir, nil
 }
 
-func (s Server) repoCloneTarget(repo string) string {
+// repoCloneTarget builds a safe clone/remote target strictly under s.URL.
+// Full URLs from the caller are rejected so credentials can never be sent to
+// an arbitrary host, and local paths are restricted to direct children of s.URL.
+func (s Server) repoCloneTarget(repo string) (string, error) {
 	repo = strings.TrimSpace(repo)
 	if isLocalPath(s.URL) {
-		if repo == "" || isLocalPath(repo) {
-			if repo != "" {
-				return repo
-			}
-			return s.URL
+		root := filepath.Clean(s.URL)
+		if repo == "" {
+			return root, nil
 		}
-		return filepath.Join(s.URL, repo)
+		if isLocalPath(repo) || strings.ContainsAny(repo, `/\`) || repo == "." || repo == ".." {
+			return "", fmt.Errorf("local repository %q must be a direct child name of %s", repo, root)
+		}
+		joined := filepath.Clean(filepath.Join(root, repo))
+		rel, err := filepath.Rel(root, joined)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.ContainsRune(rel, filepath.Separator) {
+			return "", fmt.Errorf("local repository %q escapes %s", repo, root)
+		}
+		return joined, nil
 	}
-	if strings.HasPrefix(repo, "http://") || strings.HasPrefix(repo, "https://") || strings.HasPrefix(repo, "ssh://") || strings.HasPrefix(repo, "git@") {
-		return repo
+
+	if strings.Contains(repo, "://") || strings.HasPrefix(repo, "git@") || strings.ContainsAny(repo, "?#\\") {
+		return "", fmt.Errorf("repository %q must be a relative path on %s, not a full URL", repo, s.Name)
 	}
 	base := strings.TrimRight(s.URL, "/")
 	if repo == "" {
-		return base
+		return base, nil
 	}
-	if !strings.HasSuffix(repo, ".git") {
-		repo += ".git"
+	trimmed := strings.TrimLeft(repo, "/")
+	parts := strings.Split(trimmed, "/")
+	escaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "%") {
+			return "", fmt.Errorf("invalid repository path %q", repo)
+		}
+		escaped = append(escaped, url.PathEscape(seg))
 	}
-	return base + "/" + strings.TrimLeft(repo, "/")
+	rel := strings.Join(escaped, "/")
+	if !strings.HasSuffix(rel, ".git") {
+		rel += ".git"
+	}
+	return base + "/" + rel, nil
 }
 
-func (s Server) gitRun(ctx context.Context, dir string, args ...string) (string, error) {
-	var fullArgs []string
-	if s.InsecureTLS {
-		fullArgs = append(fullArgs, "-c", "http.sslVerify=false")
+// sameOrigin reports whether target has the same scheme and host as s.URL.
+func (s Server) sameOrigin(target string) bool {
+	base, err1 := url.Parse(s.URL)
+	dst, err2 := url.Parse(target)
+	if err1 != nil || err2 != nil || base.Scheme == "" || base.Host == "" {
+		return false
 	}
-	if header := s.gitAuthHeader(); header != "" && !isLocalPath(s.URL) {
-		fullArgs = append(fullArgs, "-c", "http.extraHeader="+header)
+	return strings.EqualFold(base.Scheme, dst.Scheme) && strings.EqualFold(base.Host, dst.Host)
+}
+
+func (s Server) gitConfigEnv(target string) []string {
+	var keys, vals []string
+	if s.InsecureTLS && !isLocalPath(target) {
+		keys = append(keys, "http.sslVerify")
+		vals = append(vals, "false")
 	}
-	fullArgs = append(fullArgs, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	if header := s.gitAuthHeader(); header != "" && !isLocalPath(target) && s.sameOrigin(target) {
+		keys = append(keys, "http.extraHeader")
+		vals = append(vals, header)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	env := make([]string, 0, 1+2*len(keys))
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(keys)))
+	for i := range keys {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, keys[i]))
+		env = append(env, fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, vals[i]))
+	}
+	return env
+}
+
+func (s Server) gitRun(ctx context.Context, dir, target string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(cmd.Env, s.gitConfigEnv(target)...)
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if s.Token != "" {

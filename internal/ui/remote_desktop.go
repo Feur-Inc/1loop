@@ -329,6 +329,9 @@ func (ui *desktopUI) useServer(client *remoteClient) {
 	remote.resetTabs()
 	ui.server = remote
 	ui.linkServers() // a server just paired is followed from now on
+	if ui.home != "" || ui.loopyServer() == client.address.URL {
+		ui.linkLoopy()
+	}
 	ui.machine.SetText(serverName(client.address.URL))
 	ui.serverStatus.SetText("Connecting…")
 	ui.serverStatus.Show()

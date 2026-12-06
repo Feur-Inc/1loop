@@ -44,13 +44,14 @@ import (
 // claudeEvent is one line of Claude Code's stream-json output; only the
 // fields 1loop reads are declared.
 type claudeEvent struct {
-	Type         string  `json:"type"`
-	Subtype      string  `json:"subtype"`
-	APIError     int     `json:"api_error_status"` // result: the API's HTTP status, 429 on a usage limit
-	SessionID    string  `json:"session_id"`
-	Parent       *string `json:"parent_tool_use_id"` // set for a subagent's messages
-	APIKeySource string  `json:"apiKeySource"`
-	Status       string  `json:"status"`
+	Type         string   `json:"type"`
+	Subtype      string   `json:"subtype"`
+	APIError     int      `json:"api_error_status"` // result: the API's HTTP status, 429 on a usage limit
+	SessionID    string   `json:"session_id"`
+	Parent       *string  `json:"parent_tool_use_id"` // set for a subagent's messages
+	APIKeySource string   `json:"apiKeySource"`
+	Status       string   `json:"status"`
+	Tools        []string `json:"tools"` // init: the tools of the session, Claude Code's and the MCP ones
 	Tasks        []struct {
 		Description string `json:"description"`
 	} `json:"tasks"` // background_tasks_changed: what still runs in the background
@@ -163,7 +164,12 @@ type PlanUsage struct {
 //     ShareOnboardingGuide and PublishPlugin belong to Claude's own apps
 //     (cloud routines, notifications, review and design views, onboarding
 //     guides, the plugin directory), which 1loop neither shows nor manages.
-const claudeDisabledTools = "Task,Agent,SendMessage,ListAgents,Workflow,CronCreate,CronDelete,CronList,ScheduleWakeup,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree,RemoteTrigger,PushNotification,ReportFindings,DesignSync,ShareOnboardingGuide,PublishPlugin"
+//   - Artifact, ArtifactComments and ArtifactData publish pages to claude.ai,
+//     which 1loop does not show either. Claude Code keeps them in -p mode
+//     for an entry point other than its SDK's (claudeEntrypoint), and the
+//     Artifact schema alone is about 11k tokens of every chat's context
+//     (#808). claudeEnv also sets CLAUDE_CODE_DISABLE_ARTIFACT.
+const claudeDisabledTools = "Task,Agent,SendMessage,ListAgents,Workflow,CronCreate,CronDelete,CronList,ScheduleWakeup,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree,RemoteTrigger,PushNotification,ReportFindings,DesignSync,ShareOnboardingGuide,PublishPlugin,Artifact,ArtifactComments,ArtifactData"
 
 // claudeEntrypoint is the entry point Claude Code reports with each request
 // it makes for 1loop, instead of "sdk-cli", the one it gives itself when
@@ -171,10 +177,14 @@ const claudeDisabledTools = "Task,Agent,SendMessage,ListAgents,Workflow,CronCrea
 const claudeEntrypoint = "1loop"
 
 // claudeEnv is env for a claude process, with any entry point inherited
-// from the environment 1loop runs in replaced by claudeEntrypoint.
+// from the environment 1loop runs in replaced by claudeEntrypoint, and
+// Claude Code's artifacts off: with CLAUDE_CODE_DISABLE_ARTIFACT=1 no
+// settings file of the user's turns them back on (#808).
 func claudeEnv(env []string) []string {
-	env = slices.DeleteFunc(slices.Clone(env), func(pair string) bool { return strings.HasPrefix(pair, "CLAUDE_CODE_ENTRYPOINT=") })
-	return append(env, "CLAUDE_CODE_ENTRYPOINT="+claudeEntrypoint)
+	env = slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		return strings.HasPrefix(pair, "CLAUDE_CODE_ENTRYPOINT=") || strings.HasPrefix(pair, "CLAUDE_CODE_DISABLE_ARTIFACT=")
+	})
+	return append(env, "CLAUDE_CODE_ENTRYPOINT="+claudeEntrypoint, "CLAUDE_CODE_DISABLE_ARTIFACT=1")
 }
 
 // claudeCommand prepares a Claude Code process in its stream-json mode.
@@ -981,7 +991,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	// stays open until it answers (or for five seconds), since it exits
 	// with its last turn.
 	var contextAsked time.Time
-	var background []string // what Claude Code runs in the background
+	var claudeTools []string // Claude Code's own tools, from its init (claudeOwnTools)
+	var background []string  // what Claude Code runs in the background
 	waitBackground := func() {
 		switch len(background) {
 		case 0:
@@ -1100,7 +1111,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			if json.Unmarshal(line, &answer) == nil && answer.Response.RequestID == "1loop-context" {
 				contextAsked = time.Time{}
 				if answer.Response.Response.MaxTokens > 0 {
-					emit("context_usage", answer.Response.Response.usage())
+					usage := answer.Response.Response.usage()
+					usage.ClaudeTools = claudeTools
+					emit("context_usage", usage)
 				}
 				continue
 			}
@@ -1128,6 +1141,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					waitBackground()
 				}
 			case "init":
+				claudeTools = claudeOwnTools(claudeEventValue.Tools)
 				if claudeEventValue.APIKeySource != "" && claudeEventValue.APIKeySource != "none" {
 					failure = fmt.Errorf("Claude Code is not using your subscription here (credentials: %s). 1loop stopped before anything was billed to an API key.", claudeEventValue.APIKeySource)
 				}

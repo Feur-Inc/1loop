@@ -20,6 +20,23 @@ type ContextUsage struct {
 	// MCPToolCount is how many MCP tools there are when the list itself is
 	// left out (Summary).
 	MCPToolCount int `json:"mcpToolCount,omitempty"`
+	// ClaudeTools are Claude Code's own tools in the session, by name, as its
+	// init lists them: what makes "System tools" (#808). Claude Code counts
+	// them as one category, not tool by tool.
+	ClaudeTools []string `json:"claudeTools,omitempty"`
+}
+
+// claudeOwnTools are Claude Code's own tools among the session's: all but
+// the MCP ones, which the MCP tools' list shows, sorted.
+func claudeOwnTools(tools []string) []string {
+	var own []string
+	for _, name := range tools {
+		if !strings.HasPrefix(name, "mcp__") {
+			own = append(own, name)
+		}
+	}
+	slices.Sort(own)
+	return own
 }
 
 // ChatContextUsage is a chat's breakdown: Claude Code's last count for a

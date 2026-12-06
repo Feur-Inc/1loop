@@ -714,6 +714,27 @@
       "protected": true
     },
     {
+      "key": "tools.git_servers",
+      "section": "tools",
+      "page": "Git servers",
+      "title": "Git servers",
+      "description": "Connect Gitea, Forgejo, GitLab, GitHub Enterprise, or custom/local Git servers.",
+      "keywords": [
+        "git",
+        "gitea",
+        "forgejo",
+        "gitlab",
+        "forge",
+        "self-hosted",
+        "local",
+        "token",
+        "repositories"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
       "key": "tools.browser_data",
       "section": "tools",
       "title": "Browsing data",

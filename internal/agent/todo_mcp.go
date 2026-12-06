@@ -222,6 +222,18 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 						})
 						return PanelToolResult{Text: result.Output}, result.Err
 					}
+				case isGitForgeTool(call.Name):
+					handler = func(operation context.Context, name string, arguments json.RawMessage) (PanelToolResult, error) {
+						operation = context.WithValue(operation, approvalContextKey{}, approvalPolicy{yolo: true})
+						call := ToolCall{ID: core.Identifier()}
+						call.Function.Name, call.Function.Arguments = name, string(arguments)
+						result := backend.executeTool(operation, cfg.Workspace, call, func(event string, value any) {
+							if event != "tool" && event != "tool_exec" && event != "tool_output" {
+								emit(event, value)
+							}
+						})
+						return PanelToolResult{Text: result.Output, Images: result.Images}, result.Err
+					}
 				case isGitHubTool(call.Name):
 					handler = func(operation context.Context, name string, arguments json.RawMessage) (PanelToolResult, error) {
 						// Keep Claude's approved call bound to the connection of this run.

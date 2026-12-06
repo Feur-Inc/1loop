@@ -72,6 +72,7 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/core"
 	"1loop/internal/extensions"
+	"1loop/internal/gitforge"
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
@@ -172,6 +173,9 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 		routes[path] = handler
 	}
 	for path, handler := range githubconnector.Handlers() {
+		routes[path] = handler
+	}
+	for path, handler := range gitforge.Handlers() {
 		routes[path] = handler
 	}
 	for path, handler := range gitrepo.Handlers(phoneGitTarget{server}, githubconnector.Default.Authorizations) {

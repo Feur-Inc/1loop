@@ -24,6 +24,7 @@ import (
 	"1loop/internal/browser"
 	"1loop/internal/core"
 	"1loop/internal/extensions"
+	"1loop/internal/gitforge"
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/loopy/engine"
@@ -201,6 +202,9 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		endpoints[path] = handler
 	}
 	for path, handler := range githubconnector.Handlers() {
+		endpoints[path] = handler
+	}
+	for path, handler := range gitforge.Handlers() {
 		endpoints[path] = handler
 	}
 	for path, handler := range usage.Handlers(server.usage, server.prices, server.usageNames, server.accountDisabled, nil) {

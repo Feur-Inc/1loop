@@ -407,6 +407,8 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 		outcome.Output, outcome.Images, outcome.Err = backend.generateImage(ctx, cfg, call.Function.Arguments, begin)
 	} else if isGitHubTool(call.Function.Name) {
 		outcome.Output, outcome.Images, outcome.Err = backend.callGitHub(ctx, cfg, call, begin, emit)
+	} else if isGitForgeTool(call.Function.Name) {
+		outcome.Output, outcome.Images, outcome.Err = backend.callGitForge(ctx, cfg, call, begin, emit)
 	} else if extensions.IsToolName(call.Function.Name) {
 		outcome.Output, outcome.Images, outcome.Err = backend.callMCP(ctx, cfg, call, begin, emit)
 	} else if strings.HasPrefix(call.Function.Name, "browser_") {

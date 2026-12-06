@@ -99,6 +99,10 @@ func serverPages() []serverPage {
 			build: func(view *settingsView, remote *remoteDesktop, id string, head serverHead) fyne.CanvasObject {
 				return view.ui.connectorSettings(serverGitHub{remote, id}, head(nil))
 			}},
+		{name: "Git servers", scoped: true,
+			build: func(view *settingsView, remote *remoteDesktop, id string, head serverHead) fyne.CanvasObject {
+				return view.ui.gitServersSettings(serverGitForge{remote, id}, head(nil))
+			}},
 		{name: "Installs", find: []registry.Setting{
 			{Key: "server.installs", Title: "Chromium and Claude Code", Kind: registry.Action,
 				Description: "Install the browser and Claude Code on the server.",

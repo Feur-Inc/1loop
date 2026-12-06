@@ -335,6 +335,7 @@ private fun ColumnScope.SettingContent(app: RemoteApp, key: String, adb: LocalAd
             Pill("Open extensions", enabled = app.connected) { app.extensionsOpen = true }
         }
         "tools.github" -> GitHubConnectorSection(app)
+        "tools.git_servers" -> GitServersSection(app)
         "general.usage" -> {
             Text("Usage & spend", style = Type.title)
             Text("Where the tokens and the money went, by model, connection, project, branch and chat.", style = Type.small)

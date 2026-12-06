@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"1loop/internal/extensions"
+	"1loop/internal/gitforge"
 	"1loop/internal/githubconnector"
 )
 
@@ -77,6 +78,9 @@ func (cfg Config) toolAvailable(name string) bool {
 	}
 	if isGitHubTool(name) {
 		return githubconnector.Default.Available()
+	}
+	if isGitForgeTool(name) {
+		return gitforge.Default.Available()
 	}
 	if name == "wrap_up" { // the next-step card, off in the settings
 		return !cfg.WrapUpOff
@@ -144,6 +148,9 @@ func builtinToolGroups(cfg Config) []toolGroup {
 	if group := githubGroup(cfg); group != nil {
 		candidates = append(candidates, *group)
 	}
+	if group := gitForgeGroup(cfg); group != nil {
+		candidates = append(candidates, *group)
+	}
 	for _, group := range candidates {
 		if group.name == appToolGroup && CLIHarness(cfg.Provider) {
 			continue // CLI harnesses get these tools from 1loop's MCP server
@@ -167,6 +174,9 @@ func builtinToolGroups(cfg Config) []toolGroup {
 func groupOfTool(name string) string {
 	if isGitHubTool(name) {
 		return "github"
+	}
+	if isGitForgeTool(name) {
+		return "git_forge"
 	}
 	if extensions.IsToolName(name) {
 		return mcpGroupOf(name)

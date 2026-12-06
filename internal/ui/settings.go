@@ -37,6 +37,7 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/computeruse"
 	"1loop/internal/core"
+	"1loop/internal/gitforge"
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
@@ -83,6 +84,7 @@ var sectionIcons = map[string]fyne.Resource{
 var subPages = map[string]string{
 	"Extensions":           registry.Tools,
 	"Connectors":           registry.Tools,
+	"Git servers":          registry.Tools,
 	registry.ShortcutsPage: registry.General,
 }
 
@@ -365,6 +367,8 @@ func (view *settingsView) build(page string) fyne.CanvasObject {
 		return ui.extensionSettings(localExtensions{ui}, container.NewVBox(view.pageTitle("Extensions", "Tools & extensions", nil), view.scope()))
 	case "Connectors":
 		return ui.connectorSettings(localGitHub{}, container.NewVBox(view.pageTitle("Connectors", "Tools & extensions", nil), view.scope()))
+	case "Git servers":
+		return ui.gitServersSettings(localGitForge{}, container.NewVBox(view.pageTitle("Git servers", "Tools & extensions", nil), view.scope()))
 	case UsagePage:
 		return ui.usageSettings()
 	}
@@ -905,12 +909,27 @@ func (ui *desktopUI) toolSettings() fyne.CanvasObject {
 	if state := githubconnector.Default.Status(); state.Connected {
 		github = "Connected as @" + state.Login + "."
 	}
+	gitServersText := "Off."
+	if gs := gitforge.Default.Status(); gs.Enabled {
+		active := 0
+		for _, s := range gs.Servers {
+			if s.Enabled {
+				active++
+			}
+		}
+		if active > 0 {
+			gitServersText = fmt.Sprintf("On (%d active).", active)
+		} else {
+			gitServersText = "On (no active server)."
+		}
+	}
 	return container.NewVBox(
 		view.pageTitle("Tools & extensions", "", nil),
 		view.intro(registry.Tools),
 		sectionTitle("Extensions"),
 		card(view.mark("tools.extensions", settingRow("Skills, plugins and MCP servers", "", view.pageButton("Extensions"))),
-			view.mark("tools.github", settingRow("GitHub connector", "Lets the agent work on your repositories and issues. "+github, view.pageButton("Connectors")))),
+			view.mark("tools.github", settingRow("GitHub connector", "Lets the agent work on your repositories and issues. "+github, view.pageButton("Connectors"))),
+			view.mark("tools.git_servers", settingRow("Git servers", "Connect Gitea, Forgejo, GitLab, GitHub Enterprise or local Git servers. "+gitServersText, view.pageButton("Git servers")))),
 		sectionTitle("Browser"),
 		card(view.mark("tools.browser_data", settingRow("Browsing data", "Cookies, logins and history the agents' browser keeps.",
 			ui.clearBrowserButton())),

@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#121212">
 <meta property="og:title" content="1loop · a coding agent on your own machine">
 <meta property="og:description" content="A coding agent that runs on your own machine, with the models you pick. Linux, Windows, Android, open source.">
-<meta property="og:image" content="1loop-logo.png">
+<meta property="og:image" content="https://feur-inc.github.io/1loop/1loop-logo.png">
 <link rel="icon" href="1loop-ring-on-black.png">
 <link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -178,8 +178,8 @@
     <h2>Download 1loop</h2>
     <div class="dl-top">
       <div class="tabs" role="tablist" aria-label="Release channel" id="channels">
-        <button role="tab" aria-selected="false" data-channel="stable">Stable</button>
-        <button role="tab" aria-selected="true" data-channel="beta">Beta</button>
+        <button role="tab" aria-selected="true" data-channel="stable">Stable</button>
+        <button role="tab" aria-selected="false" data-channel="beta">Beta</button>
         <button role="tab" aria-selected="false" data-channel="alpha">Alpha</button>
       </div>
       <p class="release" id="release" aria-live="polite">Version <b>{{VERSION}}</b> · {{DATE}}</p>
@@ -188,22 +188,19 @@
     <div class="platforms" id="platforms">
       <div class="platform" data-os="linux">
         <div><h3>Linux</h3><p>x86-64, X11 and Wayland.</p></div>
-        <div class="files" data-files="linux"><a class="file main" href="updates/{{VERSION}}/1loop-{{VERSION}}-linux-amd64.tar.gz"><b>Archive</b><span>.tar.gz</span></a></div>
+        <div class="files" data-files="linux">{{FILES_LINUX}}</div>
       </div>
       <div class="platform" data-os="windows">
         <div><h3>Windows</h3><p>Windows 10 1809 or newer, x64. No administrator rights.</p></div>
-        <div class="files" data-files="windows"><a class="file main" href="updates/{{VERSION}}/1loop-{{VERSION}}-windows-amd64.zip"><b>Windows</b><span>.zip</span></a></div>
+        <div class="files" data-files="windows">{{FILES_WINDOWS}}</div>
       </div>
       <div class="platform" data-os="android">
         <div><h3>Android</h3><p>Android 8 or newer.</p></div>
-        <div class="files" data-files="android"><a class="file main" href="updates/{{VERSION}}/1loop-{{VERSION}}.apk"><b>APK</b><span>.apk</span></a></div>
+        <div class="files" data-files="android">{{FILES_ANDROID}}</div>
       </div>
       <div class="platform" data-os="server">
         <div><h3>Server</h3><p>Headless, for a VM or a home server. <a href="https://github.com/Feur-Inc/1loop/blob/main/docs/SERVER.md">Server guide</a></p></div>
-        <div class="files" data-files="server">
-          <a class="file" href="updates/{{VERSION}}/1loop-server-{{VERSION}}-linux-amd64"><b>Linux</b><span>binary</span></a>
-          <a class="file" href="updates/{{VERSION}}/1loop-server-{{VERSION}}-windows-amd64.exe"><b>Windows</b><span>.exe</span></a>
-        </div>
+        <div class="files" data-files="server">{{FILES_SERVER}}</div>
       </div>
     </div>
 

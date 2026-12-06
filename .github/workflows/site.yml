@@ -41,9 +41,10 @@ jobs:
         run: |
           set -euo pipefail
           # The newest stable release: the page's fallback links point at its
-          # files under updates/.
-          read -r tag published < <(gh release list --exclude-pre-releases --exclude-drafts --limit 1 \
-            --json tagName,publishedAt --jq '.[0] | "\(.tagName) \(.publishedAt)"')
+          # files under updates/. Told by its tag, as a beta may be published
+          # without the prerelease flag.
+          read -r tag published < <(gh release list --exclude-drafts --limit 50 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0] | "\(.tagName) \(.publishedAt)"')
           version=${tag#v}
           date=${published%%T*}
           echo "Stable release: $version ($date)"

@@ -648,7 +648,7 @@ func (view *settingsView) serverHeading(address string, page serverPage, state r
 // nothing.
 func (view *settingsView) scope() fyne.CanvasObject {
 	if view.ui.home != "" || len(view.ui.serverAddresses()) == 0 {
-		return layout.NewSpacer()
+		return emptyRow()
 	}
 	return padded(0, 6, 2, 0, textLine("Used by chats on this computer", 12.5, colFaint))
 }

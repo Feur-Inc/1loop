@@ -749,6 +749,14 @@ func (view *settingsView) pageButton(page string) fyne.CanvasObject {
 	return open
 }
 
+// emptyRow is a zero-size hidden placeholder for optional items in a VBox.
+// Unlike layout.NewSpacer(), it never expands to push content downward (#803).
+func emptyRow() fyne.CanvasObject {
+	empty := container.NewWithoutLayout()
+	empty.Hide()
+	return empty
+}
+
 // intro is the line under a section's title, from the shared list.
 func (view *settingsView) intro(section string) fyne.CanvasObject {
 	for _, entry := range registry.Sections() {
@@ -756,7 +764,7 @@ func (view *settingsView) intro(section string) fyne.CanvasObject {
 			return padded(0, 4, 2, 0, plainFlow(entry.Intro, 13, colMuted))
 		}
 	}
-	return layout.NewSpacer()
+	return emptyRow()
 }
 
 // modelSettings is Models & accounts: the connections, and what happens at

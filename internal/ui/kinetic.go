@@ -197,7 +197,7 @@ type sideScroll struct {
 
 func newSideScroll(content fyne.CanvasObject) *sideScroll {
 	scroll := &sideScroll{}
-	scroll.Direction = container.ScrollHorizontalOnly
+	scroll.Direction = container.ScrollBoth
 	scroll.Content = content
 	scroll.ExtendBaseWidget(scroll)
 	return scroll
@@ -205,12 +205,18 @@ func newSideScroll(content fyne.CanvasObject) *sideScroll {
 
 func (scroll *sideScroll) Scrolled(ev *fyne.ScrollEvent) {
 	dx, dy := ev.Scrolled.DX, ev.Scrolled.DY
+	var mine fyne.Delta // what the block itself can move
 	if scroll.canScroll(dx) {
+		mine.DX, dx = dx, 0
+	}
+	if scroll.canScrollY(dy) {
+		mine.DY, dy = dy, 0
+	}
+	if mine != (fyne.Delta{}) {
 		if kineticActive != nil {
 			kineticActive.rest()
 		}
-		scroll.Scroll.Scrolled(&fyne.ScrollEvent{PointEvent: ev.PointEvent, Scrolled: fyne.Delta{DX: dx}})
-		dx = 0
+		scroll.Scroll.Scrolled(&fyne.ScrollEvent{PointEvent: ev.PointEvent, Scrolled: mine})
 	}
 	if dx == 0 && dy == 0 {
 		return
@@ -233,6 +239,18 @@ func (scroll *sideScroll) canScroll(dx float32) bool {
 		return scroll.Offset.X > 0
 	case dx < 0:
 		return scroll.Offset.X+scroll.Size().Width < scroll.Content.MinSize().Width
+	}
+	return false
+}
+
+// canScrollY is canScroll for dy: a block taller than its capped height
+// scrolls inside itself before the conversation moves.
+func (scroll *sideScroll) canScrollY(dy float32) bool {
+	switch {
+	case dy > 0:
+		return scroll.Offset.Y > 0
+	case dy < 0:
+		return scroll.Offset.Y+scroll.Size().Height < scroll.Content.MinSize().Height
 	}
 	return false
 }

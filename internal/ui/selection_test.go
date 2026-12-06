@@ -10,7 +10,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/scrollbar"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 )
@@ -187,7 +186,7 @@ func TestSelectionPassesTheCodeBarOn(t *testing.T) {
 	var bar *selTap
 	var code *sideScroll
 	for i, tap := range layer.taps {
-		if isScrollBar(tap.object) {
+		if cb, ok := tap.object.(*codeBar); ok && !cb.vertical {
 			bar = &layer.taps[i]
 		}
 	}
@@ -195,7 +194,8 @@ func TestSelectionPassesTheCodeBarOn(t *testing.T) {
 	if bar == nil || code == nil {
 		t.Fatal("the code block's bar is not among what the layer passes the pointer to")
 	}
-	at := bar.at.AddXY(scrollbar.Edge+scrollbar.MinThumb/2, bar.object.Size().Height/2) // on the thumb
+	length, _, _ := bar.object.(*codeBar).thumb()
+	at := bar.at.AddXY(length/2, bar.object.Size().Height/2) // on the thumb
 	layer.MouseMoved(&desktop.MouseEvent{PointEvent: fyne.PointEvent{Position: at}})
 	if layer.Cursor() != desktop.DefaultCursor {
 		t.Fatal("no plain pointer over the bar")
@@ -211,7 +211,7 @@ func TestSelectionPassesTheCodeBarOn(t *testing.T) {
 		t.Fatalf("dragging the bar selected %q", got)
 	}
 	before := code.Offset.X
-	end := bar.at.AddXY(bar.object.Size().Width-scrollbar.Edge-2, bar.object.Size().Height/2)
+	end := bar.at.AddXY(bar.object.Size().Width-2, bar.object.Size().Height/2)
 	press(layer, end)
 	layer.MouseUp(&desktop.MouseEvent{Button: desktop.MouseButtonPrimary, PointEvent: fyne.PointEvent{Position: end}})
 	if code.Offset.X <= before {
@@ -227,5 +227,7 @@ func collectScrolls(object fyne.CanvasObject, found **sideScroll) {
 		for _, child := range o.Objects {
 			collectScrolls(child, found)
 		}
+	case *container.ThemeOverride:
+		collectScrolls(o.Content, found)
 	}
 }

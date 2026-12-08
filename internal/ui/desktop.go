@@ -1431,6 +1431,19 @@ func (ui *desktopUI) warnFlatpakPermissions() {
 
 // syncRun shows the open chat's run state: the stop button, the activity
 // line under the conversation and the waiting messages.
+func (chat *conversation) runningBackgroundTasks() int {
+	if chat == nil || chat.tasks == nil {
+		return 0
+	}
+	n := 0
+	for _, task := range chat.tasks.Snapshot() {
+		if task.Running {
+			n++
+		}
+	}
+	return n
+}
+
 func (ui *desktopUI) syncRun() {
 	ui.tips.hide()
 	if ui.settled != nil {
@@ -1455,6 +1468,17 @@ func (ui *desktopUI) syncRun() {
 		ui.stop.Show()
 		ui.showActivityLine(true)
 		ui.applyActivity(currentTurn)
+	} else if bg := ui.current.runningBackgroundTasks(); bg > 0 {
+		ui.send.Show()
+		ui.steer.Hide()
+		ui.stop.Hide()
+		ui.showActivityLine(true)
+		ui.workMark.setState("bash")
+		if bg == 1 {
+			ui.thinkLabel.SetText("Running background task…")
+		} else {
+			ui.thinkLabel.SetText(fmt.Sprintf("Running %d background tasks…", bg))
+		}
 	} else {
 		ui.send.Show()
 		ui.steer.Hide()
@@ -1573,9 +1597,7 @@ func (ui *desktopUI) runEnded(chat *conversation, ended string) {
 	ui.settled = time.AfterFunc(1600*time.Millisecond, func() {
 		fyne.Do(func() {
 			if chat == ui.current && chat.run == nil {
-				ui.showActivityLine(false)
-				ui.workMark.setState("brand")
-				ui.relayoutColumn()
+				ui.syncRun()
 			}
 		})
 	})

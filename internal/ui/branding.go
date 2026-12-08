@@ -589,17 +589,18 @@ func drawLayer(markup string, px int, scale float64) image.Image {
 
 // ringArt caches the layers drawn for one screen size.
 type ringArt struct {
+	mu     sync.Mutex
 	px     int
 	brand  bool          // keeps the brand's amber (the Discord status)
 	ink    string        // the amber the layers below were drawn in
-	spin   []image.Image // the open ring, every 5 degrees
+	spin   []image.Image // the open ring, every 3 degrees
 	dots   []image.Image // its dot, which the page shows and hides without a fade
 	closed map[string]image.Image
 	icons  map[string]image.Image // by state and scale
 	steady map[string][]*image.RGBA
 }
 
-const spinSteps = 72
+const spinSteps = 120
 
 // ringArts are the marks' layers by size in pixels, shared by every mark of
 // that size: the welcome screen's, each pane's work ring, the loading
@@ -617,7 +618,7 @@ func ringArtFor(px int) *ringArt {
 }
 
 func newRingArt(px int) *ringArt {
-	return &ringArt{
+	art := &ringArt{
 		px:     px,
 		ink:    accentHex(),
 		spin:   make([]image.Image, spinSteps),
@@ -626,38 +627,94 @@ func newRingArt(px int) *ringArt {
 		icons:  map[string]image.Image{},
 		steady: map[string][]*image.RGBA{},
 	}
+	art.prewarm()
+	return art
+}
+
+// prewarm rasterises the rotation frames off the UI thread so the first turn
+// of the spinner does not stutter on SVG parsing/rasterisation.
+func (art *ringArt) prewarm() {
+	art.mu.Lock()
+	px := art.px
+	ink := art.ink
+	spin := art.spin
+	dots := art.dots
+	art.mu.Unlock()
+	ringMarkup := strings.ReplaceAll(`<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`, brandHex, ink)
+	dotMarkup := `<circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/>`
+	go func() {
+		for step := 0; step < spinSteps; step++ {
+			angle := float64(step) * 360 / spinSteps
+			rImg := drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, angle, ringMarkup), px, 1)
+			dImg := drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, angle, dotMarkup), px, 1)
+			art.mu.Lock()
+			if art.ink != ink { // accent changed while warming: stop
+				art.mu.Unlock()
+				return
+			}
+			if spin[step] == nil {
+				spin[step] = rImg
+			}
+			if dots[step] == nil {
+				dots[step] = dImg
+			}
+			art.mu.Unlock()
+		}
+	}()
 }
 
 // open and dot draw the page's .spin group at a rotation.
 // inked drops the layers when the accent changed, and returns markup's
 // amber in the accent (or the brand's, for a brand ring).
-func (art *ringArt) inked(markup string) string {
+func (art *ringArt) inkedLocked(markup string) string {
 	ink := brandHex
 	if !art.brand {
 		ink = accentHex()
 	}
 	if ink != art.ink {
-		fresh := newRingArt(art.px)
-		art.spin, art.dots, art.closed, art.icons, art.steady, art.ink = fresh.spin, fresh.dots, fresh.closed, fresh.icons, fresh.steady, ink
+		art.spin = make([]image.Image, spinSteps)
+		art.dots = make([]image.Image, spinSteps)
+		art.closed = map[string]image.Image{}
+		art.icons = map[string]image.Image{}
+		art.steady = map[string][]*image.RGBA{}
+		art.ink = ink
+		go art.prewarm()
 	}
 	return strings.ReplaceAll(markup, brandHex, ink)
 }
 
+func (art *ringArt) inked(markup string) string {
+	art.mu.Lock()
+	defer art.mu.Unlock()
+	return art.inkedLocked(markup)
+}
+
 func (art *ringArt) open(angle float64) image.Image {
-	return art.turned(art.spin, angle, `<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`)
+	return art.turned(&art.spin, angle, `<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`)
 }
 
 func (art *ringArt) dot(angle float64) image.Image {
-	return art.turned(art.dots, angle, `<circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/>`)
+	return art.turned(&art.dots, angle, `<circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/>`)
 }
 
-func (art *ringArt) turned(cache []image.Image, angle float64, markup string) image.Image {
-	markup = art.inked(markup)
+func (art *ringArt) turned(cache *[]image.Image, angle float64, markup string) image.Image {
+	art.mu.Lock()
+	markup = art.inkedLocked(markup)
 	step := int(math.Round(angle/360*spinSteps)) % spinSteps
-	if cache[step] == nil {
-		cache[step] = drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, float64(step)*360/spinSteps, markup), art.px, 1)
+	if img := (*cache)[step]; img != nil {
+		art.mu.Unlock()
+		return img
 	}
-	return cache[step]
+	px := art.px
+	ink := art.ink
+	art.mu.Unlock()
+	img := drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, float64(step)*360/spinSteps, markup), px, 1)
+	art.mu.Lock()
+	if art.ink == ink && (*cache)[step] == nil {
+		(*cache)[step] = img
+	}
+	art.mu.Unlock()
+	return img
 }
 
 func (art *ringArt) full(color string) image.Image {
@@ -806,7 +863,7 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		ring.angle = math.Mod(ring.angle+float64(now.Sub(ring.last))/float64(1100*time.Millisecond)*360, 360)
 	}
 	ring.last = now
-	if now.Sub(ring.drawn) < 50*time.Millisecond { // 20 fps is smooth for a 20 px ring and keeps frames retained
+	if now.Sub(ring.drawn) < 16*time.Millisecond { // 60 fps for smooth ring rotation
 		return nil, false
 	}
 	ring.drawn = now

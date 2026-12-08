@@ -54,13 +54,17 @@ func (panel *toolPanel) backgroundTab(chat *conversation) panelTab {
 	return tab
 }
 
-// backgroundChanged draws the tab again when a task starts, writes or ends.
+// backgroundChanged draws the tab again when a task starts, writes or ends,
+// and updates the chat's activity spinner when background tasks start or finish.
 func (panel *toolPanel) backgroundChanged(chat *conversation) {
 	panel = panel.of(chat)
 	for _, tab := range panel.tabs {
 		if tab.kind == "commands" && tab.backgroundChat == chat {
 			panel.drawBackground(tab)
 		}
+	}
+	if panel.ui != nil && chat == panel.ui.current && chat.run == nil {
+		panel.ui.syncRun()
 	}
 }
 

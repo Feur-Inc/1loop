@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -64,34 +65,120 @@ type browserLog struct {
 // One engine serves the live tabs. Its process generation ends when the
 // final tab closes; another tab starts a fresh generation using the profile.
 type Engine struct {
-	Native    NativeHost
-	Remote    RemoteHost // a browser a paired client lends, where there is none here (remote.go)
-	lent      atomic.Bool
-	Profile   string // a separate persistent profile, when this is not Browser Use
-	Language  string // native pages' requests and navigator.language (WebView follows the phone's)
-	ctx       context.Context
-	Cancel    func()
-	mu        sync.Mutex
-	refs      atomic.Int64
-	runCtx    context.Context
-	runCancel context.CancelFunc
-	once      sync.Once
-	root      context.Context
-	err       error
-	Pages     sync.Map
-	userAgent string
-	metadata  *emulation.UserAgentMetadata
-	Scale     float64       // the window's scale when Chrome starts: its pages' native density
-	closed    chan struct{} // closed after the current Chrome generation exits
+	Native      NativeHost
+	Remote      RemoteHost // a browser a paired client lends, where there is none here (remote.go)
+	lent        atomic.Bool
+	Profile     string // a separate persistent profile, when this is not Browser Use
+	Language    string // native pages' requests and navigator.language (WebView follows the phone's)
+	ctx         context.Context
+	Cancel      func()
+	mu          sync.Mutex
+	refs        atomic.Int64
+	runCtx      context.Context
+	runCancel   context.CancelFunc
+	once        sync.Once
+	root        context.Context
+	err         error
+	Pages       sync.Map
+	userAgent   string
+	metadata    *emulation.UserAgentMetadata
+	Scale       float64       // the window's scale when Chrome starts: its pages' native density
+	IdleTimeout time.Duration // close Chrome after this much inactivity with no visible tab (default 30m)
+	lastUsed    atomic.Int64  // UnixNano of last page/tool activity
+	closed      chan struct{} // closed after the current Chrome generation exits
 }
 
 // browserStartTimeout is how long Chrome has to say where its DevTools are.
 const browserStartTimeout = 60 * time.Second
 
+// defaultBrowserIdleTimeout is how long an unused headless Chrome stays alive
+// before being closed to reclaim RAM; the next browser action relaunches it.
+const defaultBrowserIdleTimeout = 30 * time.Minute
+
 func NewBrowserEngine(parent context.Context) *Engine {
 	ctx, cancel := context.WithCancel(parent)
 	runCtx, runCancel := context.WithCancel(ctx)
-	return &Engine{ctx: ctx, Cancel: cancel, runCtx: runCtx, runCancel: runCancel}
+	engine := &Engine{ctx: ctx, Cancel: cancel, runCtx: runCtx, runCancel: runCancel}
+	engine.touch()
+	return engine
+}
+
+func (engine *Engine) touch() {
+	if engine != nil {
+		engine.lastUsed.Store(time.Now().UnixNano())
+	}
+}
+
+func (engine *Engine) idleTimeout() time.Duration {
+	if engine.IdleTimeout > 0 {
+		return engine.IdleTimeout
+	}
+	return defaultBrowserIdleTimeout
+}
+
+func (engine *Engine) running() bool {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	return engine.root != nil && engine.runCtx.Err() == nil
+}
+
+func (engine *Engine) hasVisiblePage() bool {
+	active := false
+	engine.Pages.Range(func(_, value any) bool {
+		if p, ok := value.(*Page); ok {
+			p.mu.Lock()
+			vis := p.visible || len(p.phones) > 0
+			p.mu.Unlock()
+			if vis {
+				active = true
+				return false
+			}
+		}
+		return true
+	})
+	return active
+}
+
+func (engine *Engine) watchIdle(runCtx context.Context) {
+	timeout := engine.idleTimeout()
+	interval := min(timeout/2, 30*time.Second)
+	if interval < 20*time.Millisecond {
+		interval = 20 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-runCtx.Done():
+			return
+		case <-ticker.C:
+			if engine.hasVisiblePage() {
+				engine.touch()
+				continue
+			}
+			last := time.Unix(0, engine.lastUsed.Load())
+			if time.Since(last) < timeout {
+				continue
+			}
+			platform.Devf("browser", "closing idle Chromium after %s of inactivity", timeout)
+			var stale []*Page
+			engine.Pages.Range(func(_, value any) bool {
+				if p, ok := value.(*Page); ok {
+					stale = append(stale, p)
+				}
+				return true
+			})
+			for _, p := range stale {
+				p.Close()
+			}
+			engine.mu.Lock()
+			if engine.runCtx == runCtx {
+				engine.stopLocked()
+			}
+			engine.mu.Unlock()
+			return
+		}
+	}
 }
 
 func (engine *Engine) start() error {
@@ -180,10 +267,22 @@ func (engine *Engine) start() error {
 			Metadata  *emulation.UserAgentMetadata
 		}
 		probe := func() error {
-			profileAlloc, stopProfileAlloc := chromedp.NewExecAllocator(engine.runCtx, opts...)
+			var probeCmd *exec.Cmd
+			probeOpts := append(append([]chromedp.ExecAllocatorOption(nil), opts...),
+				chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+					platform.PrepareProcess(cmd)
+					probeCmd = cmd
+				}),
+			)
+			profileAlloc, stopProfileAlloc := chromedp.NewExecAllocator(engine.runCtx, probeOpts...)
 			profileRoot, stopProfileRoot := chromedp.NewContext(profileAlloc, contextOptions...)
-			defer stopProfileAlloc()
-			defer stopProfileRoot()
+			defer func() {
+				stopProfileRoot()
+				stopProfileAlloc()
+				if probeCmd != nil && probeCmd.Process != nil {
+					_ = platform.KillProcessTree(probeCmd)
+				}
+			}()
 			return chromedp.Run(profileRoot, chromedp.Navigate("chrome://version"), chromedp.Evaluate(`(async()=>({userAgent:navigator.userAgent,metadata:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','platformVersion','fullVersionList','model','wow64']):null}))()`, &native, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
 		}
 		if os.Getenv("ONELOOP_CHROMIUM_NO_SANDBOX") == "1" {
@@ -213,7 +312,14 @@ func (engine *Engine) start() error {
 		// Chrome outlives the engine's context by a moment: it is asked to
 		// close, which writes its cookies and history to the profile, and
 		// killed only if it does not. Killed at once, it lost the session.
-		alloc, stopAlloc := chromedp.NewExecAllocator(context.WithoutCancel(engine.runCtx), opts...)
+		var mainCmd *exec.Cmd
+		runOpts := append(append([]chromedp.ExecAllocatorOption(nil), opts...),
+			chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+				platform.PrepareProcess(cmd)
+				mainCmd = cmd
+			}),
+		)
+		alloc, stopAlloc := chromedp.NewExecAllocator(context.WithoutCancel(engine.runCtx), runOpts...)
 		contextOptions = append(contextOptions, chromedp.WithErrorf(func(f string, a ...any) { platform.Devf("browser", f, a...) }))
 		root, stopRoot := chromedp.NewContext(alloc, contextOptions...)
 		closedSignal := make(chan struct{})
@@ -228,11 +334,18 @@ func (engine *Engine) start() error {
 			}
 			stopRoot()
 			stopAlloc()
+			// Ensure no orphaned Chromium renderer/GPU child processes survive
+			// on Linux or Windows after closing.
+			if mainCmd != nil && mainCmd.Process != nil {
+				_ = platform.KillProcessTree(mainCmd)
+			}
 		})
 		engine.root = root
 		if engine.err = chromedp.Run(root); engine.err != nil { // Chrome starts here, owned by root
 			return
 		}
+		engine.touch()
+		go engine.watchIdle(engine.runCtx)
 		engine.listen(root)
 		engine.err = chromedp.Run(root)
 	})
@@ -267,9 +380,9 @@ func (engine *Engine) stopLocked() {
 
 type Session struct {
 	engine    *Engine
+	mu        sync.Mutex
 	ctx       context.Context
 	cancel    func()
-	once      sync.Once
 	root      context.Context
 	err       error
 	userAgent string
@@ -283,32 +396,43 @@ func NewBrowserSession(engine *Engine) *Session {
 }
 
 func (session *Session) start() error {
-	session.once.Do(func() {
-		if session.err = session.ctx.Err(); session.err != nil {
-			return
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.root != nil && session.root.Err() == nil && session.engine.running() {
+		session.engine.touch()
+		return nil
+	}
+	if session.ctx.Err() != nil {
+		if session.engine.ctx.Err() != nil {
+			session.err = session.engine.ctx.Err()
+			return session.err
 		}
-		if session.err = session.engine.start(); session.err != nil {
-			return
-		}
-		session.engine.mu.Lock()
-		if session.err = session.ctx.Err(); session.err != nil {
-			session.engine.mu.Unlock()
-			return
-		}
-		engineRoot := session.engine.root
-		session.userAgent, session.metadata = session.engine.userAgent, session.engine.metadata
+		// Session was closed earlier (or expired while idle): create a fresh context
+		// so the next browser action relaunches Chromium transparently.
+		session.ctx, session.cancel = context.WithCancel(session.engine.ctx)
+	}
+	if session.err = session.engine.start(); session.err != nil {
+		return session.err
+	}
+	session.engine.mu.Lock()
+	if session.err = session.ctx.Err(); session.err != nil {
 		session.engine.mu.Unlock()
-		// The browser's own context, the one its profile keeps: a separate
-		// browser context is a private window, whose cookies never reach disk.
-		if session.engine.Native != nil {
-			session.root = engineRoot
-			return
-		}
-		root, cancel := chromedp.NewContext(engineRoot)
-		context.AfterFunc(session.ctx, cancel)
-		session.root = root
-		session.err = chromedp.Run(root)
-	})
+		return session.err
+	}
+	engineRoot := session.engine.root
+	session.userAgent, session.metadata = session.engine.userAgent, session.engine.metadata
+	session.engine.mu.Unlock()
+	// The browser's own context, the one its profile keeps: a separate
+	// browser context is a private window, whose cookies never reach disk.
+	if session.engine.Native != nil {
+		session.root = engineRoot
+		session.err = nil
+		return nil
+	}
+	root, cancel := chromedp.NewContext(engineRoot)
+	context.AfterFunc(session.ctx, cancel)
+	session.root = root
+	session.err = chromedp.Run(root)
 	return session.err
 }
 
@@ -379,8 +503,11 @@ func NewBrowserPage(session *Session, info Info) *Page {
 		inputWake: make(chan struct{}, 1),
 		info:      info,
 	}
+	session.mu.Lock()
 	session.refs++
+	session.mu.Unlock()
 	session.engine.refs.Add(1)
+	session.engine.touch()
 	return browser
 }
 
@@ -625,6 +752,7 @@ func (browser *Page) frameLoop() {
 }
 
 func (browser *Page) Run(ctx context.Context, actions ...chromedp.Action) error {
+	browser.Session.engine.touch()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -735,7 +863,14 @@ func (browser *Page) SetVisible(visible bool) {
 	browser.mu.Lock()
 	changed := browser.visible != visible
 	browser.visible = visible
+	if !visible && len(browser.phones) == 0 {
+		browser.nativeFrame = nil
+		browser.phoneFrame = nil
+	}
 	browser.mu.Unlock()
+	if visible {
+		browser.Session.engine.touch()
+	}
 	if changed {
 		select {
 		case <-browser.ready:
@@ -782,10 +917,13 @@ func (browser *Page) Close() {
 			defer cancel()
 			_ = native.Close(ctx, browser.Snapshot().ID)
 		}
+		browser.Session.mu.Lock()
 		browser.Session.refs--
-		if browser.Session.refs == 0 {
+		if browser.Session.refs <= 0 {
+			browser.Session.refs = 0
 			browser.Session.cancel()
 		}
+		browser.Session.mu.Unlock()
 		if browser.Session.engine.refs.Add(-1) == 0 {
 			go browser.Session.engine.stopIfIdle()
 		}

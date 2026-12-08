@@ -687,7 +687,7 @@ func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
 func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
 	running := state == "pending" || state == "running"
 	verb, target, _ := agent.DescribeTool(item, running)
-	icon := canvas.NewImageFromResource(tinted(toolGlyph(item.Tool), colText))
+	icon := canvas.NewImageFromResource(tinted(itemGlyph(item), colText))
 	icon.SetMinSize(fyne.NewSquareSize(20))
 	title := widget.NewLabel(verb + " " + target)
 	if item.Tool == "shell" {
@@ -743,6 +743,9 @@ func (panel *toolPanel) details(item agent.ChatItem, state string) fyne.CanvasOb
 	case "edit_file", "apply_patch":
 		add("Changes", item.Diff, outputPlaceholder(running, "No diff recorded"))
 	case "read_file":
+		if agent.ReadsImage(item) && strings.TrimSpace(item.Text) == "" {
+			break // a picture: shown below, there is no text to show (#815)
+		}
 		add("Content", item.Text, outputPlaceholder(running, "Empty file"))
 	case "list_directory":
 		add("Entries", item.Text, outputPlaceholder(running, "Empty directory"))

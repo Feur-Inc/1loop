@@ -1405,7 +1405,7 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                     Section("Output", item.text, if (running) "Waiting for the result…" else "No output")
                 }
                 "edit_file", "apply_patch" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Text("No diff recorded", style = Type.small)
-                "read_file" -> Section("Content", item.text, if (running) "Waiting for the result…" else "Empty file")
+                "read_file" -> if (!(item.verb.startsWith("Look") && item.text.isBlank())) Section("Content", item.text, if (running) "Waiting for the result…" else "Empty file") // a picture has no text (#815)
                 "list_directory" -> Section("Entries", item.text, if (running) "Waiting for the result…" else "Empty directory")
                 "memory" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Section("Memory", item.text, if (running) "Waiting for the result…" else "Nothing saved")
                 else -> if (item.questions.isEmpty()) Section("Output", item.text, "No output") // a question call: its answers are above

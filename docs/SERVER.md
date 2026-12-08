@@ -381,7 +381,7 @@ folder on the host:
 4. On the phone, **Add project** shows the machine beside the server: choose
    it, then a folder in its projects folder or a new one. The project shows
    *on* the machine in the sidebar and under the composer, and its chats run
-   there. Claude Code, Antigravity and ChatGPT (Web) work on the server's own
+   there. Claude Code and Antigravity work on the server's own
    projects only; choose another model for a machine's projects. The file
    browser shows the server's own projects only for now: use a terminal on
    the machine, or ask the agent.

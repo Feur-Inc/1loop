@@ -122,13 +122,11 @@ func TestLoopyOnAServer(t *testing.T) {
 func TestLoopyModelsIncludesAntigravity(t *testing.T) {
 	conns := []agent.Connection{
 		{ID: "agy", Name: "Antigravity", Provider: "antigravity", Enabled: true},
-		{ID: "web", Name: "ChatGPT", Provider: "chatgptweb", Enabled: true},
 		{ID: "off", Name: "Disabled", Provider: "antigravity", Enabled: false},
 	}
 	choices := map[string]agent.ModelChoice{
-		"Gemini 4":    {Connection: conns[0], ID: "gemini-4-neon"},
-		"ChatGPT Web": {Connection: conns[1], ID: "gpt-5"},
-		"Hidden":      {Connection: conns[2], ID: "gemini-old"},
+		"Gemini 4": {Connection: conns[0], ID: "gemini-4-neon"},
+		"Hidden":   {Connection: conns[1], ID: "gemini-old"},
 	}
 	got := loopyModels(choices, conns)
 	if len(got) != 1 || got[0].ID != "gemini-4-neon" || got[0].Connection != "agy" {

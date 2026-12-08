@@ -39,8 +39,8 @@ Everything is in one folder, `loopy` beside the app's or the server's state:
 
 Loopy works with any model 1loop runs with its own tools (the providers' APIs,
 ChatGPT accounts, OpenAI-compatible servers) and with Claude Code, whose own
-tools, MCP servers, hooks and project files are off for it. Antigravity and
-ChatGPT (Web) cannot be Loopy's model: they run only their own tools.
+tools, MCP servers, hooks and project files are off for it. Antigravity
+cannot be Loopy's model: it runs only its own tools.
 
 ## Memory
 

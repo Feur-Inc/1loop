@@ -106,10 +106,9 @@ done
 	}
 }
 
-// Antigravity's own tools cannot be turned off: it stays refused on a
-// machine, and ChatGPT (Web), which only calls 1loop's tools, is not.
+// Antigravity's own tools cannot be turned off: it stays refused on a machine.
 func TestMachineErrByProvider(t *testing.T) {
-	for provider, refused := range map[string]bool{"claudecode": false, "chatgptweb": false, "openai": false, "antigravity": true} {
+	for provider, refused := range map[string]bool{"claudecode": false, "openai": false, "antigravity": true} {
 		err := machineErr(Config{Provider: provider, MachineID: "m1", Machine: noMachine{}})
 		if (err != nil) != refused {
 			t.Errorf("%s on a machine: %v", provider, err)

@@ -33,8 +33,7 @@ type serverConnection struct {
 
 // serverConnectionTypes are the types a connection can be added with from
 // here. A ChatGPT account signs in with this computer's browser
-// (remote_chatgpt.go), on a server that can (chatGPTSignIn). ChatGPT (Web)
-// never is: it drives a browser of its own, on the desktop or the phone.
+// (remote_chatgpt.go), on a server that can (chatGPTSignIn).
 func serverConnectionTypes(chatGPTSignIn bool) []string {
 	types := []string{"OpenAI-compatible API", "OpenRouter", "Local vLLM", "Claude Code", "Antigravity CLI"}
 	if chatGPTSignIn {
@@ -294,9 +293,6 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 			harnessFields.Show()
 		case "openai":
 			chatGPTFields.Show()
-		case "chatgptweb":
-			harness.SetText("Signed in where the server runs.")
-			harnessFields.Show()
 		default:
 			apiFields.Show()
 		}

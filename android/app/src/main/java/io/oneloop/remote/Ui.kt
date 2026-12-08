@@ -596,7 +596,6 @@ private fun ChatMain(app: RemoteApp) {
     val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject
     val project = workspace?.takeIf { it != NO_FOLDER }?.let { app.worktrees[it] ?: it }?.let { "${app.server?.key}|$it" }
     SideEffect { ThemeChoice.project = project }
-    ChatGPTWebLease(app)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth >= 720.dp) {
             Row(Modifier.fillMaxSize()) {

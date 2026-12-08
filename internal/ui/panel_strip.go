@@ -33,13 +33,10 @@ func tabFamily(tab panelTab) (int, string) {
 		return 2, "Tool calls"
 	case "terminal":
 		return 3, "Terminals"
-	case "browser", "chatgptweb":
+	case "browser":
 		return 4, "Browser"
 	case "changes", "files", "github":
 		return 5, "Git and files"
-	}
-	if tab.web {
-		return 4, "Browser"
 	}
 	return 6, "Other"
 }

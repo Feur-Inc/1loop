@@ -129,7 +129,7 @@ type Meta struct {
 	Goal   *Goal  `json:"goal,omitempty"` // its /goal; "/goal pause", "resume" and "clear" sent as messages control it
 	// Its background commands; POST /api/chats/{id}/tasks/{task}/stop ends one.
 	Tasks []agent.BackgroundTaskInfo `json:"tasks"`
-	// Its account's type: a local phone keeps a ChatGPT (Web) chat's page open.
+	// Its account's provider type.
 	Provider string `json:"provider,omitempty"`
 	// A subchat's parent, by ID and title; a chat's own subchats, the newest
 	// first. POST /api/stop stops one, as any chat.

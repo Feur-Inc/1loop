@@ -61,7 +61,7 @@ func ResumeConfig(current Config, choice ModelChoice, key, effort string) Config
 	base := choice.Connection.Config(current.Workspace)
 	next.Provider, next.ConnectionID, next.AuthProfile, next.BaseURL = base.Provider, base.ConnectionID, base.AuthProfile, base.BaseURL
 	next.ClaudeHome = base.ClaudeHome
-	next.WebSettings, next.APIKey, next.Model = base.WebSettings, key, choice.ID
+	next.APIKey, next.Model = key, choice.ID
 	next.DefaultPreset = choice.IsDefaultPreset()
 	next.AccountID, next.Residency = "", ""
 	next.ReasoningMode, next.ServiceTier = choice.ReasoningMode, TierFor(choice, "")
@@ -87,8 +87,7 @@ func ResumeStoredConfig(cfg Config) Config {
 		DefaultPreset: cfg.DefaultPreset, ConnectionID: cfg.ConnectionID, AuthProfile: cfg.AuthProfile, ClaudeHome: cfg.ClaudeHome, Provider: cfg.Provider,
 		BaseURL: cfg.BaseURL, Model: cfg.Model, Workspace: cfg.Workspace, MachineID: cfg.MachineID, Effort: cfg.Effort,
 		ServiceTier: cfg.ServiceTier, ReasoningMode: cfg.ReasoningMode, Routing: cfg.Routing,
-		Parameters: cfg.Parameters, RanWith: cfg.RanWith, WebConversation: cfg.WebConversation,
-		WebSettings: cfg.WebSettings,
+		Parameters: cfg.Parameters, RanWith: cfg.RanWith,
 	}
 	resumed.InheritSession(cfg)
 	return resumed

@@ -1196,7 +1196,7 @@ func (ui *desktopUI) settingsForPhone() map[string]any {
 				cfg.Model = choice.ID
 				remoteModelValue.CompactDefault, _ = agent.CompactDefault(cfg)
 				remoteModelValue.CompactHelp = agent.CompactHelp(cfg)
-				remoteModelValue.CompactSupported = connection.Provider != "chatgptweb" && !choice.IsDefaultPreset()
+				remoteModelValue.CompactSupported = !choice.IsDefaultPreset()
 				break
 			}
 		}

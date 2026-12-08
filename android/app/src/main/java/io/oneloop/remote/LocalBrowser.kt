@@ -25,8 +25,8 @@ import org.json.JSONObject
 
 /**
  * Web content has no JavaScript interface to the agent, accounts, files or ADB.
- * With a profile (a ChatGPT (Web) account), its WebViews keep their own
- * cookies and storage, apart from Browser Use's.
+ * With a profile (such as Loopy's), its WebViews keep their own cookies and
+ * storage, apart from Browser Use's.
  */
 class LocalBrowser(private val context: Context, private val profile: String? = null) {
     private val pages = mutableMapOf<String, WebView>() // Main thread owns views.
@@ -154,8 +154,8 @@ class LocalBrowser(private val context: Context, private val profile: String? = 
         }
         pages.clear()
         // The renderer and the debugging socket are the app's: they stay while
-        // another browser (Browser Use, a ChatGPT account, its sign-in) has pages.
-        if (synchronized(open) { open.any { it.pages.isNotEmpty() } } || screens > 0) return@withContext
+        // another browser (Browser Use, Loopy, etc.) has pages.
+        if (synchronized(open) { open.any { it.pages.isNotEmpty() } }) return@withContext
         if (android.os.Build.VERSION.SDK_INT >= 29) renderers.forEach { it.terminate() }
         WebView.setWebContentsDebuggingEnabled(false)
     }
@@ -170,9 +170,6 @@ class LocalBrowser(private val context: Context, private val profile: String? = 
         /** The profile of Loopy's browser. */
         const val LOOPY = "loopy"
 
-        /** WebViews shown outside these browsers (the ChatGPT sign-in), on the main thread. */
-        var screens = 0
-
         /** Whether this phone's Android System WebView keeps separate profiles (androidx.webkit's MULTI_PROFILE). */
         fun profilesSupported() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
@@ -182,7 +179,7 @@ class LocalBrowser(private val context: Context, private val profile: String? = 
                 androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(profile)
                 WebViewCompat.setProfile(view, profile)
             } else {
-                error("ChatGPT (Web) needs a newer Android System WebView, with separate browser profiles.")
+                error("Separate browser profiles require a newer Android System WebView.")
             }
         }
     }

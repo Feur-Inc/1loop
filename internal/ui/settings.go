@@ -1185,7 +1185,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	}
 	enabled := newToggle(draft.Enabled, func(on bool) { draft.Enabled = on })
 	typePicker := newPicker(ui.window, "Connection type", styleField, nil)
-	typePicker.Options = []string{"Local vLLM", "OpenRouter", "ChatGPT account", "OpenAI-compatible API", "Claude Code", "Antigravity CLI", "ChatGPT (Web)"}
+	typePicker.Options = []string{"Local vLLM", "OpenRouter", "ChatGPT account", "OpenAI-compatible API", "Claude Code", "Antigravity CLI"}
 	ids := map[string]string{
 		"Local vLLM":            "vllm",
 		"OpenRouter":            "openrouter",
@@ -1193,7 +1193,6 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		"OpenAI-compatible API": "compatible",
 		"Claude Code":           "claudecode",
 		"Antigravity CLI":       "antigravity",
-		"ChatGPT (Web)":         "chatgptweb",
 	}
 	status := plainFlow("", 13, colMuted)
 	statusWidth := &widthLayout{}
@@ -1337,8 +1336,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	}
 	agyFields := card(settingStack("Antigravity CLI on this computer", "Runs the agy command here, with its own Google sign-in.",
 		container.NewVBox(agyState, plainFlow(agent.AgyTerms, 12, colMuted))))
-	webFields, releaseWebSetup := ui.chatGPTWebSettings(&draft, say)
-	access := container.NewStack(apiFields, oauthFields, claudeFields, agyFields, webFields)
+	access := container.NewStack(apiFields, oauthFields, claudeFields, agyFields)
 
 	routing := jsonEntry(draft.Routing)
 	parameters := jsonEntry(draft.Parameters)
@@ -1462,14 +1460,10 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	typePicker.onChanged = func(label string) {
 		previous := draft.Provider
 		draft.Provider = ids[label]
-		if draft.Provider != "chatgptweb" {
-			releaseWebSetup()
-		}
 		apiFields.Hide()
 		oauthFields.Hide()
 		claudeFields.Hide()
 		agyFields.Hide()
-		webFields.Hide()
 		switch draft.Provider {
 		case "openai":
 			oauthFields.Show()
@@ -1487,8 +1481,6 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		case "antigravity":
 			agyFields.Show()
 			showAgy()
-		case "chatgptweb":
-			webFields.Show()
 		default:
 			apiFields.Show()
 		}
@@ -1575,7 +1567,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		}
 		draft.Routing = route
 		draft.Parameters = params
-		if draft.Provider != "openai" && !agent.CLIHarness(draft.Provider) && draft.Provider != "chatgptweb" {
+		if draft.Provider != "openai" && !agent.CLIHarness(draft.Provider) {
 			cfg := draft.Config("")
 			cfg.APIKey = key.Text
 			if _, _, err = agent.Endpoint(cfg); err != nil {
@@ -1600,7 +1592,6 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		platform.Devf("ui", "connection %q saved", draft.Name)
 		ui.save()
 		ui.refreshModels()
-		releaseWebSetup()
 		return true
 	}
 	save := newRow("Save connection", nil, stylePrimary, func() {
@@ -1634,7 +1625,6 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		cancel,
 		save,
 	}, beforeLeave: beforeLeave, leave: func() {
-		releaseWebSetup()
 		loadGeneration++
 		if cancelLogin != nil {
 			cancelLogin()
@@ -1658,10 +1648,6 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 	}
 	if preferences.CompactAt > 0 {
 		compactAt.SetText(strconv.Itoa(preferences.CompactAt))
-	}
-	if conn.Provider == "chatgptweb" {
-		compactAt.Disable()
-		compactAt.SetPlaceHolder("Managed by ChatGPT Web")
 	}
 	status := plainFlow("", 13, colMuted)
 	say := func(text string) {

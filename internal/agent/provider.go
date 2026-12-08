@@ -742,9 +742,6 @@ func (backend *App) runOnce(ctx context.Context, cfg Config, history []Message, 
 	if cfg.selectionError != nil {
 		return cfg.selectionError
 	}
-	if cfg.Provider == "chatgptweb" {
-		return backend.runChatGPTWeb(ctx, cfg, history, inboxValue, emit)
-	}
 	if cfg.Provider == "claudecode" {
 		return backend.runClaudeCode(ctx, cfg, history, inboxValue, emit)
 	}

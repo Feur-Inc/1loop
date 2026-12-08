@@ -23,7 +23,7 @@ class LocalBridge(
     scope: CoroutineScope,
     private val phone: LocalAdb,
     private val browser: LocalBrowser,
-    private val chatgpt: suspend (String) -> LocalBrowser,
+    private val browserProfile: suspend (String) -> LocalBrowser,
     private val terminal: suspend (JSONObject) -> JSONObject,
     private val installPackages: suspend (JSONObject) -> JSONObject,
     private val apk: ApkTools,
@@ -59,9 +59,11 @@ class LocalBridge(
                 when (val method = request.getString("method")) {
                     "state" -> JSONObject().put("phone", phone.available()).put("browser", true)
                     "phone_use", "adb_shell" -> phone.execute(method, request.getJSONObject("arguments"))
-                    "browser_native" -> browser.execute(request.getJSONObject("arguments"))
+                    "browser_native" -> request.getJSONObject("arguments").let { args ->
+                        val profile = args.optString("profile")
+                        (if (profile.isNotEmpty()) browserProfile(profile) else browser).execute(args)
+                    }
                     "browser_clear" -> { browser.clearData(); JSONObject().put("ok", true) }
-                    "chatgpt_native" -> request.getJSONObject("arguments").let { chatgpt(it.getString("profile")).execute(it) }
                     "terminal_native" -> terminal(request.getJSONObject("arguments"))
                     "install_apk", "extract_apk", "uninstall_app" -> apk.execute(method, request.getJSONObject("arguments"))
                     "install_packages" -> installPackages(request.getJSONObject("arguments"))

@@ -7,22 +7,24 @@ import (
 	"time"
 )
 
-func TestWorkRingSmooth60FPS(t *testing.T) {
+func TestWorkRingFollowsHighRefreshRate(t *testing.T) {
 	art := newRingArt(40)
 	ring := workRing{art: art}
 	start := time.Now()
 	ring.change("write", true, start)
 
-	// First frame renders immediately.
-	if img, _ := ring.frame(start.Add(17 * time.Millisecond)); img == nil {
-		t.Fatal("expected initial frame at 17ms")
+	// Let transitions settle (>320ms), then verify high-refresh ticks (e.g. 144Hz = ~7ms)
+	// advance smoothly without a 20fps or 60fps cap.
+	settledAt := start.Add(400 * time.Millisecond)
+	if img, _ := ring.frame(settledAt); img == nil {
+		t.Fatal("expected initial steady frame")
 	}
-	// At +10ms (<16ms), frame should be skipped to cap at ~60fps.
-	if img, _ := ring.frame(start.Add(27 * time.Millisecond)); img != nil {
-		t.Fatal("expected frame within 16ms to be skipped")
+	// At +7ms (~144 Hz), angle advances by ~2.3 deg (> 2 deg step), so a fresh frame renders.
+	if img, _ := ring.frame(settledAt.Add(7 * time.Millisecond)); img == nil {
+		t.Fatal("expected new frame at 144Hz tick (7ms)")
 	}
-	// At +17ms after previous drawn frame, a new frame must render (smooth 60fps, not 20fps).
-	if img, _ := ring.frame(start.Add(34 * time.Millisecond)); img == nil {
-		t.Fatal("expected new frame after 17ms (60fps)")
+	// At +0ms (same step), no redundant redraw.
+	if img, _ := ring.frame(settledAt.Add(7 * time.Millisecond)); img != nil {
+		t.Fatal("expected unchanged step to skip redundant redraw")
 	}
 }

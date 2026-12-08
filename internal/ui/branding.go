@@ -368,7 +368,7 @@ func (mark *loopMark) recolour() {
 			mark.showBrand()
 		}
 	default:
-		mark.work.drawn = time.Time{}
+		mark.work.lastStep = -1
 		mark.tick()
 	}
 }
@@ -397,7 +397,7 @@ func (mark *loopMark) resize(size float32) {
 		mark.showBrand()
 	case "intro":
 	default:
-		mark.work.drawn = time.Time{} // draw now, even if the ring is still
+		mark.work.lastStep = -1 // draw now, even if the ring is still
 		mark.tick()
 	}
 }
@@ -593,14 +593,14 @@ type ringArt struct {
 	px     int
 	brand  bool          // keeps the brand's amber (the Discord status)
 	ink    string        // the amber the layers below were drawn in
-	spin   []image.Image // the open ring, every 3 degrees
+	spin   []image.Image // the open ring, every 2 degrees
 	dots   []image.Image // its dot, which the page shows and hides without a fade
 	closed map[string]image.Image
 	icons  map[string]image.Image // by state and scale
 	steady map[string][]*image.RGBA
 }
 
-const spinSteps = 120
+const spinSteps = 180
 
 // ringArts are the marks' layers by size in pixels, shared by every mark of
 // that size: the welcome screen's, each pane's work ring, the loading
@@ -799,7 +799,7 @@ type workRing struct {
 	state       string
 	angle       float64 // the open ring's rotation, kept across states
 	last        time.Time
-	drawn       time.Time
+	lastStep    int
 	open, full  fade
 	fullColor   string
 	glyphs      []glyphLayer
@@ -834,10 +834,11 @@ func (ring *workRing) change(state string, fresh bool, now time.Time) {
 	if fresh { // first state after the brand artwork: no fade from nothing
 		ring.open = fade{from: target(!closed), to: target(!closed), at: now, length: 250 * time.Millisecond}
 		ring.full = fade{from: target(closed), to: target(closed), at: now, length: 250 * time.Millisecond}
-		ring.glyphs, ring.last = nil, now
+		ring.glyphs, ring.last, ring.lastStep = nil, now, -1
 	} else {
 		ring.open = fade{from: ring.open.value(now), to: target(!closed), at: now, length: 250 * time.Millisecond}
 		ring.full = fade{from: ring.full.value(now), to: target(closed), at: now, length: 250 * time.Millisecond}
+		ring.lastStep = -1
 	}
 	ring.fullColor = brandHex // drawn in the accent
 	if state == "stopped" {
@@ -863,10 +864,6 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		ring.angle = math.Mod(ring.angle+float64(now.Sub(ring.last))/float64(1100*time.Millisecond)*360, 360)
 	}
 	ring.last = now
-	if now.Sub(ring.drawn) < 16*time.Millisecond { // 60 fps for smooth ring rotation
-		return nil, false
-	}
-	ring.drawn = now
 	px := ring.art.px
 	settled := ring.open.settled(now) && ring.full.settled(now)
 	kept := ring.glyphs[:0]
@@ -881,12 +878,16 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		kept = append(kept, glyphLayer)
 	}
 	ring.glyphs = kept
-	// Steady spinning state (e.g. "write", "bash", "read"): cache the composed
-	// RGBA frame per rotation step so each tick does zero compositing and zero
-	// allocations, and GL uploads RGBA directly without NRGBA conversion.
+	// Steady spinning state (e.g. "write", "bash", "read"): follow the screen's
+	// native VSync refresh rate (60/120/144/240 Hz) and only emit a new frame
+	// when the rotation step advances, with zero allocations per tick.
 	if !closed && settled && len(kept) == 1 && !kept[0].leaving && kept[0].state != "think" {
 		ring.art.inked("")
 		step := int(math.Round(ring.angle/360*spinSteps)) % spinSteps
+		if step == ring.lastStep {
+			return nil, false
+		}
+		ring.lastStep = step
 		frames := ring.art.steady[kept[0].state]
 		if frames == nil {
 			frames = make([]*image.RGBA, spinSteps)

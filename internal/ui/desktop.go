@@ -723,7 +723,7 @@ func (ui *desktopUI) release() {
 	ui.presence.Close()
 	ui.persist(true)
 	ui.browser.WaitClosed() // Chrome writes its profile as it closes
-	crash.Clean() // a clean quit or restart: nothing to report next time
+	crash.Clean()           // a clean quit or restart: nothing to report next time
 }
 
 // fitLabel is a single line of text that ellipsises to the space it gets.

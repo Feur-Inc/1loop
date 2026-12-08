@@ -80,7 +80,7 @@ type panelTab struct {
 	todoTimes       map[string]*canvas.Text
 	todoMarks       []*taskMark  // the rings of the list as drawn, stopped when it is drawn again
 	goalClock       *canvas.Text // the goal card's time spent, ticking while the agent works (goal.go)
-	workspace       string // manual tabs belong to a workspace, not a transcript item
+	workspace       string       // manual tabs belong to a workspace, not a transcript item
 	files           *fileBrowser
 	review          *reviewView // an edit waiting for approval (review.go)
 	ref             string      // github: the issue or pull request shown, owner/name#N

@@ -309,7 +309,6 @@ private fun AccountRow(account: Account, limits: AccountLimits?, selected: Boole
 private fun AccountIcon(provider: String, enabled: Boolean) {
     val resource = when (provider) {
         "openai" -> R.drawable.provider_openai
-        "chatgptweb" -> R.drawable.provider_chatgptweb
         "claudecode" -> R.drawable.provider_claudecode
         "antigravity" -> R.drawable.provider_antigravity
         "openrouter" -> R.drawable.provider_openrouter

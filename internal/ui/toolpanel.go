@@ -80,10 +80,6 @@ type panelTab struct {
 	todoTimes       map[string]*canvas.Text
 	todoMarks       []*taskMark  // the rings of the list as drawn, stopped when it is drawn again
 	goalClock       *canvas.Text // the goal card's time spent, ticking while the agent works (goal.go)
-	web             bool
-	webKey          string // the ChatGPT page shown: its chat's
-	webAccount      *agent.ChatGPTWeb
-	webPage         *browser.Page
 	workspace       string // manual tabs belong to a workspace, not a transcript item
 	files           *fileBrowser
 	review          *reviewView // an edit waiting for approval (review.go)
@@ -413,9 +409,6 @@ func (panel *toolPanel) choose(i int) {
 }
 
 func (panel *toolPanel) close(i int) {
-	if panel.tabs[i].web && panel.ui.cfg.Provider == "chatgptweb" {
-		return
-	}
 	panel.tabs[i].dispose()
 	panel.tabs = append(panel.tabs[:i], panel.tabs[i+1:]...)
 	switch {
@@ -614,9 +607,6 @@ func (panel *toolPanel) tabView(i int, tab panelTab) fyne.CanvasObject {
 	closeTab := newIconButton(iconClose, color.NRGBA{}, color.NRGBA{}, func() { panel.close(i) })
 	closeTab.iconPx, closeTab.padPx = 14, 6
 	closeTab.onHover = func(on bool) { tabFrame.closeHovered = on; tabFrame.paint() }
-	if tab.web && panel.ui.cfg.Provider == "chatgptweb" {
-		closeTab.Hide()
-	}
 	return container.NewStack(tabFrame, padded(4, 4, 10, 4, container.New(layout.NewCustomPaddedHBoxLayout(6),
 		container.NewCenter(tabFrame.icon), container.NewCenter(tabFrame.label), container.NewCenter(closeTab))))
 }

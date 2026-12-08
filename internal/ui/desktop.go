@@ -309,7 +309,6 @@ type desktopApp struct {
 	keysLoading      bool            // the saved keys are still being read
 	vault            *keyVault
 	connectionsList  []agent.Connection
-	webSetupWindows  map[*agent.ChatGPTWeb]fyne.Window
 	choices          map[string]agent.ModelChoice
 	modelUnavailable map[string]string // model catalog problems, displayed inside the selector
 	accountLimits    map[string]agent.AccountLimits
@@ -449,7 +448,6 @@ func runDesktop(backend *agent.App, root, asked string) {
 	benchMark("fyne app")
 	a.Settings().SetTheme(loopTheme{theme.DefaultTheme()})
 	ctx, cancel := context.WithCancel(context.Background())
-	backend.EnableChatGPTWeb(ctx)
 	ui := &desktopUI{desktopApp: &desktopApp{backend: backend, ctx: ctx, shutdown: cancel, keys: make(map[string]string), keyed: map[string]bool{}, vault: newKeyVault(keyring.System()), shortcutKeys: map[string]string{}, statePath: statePath(root),
 		foldedProjects: map[string]bool{}, allChatsShown: map[string]bool{}, worktreesShown: map[string]bool{}, lastCrash: lastCrash},
 		cfg: agent.Config{Provider: "compatible", Workspace: root}}
@@ -725,7 +723,6 @@ func (ui *desktopUI) release() {
 	ui.presence.Close()
 	ui.persist(true)
 	ui.browser.WaitClosed() // Chrome writes its profile as it closes
-	ui.backend.CloseChatGPTWeb()
 	crash.Clean() // a clean quit or restart: nothing to report next time
 }
 
@@ -1869,9 +1866,6 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 		handoff = &pendingHandoff{choice: plan.Recommended, plan: plan, previous: previous}
 	}
 	turn := ui.newTurn(chat, cfg)
-	if cfg.Provider == "chatgptweb" && chat == ui.current {
-		ui.ensureWebTab()
-	}
 	turn.show(agent.Activity{State: "wait"})
 	pause := agent.NewPauseSignal()
 	cfg.Pause = pause
@@ -2686,7 +2680,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 		state.Config.BaseURL = ""
 	}
 	switch state.Config.Provider {
-	case "vllm", "openrouter", "openai", "compatible", "claudecode", "antigravity", "chatgptweb":
+	case "vllm", "openrouter", "openai", "compatible", "claudecode", "antigravity":
 		state.Config.APIKey = ""
 		ui.cfg = state.Config
 	default:

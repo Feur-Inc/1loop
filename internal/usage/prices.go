@@ -113,7 +113,7 @@ func Key(model string) string {
 // on the API) or "local" on the user's own hardware (never priced).
 func Billing(provider string) string {
 	switch provider {
-	case "openai", "claudecode", "antigravity", "chatgptweb":
+	case "openai", "claudecode", "antigravity":
 		return "plan"
 	case "vllm":
 		return "local"

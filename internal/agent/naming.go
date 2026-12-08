@@ -64,8 +64,6 @@ func (backend *App) NameChat(ctx context.Context, cfg Config, prompt Message) (s
 	var answer string
 	var err error
 	switch {
-	case cfg.Provider == "chatgptweb":
-		answer, err = backend.webHandoffNote(ctx, cfg, namingInstructions+"\n\nMessage:\n"+input.Content)
 	case cfg.Provider == "claudecode":
 		answer, err = claudeHandoffNote(ctx, cfg, namingInstructions+"\n\nMessage:\n"+input.Content)
 	case cfg.Provider == "antigravity":

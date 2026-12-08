@@ -27,9 +27,6 @@ func (conn *Connection) SetCompactLimit(model string, limit int) error {
 	if model == "default" && len(conn.DefaultModels) > 0 {
 		return fmt.Errorf("Configure context limits on the preset’s target models")
 	}
-	if conn.Provider == "chatgptweb" {
-		return fmt.Errorf("ChatGPT Web manages its own context")
-	}
 	if conn.Provider == "antigravity" {
 		return fmt.Errorf("Antigravity manages its own context")
 	}
@@ -59,7 +56,6 @@ type Connection struct {
 	Parameters    map[string]any              `json:"parameters,omitempty"`
 	ModelOptions  map[string]ModelPreferences `json:"modelOptions,omitempty"`
 	DefaultModels map[string]string           `json:"defaultModels,omitempty"`
-	WebSettings   *WebSettings                `json:"webSettings,omitempty"`
 }
 
 type ModelChoice struct {
@@ -142,7 +138,6 @@ func (conn Connection) Config(workspace string) Config {
 		Workspace:    workspace,
 		Routing:      conn.Routing,
 		Parameters:   conn.Parameters,
-		WebSettings:  conn.WebSettings,
 	}
 }
 
@@ -183,8 +178,6 @@ func ProviderName(id string) string {
 		return "Claude Code"
 	case "antigravity":
 		return "Antigravity CLI"
-	case "chatgptweb":
-		return "ChatGPT (Web)"
 	}
 	return id
 }

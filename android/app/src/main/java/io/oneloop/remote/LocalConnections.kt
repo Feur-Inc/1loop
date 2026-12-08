@@ -94,7 +94,7 @@ data class LocalConnection(
 
 private val providers = listOf(
     "openai" to "ChatGPT account", "claudecode" to "Claude Code", "antigravity" to "Antigravity CLI", "openrouter" to "OpenRouter",
-    "vllm" to "Local vLLM", "compatible" to "OpenAI-compatible API", "chatgptweb" to "ChatGPT (Web)",
+    "vllm" to "Local vLLM", "compatible" to "OpenAI-compatible API",
 )
 
 private fun providerName(id: String) = providers.firstOrNull { it.first == id }?.second ?: id
@@ -131,16 +131,12 @@ private class ConnectionDraft(val original: LocalConnection?) {
     val models = mutableStateListOf<String>().apply {
         base.optJSONArray("models")?.let { array -> for (i in 0 until array.length()) add(array.optString(i)) }
     }
-    var apiKey by mutableStateOf("") // empty: the saved key stays (ChatGPT (Web): its tunnel key)
-    private val web = base.optJSONObject("webSettings") ?: JSONObject()
-    var tunnelId by mutableStateOf(web.optString("tunnelId"))
-    var plugin by mutableStateOf(web.optString("plugin"))
+    var apiKey by mutableStateOf("") // empty: the saved key stays
 
     private fun savedModels() = base.optJSONArray("models")?.let { array -> (0 until array.length()).map { array.optString(it) } }.orEmpty()
 
     /** Its service, address or key differ from what is saved. */
-    val accessChanged get() = original == null || provider != original.provider || baseURL.trim() != base.optString("baseURL") || apiKey.isNotEmpty() ||
-        tunnelId.trim() != web.optString("tunnelId") || plugin.trim() != web.optString("plugin")
+    val accessChanged get() = original == null || provider != original.provider || baseURL.trim() != base.optString("baseURL") || apiKey.isNotEmpty()
 
     val changed get() = if (original == null) name.isNotBlank() || baseURL.isNotBlank() || apiKey.isNotEmpty() else accessChanged || name != base.optString("name") || enabled != base.optBoolean("enabled", true) ||
         allModels != base.optBoolean("allModels", true) || models.toSet() != savedModels().toSet()
@@ -159,8 +155,7 @@ private class ConnectionDraft(val original: LocalConnection?) {
     fun json(): JSONObject = JSONObject(base.toString()).apply {
         put("name", name.trim())
         put("provider", provider)
-        put("baseURL", if (provider in listOf("openai", "claudecode", "antigravity", "chatgptweb")) "" else baseURL.trim())
-        if (provider == "chatgptweb") put("webSettings", JSONObject(web.toString()).put("tunnelId", tunnelId.trim()).put("plugin", plugin.trim()))
+        put("baseURL", if (provider in listOf("openai", "claudecode", "antigravity")) "" else baseURL.trim())
         put("enabled", enabled)
         put("allModels", allModels)
         put("models", JSONArray(models.toList()))
@@ -261,7 +256,6 @@ private fun accessText(connection: LocalConnection) = when (connection.provider)
     "openai" -> if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
     "claudecode" -> if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
     "antigravity" -> ""
-    "chatgptweb" -> if (connection.hasKey) "Tunnel key saved" else ""
     else -> if (connection.hasKey) "Key saved" else ""
 }
 
@@ -366,8 +360,7 @@ private fun ConnectionEditor(
         Spacer(Modifier.height(16.dp))
         Caption("Type")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // ChatGPT (Web) signs in in the browser where its engine runs: not from here for a server.
-            for ((id, label) in providers.filter { !paths.network || it.first != "chatgptweb" || draft.original?.provider == it.first }) Chip(label, draft.provider == id) {
+            for ((id, label) in providers) Chip(label, draft.provider == id) {
                 if (id != draft.provider) catalogGeneration++
                 draft.chooseProvider(id)
                 catalog = null
@@ -406,8 +399,6 @@ private fun ConnectionEditor(
             "claudecode" -> if (paths.network) Text("Uses the server's claude. Run claude there once to sign in.", style = Type.small)
                 else ClaudeAccess(app, claudeInstalled, current, reload) { claudePending = it }
             "antigravity" -> if (paths.network) Text("Uses the server's agy. Run agy there once to sign in.", style = Type.small) else Text("Uses the Antigravity CLI (agy) installed where the 1loop agent runs, with its own Google sign-in: run agy once there in a terminal to sign in. 1loop never reads its sign-in and runs it for you only.", style = Type.small)
-            "chatgptweb" -> if (paths.network) Text("Signed in where the server runs.", style = Type.small)
-                else WebAccess(app, draft, account, busy) { step -> withSaved(step) }
             else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (draft.provider == "openrouter") {
                     Text("Address: $OPENROUTER", style = Type.small)
@@ -439,7 +430,7 @@ private fun ConnectionEditor(
         Spacer(Modifier.height(10.dp))
         // The draft's catalog, as on the desktop, before any Save; a ChatGPT
         // account's comes from its sign-in.
-        if (draft.provider in listOf("openai", "chatgptweb") && account == null) {
+        if (draft.provider == "openai" && account == null) {
             Text("Sign in under Access to load its models.", style = Type.caption)
         } else {
             Pill("Load models", enabled = !busy) {
@@ -579,89 +570,6 @@ private fun ChatGPTAccess(draft: ConnectionDraft, current: LocalConnection?, bus
                 Pill("Continue with ChatGPT", primary = true, enabled = !busy) { act("login") }
             }
         }
-    }
-}
-
-/**
- * ChatGPT (Web), as on the desktop: the ChatGPT website in this phone's own
- * browser for the account, its tools through a Secure MCP Tunnel and the
- * plugin added in ChatGPT.
- */
-@Composable
-private fun WebAccess(
-    app: RemoteApp, draft: ConnectionDraft, current: LocalConnection?, busy: Boolean,
-    withSaved: (suspend (id: String, authProfile: String) -> Unit) -> Unit,
-) {
-    val context = LocalContext.current
-    val saved = current != null
-    var tunnel by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(current?.id) {
-        val id = current?.id ?: return@LaunchedEffect
-        while (true) { // the tunnel's state, while it is set up
-            tunnel = runCatching { app.localCall("/api/local/connections/$id/web").optString("tunnel") }.getOrNull()
-            delay(3000)
-        }
-    }
-    Card {
-        Text(
-            "Uses the ChatGPT website with your subscription, in a browser of its own on this phone (Browser Use keeps its cookies). " +
-                "This is unofficial and can break when ChatGPT changes. ChatGPT's usage limits apply.",
-            style = Type.small,
-        )
-        Spacer(Modifier.height(12.dp))
-        if (!saved) {
-            Text("Signing in saves this connection first. The tunnel and its key can come after.", style = Type.caption)
-            Spacer(Modifier.height(10.dp))
-        }
-        Text("1. Sign in to ChatGPT.", style = Type.small)
-        Spacer(Modifier.height(8.dp))
-        Pill("Open ChatGPT sign-in", primary = !saved, enabled = !busy) {
-            withSaved { _, authProfile -> ChatGPTWebActivity.open(context, "chatgpt-$authProfile") }
-        }
-        Spacer(Modifier.height(14.dp))
-        Text("2. Create a Secure MCP Tunnel in your OpenAI organization, for this ChatGPT workspace. Use one for this phone only: one 1loop answers per tunnel.", style = Type.small)
-        Spacer(Modifier.height(8.dp))
-        Pill("Open tunnel settings") { openLink(context, "https://platform.openai.com/settings/organization/tunnels") }
-        Spacer(Modifier.height(8.dp))
-        Field(draft.tunnelId, { draft.tunnelId = it }, "Tunnel ID (tunnel_…)", KeyboardType.Ascii)
-        Spacer(Modifier.height(14.dp))
-        Text("3. Create a restricted key with Tunnels Read + Use and paste it here. It stays in a private file on this phone, never in chats or sent to the model.", style = Type.small)
-        Spacer(Modifier.height(8.dp))
-        Pill("Open API key settings") { openLink(context, "https://platform.openai.com/settings/organization/api-keys") }
-        Spacer(Modifier.height(8.dp))
-        Field(
-            draft.apiKey, { draft.apiKey = it },
-            if (current?.hasKey == true && current.provider == "chatgptweb") "Saved key kept · paste to replace it" else "Tunnel key",
-            KeyboardType.Password, password = true,
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            "4. Start the tunnel (this saves the connection), then open ChatGPT Plugins: Add → Add custom MCP server. Name: ${draft.plugin.trim().ifEmpty { "1loop" }}. " +
-                "Connection: Tunnel, with the ID above. Authentication: No authentication. Tick \"I understand and want to continue\", choose Create as a plugin, then Connect.",
-            style = Type.small,
-        )
-        Spacer(Modifier.height(8.dp))
-        Field(draft.plugin, { draft.plugin = it }, "Plugin name · 1loop", KeyboardType.Text)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill("Start tunnel", enabled = !busy && (current?.hasKey == true || draft.apiKey.isNotEmpty())) {
-                withSaved { id, _ ->
-                    tunnel = try {
-                        app.localCall("/api/local/connections/$id/web", JSONObject()).optString("tunnel")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        e.message
-                    }
-                }
-            }
-            Pill("Open ChatGPT Plugins", enabled = !busy) {
-                withSaved { _, authProfile -> ChatGPTWebActivity.open(context, "chatgpt-$authProfile", "https://chatgpt.com/plugins") }
-            }
-        }
-        tunnel?.let { Text(it, style = Type.caption, modifier = Modifier.padding(top = 8.dp)) }
-        Spacer(Modifier.height(14.dp))
-        Text("5. Every chat 1loop opens goes in the ChatGPT project named 1loop, found or created on the first message. The models come from your account.", style = Type.small)
     }
 }
 

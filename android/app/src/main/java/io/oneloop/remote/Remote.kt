@@ -622,8 +622,6 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         private set
     var followEnd by mutableStateOf(true)
     var meta by mutableStateOf<Meta?>(null)
-    /** The ChatGPT (Web) page of the chat shown on a local phone, as the engine last answered (see ChatGPTWebLease). */
-    var chatgptPage by mutableStateOf<JSONObject?>(null)
     val approvals = mutableStateMapOf<String, Approval>() // by chat
     val questions = mutableStateMapOf<String, Questions>() // by chat
     // A question waits in a card above the composer, as on the desktop (#703);

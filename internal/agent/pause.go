@@ -41,7 +41,7 @@ func (signal *PauseSignal) asked() bool {
 // CanPause says a chat's agent can pause between two steps.
 func CanPause(provider string) error {
 	switch provider {
-	case "antigravity", "chatgptweb":
+	case "antigravity":
 		return fmt.Errorf("%s cannot pause between two steps: wait for its answer, or stop it, then move the chat", ProviderName(provider))
 	}
 	return nil

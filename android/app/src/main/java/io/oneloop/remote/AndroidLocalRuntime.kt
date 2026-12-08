@@ -63,12 +63,12 @@ class AndroidLocalRuntime private constructor(private val context: Context) : Lo
         digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
     val browser = LocalBrowser(context)
-    private val chatgptBrowsers = ConcurrentHashMap<String, LocalBrowser>() // ChatGPT (Web) accounts, by WebView profile
+    private val profiledBrowsers = ConcurrentHashMap<String, LocalBrowser>() // isolated WebView profiles (e.g. Loopy)
 
-    /** A ChatGPT (Web) account's browser, or Loopy's: its own WebView profile, never Browser Use's. */
-    fun chatgptBrowser(profile: String): LocalBrowser {
-        require(profile.matches(Regex("loopy|chatgpt-[a-zA-Z0-9-]{1,80}"))) { "Invalid ChatGPT browser profile." }
-        return chatgptBrowsers.getOrPut(profile) { LocalBrowser(context, profile) }
+    /** A browser with its own WebView profile (such as Loopy's), apart from Browser Use's. */
+    fun profiledBrowser(profile: String): LocalBrowser {
+        require(profile == LocalBrowser.LOOPY) { "Invalid browser profile." }
+        return profiledBrowsers.getOrPut(profile) { LocalBrowser(context, profile) }
     }
     private val phone = LocalAdb(context, scope)
     private val preparation = Mutex()
@@ -457,7 +457,7 @@ class AndroidLocalRuntime private constructor(private val context: Context) : Lo
                     LocalRuntimeService.ensureRunning(context)
                     phone.resume() // Phone Use as the user left it (LocalAdb)
                     seed(root)
-                    val nativeBridge = LocalBridge(scope, phone, browser, { chatgptBrowser(it) }, ::terminalOperation, ::installPackages, ApkTools(context, ::root))
+                    val nativeBridge = LocalBridge(scope, phone, browser, { profiledBrowser(it) }, ::terminalOperation, ::installPackages, ApkTools(context, ::root))
                     var started: Process? = null
                     try {
                         privateText(File(root, "var/lib/1loop/native-bridge.json"), nativeBridge.configuration().toString())
@@ -716,7 +716,7 @@ class AndroidLocalRuntime private constructor(private val context: Context) : Lo
                     if (process.isAlive) process.destroyForcibly()
                 }
                 resolver?.close()
-                chatgptBrowsers.values.forEach { it.close() }
+                profiledBrowsers.values.forEach { it.close() }
                 browser.close()
                 LocalRuntimeService.releaseIfIdle(context)
             }

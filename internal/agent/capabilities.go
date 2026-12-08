@@ -204,14 +204,6 @@ func (backend *App) localCapabilities(ctx context.Context, cfg Config, row map[s
 }
 
 func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key string) ([]ModelChoice, error) {
-	if conn.Provider == "chatgptweb" {
-		account, err := backend.WebAccount(conn.Config(""))
-		if err != nil {
-			return nil, err
-		}
-		choices, err := account.CachedModels(ctx, conn)
-		return DefaultModelChoices(conn, choices), err
-	}
 	if conn.Provider == "claudecode" {
 		models, err := backend.claudeModels(ctx, conn.ClaudeHome())
 		if err != nil {

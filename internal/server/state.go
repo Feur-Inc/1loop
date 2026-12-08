@@ -168,7 +168,6 @@ type headlessServer struct {
 	modelProblems              map[string]string
 	limitsCache                map[string]agent.AccountLimits
 	logins                     map[string]*mobileLogin
-	webLeases                  map[string]*webLease // ChatGPT (Web) pages the phone's panel shows, by chat
 	claudeLogin                *mobileLogin
 	loading                    bool
 	local                      bool
@@ -501,7 +500,6 @@ func (server *headlessServer) close() {
 	}
 	server.engine.Cancel()
 	server.engine.WaitClosed()
-	server.backend.CloseChatGPTWeb()
 }
 
 func (server *headlessServer) chatLocked(id string) *serverChat {
@@ -599,7 +597,6 @@ func (server *headlessServer) configFor(choice agent.ModelChoice, previous agent
 	cfg.ServiceTier = agent.TierFor(choice, previous.ServiceTier)
 	cfg.ReasoningMode = choice.ReasoningMode
 	cfg.InheritSession(previous)
-	cfg.WebConversation = previous.WebConversation
 	cfg.RanWith = previous.RanWith // its next turn knows the model changed
 	if cfg.RanWith == nil && previous.Provider != "" && previous.Model != "" {
 		identity := agent.IdentityOf(previous)
@@ -634,7 +631,7 @@ func (server *headlessServer) settingsLocked() map[string]any {
 			cfg.Model = choice.ID
 			model.CompactDefault, _ = agent.CompactDefault(cfg)
 			model.CompactHelp = agent.CompactHelp(cfg)
-			model.CompactSupported = connection.Provider != "chatgptweb" && !choice.IsDefaultPreset()
+			model.CompactSupported = !choice.IsDefaultPreset()
 		}
 		for _, effort := range choice.Efforts {
 			model.Efforts = append(model.Efforts, remoteapi.Effort{Value: effort, Label: agent.EffortLabel(effort), About: choice.DefaultAbout(effort)})
@@ -955,9 +952,6 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 	if chat.Subchat != nil {
 		cfg.Usage.Parent = chat.Subchat.Parent
 	}
-	if connection, ok := server.connectionLocked(cfg.ConnectionID); ok && cfg.Provider == "chatgptweb" {
-		cfg.WebSettings = connection.WebSettings // the tunnel as last saved, not as when the model was chosen
-	}
 	cfg.Browser = server.browserTools(chat)
 	cfg.Terminal = server.terminalTools(chat)
 	if server.bridge != nil {
@@ -1175,12 +1169,6 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = run.index
 		chat.Items[index].Text += value.(string)
 		run.label, run.mark = "Writing…", "write"
-	case "text": // the streaming answer rewritten as a whole (ChatGPT (Web))
-		if run.index < 0 {
-			run.index = server.addLocked(chat, agent.ChatItem{Kind: "assistant"})
-		}
-		index = run.index
-		chat.Items[index].Text = value.(string)
 	case "message_end":
 		run.index = -1
 	case "history":
@@ -1269,9 +1257,6 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 	case "context_usage":
 		usage := value.(agent.ContextUsage)
 		chat.ContextUsage = &usage
-	case "web_session": // the ChatGPT (Web) conversation the next turn continues
-		web := value.(agent.WebConversation)
-		chat.Config.WebConversation = &web
 	case "session":
 		chat.Config.SetClaudeSession(value.(string))
 	case "session_synced": // the session has seen everything shown so far

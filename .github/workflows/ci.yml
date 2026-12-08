@@ -161,6 +161,14 @@ jobs:
               echo "::warning::$host doesn't resolve here, nor over HTTPS"
             fi
           done
+          # Some GitHub machines (on AWS) have no Ubuntu source at all, only
+          # Microsoft's: apt then finds none of the packages. Add the archive.
+          if ! grep -rhsqE '^[^#]*(ubuntu\.com|mirror\+file:)' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            echo "::warning::no Ubuntu source in apt: adding archive.ubuntu.com ($codename)"
+            printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: %s %s-updates %s-backports\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu\nSuites: %s-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$codename" "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/1loop-ubuntu.sources >/dev/null
+          fi
 
       - name: Linux — checks, desktop packages and servers
         if: matrix.platform == 'linux'

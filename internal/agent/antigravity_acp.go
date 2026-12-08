@@ -4,10 +4,11 @@ package agent
 
 // Antigravity CLI over Agent Client Protocol (ACP v1, JSON-RPC over stdio):
 //
-//	agy acp [--dangerously-skip-permissions] [--process-per-session]
+//	agy acp --process-per-session --include-default-customizations=false \
+//	        --gemini-dir <dir> --agent <profile>
 //
-// ACP gives 1loop a long-lived session with native in-session permission
-// prompts, streaming deltas and thoughts, tool calls with diffs, steering,
+// ACP gives 1loop a long-lived isolated session with native in-session
+// permission prompts, streaming deltas and thoughts, tool calls, steering,
 // cancellation, native images, and host HTTP MCP server wiring.
 
 import (
@@ -31,18 +32,6 @@ import (
 // agyACPCommand prepares an `agy acp` process.
 func agyACPCommand(ctx context.Context, dir string, extra ...string) (*exec.Cmd, error) {
 	return agyProcess(ctx, dir, append([]string{"acp"}, extra...)...)
-}
-
-// agyACPArgs builds the CLI flags for `agy acp`.
-func agyACPArgs(cfg Config, hasMCP bool) []string {
-	var args []string
-	if cfg.ApprovalMode == "yolo" {
-		args = append(args, "--dangerously-skip-permissions")
-	}
-	if hasMCP {
-		args = append(args, "--process-per-session")
-	}
-	return args
 }
 
 // acpMessage is any JSON-RPC 2.0 frame exchanged with `agy acp`.
@@ -287,6 +276,7 @@ type acpSessionUpdate struct {
 	RawInput      json.RawMessage `json:"rawInput,omitempty"`
 	RawOutput     json.RawMessage `json:"rawOutput,omitempty"`
 	Used          int             `json:"used,omitempty"`
+	Size          int             `json:"size,omitempty"`
 }
 
 type acpPermissionParams struct {
@@ -390,79 +380,226 @@ func acpToolInput(rawInput, args json.RawMessage) json.RawMessage {
 	return args
 }
 
-// acpAutoApproveMCP reports whether name is one of 1loop's own 1loop_todo MCP
-// tools (including Loopy's AssistantTools) that should run without an extra
-// harness permission prompt (matching claudecode.go).
-func acpAutoApproveMCP(cfg Config, name string) bool {
-	tool, ok := strings.CutPrefix(name, "mcp_1loop_todo_")
-	if !ok {
-		tool, ok = strings.CutPrefix(name, "mcp__1loop_todo__")
+type acpPermAction int
+
+const (
+	acpPermAllow acpPermAction = iota
+	acpPermDeny
+	acpPermAsk
+)
+
+// acpPermissionDecision enforces 1loop's per-profile whitelist and approval
+// policy for ACP session/request_permission calls.
+//
+//   - 1loop_todo MCP tools are allowed at ACP (when cfg.toolAvailable permits
+//     them) because todoMCPBinding.selfApprove enforces 1loop's own approvals
+//     and editable diff reviews inside the MCP server.
+//   - search_web is always allowed (matching Claude Code's WebSearch).
+//   - run_command and manage_task are allowed only in oneloop-local (asked in
+//     approval mode, allowed in yolo).
+//   - Everything else (unknown MCP servers, native file/subagent tools, or
+//     run_command in oneloop-remote) is denied fail-closed, even in yolo mode.
+func acpPermissionDecision(cfg Config, profile, rawName string, input json.RawMessage) (action acpPermAction, title, preview string) {
+	if mcp, ok := unwrapACPMCPCall(rawName, input); ok {
+		if mcp.Server != "1loop_todo" || !cfg.toolAvailable(mcp.Tool) {
+			return acpPermDeny, "", ""
+		}
+		return acpPermAllow, "", ""
 	}
-	if !ok {
-		return false
+	if rawName == "call_mcp_tool" {
+		return acpPermDeny, "", ""
 	}
-	if cfg.Assistant != nil && cfg.Assistant.has(tool) {
-		return true
+	switch rawName {
+	case "search_web":
+		return acpPermAllow, "", ""
+	case "run_command":
+		if profile != agyProfileLocal {
+			return acpPermDeny, "", ""
+		}
+		if cfg.ApprovalMode == "yolo" {
+			return acpPermAllow, "", ""
+		}
+		_, toolArgs := agyTool(cfg.Workspace, rawName, input)
+		_, command, _ := ToolArgs(toolArgs)
+		dir := cfg.Workspace
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		return acpPermAsk, "Run command?", dir + "\n\n$ " + command
+	case "manage_task":
+		if profile != agyProfileLocal {
+			return acpPermDeny, "", ""
+		}
+		if cfg.ApprovalMode == "yolo" {
+			return acpPermAllow, "", ""
+		}
+		var in agyParameters
+		_ = json.Unmarshal(input, &in)
+		switch strings.ToLower(in.Action) {
+		case "list", "status":
+			return acpPermAllow, "", ""
+		}
+		_, toolArgs := agyTool(cfg.Workspace, rawName, input)
+		return acpPermAsk, "Manage background task?", toolArgs
+	default:
+		return acpPermDeny, "", ""
 	}
-	switch tool {
-	case "update_todo", "wrap_up", "memory", "settings", "subchat", "chats", "change_directory", "request_directory":
-		return true
-	}
-	return isGoalTool(tool) || strings.HasPrefix(tool, "browser_")
 }
 
-// runAntigravityACP runs one task in `agy acp`: establishes an ACP v1 stdio
-// session, streams thoughts/deltas/tool calls, handles in-session permission
-// prompts without restarting the process, and supports steering and queued
+// agyGuidance settles where agy's native tools and 1loop's MCP tools meet,
+// paralleling claudeCodeGuidance.
+func agyGuidance(cfg Config, profile string) string {
+	var guidance []string
+	if memoryInstructions(cfg) != "" {
+		guidance = append(guidance, "Memory: Save what you learn about the user with 1loop_todo's memory tool (via call_mcp_tool), which every model 1loop runs reads, and project facts in AGENTS.md.")
+	}
+	if cfg.Machine != nil {
+		guidance = append(guidance, "Antigravity's own shell tool is off in this chat: it would run on the user's computer, not on "+cfg.Machine.Label()+". The project is "+cfg.Workspace+" on the machine; the working directory Antigravity reports is an empty folder of the user's computer that stands for it. Use 1loop_todo's MCP tools (via call_mcp_tool) for all project work: shell, background_task, command_output, read_file, list_directory, search_files, edit_file, apply_patch and the terminals run on the machine. Use recall to retrieve older conversation details. Your own context compaction remains managed by Antigravity.")
+	} else {
+		if profile == agyProfileLocal {
+			guidance = append(guidance, "Project tools: Use 1loop_todo's MCP tools (via call_mcp_tool) for reading, searching and editing files (read_file, list_directory, search_files, edit_file, apply_patch) and asking the user questions (request_user_input). Use run_command for local shell commands (and manage_task only for background commands started by run_command, never as a TODO list), and search_web for web search.")
+			if cfg.toolAvailable("terminal_command") {
+				guidance = append(guidance, "Shells: run_command and 1loop's terminals run in the same environment. Use run_command for commands whose output you need; use a terminal when the user should see or reach the program: interactive programs, TUIs, servers and long watches. Neither is a way around the other's refusal.")
+			}
+		} else {
+			guidance = append(guidance, "Project tools: Use 1loop_todo's MCP tools (via call_mcp_tool) for project work and search_web for web search.")
+		}
+	}
+	guidance = append(guidance, "1loop's tools on the 1loop_todo MCP server (update_todo, wrap_up, read_file, list_directory, search_files, edit_file, apply_patch, request_user_input, recall, memory, settings, subchat, chats, browser, terminals, phone, computer, GitHub, git forge) are invoked with call_mcp_tool (ServerName: \"1loop_todo\"). Each tool's description carries its rules.")
+	schemas := "Core 1loop_todo tool schemas (use exact field names in call_mcp_tool Arguments; never run shell commands to read schema files):\n" +
+		"- read_file: {path, offset: int|null, limit: int|null}\n" +
+		"- list_directory: {path}\n" +
+		"- search_files: {pattern, path: string|null, max_output_tokens: int|null}\n" +
+		"- edit_file: {path, old_text, new_text} (old_text=\"\" creates a new file)\n" +
+		"- apply_patch: {patch}\n" +
+		"- update_todo: {add: string[], updates: [{id, status, text}], remove: string[], order: string[], clear: bool, advance: bool}\n" +
+		"- wrap_up: {recap, ask: string|null, actions: [{label, message}]|null, blocked: bool|null}\n" +
+		"- request_user_input: {questions: [{id, header, question, options: [{label, description}]}]}"
+	if cfg.Machine != nil {
+		schemas += "\n- shell: {command, workdir: string|null, max_output_tokens: int|null, timeout_ms: int|null, run_in_background: bool|null, escalate: bool|null, justification: string|null}\n" +
+			"- background_task: {action: \"list\"|\"output\"|\"wait\"|\"stop\", id: string|null}\n" +
+			"- command_output: {id, stream: \"stdout\"|\"stderr\", offset: int|null, limit: int|null}"
+	}
+	guidance = append(guidance, schemas)
+	guidance = append(guidance, "Tools: prefer a dedicated tool (read_file, search_files, edit_file, apply_patch, the GitHub and browser tools…) to a shell command doing the same, and send independent calls together in one response, where they run side by side.")
+	if skills := skillInstructions(cfg); skills != "" {
+		guidance = append(guidance, strings.TrimSpace(skills))
+	}
+	return "\n\n" + strings.Join(guidance, "\n")
+}
+
+// agySystemAppend composes the system prompt appendix passed to agy via
+// _meta.antigravity.systemPrompt.append, mirroring runClaudeCode.
+func agySystemAppend(cfg Config, profile string) string {
+	if cfg.Assistant != nil {
+		return "\n\n" + cfg.Assistant.Prompt + "\n\nYou are not a coding agent in this session: what the prompt above says of software tasks does not apply. Your tools are the 1loop_todo MCP tools (via call_mcp_tool) and search_web."
+	}
+	appendPrompt := harnessBaseInstructions(cfg) + agyGuidance(cfg, profile)
+	if appendPrompt == "" && strings.TrimSpace(cfg.UserInstructions) == "" {
+		return ""
+	}
+	return "\n\n# 1loop\nYou run inside 1loop, an app that drives Antigravity CLI. Its rules for this session:" + appendPrompt + userPreferenceInstructions(cfg)
+}
+
+// runAntigravityACP runs one task in `agy acp`: establishes an isolated ACP v1
+// stdio session, streams thoughts/deltas/tool calls, enforces 1loop's own
+// approvals and diff reviews over MCP, and supports steering and queued
 // follow-ups on the same session.
 func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history []Message, inboxValue Inbox, emit emitter) error {
 	if len(history) == 0 {
 		return fmt.Errorf("Nothing to send")
 	}
-	if cfg.Machine != nil || cfg.MachineID != "" {
-		return fmt.Errorf("Antigravity works on this computer's projects only")
+	if err := machineErr(cfg); err != nil {
+		return err
 	}
 	if os.Getenv("ONELOOP_PROJECT_LAUNCHER") != "" {
 		return fmt.Errorf("Antigravity is not available in the phone's local runtime yet: its tools would not stay inside the project")
 	}
-	ctx = toolContext(ctx, cfg)
 
-	var mcpServers []map[string]any
-	var stopMCP func()
-	if cfg.Todo != nil || cfg.Assistant != nil {
-		binding := newTodoMCPBinding(ctx, cfg, emit)
-		endpoint, token, stop, err := backend.startTodoMCPServer(binding)
-		if err != nil {
+	// Pick the profile before wrapping cfg.ToolAllowed so a user who disabled
+	// shell in settings gets oneloop-remote (without native run_command).
+	profile := agyProfile(cfg)
+
+	machineDir := ""
+	if cfg.Machine != nil {
+		var err error
+		if machineDir, err = agyMachineDir(cfg); err != nil {
 			return err
 		}
-		stopMCP = stop
-		defer stopMCP()
-		mcpServers = []map[string]any{{
-			"type": "http",
-			"name": "1loop_todo",
-			"url":  endpoint,
-			"headers": []map[string]string{
-				{"name": "Authorization", "value": "Bearer " + token},
-			},
-		}}
-	} else {
-		mcpServers = []map[string]any{}
 	}
+
+	var binding *todoMCPBinding
+	if cfg.Assistant == nil {
+		if cfg.Machine == nil {
+			// Locally, agy runs shell commands via native run_command and
+			// manages its own background commands via manage_task; 1loop's
+			// shell/background_task/command_output are hidden and blocked.
+			prevAllowed := cfg.ToolAllowed
+			cfg.ToolAllowed = func(name string) bool {
+				if name == "shell" || name == "background_task" || name == "command_output" {
+					return false
+				}
+				return prevAllowed == nil || prevAllowed(name)
+			}
+		}
+		cfg.ProjectTools = func(operation context.Context, name string, raw json.RawMessage) (PanelToolResult, error) {
+			execRaw := raw
+			if machineDir != "" {
+				execRaw = machineArgs(raw, machineDir, cfg.Workspace)
+			}
+			call := ToolCall{ID: core.Identifier()}
+			call.Function.Name, call.Function.Arguments = name, string(execRaw)
+			outcome := backend.executeTool(operation, cfg.Workspace, call, func(event string, value any) {
+				if event != "tool" && event != "tool_exec" && event != "tool_output" {
+					emit(event, value)
+				}
+			})
+			if binding != nil {
+				binding.recordOutcome(name, raw, outcome)
+			}
+			return PanelToolResult{Text: outcome.Output, Images: outcome.Images}, outcome.Err
+		}
+	}
+
+	ctx = toolContext(ctx, cfg)
+
+	// Always start 1loop's MCP server for isolated Antigravity sessions so
+	// project and 1loop tools are available and self-approved by 1loop.
+	binding = newTodoMCPBinding(ctx, cfg, emit)
+	binding.selfApprove = true
+	endpoint, token, stopMCP, err := backend.startTodoMCPServer(binding)
+	if err != nil {
+		return err
+	}
+	defer stopMCP()
+	mcpServers := []map[string]any{{
+		"type": "http",
+		"name": "1loop_todo",
+		"url":  endpoint,
+		"headers": []map[string]string{
+			{"name": "Authorization", "value": "Bearer " + token},
+		},
+	}}
 
 	processCtx, stopProcess := context.WithCancel(ctx)
 	defer stopProcess()
 
 	cwd := cfg.Workspace
-	if cwd == "" {
+	if machineDir != "" {
+		cwd = machineDir
+	} else if cwd == "" {
 		cwd = os.TempDir()
 	}
 
-	args := agyACPArgs(cfg, len(mcpServers) > 0)
+	args, err := agyIsolatedArgs(profile)
+	if err != nil {
+		return err
+	}
 	cmd, err := agyACPCommand(processCtx, cwd, args...)
 	if err != nil {
 		return err
 	}
-	platform.Devf("agy", "start acp in %s: %s", cwd, strings.Join(cmd.Args, " "))
+	platform.Devf("agy", "start acp (%s) in %s: %s", profile, cwd, strings.Join(cmd.Args, " "))
 	conn, err := startACPConn(processCtx, cmd)
 	if err != nil {
 		return err
@@ -502,12 +639,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	session := HarnessSession(cfg)
 	budget := RecapBudget(cfg)
 
-	systemAppend := ""
-	if cfg.Assistant != nil {
-		systemAppend = cfg.Assistant.Prompt + "\n\nYou are not a coding agent in this session: what the prompt above says of software tasks does not apply. Your tools are the mcp_1loop_todo_ ones."
-	} else if strings.TrimSpace(cfg.UserInstructions) != "" {
-		systemAppend = cfg.UserInstructions
-	}
+	systemAppend := agySystemAppend(cfg, profile)
 
 	buildPreface := func(resumed bool) string {
 		preface := ""
@@ -529,6 +661,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		if !supportsSystemAppend && systemAppend != "" {
 			preface = "[The user's preferences: they supplement your instructions]\n" + systemAppend + "\n[End of the user's preferences]\n\n" + preface
 		}
+		preface += claudeTurnNote(cfg, prompt)
 		return preface
 	}
 
@@ -579,7 +712,8 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		emit("session", agySessionPrefix+session)
 	}
 
-	// 3. Configure model, effort, and approval mode.
+	// 3. Configure model, effort, and default mode (permissions enforced by
+	// 1loop in handleRequest and todoMCPBinding.selfApprove).
 	if cfg.Model != "" && cfg.Model != "default" {
 		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{
 			"sessionId": session, "configId": "model", "value": cfg.Model,
@@ -597,14 +731,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			})
 		}
 	}
-	switch cfg.ApprovalMode {
-	case "auto":
-		_, _ = conn.call(ctx, "session/set_mode", map[string]any{"sessionId": session, "modeId": "auto"})
-	case "yolo":
-		// Already started with --dangerously-skip-permissions.
-	default:
-		_, _ = conn.call(ctx, "session/set_mode", map[string]any{"sessionId": session, "modeId": "default"})
-	}
+	_, _ = conn.call(ctx, "session/set_mode", map[string]any{"sessionId": session, "modeId": "default"})
 
 	answered := false
 	defer func() {
@@ -616,14 +743,22 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	// 4. Prompt turn loop with live updates, permissions, steering, and queue.
 	type pendingCall struct {
-		outcome ToolOutcome
-		tool    string
-		started time.Time
+		outcome    ToolOutcome
+		tool       string
+		started    time.Time
+		emitted    bool
+		execSent   bool
+		observed   bool
+		isMCP1loop bool
+		mcpTool    string
+		mcpArgs    json.RawMessage
 	}
 	calls := map[string]*pendingCall{}
 	status := &announcer{emit: emit}
 	text := ""
 	usage := 0
+	todoSent := todoSnapshot(cfg)
+	var todo todoWatch
 
 	flushText := func() {
 		if strings.TrimSpace(text) != "" {
@@ -637,7 +772,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		call := ToolCall{ID: p.outcome.ID, Type: "function"}
 		call.Function.Name, call.Function.Arguments = p.outcome.Name, p.outcome.Args
 		messages = append(messages, Message{Role: "assistant", ToolCalls: []ToolCall{call}},
-			Message{Role: "tool", ToolCallID: p.outcome.ID, Content: p.outcome.modelText()})
+			Message{Role: "tool", ToolCallID: p.outcome.ID, Content: p.outcome.modelText(), Images: p.outcome.Images})
 		emit("tool_result", p.outcome)
 	}
 
@@ -657,6 +792,15 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			})
 			promptCh <- promptDone{raw: raw, err: perr}
 		}()
+	}
+	injectUser := func(msg Message) {
+		messages = append(messages, msg)
+		emit("injected", msg)
+		preface := ""
+		if snap := todoSnapshot(cfg); snap != todoSent {
+			preface, todoSent = "[1loop TODO list now]"+snap+"\n[End of the TODO list]\n\n", snap
+		}
+		sendPrompt(msg, preface)
 	}
 
 	handleUpdate := func(raw json.RawMessage) {
@@ -679,6 +823,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				emit("delta", delta)
 			}
 		case "usage_update":
+			if u.Size > 0 {
+				learnWindow(cfg.ConnectionID, cfg.Model, u.Size)
+			}
 			if u.Used > 0 {
 				usage = u.Used
 				emit("usage", usage)
@@ -688,27 +835,92 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			if id == "" {
 				return
 			}
+			rawName := cmp.Or(u.Name, u.Title, u.Kind, "tool")
+			input := acpToolInput(u.RawInput, u.Args)
+			mcp, isMCP := unwrapACPMCPCall(rawName, input)
+			isMCP1loop := isMCP && mcp.Server == "1loop_todo"
 			p := calls[id]
 			if p == nil {
 				flushText()
-				name := cmp.Or(u.Name, u.Title, u.Kind, "tool")
-				input := acpToolInput(u.RawInput, u.Args)
-				tool, toolArgs := agyTool(cfg.Workspace, name, input)
+				tool, toolArgs := agyTool(cfg.Workspace, rawName, input)
 				p = &pendingCall{
-					outcome: ToolOutcome{ID: id, Name: tool, Args: toolArgs},
-					tool:    name,
-					started: time.Now(),
+					outcome:    ToolOutcome{ID: id, Name: tool, Args: toolArgs},
+					tool:       rawName,
+					started:    time.Now(),
+					isMCP1loop: isMCP1loop,
+					mcpTool:    mcp.Tool,
+					mcpArgs:    mcp.Args,
 				}
 				calls[id] = p
-				status.set(Activity{State: "call", Tool: tool, Detail: claudeTarget(cfg.Workspace, toolArgs)})
+				// Defer emitting the UI row if agy sent an empty call_mcp_tool
+				// shell whose rawInput will arrive on the next tool_call_update.
+				if rawName != "call_mcp_tool" || isMCP {
+					p.emitted = true
+					p.observed = true
+					todo.observe(p.outcome.Name)
+					status.set(Activity{State: "call", Tool: p.outcome.Name, Detail: claudeTarget(cfg.Workspace, p.outcome.Args)})
+					emit("tool", p.outcome)
+					if u.Status != "pending" {
+						p.execSent = true
+						emit("tool_exec", p.outcome)
+					}
+				} else {
+					status.set(Activity{State: "call", Tool: tool})
+				}
+			} else if !p.emitted && isMCP {
+				// Late rawInput arrived for an unresolved call_mcp_tool.
+				tool, toolArgs := agyTool(cfg.Workspace, rawName, input)
+				p.outcome.Name, p.outcome.Args = tool, toolArgs
+				p.isMCP1loop, p.mcpTool, p.mcpArgs = isMCP1loop, mcp.Tool, mcp.Args
+				p.emitted = true
+				if !p.observed {
+					p.observed = true
+					todo.observe(p.outcome.Name)
+				}
+				status.set(Activity{State: "call", Tool: p.outcome.Name, Detail: claudeTarget(cfg.Workspace, p.outcome.Args)})
 				emit("tool", p.outcome)
+				if u.Status != "pending" {
+					p.started = time.Now()
+					p.execSent = true
+					emit("tool_exec", p.outcome)
+				}
+			} else if p.emitted && !p.execSent && u.Status == "in_progress" {
+				p.started = time.Now()
+				p.execSent = true
 				emit("tool_exec", p.outcome)
 			}
 			if u.Status == "completed" || u.Status == "failed" {
+				if !p.emitted {
+					p.emitted = true
+					if !p.observed {
+						p.observed = true
+						todo.observe(p.outcome.Name)
+					}
+					emit("tool", p.outcome)
+				}
 				delete(calls, id)
 				answered = true
 				p.outcome.Elapsed = time.Since(p.started)
 				p.outcome.Output = acpToolOutput(u.RawOutput, u.Content)
+				if p.isMCP1loop && binding != nil {
+					if recorded, ok := binding.popOutcome(p.mcpTool, p.mcpArgs); ok {
+						if recorded.Diff != "" {
+							p.outcome.Diff = recorded.Diff
+						}
+						if len(recorded.Images) > 0 {
+							p.outcome.Images = recorded.Images
+						}
+						if p.outcome.Output == "" && recorded.Output != "" {
+							p.outcome.Output = recorded.Output
+						}
+						if recorded.Err != nil && p.outcome.Err == nil {
+							p.outcome.Err = recorded.Err
+						}
+					}
+				}
+				if p.outcome.Name == "memory" && p.outcome.Diff == "" {
+					p.outcome.Diff = memoryDiff(p.outcome.Output)
+				}
 				if u.Status == "failed" && p.outcome.Err == nil {
 					errText := strings.TrimSpace(p.outcome.Output)
 					if errText == "" {
@@ -748,19 +960,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 			}
 		}
-		name := cmp.Or(req.ToolCall.Name, req.ToolCall.Title, "action")
-		if cfg.ApprovalMode == "yolo" || acpAutoApproveMCP(cfg, name) {
+		rawName := cmp.Or(req.ToolCall.Name, req.ToolCall.Title, "action")
+		input := acpToolInput(req.ToolCall.RawInput, req.ToolCall.Args)
+		decision, title, preview := acpPermissionDecision(cfg, profile, rawName, input)
+		switch decision {
+		case acpPermAllow:
 			conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": allowOpt}})
 			return
-		}
-		input := acpToolInput(req.ToolCall.RawInput, req.ToolCall.Args)
-		tool, toolArgs := agyTool(cfg.Workspace, name, input)
-		var title, preview string
-		if tool == "shell" {
-			_, command, _ := ToolArgs(toolArgs)
-			title, preview = "Run command?", cfg.Workspace+"\n\n$ "+command
-		} else {
-			title, preview = "Allow "+name+"?", cmp.Or(toolArgs, req.ToolCall.Title)
+		case acpPermDeny:
+			platform.Devf("agy", "denied tool %s under profile %s", rawName, profile)
+			conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": denyOpt}})
+			return
 		}
 		go func() {
 			approved := backend.confirm(ctx, emit, title, preview)
@@ -788,9 +998,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			return ctx.Err()
 		case <-tick.C:
 			for _, extra := range inboxValue.Steer() {
-				messages = append(messages, extra)
-				emit("injected", extra)
-				sendPrompt(extra, "")
+				injectUser(extra)
 			}
 		case upd := <-conn.updates:
 			handleUpdate(upd.Params)
@@ -831,10 +1039,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				return fmt.Errorf("Antigravity canceled the turn before finishing")
 			}
 			if inFlight == 0 {
-				if next, ok := inboxValue.Next(); ok {
-					messages = append(messages, next)
-					emit("injected", next)
-					sendPrompt(next, "")
+				if extras := inboxValue.Steer(); len(extras) > 0 {
+					for _, extra := range extras {
+						injectUser(extra)
+					}
+				} else if reminder := todo.endReminder(cfg); reminder != "" {
+					message := Message{Role: "user", Internal: true, Content: reminder}
+					messages = append(messages, message)
+					emit("context_note", "TODO check · steps not completed")
+					sendPrompt(message, "")
+				} else if next, ok := inboxValue.Next(); ok {
+					injectUser(next)
 				}
 			}
 		}
@@ -847,13 +1062,22 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 }
 
 // agyHandoffNote asks agy for a handoff summary or chat name over ACP, in its
-// conversation when the chat has one, in plan mode so it changes nothing.
+// isolated session when the chat has one, in plan mode so it changes nothing.
 func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, error) {
 	dir := cfg.Workspace
-	if cfg.MachineID != "" || dir == "" {
+	if cfg.MachineID != "" {
+		var err error
+		if dir, err = agyMachineDir(cfg); err != nil {
+			return "", err
+		}
+	} else if dir == "" {
 		dir = os.TempDir()
 	}
-	cmd, err := agyACPCommand(ctx, dir)
+	args, err := agyIsolatedArgs(agyProfileRemote)
+	if err != nil {
+		return "", err
+	}
+	cmd, err := agyACPCommand(ctx, dir, args...)
 	if err != nil {
 		return "", err
 	}
@@ -874,15 +1098,16 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 	session := HarnessSession(cfg)
 	var sessRaw json.RawMessage
 	if session != "" {
-		if raw, rerr := conn.call(ctx, "session/resume", map[string]any{
+		raw, rerr := conn.call(ctx, "session/resume", map[string]any{
 			"sessionId":  session,
 			"cwd":        dir,
 			"mcpServers": []map[string]any{},
-		}); rerr == nil {
-			sessRaw = raw
+		})
+		if rerr != nil {
+			return "", fmt.Errorf("Antigravity could not resume session %s: %w", session, rerr)
 		}
-	}
-	if len(sessRaw) == 0 {
+		sessRaw = raw
+	} else {
 		sessRaw, err = conn.call(ctx, "session/new", map[string]any{
 			"cwd":        dir,
 			"mcpServers": []map[string]any{},

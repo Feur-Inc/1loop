@@ -63,12 +63,8 @@ func machineErr(cfg Config) error {
 	if cfg.Machine == nil {
 		return fmt.Errorf("This conversation's SSH machine is no longer in Settings → Remote")
 	}
-	// Claude Code runs 1loop's tools instead of its own there (claudecode.go),
-	// so it reaches the machine.
-	// agy's own tools cannot be turned off, and would run on this computer.
-	if cfg.Provider == "antigravity" {
-		return fmt.Errorf("Antigravity works on this computer's projects only. Choose another model for %s", cfg.Machine.Label())
-	}
+	// Claude Code and Antigravity run 1loop's tools on the machine instead of
+	// local workspace tools.
 	return nil
 }
 

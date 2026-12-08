@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -36,6 +38,32 @@ func TestAgyTool(t *testing.T) {
 	if tool != "edit_file" || !strings.Contains(args, `"path":"src/a.go"`) {
 		t.Fatalf("write_file: %s %s", tool, args)
 	}
+	tool, args = agyTool("/work", "search_web", []byte(`{"query":"golang"}`))
+	if tool != "WebSearch" || !strings.Contains(args, `"query":"golang"`) {
+		t.Fatalf("search_web: %s %s", tool, args)
+	}
+	tool, args = agyTool("/work", "manage_task", []byte(`{"Action":"status","TaskId":"t-1"}`))
+	if tool != "background_task" || !strings.Contains(args, `"action":"output"`) || !strings.Contains(args, `"id":"t-1"`) {
+		t.Fatalf("manage_task status: %s %s", tool, args)
+	}
+	tool, args = agyTool("/work", "manage_task", []byte(`{"Action":"kill","TaskId":"t-2"}`))
+	if tool != "background_task" || !strings.Contains(args, `"action":"stop"`) || !strings.Contains(args, `"id":"t-2"`) {
+		t.Fatalf("manage_task kill: %s %s", tool, args)
+	}
+	// call_mcp_tool unwrapping: object Arguments and JSON-string Arguments.
+	tool, args = agyTool("/work", "call_mcp_tool", []byte(`{"ServerName":"1loop_todo","ToolName":"read_file","Arguments":{"path":"main.go"}}`))
+	if tool != "read_file" || args != `{"path":"main.go"}` {
+		t.Fatalf("call_mcp_tool object: %s %s", tool, args)
+	}
+	tool, args = agyTool("/work", "call_mcp_tool", []byte(`{"serverName":"1loop_todo","toolName":"edit_file","arguments":"{\"path\":\"a.go\"}"}`))
+	if tool != "edit_file" || args != `{"path":"a.go"}` {
+		t.Fatalf("call_mcp_tool string args: %s %s", tool, args)
+	}
+	// Another MCP server must not unwrap into a native 1loop tool.
+	tool, _ = agyTool("/work", "call_mcp_tool", []byte(`{"ServerName":"other","ToolName":"read_file","Arguments":{}}`))
+	if tool != "call_mcp_tool" {
+		t.Fatalf("other MCP server unwrapped to %q, want call_mcp_tool", tool)
+	}
 }
 
 func TestHarnessSession(t *testing.T) {
@@ -51,13 +79,58 @@ func TestHarnessSession(t *testing.T) {
 	}
 }
 
-func TestAgyACPArgs(t *testing.T) {
-	if args := agyACPArgs(Config{}, false); len(args) != 0 {
-		t.Fatalf("default args = %q, want empty", args)
+func TestAgyIsolatedArgsAndProfiles(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("ONELOOP_PROJECT_LAUNCHER", "")
+
+	if got := agyProfile(Config{Workspace: "/work"}); got != agyProfileLocal {
+		t.Fatalf("local workspace profile = %q, want %q", got, agyProfileLocal)
 	}
-	want := []string{"--dangerously-skip-permissions", "--process-per-session"}
-	if got := agyACPArgs(Config{ApprovalMode: "yolo"}, true); !reflect.DeepEqual(got, want) {
-		t.Fatalf("yolo+mcp args = %q, want %q", got, want)
+	if got := agyProfile(Config{}); got != agyProfileLocal {
+		t.Fatalf("no-workspace profile = %q, want %q (matches Claude Code)", got, agyProfileLocal)
+	}
+	if got := agyProfile(Config{MachineID: "m1", Machine: noMachine{}}); got != agyProfileRemote {
+		t.Fatalf("ssh profile = %q, want %q", got, agyProfileRemote)
+	}
+	if got := agyProfile(Config{Assistant: &AssistantTools{Prompt: "Loopy"}}); got != agyProfileRemote {
+		t.Fatalf("assistant profile = %q, want %q", got, agyProfileRemote)
+	}
+	if got := agyProfile(Config{ToolAllowed: func(name string) bool { return name != "shell" }}); got != agyProfileRemote {
+		t.Fatalf("shell-disabled profile = %q, want %q", got, agyProfileRemote)
+	}
+
+	args, err := agyIsolatedArgs(agyProfileLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(configHome, "1loop", "antigravity")
+	want := []string{
+		"--process-per-session",
+		"--include-default-customizations=false",
+		"--gemini-dir", wantDir,
+		"--agent", agyProfileLocal,
+	}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("isolated args = %q, want %q", args, want)
+	}
+	for _, flag := range args {
+		if flag == "--dangerously-skip-permissions" {
+			t.Fatal("isolated args must never include --dangerously-skip-permissions")
+		}
+	}
+	for filename, expected := range agyProfileFiles {
+		data, err := os.ReadFile(filepath.Join(wantDir, "config", "agents", filename))
+		if err != nil {
+			t.Fatalf("missing profile file %s: %v", filename, err)
+		}
+		if string(data) != expected {
+			t.Fatalf("profile %s = %q, want %q", filename, string(data), expected)
+		}
+	}
+	// Second call must be idempotent.
+	if _, err := agyIsolatedArgs(agyProfileRemote); err != nil {
+		t.Fatalf("second agyIsolatedArgs failed: %v", err)
 	}
 }
 

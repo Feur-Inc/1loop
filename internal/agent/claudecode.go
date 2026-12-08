@@ -500,6 +500,13 @@ func claudeTurnNote(cfg Config, prompt Message) string {
 	return "[1loop context, not a user request]" + note + "\n\n"
 }
 
+// harnessBaseInstructions are the 1loop rules shared by CLI harnesses
+// (Claude Code and Antigravity): workspace AGENTS.md, scratch, citations,
+// calculations, TODOs, goals, wrap-up, subchat context and model identity.
+func harnessBaseInstructions(cfg Config) string {
+	return mobileInstructions(cfg) + workspaceInstructions(cfg) + scratchInstructions(cfg) + citationInstructions + calculationInstructions + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + subchatParentInstructions(cfg) + modelNote(cfg)
+}
+
 // claudeCodeGuidance settles where Claude Code's own instructions and 1loop's
 // meet: two memories, two shells and two attribution lines (#211).
 func claudeCodeGuidance(cfg Config) string {
@@ -789,7 +796,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	// prompt holds: what changes (the TODO list, the tools the message
 	// mentions) goes with the prompt, and the rules of a deferred tool in its
 	// own description, read when the tool is loaded.
-	appendPrompt := mobileInstructions(cfg) + workspaceInstructions(cfg) + scratchInstructions(cfg) + citationInstructions + calculationInstructions + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + subchatParentInstructions(cfg) + modelNote(cfg)
+	appendPrompt := harnessBaseInstructions(cfg)
 	if cfg.Machine != nil {
 		appendPrompt += "\n\nClaude Code's own Bash, Read, Edit, Write, Glob and Grep tools are off in this chat: they would run on the user's computer, not on " + cfg.Machine.Label() + ". The project is " + cfg.Workspace + " on the machine; the working directory Claude Code reports is an empty folder of the user's computer that stands for it. Use 1loop's MCP tools for all project work: shell, read_file, list_directory, search_files, edit_file, apply_patch and the terminals run on the machine. Use recall to retrieve older conversation details. Your own context compaction remains managed by Claude Code."
 	} else if cfg.ProjectTools != nil {

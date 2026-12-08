@@ -12,7 +12,10 @@ package agent
 // at this computer.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -21,6 +24,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"1loop/internal/platform"
@@ -108,7 +112,9 @@ func agyProcess(ctx context.Context, dir string, args ...string) (*exec.Cmd, err
 		}
 		cmd.Env = append(cmd.Env, pair)
 	}
-	platform.ApplyProjectEnv(ctx, cmd)
+	if machineOf(ctx) == nil {
+		platform.ApplyProjectEnv(ctx, cmd)
+	}
 	platform.PrepareProcess(cmd)
 	cmd.Cancel = func() error { return platform.InterruptProcess(cmd) }
 	cmd.WaitDelay = 3 * time.Second
@@ -266,6 +272,189 @@ func agyModels(ctx context.Context) ([]agyModel, error) {
 	return nil, fmt.Errorf("Antigravity CLI listed no model: run agy once in a terminal to sign in")
 }
 
+// agyProfileLocal and agyProfileRemote are the isolated agent profiles 1loop
+// writes into its dedicated --gemini-dir so agy runs without the user's
+// personal ~/.gemini customizations and exposes only the native tools 1loop
+// intends (run_command + search_web locally; search_web only remotely/Loopy).
+const (
+	agyProfileLocal  = "oneloop-local"
+	agyProfileRemote = "oneloop-remote"
+)
+
+var agyProfileFiles = map[string]string{
+	agyProfileLocal + ".md":  "---\nname: oneloop-local\ndescription: 1loop local project agent\ntools: [run_command, search_web]\n---\n",
+	agyProfileRemote + ".md": "---\nname: oneloop-remote\ndescription: 1loop isolated agent without local shell\ntools: [search_web]\n---\n",
+}
+
+var agyProfilesMu sync.Mutex
+
+// agyProfile picks the isolated agy agent profile for cfg.
+// Remote (no native shell) is used on SSH machines, the phone launcher,
+// Loopy assistant sessions, or when the user disabled shell; local projects
+// (including chats without a workspace, matching Claude Code) get run_command.
+func agyProfile(cfg Config) string {
+	if cfg.Machine != nil || cfg.MachineID != "" || os.Getenv("ONELOOP_PROJECT_LAUNCHER") != "" || cfg.Assistant != nil || !cfg.toolAvailable("shell") {
+		return agyProfileRemote
+	}
+	return agyProfileLocal
+}
+
+// agyGeminiDir is 1loop's persistent, host-visible --gemini-dir for isolated
+// Antigravity CLI sessions and agent profiles.
+func agyGeminiDir() (string, error) {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(configDir, "1loop", "antigravity"), nil
+}
+
+// ensureAgyProfiles writes 1loop's isolated agy agent profiles idempotently
+// and atomically inside geminiDir/config/agents.
+func ensureAgyProfiles(geminiDir string) error {
+	agyProfilesMu.Lock()
+	defer agyProfilesMu.Unlock()
+
+	if err := os.MkdirAll(geminiDir, 0o700); err != nil {
+		return err
+	}
+	agentsDir := filepath.Join(geminiDir, "config", "agents")
+	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+		return err
+	}
+	for filename, content := range agyProfileFiles {
+		target := filepath.Join(agentsDir, filename)
+		want := []byte(content)
+		if existing, err := os.ReadFile(target); err == nil && bytes.Equal(existing, want) {
+			continue
+		}
+		tmp, err := os.CreateTemp(agentsDir, ".profile-*.tmp")
+		if err != nil {
+			return err
+		}
+		tmpPath := tmp.Name()
+		if _, err := tmp.Write(want); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return err
+		}
+		_ = os.Chmod(tmpPath, 0o600)
+		if err := os.Rename(tmpPath, target); err != nil {
+			_ = os.Remove(tmpPath)
+			// On Windows, renaming over a file held open by another process
+			// can fail; fall back to direct write if content still differs.
+			if existing, rerr := os.ReadFile(target); rerr == nil && bytes.Equal(existing, want) {
+				continue
+			}
+			if werr := os.WriteFile(target, want, 0o600); werr != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// agyIsolatedArgs prepares 1loop's isolated --gemini-dir and returns the ACP
+// CLI flags for profile. --dangerously-skip-permissions is never passed:
+// 1loop enforces per-profile tool whitelists and YOLO mode in handleRequest.
+func agyIsolatedArgs(profile string) ([]string, error) {
+	dir, err := agyGeminiDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureAgyProfiles(dir); err != nil {
+		return nil, err
+	}
+	return []string{
+		"--process-per-session",
+		"--include-default-customizations=false",
+		"--gemini-dir", dir,
+		"--agent", profile,
+	}, nil
+}
+
+// agyMachineDir is the empty folder on this computer that agy starts in for a
+// chat on an SSH machine: one per machine and workspace, kept so session/resume
+// matches the session's cwd.
+func agyMachineDir(cfg Config) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(cfg.MachineID + "\n" + cfg.Workspace))
+	dir := filepath.Join(cache, "1loop", "agy-machines", hex.EncodeToString(sum[:8]))
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// acpMCPCall is an unwrapped MCP tool call emitted by agy over ACP.
+type acpMCPCall struct {
+	Server string
+	Tool   string
+	Args   json.RawMessage
+}
+
+// unwrapACPMCPCall unwraps agy's call_mcp_tool wrapper (or legacy prefixed
+// mcp_1loop_todo_* / mcp__1loop_todo__* names) into the underlying MCP server,
+// tool name and JSON arguments.
+func unwrapACPMCPCall(name string, input json.RawMessage) (acpMCPCall, bool) {
+	if tool, ok := strings.CutPrefix(name, "mcp_1loop_todo_"); ok && tool != "" {
+		return acpMCPCall{Server: "1loop_todo", Tool: tool, Args: normalizeMCPArgs(input)}, true
+	}
+	if tool, ok := strings.CutPrefix(name, "mcp__1loop_todo__"); ok && tool != "" {
+		return acpMCPCall{Server: "1loop_todo", Tool: tool, Args: normalizeMCPArgs(input)}, true
+	}
+	if name != "call_mcp_tool" {
+		return acpMCPCall{}, false
+	}
+	if len(input) == 0 || string(input) == "null" {
+		return acpMCPCall{}, false
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(input, &raw) != nil {
+		return acpMCPCall{}, false
+	}
+	var call acpMCPCall
+	var argsRaw json.RawMessage
+	for k, v := range raw {
+		switch strings.ToLower(k) {
+		case "servername", "server_name", "server":
+			_ = json.Unmarshal(v, &call.Server)
+		case "toolname", "tool_name", "tool":
+			_ = json.Unmarshal(v, &call.Tool)
+		case "arguments", "args":
+			argsRaw = v
+		}
+	}
+	if call.Tool == "" {
+		return acpMCPCall{}, false
+	}
+	call.Args = normalizeMCPArgs(argsRaw)
+	return call, true
+}
+
+func normalizeMCPArgs(raw json.RawMessage) json.RawMessage {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return json.RawMessage("{}")
+	}
+	// Accept Arguments encoded as a JSON string as well as a JSON object.
+	var encoded string
+	if json.Unmarshal(raw, &encoded) == nil {
+		encoded = strings.TrimSpace(encoded)
+		if encoded == "" {
+			return json.RawMessage("{}")
+		}
+		if json.Valid([]byte(encoded)) {
+			return json.RawMessage(encoded)
+		}
+	}
+	return json.RawMessage(trimmed)
+}
+
 // agyParameters are the arguments of agy's tools 1loop shows.
 type agyParameters struct {
 	CommandLine   string `json:"CommandLine"`
@@ -274,6 +463,9 @@ type agyParameters struct {
 	TargetFile    string `json:"TargetFile"`
 	DirectoryPath string `json:"DirectoryPath"`
 	SearchPath    string `json:"SearchPath"`
+	Action        string `json:"Action"`
+	TaskID        string `json:"TaskId"`
+	Input         string `json:"Input"`
 }
 
 func (p agyParameters) path() string {
@@ -285,10 +477,14 @@ func (p agyParameters) path() string {
 	return ""
 }
 
-// agyTool translates an agy tool call into the row 1loop shows: commands,
-// reads, listings and edits use 1loop's own rows; every other tool keeps its
-// name and arguments.
+// agyTool translates an agy tool call into the row 1loop shows: 1loop_todo MCP
+// calls unwrap to their native 1loop tool names, run_command maps to shell,
+// manage_task maps to background_task, search_web maps to WebSearch, and reads,
+// listings and edits use 1loop's own rows.
 func agyTool(root, name string, input json.RawMessage) (tool, args string) {
+	if mcp, ok := unwrapACPMCPCall(name, input); ok && mcp.Server == "1loop_todo" {
+		return mcp.Tool, string(mcp.Args)
+	}
 	var in agyParameters
 	_ = json.Unmarshal(input, &in)
 	path := in.path()
@@ -299,6 +495,27 @@ func agyTool(root, name string, input json.RawMessage) (tool, args string) {
 	switch name {
 	case "run_command":
 		return "shell", encode(map[string]string{"command": in.CommandLine})
+	case "search_web":
+		if len(input) == 0 || string(input) == "null" {
+			return "WebSearch", "{}"
+		}
+		return "WebSearch", string(input)
+	case "manage_task":
+		action := strings.ToLower(in.Action)
+		switch action {
+		case "status":
+			action = "output"
+		case "kill":
+			action = "stop"
+		}
+		payload := map[string]any{"action": action}
+		if in.TaskID != "" {
+			payload["id"] = in.TaskID
+		}
+		if in.Input != "" {
+			payload["input"] = in.Input
+		}
+		return "background_task", encode(payload)
 	case "read_file", "view_file":
 		return "read_file", encode(map[string]string{"path": path})
 	case "list_dir", "list_directory":

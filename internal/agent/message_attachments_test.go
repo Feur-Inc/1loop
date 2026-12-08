@@ -172,7 +172,7 @@ func TestAttachmentsNote(t *testing.T) {
 	if note := AttachmentsNote("vllm", one); !strings.Contains(note, "only if it takes images") {
 		t.Fatalf("vLLM: %q", note)
 	}
-	if note := AttachmentsNote("antigravity", one); !strings.Contains(note, "files its Antigravity agent opens") {
+	if note := AttachmentsNote("antigravity", one); !strings.Contains(note, "sees them") {
 		t.Fatalf("Antigravity: %q", note)
 	}
 }

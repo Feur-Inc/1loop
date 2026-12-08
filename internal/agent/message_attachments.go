@@ -235,8 +235,6 @@ func AttachmentsNote(provider string, attachments ChatAttachments) string {
 	}
 	images := core.Plural(count, "image")
 	switch provider {
-	case "antigravity":
-		return note + " " + images + " reached it as files its Antigravity agent opens with its file viewer."
 	case "vllm", "compatible", "openrouter":
 		return note + " " + images + " went with the message; its model sees them only if it takes images (vision): one that does not will not see them, so describe what matters in the text."
 	case "":

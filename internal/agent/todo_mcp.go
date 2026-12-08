@@ -22,9 +22,11 @@ func projectMCPTools(cfg Config) []map[string]any {
 	var definitions []map[string]any
 	if cfg.ProjectTools != nil {
 		for _, definition := range availableCoreTools(cfg) {
-			if definition["function"].(map[string]any)["name"] != "checkpoint" {
-				definitions = append(definitions, definition)
+			name := definition["function"].(map[string]any)["name"]
+			if name == "checkpoint" || (name == "update_todo" && cfg.Todo == nil) {
+				continue
 			}
+			definitions = append(definitions, definition)
 		}
 	}
 	return definitions
@@ -54,11 +56,13 @@ func hasTool(definitions []map[string]any, name string) bool {
 // a process kept between turns (claudeProcess) serves each turn in its own
 // context, with that turn's configuration and events.
 type todoMCPBinding struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	cfg    Config
-	emit   emitter
-	github string // the GitHub connection of the turn
+	mu          sync.Mutex
+	ctx         context.Context
+	cfg         Config
+	emit        emitter
+	github      string // the GitHub connection of the turn
+	selfApprove bool   // enforce 1loop approvals and retain outcomes inside MCP (Antigravity)
+	outcomes    map[string][]ToolOutcome
 }
 
 func newTodoMCPBinding(ctx context.Context, cfg Config, emit emitter) *todoMCPBinding {
@@ -73,10 +77,62 @@ func (binding *todoMCPBinding) set(ctx context.Context, cfg Config, emit emitter
 	binding.ctx, binding.cfg, binding.emit, binding.github = ctx, cfg, emit, githubconnector.Default.ConnectionID()
 }
 
-func (binding *todoMCPBinding) get() (context.Context, Config, emitter, string) {
+func (binding *todoMCPBinding) get() (context.Context, Config, emitter, string, bool) {
 	binding.mu.Lock()
 	defer binding.mu.Unlock()
-	return binding.ctx, binding.cfg, binding.emit, binding.github
+	return binding.ctx, binding.cfg, binding.emit, binding.github, binding.selfApprove
+}
+
+// canonicalMCPArgs normalizes JSON arguments so ACP tool_call inputs and MCP
+// tools/call arguments hash to the same outcome key regardless of field order.
+func canonicalMCPArgs(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "{}"
+	}
+	var decoded any
+	if json.Unmarshal(raw, &decoded) != nil {
+		return trimmed
+	}
+	normalized, err := json.Marshal(decoded)
+	if err != nil {
+		return trimmed
+	}
+	return string(normalized)
+}
+
+func mcpOutcomeKey(name string, raw json.RawMessage) string {
+	return name + "\x00" + canonicalMCPArgs(raw)
+}
+
+func (binding *todoMCPBinding) recordOutcome(name string, raw json.RawMessage, outcome ToolOutcome) {
+	binding.mu.Lock()
+	defer binding.mu.Unlock()
+	if !binding.selfApprove {
+		return
+	}
+	if binding.outcomes == nil {
+		binding.outcomes = map[string][]ToolOutcome{}
+	}
+	key := mcpOutcomeKey(name, raw)
+	binding.outcomes[key] = append(binding.outcomes[key], outcome)
+}
+
+func (binding *todoMCPBinding) popOutcome(name string, raw json.RawMessage) (ToolOutcome, bool) {
+	binding.mu.Lock()
+	defer binding.mu.Unlock()
+	key := mcpOutcomeKey(name, raw)
+	list := binding.outcomes[key]
+	if len(list) == 0 {
+		return ToolOutcome{}, false
+	}
+	out := list[0]
+	if len(list) == 1 {
+		delete(binding.outcomes, key)
+	} else {
+		binding.outcomes[key] = list[1:]
+	}
+	return out, true
 }
 
 func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token string, stop func(), err error) {
@@ -86,7 +142,7 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 	}
 	token = core.Identifier()
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(writer http.ResponseWriter, requestValue *http.Request) {
-		ctx, cfg, emit, githubConnection := binding.get()
+		ctx, cfg, emit, githubConnection, selfApprove := binding.get()
 		state := cfg.Todo
 		browserTools, terminalTools, computerTools := modelBrowser(cfg.Browser), cfg.Terminal, cfg.Computer
 		if cfg.MachineID != "" { // Computer Use is off on an SSH machine
@@ -146,6 +202,9 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 				result, err := cfg.Assistant.Run(context.WithValue(operation, configContextKey{}, cfg), call.Name, call.Arguments)
 				stop()
 				cancel()
+				if selfApprove {
+					binding.recordOutcome(call.Name, call.Arguments, ToolOutcome{Name: call.Name, Output: result.Text, Images: result.Images, Err: err})
+				}
 				if err != nil {
 					result.Text = err.Error()
 				}
@@ -162,9 +221,12 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 				// with the change as a diff.
 				operation, cancel := context.WithCancel(ctx)
 				stop := context.AfterFunc(requestValue.Context(), cancel)
-				text, _, err := backend.editMemory(operation, string(call.Arguments), func() {}, emit)
+				text, diff, err := backend.editMemory(operation, string(call.Arguments), func() {}, emit)
 				stop()
 				cancel()
+				if selfApprove {
+					binding.recordOutcome(call.Name, call.Arguments, ToolOutcome{Name: call.Name, Output: text, Diff: diff, Err: err})
+				}
 				if err != nil {
 					text = err.Error()
 				}
@@ -200,54 +262,75 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 			}
 			if call.Name != "update_todo" {
 				var handler PanelToolHandler
+				runViaExecuteTool := func(withGitHub bool, forceYOLO bool) PanelToolHandler {
+					return func(operation context.Context, name string, arguments json.RawMessage) (PanelToolResult, error) {
+						if forceYOLO {
+							operation = context.WithValue(operation, approvalContextKey{}, approvalPolicy{yolo: true})
+						}
+						if withGitHub {
+							operation = context.WithValue(operation, githubConnectionKey{}, githubConnection)
+						}
+						toolCall := ToolCall{ID: core.Identifier()}
+						toolCall.Function.Name, toolCall.Function.Arguments = name, string(arguments)
+						result := backend.executeTool(operation, cfg.Workspace, toolCall, func(event string, value any) {
+							if event != "tool" && event != "tool_exec" && event != "tool_output" {
+								emit(event, value)
+							}
+						})
+						if selfApprove {
+							binding.recordOutcome(name, arguments, result)
+						}
+						return PanelToolResult{Text: result.Output, Images: result.Images}, result.Err
+					}
+				}
 				switch {
 				case strings.HasPrefix(call.Name, "browser_"):
-					handler = browserTools
+					if selfApprove {
+						if browserTools != nil {
+							handler = runViaExecuteTool(false, false)
+						}
+					} else {
+						handler = browserTools
+					}
 				case strings.HasPrefix(call.Name, "terminal_"):
-					handler = terminalTools
+					if selfApprove {
+						if terminalTools != nil {
+							handler = runViaExecuteTool(false, false)
+						}
+					} else {
+						handler = terminalTools
+					}
 				case call.Name == "computer_use":
-					handler = computerTools
+					if selfApprove {
+						if computerTools != nil {
+							handler = runViaExecuteTool(false, false)
+						}
+					} else {
+						handler = computerTools
+					}
 				case isPhoneTool(call.Name):
-					handler = cfg.Phone
+					if selfApprove {
+						if cfg.Phone != nil {
+							handler = runViaExecuteTool(false, false)
+						}
+					} else {
+						handler = cfg.Phone
+					}
 				case call.Name == "install_packages":
-					handler = cfg.Packages
+					if selfApprove {
+						if cfg.Packages != nil {
+							handler = runViaExecuteTool(false, false)
+						}
+					} else {
+						handler = cfg.Packages
+					}
 				case call.Name == "change_directory" || call.Name == "request_directory" || isGoalTool(call.Name): // run as for every model
-					handler = func(operation context.Context, name string, arguments json.RawMessage) (PanelToolResult, error) {
-						call := ToolCall{ID: core.Identifier()}
-						call.Function.Name, call.Function.Arguments = name, string(arguments)
-						result := backend.executeTool(operation, cfg.Workspace, call, func(event string, value any) {
-							if event != "tool" && event != "tool_exec" && event != "tool_output" {
-								emit(event, value)
-							}
-						})
-						return PanelToolResult{Text: result.Output}, result.Err
-					}
+					handler = runViaExecuteTool(false, false)
 				case isGitForgeTool(call.Name):
-					handler = func(operation context.Context, name string, arguments json.RawMessage) (PanelToolResult, error) {
-						operation = context.WithValue(operation, approvalContextKey{}, approvalPolicy{yolo: true})
-						call := ToolCall{ID: core.Identifier()}
-						call.Function.Name, call.Function.Arguments = name, string(arguments)
-						result := backend.executeTool(operation, cfg.Workspace, call, func(event string, value any) {
-							if event != "tool" && event != "tool_exec" && event != "tool_output" {
-								emit(event, value)
-							}
-						})
-						return PanelToolResult{Text: result.Output, Images: result.Images}, result.Err
-					}
+					handler = runViaExecuteTool(false, !selfApprove)
 				case isGitHubTool(call.Name):
-					handler = func(operation context.Context, name string, arguments json.RawMessage) (PanelToolResult, error) {
-						// Keep Claude's approved call bound to the connection of this run.
-						operation = context.WithValue(operation, approvalContextKey{}, approvalPolicy{yolo: true})
-						operation = context.WithValue(operation, githubConnectionKey{}, githubConnection)
-						call := ToolCall{ID: core.Identifier()}
-						call.Function.Name, call.Function.Arguments = name, string(arguments)
-						result := backend.executeTool(operation, cfg.Workspace, call, func(event string, value any) {
-							if event != "tool" && event != "tool_exec" && event != "tool_output" {
-								emit(event, value)
-							}
-						})
-						return PanelToolResult{Text: result.Output, Images: result.Images}, result.Err
-					}
+					// Keep the approved call bound to the connection of this run.
+					handler = runViaExecuteTool(true, !selfApprove)
 				default:
 					for _, definition := range projectMCPTools(cfg) {
 						if definition["function"].(map[string]any)["name"] == call.Name {
@@ -275,6 +358,10 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 					content = append(content, map[string]any{"type": "image", "data": imagePart.Data, "mimeType": imagePart.Mime})
 				}
 				response["result"] = map[string]any{"isError": err != nil, "content": content}
+				break
+			}
+			if state == nil {
+				response["result"] = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "TODO is not attached to a conversation"}}}
 				break
 			}
 			items, err := state.update(call.Arguments)

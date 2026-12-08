@@ -361,6 +361,8 @@ func otherAction(tool, raw string) (action, bool) {
 			return action{"Stopped", "Stopping", id, false}, true
 		case "wait":
 			return action{"Waited for", "Waiting for", id, false}, true
+		case "send_input":
+			return action{"Sent input to", "Sending input to", id, false}, true
 		}
 		return action{"Read the output of", "Reading the output of", id, false}, true
 	case "skill":
@@ -482,7 +484,7 @@ func CallLabel(tool, detail string) string {
 		}
 	case "list_directory":
 		label = "Preparing to list a directory"
-	case "web_search":
+	case "web_search", "WebSearch":
 		label = "Searching the web"
 	case "tool_search":
 		label = "Loading tools"

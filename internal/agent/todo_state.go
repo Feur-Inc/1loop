@@ -279,8 +279,10 @@ func todoInstructions(cfg Config) string {
 	}
 	tool := "update_todo"
 	live := "The live list comes with every request as the TODO snapshot: read it there, and in each " + tool + " result. "
-	if cfg.Provider == "claudecode" {
-		tool = "mcp__1loop_todo__update_todo"
+	if CLIHarness(cfg.Provider) {
+		if cfg.Provider == "claudecode" {
+			tool = "mcp__1loop_todo__update_todo"
+		}
 		live = "1loop sends the live list with the user's message at the start of each turn, after a compaction and with any message added while you work; each " + tool + " result returns the whole list. "
 	}
 	return "\n\nTODO list (required): before the first other tool call of any work with more than one step, call " + tool + " with the complete list of everything the user asked in this request, not only the part you start with, broken into concrete steps: the current step in_progress, the others pending. " +

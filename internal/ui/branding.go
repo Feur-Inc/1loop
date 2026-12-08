@@ -20,6 +20,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	fynedriver "fyne.io/fyne/v2/driver"
 	"fyne.io/fyne/v2/widget"
 	"github.com/fyne-io/oksvg"
 	"github.com/srwiley/rasterx"
@@ -380,9 +381,13 @@ func (mark *loopMark) pixels() int {
 	if px <= 0 {
 		px = int(2 * mark.size)
 	}
-	if px != mark.px {
-		mark.px, mark.brand = px, nil
+	if px != mark.px || mark.work.art == nil || !mark.work.art.current() {
+		if px != mark.px {
+			mark.brand = nil
+		}
+		mark.px = px
 		mark.work.art = ringArtFor(px)
+		mark.work.lastStep, mark.work.synced = -1, false
 	}
 	return px
 }
@@ -589,18 +594,34 @@ func drawLayer(markup string, px int, scale float64) image.Image {
 
 // ringArt caches the layers drawn for one screen size.
 type ringArt struct {
-	mu     sync.Mutex
+	mu     sync.Mutex // the layers are drawn ahead off the UI thread (prewarm)
 	px     int
+	steps  int           // positions of the turning ring in a turn (ringSteps)
+	turn   time.Duration // how long it takes to turn once: a step per frame of the screen
+	warm   bool          // its turning layers are drawn ahead, again after an accent change
 	brand  bool          // keeps the brand's amber (the Discord status)
 	ink    string        // the amber the layers below were drawn in
-	spin   []image.Image // the open ring, every 2 degrees
+	spin   []image.Image // the open ring, at each of its steps
 	dots   []image.Image // its dot, which the page shows and hides without a fade
 	closed map[string]image.Image
 	icons  map[string]image.Image // by state and scale
 	steady map[string][]*image.RGBA
 }
 
-const spinSteps = 180
+// ringTurn is how long the open ring takes to turn once.
+const ringTurn = 1100 * time.Millisecond
+
+// ringSteps is how many positions the turning ring has: one for each frame
+// the screen shows in a turn (66 at 60 Hz, 158 at 144 Hz), and the turn
+// that makes exactly one step a frame (1.097 s at 144 Hz). The ring moves
+// by one at every frame, always the same angle (workRing.advance); with a
+// fixed 72 or 180 steps, a frame moved one step and the next two or three:
+// the ring jerked.
+func ringSteps() (steps int, turn time.Duration) {
+	rate := min(max(int(fynedriver.ScreenRate.Load()), 60), 360)
+	steps = int(math.Round(ringTurn.Seconds() * float64(rate)))
+	return steps, time.Duration(steps) * time.Second / time.Duration(rate)
+}
 
 // ringArts are the marks' layers by size in pixels, shared by every mark of
 // that size: the welcome screen's, each pane's work ring, the loading
@@ -608,77 +629,93 @@ const spinSteps = 180
 var ringArts = map[int]*ringArt{}
 
 func ringArtFor(px int) *ringArt {
-	if ringArts[px] == nil {
+	if art := ringArts[px]; art == nil || !art.current() { // or the screens changed
 		if len(ringArts) > 8 {
 			clear(ringArts)
 		}
-		ringArts[px] = newRingArt(px)
+		art = newRingArt(px)
+		art.warm = true
+		art.prewarm()
+		ringArts[px] = art
 	}
 	return ringArts[px]
 }
 
 func newRingArt(px int) *ringArt {
-	art := &ringArt{
+	steps, turn := ringSteps()
+	return &ringArt{
 		px:     px,
+		steps:  steps,
+		turn:   turn,
 		ink:    accentHex(),
-		spin:   make([]image.Image, spinSteps),
-		dots:   make([]image.Image, spinSteps),
+		spin:   make([]image.Image, steps),
+		dots:   make([]image.Image, steps),
 		closed: map[string]image.Image{},
 		icons:  map[string]image.Image{},
 		steady: map[string][]*image.RGBA{},
 	}
-	art.prewarm()
-	return art
 }
 
-// prewarm rasterises the rotation frames off the UI thread so the first turn
-// of the spinner does not stutter on SVG parsing/rasterisation.
+// current says whether the art still has a step for each frame of the screens.
+func (art *ringArt) current() bool {
+	steps, _ := ringSteps()
+	return art.steps == steps
+}
+
+// ringMarkup and dotMarkup are the page's .spin group.
+const (
+	ringMarkup = `<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`
+	dotMarkup  = `<circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/>`
+)
+
+// turnedLayer draws markup at a step of the turn.
+func (art *ringArt) turnedLayer(markup string, step int) image.Image {
+	return drawLayer(fmt.Sprintf(`<g transform="rotate(%.4f 60 60)">%s</g>`, float64(step)*360/float64(art.steps), markup), art.px, 1)
+}
+
+// prewarm draws the turning layers off the UI thread: drawn as the ring
+// first turned, they made its first turn stutter.
 func (art *ringArt) prewarm() {
 	art.mu.Lock()
-	px := art.px
-	ink := art.ink
-	spin := art.spin
-	dots := art.dots
+	ink, spin, dots := art.ink, art.spin, art.dots
 	art.mu.Unlock()
-	ringMarkup := strings.ReplaceAll(`<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`, brandHex, ink)
-	dotMarkup := `<circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/>`
+	ring := strings.ReplaceAll(ringMarkup, brandHex, ink)
 	go func() {
-		for step := 0; step < spinSteps; step++ {
-			angle := float64(step) * 360 / spinSteps
-			rImg := drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, angle, ringMarkup), px, 1)
-			dImg := drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, angle, dotMarkup), px, 1)
+		for step := 0; step < art.steps; step++ {
+			ringLayer, dotLayer := art.turnedLayer(ring, step), art.turnedLayer(dotMarkup, step)
 			art.mu.Lock()
-			if art.ink != ink { // accent changed while warming: stop
+			if art.ink != ink { // the accent changed meanwhile: drawn again for it
 				art.mu.Unlock()
 				return
 			}
 			if spin[step] == nil {
-				spin[step] = rImg
+				spin[step] = ringLayer
 			}
 			if dots[step] == nil {
-				dots[step] = dImg
+				dots[step] = dotLayer
 			}
 			art.mu.Unlock()
 		}
 	}()
 }
 
-// open and dot draw the page's .spin group at a rotation.
-// inked drops the layers when the accent changed, and returns markup's
-// amber in the accent (or the brand's, for a brand ring).
+// inkedLocked drops the layers when the accent changed, and returns
+// markup's amber in the accent (or the brand's, for a brand ring).
 func (art *ringArt) inkedLocked(markup string) string {
 	ink := brandHex
 	if !art.brand {
 		ink = accentHex()
 	}
 	if ink != art.ink {
-		art.spin = make([]image.Image, spinSteps)
-		art.dots = make([]image.Image, spinSteps)
+		art.spin = make([]image.Image, art.steps)
+		art.dots = make([]image.Image, art.steps)
 		art.closed = map[string]image.Image{}
 		art.icons = map[string]image.Image{}
 		art.steady = map[string][]*image.RGBA{}
 		art.ink = ink
-		go art.prewarm()
+		if art.warm {
+			go art.prewarm() // it takes the lock held here
+		}
 	}
 	return strings.ReplaceAll(markup, brandHex, ink)
 }
@@ -689,26 +726,29 @@ func (art *ringArt) inked(markup string) string {
 	return art.inkedLocked(markup)
 }
 
-func (art *ringArt) open(angle float64) image.Image {
-	return art.turned(&art.spin, angle, `<path d="M95.24 30.43 A46 46 0 1 1 67.99 14.70" stroke="#FFB000" stroke-width="12" stroke-linecap="round"/>`)
+// step is the position of the turning ring nearest to angle.
+func (art *ringArt) step(angle float64) int {
+	return int(math.Round(angle/360*float64(art.steps))) % art.steps
 }
 
-func (art *ringArt) dot(angle float64) image.Image {
-	return art.turned(&art.dots, angle, `<circle cx="83" cy="20.2" r="6" fill="#F4F4F4"/>`)
-}
+// angleOf is the rotation of a step.
+func (art *ringArt) angleOf(step int) float64 { return float64(step) * 360 / float64(art.steps) }
+
+// open and dot draw the page's .spin group at a rotation.
+func (art *ringArt) open(angle float64) image.Image { return art.turned(&art.spin, angle, ringMarkup) }
+func (art *ringArt) dot(angle float64) image.Image  { return art.turned(&art.dots, angle, dotMarkup) }
 
 func (art *ringArt) turned(cache *[]image.Image, angle float64, markup string) image.Image {
 	art.mu.Lock()
 	markup = art.inkedLocked(markup)
-	step := int(math.Round(angle/360*spinSteps)) % spinSteps
+	step := art.step(angle)
 	if img := (*cache)[step]; img != nil {
 		art.mu.Unlock()
 		return img
 	}
-	px := art.px
 	ink := art.ink
 	art.mu.Unlock()
-	img := drawLayer(fmt.Sprintf(`<g transform="rotate(%.1f 60 60)">%s</g>`, float64(step)*360/spinSteps, markup), px, 1)
+	img := art.turnedLayer(markup, step)
 	art.mu.Lock()
 	if art.ink == ink && (*cache)[step] == nil {
 		(*cache)[step] = img
@@ -799,7 +839,9 @@ type workRing struct {
 	state       string
 	angle       float64 // the open ring's rotation, kept across states
 	last        time.Time
-	lastStep    int
+	shown       int  // the step shown: one more at each frame (advance)
+	synced      bool // shown follows angle
+	lastStep    int  // the step of the last steady frame; -1 draws the next one
 	open, full  fade
 	fullColor   string
 	glyphs      []glyphLayer
@@ -834,7 +876,7 @@ func (ring *workRing) change(state string, fresh bool, now time.Time) {
 	if fresh { // first state after the brand artwork: no fade from nothing
 		ring.open = fade{from: target(!closed), to: target(!closed), at: now, length: 250 * time.Millisecond}
 		ring.full = fade{from: target(closed), to: target(closed), at: now, length: 250 * time.Millisecond}
-		ring.glyphs, ring.last, ring.lastStep = nil, now, -1
+		ring.glyphs, ring.last, ring.lastStep, ring.synced = nil, now, -1, false
 	} else {
 		ring.open = fade{from: ring.open.value(now), to: target(!closed), at: now, length: 250 * time.Millisecond}
 		ring.full = fade{from: ring.full.value(now), to: target(closed), at: now, length: 250 * time.Millisecond}
@@ -856,14 +898,36 @@ func (ring *workRing) change(state string, fresh bool, now time.Time) {
 	ring.state = state
 }
 
+// advance moves the ring shown by one step a frame. A step is a frame of
+// the screen (ringSteps), but the loop's ticks are not exact: rounding the
+// angle at each tick moved the ring by none, one or two steps in turn near
+// a half step. One step at each tick keeps every frame the same angle on;
+// the ring follows the clock again only when it fell a frame behind or more
+// (a busy loop) or ran ahead.
+func (ring *workRing) advance() {
+	steps := float64(ring.art.steps)
+	ideal := ring.angle / 360 * steps
+	behind := math.Mod(ideal-float64(ring.shown)+1.5*steps, steps) - 0.5*steps
+	switch {
+	case !ring.synced || behind < -1 || behind >= 1.7:
+		ring.shown, ring.synced = ring.art.step(ring.angle), true
+	case behind >= 0.3:
+		ring.shown = (ring.shown + 1) % ring.art.steps
+	}
+}
+
 // frame composes the ring at now. It returns nil when nothing visible
 // changed since the last frame, and still once a closed ring has settled.
 func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 	closed := ring.state == "done" || ring.state == "stopped"
 	if !closed {
-		ring.angle = math.Mod(ring.angle+float64(now.Sub(ring.last))/float64(1100*time.Millisecond)*360, 360)
+		ring.angle = math.Mod(ring.angle+float64(now.Sub(ring.last))/float64(ring.art.turn)*360, 360)
 	}
 	ring.last = now
+	if !closed || !ring.synced {
+		ring.advance()
+	}
+	turned := ring.art.angleOf(ring.shown)
 	px := ring.art.px
 	settled := ring.open.settled(now) && ring.full.settled(now)
 	kept := ring.glyphs[:0]
@@ -883,20 +947,20 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 	// when the rotation step advances, with zero allocations per tick.
 	if !closed && settled && len(kept) == 1 && !kept[0].leaving && kept[0].state != "think" {
 		ring.art.inked("")
-		step := int(math.Round(ring.angle/360*spinSteps)) % spinSteps
+		step := ring.shown
 		if step == ring.lastStep {
 			return nil, false
 		}
 		ring.lastStep = step
 		frames := ring.art.steady[kept[0].state]
 		if frames == nil {
-			frames = make([]*image.RGBA, spinSteps)
+			frames = make([]*image.RGBA, ring.art.steps)
 			ring.art.steady[kept[0].state] = frames
 		}
 		if frames[step] == nil {
 			out := image.NewRGBA(image.Rect(0, 0, px, px))
-			draw.Draw(out, out.Bounds(), ring.art.open(ring.angle), image.Point{}, draw.Over)
-			draw.Draw(out, out.Bounds(), ring.art.dot(ring.angle), image.Point{}, draw.Over)
+			draw.Draw(out, out.Bounds(), ring.art.open(turned), image.Point{}, draw.Over)
+			draw.Draw(out, out.Bounds(), ring.art.dot(turned), image.Point{}, draw.Over)
 			draw.Draw(out, out.Bounds(), ring.art.icon(kept[0].state, 1), image.Point{}, draw.Over)
 			frames[step] = out
 		}
@@ -914,9 +978,9 @@ func (ring *workRing) frame(now time.Time) (img image.Image, still bool) {
 		mask := image.NewUniform(color.Alpha{A: uint8(math.Min(1, opacity)*255 + 0.5)})
 		draw.DrawMask(out, out.Bounds(), src, image.Point{}, mask, image.Point{}, draw.Over)
 	}
-	layer(ring.art.open(ring.angle), ring.open.value(now))
+	layer(ring.art.open(turned), ring.open.value(now))
 	if !closed { // .dot has no transition on the page: it goes at once
-		layer(ring.art.dot(ring.angle), 1)
+		layer(ring.art.dot(turned), 1)
 	}
 	layer(ring.art.full(ring.fullColor), ring.full.value(now))
 	for _, glyphLayer := range ring.glyphs {

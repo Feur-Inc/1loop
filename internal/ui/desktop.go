@@ -1429,8 +1429,9 @@ func (ui *desktopUI) warnFlatpakPermissions() {
 	ui.modal("Missing Flatpak permissions", label, 520, nil)
 }
 
-// syncRun shows the open chat's run state: the stop button, the activity
-// line under the conversation and the waiting messages.
+// runningBackgroundTasks counts the chat's commands still running in the
+// background: its ring turns, and its row in the list shows it busy, until
+// the last one ends.
 func (chat *conversation) runningBackgroundTasks() int {
 	if chat == nil || chat.tasks == nil {
 		return 0
@@ -1444,6 +1445,8 @@ func (chat *conversation) runningBackgroundTasks() int {
 	return n
 }
 
+// syncRun shows the open chat's run state: the stop button, the activity
+// line under the conversation and the waiting messages.
 func (ui *desktopUI) syncRun() {
 	ui.tips.hide()
 	if ui.settled != nil {
@@ -1812,6 +1815,11 @@ func (ui *desktopUI) chatTasks(chat *conversation) *agent.BackgroundTasks {
 					}
 					ui.panel.todoChanged(chat)
 					ui.panel.backgroundChanged(chat)
+					// A task started or ended: the ring and the list's row follow.
+					if view := ui.viewOf(chat); chat == view.current && chat.run == nil {
+						view.syncRun()
+					}
+					ui.renderChats()
 				})
 			},
 		}

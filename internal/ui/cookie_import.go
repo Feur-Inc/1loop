@@ -130,6 +130,7 @@ func (ui *desktopUI) chooseCookieProfile(profiles []cookieimport.Profile) {
 		if ui.browser == nil {
 			ui.browser = browser.NewBrowserEngine(ui.ctx)
 			ui.browser.Scale = float64(ui.window.Canvas().Scale())
+			ui.browser.IdleTimeout = browser.DefaultIdleTimeout
 		}
 		engine := ui.browser
 		go func() {

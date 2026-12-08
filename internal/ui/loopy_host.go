@@ -296,6 +296,7 @@ func (ui *desktopUI) loopyBrowser() *browser.Engine {
 	if ui.loopyHome.browser == nil {
 		ui.loopyHome.browser = browser.NewBrowserEngine(ui.ctx)
 		ui.loopyHome.browser.Scale = float64(ui.window.Canvas().Scale())
+		ui.loopyHome.browser.IdleTimeout = browser.DefaultIdleTimeout
 		if ui.loopyDir() != "" {
 			ui.loopyHome.browser.Profile = filepath.Join(ui.loopyDir(), "browser")
 		}

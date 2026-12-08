@@ -93,13 +93,17 @@ func TestWorkRingSteadyFrameCachedRGBA(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *image.RGBA, got %T", img1)
 	}
-	// Within 50 ms throttle returns nil.
-	if imgSkip, _ := ring.frame(t1.Add(20 * time.Millisecond)); imgSkip != nil {
-		t.Fatal("expected throttled frame to return nil")
+	// The same position again draws nothing.
+	if imgSkip, _ := ring.frame(t1); imgSkip != nil {
+		t.Fatal("expected no frame while the ring has not moved")
 	}
-	// Full rotation (1100 ms) lands on the same angle step and returns the exact cached *image.RGBA.
-	t2 := t1.Add(1100 * time.Millisecond)
-	img2, _ := ring.frame(t2)
+	// A turn later, frame by frame, the ring is back at the same step: the
+	// cached *image.RGBA is shown again.
+	var img2 image.Image
+	period := ring.art.turn / time.Duration(ring.art.steps)
+	for i := 1; i <= ring.art.steps; i++ {
+		img2, _ = ring.frame(t1.Add(time.Duration(i) * period))
+	}
 	rgba2, ok := img2.(*image.RGBA)
 	if !ok {
 		t.Fatalf("expected *image.RGBA, got %T", img2)

@@ -1042,7 +1042,7 @@ private fun ToolRow(item: Item, onClick: () -> Unit) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.forTool(item.tool), null, tint = Palette.muted, modifier = Modifier.size(16.dp))
+        Icon(Icons.forTool(item.tool, item.verb), null, tint = Palette.muted, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(8.dp))
         Text(item.verb, style = Type.body.copy(fontSize = 14.sp, color = Palette.muted))
         Spacer(Modifier.width(6.dp))
@@ -1376,7 +1376,7 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.forTool(item.tool), null, tint = Palette.text, modifier = Modifier.size(20.dp))
+                Icon(Icons.forTool(item.tool, item.verb), null, tint = Palette.text, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(if (item.tool == "shell") "${item.verb} a command" else "${item.verb} ${item.target}", style = Type.title)
             }
@@ -1404,7 +1404,7 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                     Section("Output", item.text, if (running) "Waiting for the result…" else "No output")
                 }
                 "edit_file", "apply_patch" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Text("No diff recorded", style = Type.small)
-                "read_file" -> Section("Content", item.text, if (running) "Waiting for the result…" else "Empty file")
+                "read_file" -> if (!(item.verb.startsWith("Look") && item.text.isBlank())) Section("Content", item.text, if (running) "Waiting for the result…" else "Empty file") // a picture has no text (#815)
                 "list_directory" -> Section("Entries", item.text, if (running) "Waiting for the result…" else "Empty directory")
                 "memory" -> if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true) else Section("Memory", item.text, if (running) "Waiting for the result…" else "Nothing saved")
                 else -> if (item.questions.isEmpty()) Section("Output", item.text, "No output") // a question call: its answers are above

@@ -9,6 +9,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -478,7 +479,11 @@ func CallLabel(tool, detail string) string {
 	case "read_file":
 		label = "Choosing a file to read"
 		if detail != "" {
-			label, detail = "Preparing to read "+detail, ""
+			verb := "Preparing to read "
+			if imageExtensions[strings.ToLower(filepath.Ext(detail))] {
+				verb = "Preparing to look at "
+			}
+			label, detail = verb+detail, ""
 		}
 	case "list_directory":
 		label = "Preparing to list a directory"

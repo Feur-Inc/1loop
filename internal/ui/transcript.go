@@ -51,7 +51,16 @@ func upgradeItems(items []agent.ChatItem) []agent.ChatItem {
 	return out
 }
 
-// toolArgs reads the arguments every tool shares.
+// itemGlyph is a call's glyph: its tool's, or a picture for a read that
+// looks at an image (#815).
+func itemGlyph(item agent.ChatItem) fyne.Resource {
+	if agent.ReadsImage(item) {
+		return iconPicture
+	}
+	return toolGlyph(item.Tool)
+}
+
+// toolGlyph is a tool's glyph.
 func toolGlyph(tool string) fyne.Resource {
 	if strings.HasPrefix(tool, "browser_") {
 		return iconBrowser
@@ -263,7 +272,7 @@ func (renderer *toolRowRenderer) Refresh() {
 	if row.selected {
 		renderer.bg.FillColor = mix(colSelected, overlay(0x18), row.hover)
 	}
-	if glyph := toolGlyph(item.Tool); glyph != renderer.glyph {
+	if glyph := itemGlyph(item); glyph != renderer.glyph {
 		renderer.glyph = glyph
 		renderer.icon.Resource = tinted(glyph, colMuted)
 		renderer.icon.Refresh()

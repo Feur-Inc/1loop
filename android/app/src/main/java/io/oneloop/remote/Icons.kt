@@ -42,6 +42,7 @@ object Icons {
     val branch = lineIcon("branch", line("M5 5.3v5.4M11 7.1c0 2.6-6 2-6 3.6"), line("M5 2.3a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"), line("M5 10.7a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"), line("M11 4.1a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"))
     val copy = lineIcon("copy", line("M7.1 5.5h4.3a1.6 1.6 0 0 1 1.6 1.6v4.3a1.6 1.6 0 0 1-1.6 1.6H7.1a1.6 1.6 0 0 1-1.6-1.6V7.1a1.6 1.6 0 0 1 1.6-1.6z"),
         line("M10.5 5.5V4.2c0-.7-.5-1.2-1.2-1.2H4.2C3.5 3 3 3.5 3 4.2v5.1c0 .7.5 1.2 1.2 1.2h1.3"))
+    val picture = lineIcon("picture", line("M4.1 3h7.8a1.6 1.6 0 0 1 1.6 1.6v6.8a1.6 1.6 0 0 1-1.6 1.6H4.1a1.6 1.6 0 0 1-1.6-1.6V4.6A1.6 1.6 0 0 1 4.1 3z"), line("M6 5.3a1.1 1.1 0 1 0 0 2.2a1.1 1.1 0 1 0 0-2.2z"), line("m2.8 11.6 3.4-3.3 2.4 2.3 1.8-1.7 2.8 2.7"))
     val folder = lineIcon("folder", line("M2.5 5c0-.8.6-1.5 1.4-1.5h2.7l1.3 1.4h4.2c.8 0 1.4.6 1.4 1.4v4.9c0 .8-.6 1.3-1.4 1.3H3.9c-.8 0-1.4-.5-1.4-1.3z"))
     val arrowDown = lineIcon("arrow-down", line("M8 3.2v9.4M3.9 8.5 8 12.6l4.1-4.1", 1.8f))
     val send = lineIcon("send", line("M8 13.2V2.9M3.5 7.4 8 2.9l4.5 4.5", 2f))
@@ -86,7 +87,8 @@ object Icons {
     val puzzle = lineIcon("puzzle", line("M3 5.5h2.6a1.4 1.4 0 1 1 2.8 0H11v2.6a1.4 1.4 0 1 1 0 2.8V13.5H8.4a1.4 1.4 0 1 0-2.8 0H3v-2.6a1.4 1.4 0 1 0 0-2.8z"))
 
     // The same choice as agent.PhoneTool and toolGlyph on the desktop.
-    fun forTool(tool: String) = when (tool.removePrefix("mcp__1loop_todo__")) {
+    // A read that looks at an image: the server says "Looked at" (#815).
+    fun forTool(tool: String, verb: String = "") = if (tool == "read_file" && verb.startsWith("Look")) picture else when (tool.removePrefix("mcp__1loop_todo__")) {
         "phone_use", "install_apk", "uninstall_app", "extract_apk" -> phone
         "shell", "adb_shell" -> terminal
         "edit_file", "apply_patch" -> pencil

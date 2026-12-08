@@ -8,6 +8,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"1loop/internal/core"
@@ -44,6 +45,21 @@ func ToolArgs(raw string) (path, command string, creates bool) {
 	return args.Path, args.Command, args.Old != nil && *args.Old == ""
 }
 
+// imageExtensions are the files a read shows as a picture rather than text.
+var imageExtensions = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true}
+
+// ReadsImage says whether a read_file call looks at a picture: an image
+// file by its name, or a read whose result kept pictures (#815).
+func ReadsImage(item ChatItem) bool {
+	if item.Tool != "read_file" {
+		return false
+	}
+	if path, _, _ := ToolArgs(item.Args); imageExtensions[strings.ToLower(filepath.Ext(path))] {
+		return true
+	}
+	return ToolImageCount(item) > 0
+}
+
 func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) {
 	if verb, target, mono, ok := describeAction(item, running); ok { // tool_summary.go
 		return verb, target, mono
@@ -75,6 +91,9 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 		_ = json.Unmarshal([]byte(item.Args), &args)
 		return pick("Read command output", "Reading command output"), args.ID + " · " + args.Stream, false
 	case "read_file":
+		if ReadsImage(item) {
+			return pick("Looked at", "Looking at"), path, false
+		}
 		return pick("Read", "Reading"), path, false
 	case "list_directory":
 		if path == "" || path == "." {

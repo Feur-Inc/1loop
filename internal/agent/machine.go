@@ -63,8 +63,8 @@ func machineErr(cfg Config) error {
 	if cfg.Machine == nil {
 		return fmt.Errorf("This conversation's SSH machine is no longer in Settings → Remote")
 	}
-	// Claude Code, Antigravity and ChatGPT (Web) all run 1loop's tools on the
-	// machine instead of local workspace tools.
+	// Claude Code and Antigravity run 1loop's tools on the machine instead of
+	// local workspace tools.
 	return nil
 }
 

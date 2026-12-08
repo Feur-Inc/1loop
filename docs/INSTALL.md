@@ -502,8 +502,8 @@ Like Codex image generation, this tool does not request a separate action
 approval: referenced images are sent to the connected ChatGPT account’s
 image service, and generation consumes its image quota.
 
-The tool is absent for Claude Code, vLLM, compatible APIs, OpenRouter and
-ChatGPT (Web). Access and image quotas depend on the connected subscription;
+The tool is absent for Claude Code, vLLM, compatible APIs and OpenRouter.
+Access and image quotas depend on the connected subscription;
 a refusal is reported without switching accounts or charging an API key.
 
 ## Claude Code sign-in

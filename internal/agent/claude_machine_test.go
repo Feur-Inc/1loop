@@ -106,10 +106,10 @@ done
 	}
 }
 
-// Antigravity, Claude Code and ChatGPT (Web) all run 1loop's tools on an SSH
-// machine instead of local workspace tools.
+// Antigravity and Claude Code run 1loop's tools on an SSH machine instead of
+// local workspace tools.
 func TestMachineErrByProvider(t *testing.T) {
-	for provider, refused := range map[string]bool{"claudecode": false, "chatgptweb": false, "openai": false, "antigravity": false} {
+	for provider, refused := range map[string]bool{"claudecode": false, "openai": false, "antigravity": false} {
 		err := machineErr(Config{Provider: provider, MachineID: "m1", Machine: noMachine{}})
 		if (err != nil) != refused {
 			t.Errorf("%s on a machine: %v", provider, err)

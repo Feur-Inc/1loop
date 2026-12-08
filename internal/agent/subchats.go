@@ -416,7 +416,7 @@ func SubchatConfig(parent Config, choice *ModelChoice, effort string) Config {
 		cfg.Effort = effort
 	}
 	cfg.ClearSessions()
-	cfg.RanWith, cfg.WebConversation = nil, nil
+	cfg.RanWith = nil
 	cfg.Scratch = "" // a scratch folder is its parent's: deleting the subchat must not delete it
 	return cfg
 }

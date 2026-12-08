@@ -21,10 +21,9 @@ import (
 	"1loop/internal/agent"
 )
 
-// A server that can sign a ChatGPT account in offers the type; ChatGPT
-// (Web) is never offered for a server.
+// A server that can sign a ChatGPT account in offers the type.
 func TestServerConnectionTypes(t *testing.T) {
-	if types := serverConnectionTypes(true); !agent.Contains(types, "ChatGPT account") || agent.Contains(types, "ChatGPT (Web)") {
+	if types := serverConnectionTypes(true); !agent.Contains(types, "ChatGPT account") {
 		t.Fatalf("types: %v", types)
 	}
 	if types := serverConnectionTypes(false); agent.Contains(types, "ChatGPT account") {

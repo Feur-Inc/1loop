@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
-
-	"1loop/internal/browser"
 )
 
 type Config struct {
@@ -112,10 +110,8 @@ type Config struct {
 	// also blocks calls made from a model's earlier tool declarations.
 	ToolAllowed         func(string) bool `json:"-"`
 	CapabilitiesChanged <-chan struct{}   `json:"-"`
-	WebConversation     *WebConversation  `json:"webConversation,omitempty"`
 	// Usage keeps the run's model calls in the usage ledger; nil keeps none.
-	Usage       *UsageTag    `json:"-"`
-	WebSettings *WebSettings `json:"webSettings,omitempty"`
+	Usage *UsageTag `json:"-"`
 
 	// Assistant are a host's own tools and prompt for this run (Loopy).
 	Assistant *AssistantTools `json:"-"`
@@ -132,11 +128,6 @@ type App struct {
 	capabilityCache map[string]ModelChoice
 	claudeInfo      map[string]ClaudeInfo             // Claude Code: commands and account, by connection and folder
 	answers         map[string]chan map[string]string // request_user_input, by request
-	webContext      context.Context
-	webAccounts     map[string]*ChatGPTWeb
-	webSlots        chan struct{}
-	webDir          string                                  // the phone's: beside the server's state
-	webNative       func(profile string) browser.NativeHost // the phone's WebViews
 }
 
 func ResolveWorkspace(path string) (string, error) {

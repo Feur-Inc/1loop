@@ -141,7 +141,7 @@ func availableToolGroups(cfg Config) []toolGroup {
 }
 
 // builtinToolGroups are 1loop's own groups. Claude Code reaches the MCP
-// servers by itself, and ChatGPT (Web) keeps the tools it was given.
+// servers by itself.
 func builtinToolGroups(cfg Config) []toolGroup {
 	var groups []toolGroup
 	candidates := toolGroups()

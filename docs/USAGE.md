@@ -109,8 +109,7 @@ The agent sees the skills' names and descriptions and loads one with its
 approval. Plugins bring skills, MCP servers and hooks. Claude Code receives
 the same extensions (`--plugin-dir`, `--mcp-config`), without changing its
 own settings. Plugins' commands and agents are kept for Claude Code: 1loop has
-no `/` commands. The ChatGPT (Web) connection has a fixed tool list and does
-not get them.
+no `/` commands.
 
 Without a `GITHUB_TOKEN` (or `GH_TOKEN`), GitHub allows about ten searches a
 minute.
@@ -168,8 +167,8 @@ stay apart from this computer's, and the agent's file edits, shell commands,
 background tasks, **Terminal**, **Git changes** and **Files** happen on the
 machine. The agent, its models, Browser Use and Computer Use stay on this
 computer. The machine has no sandbox: in Auto mode, any command that is not
-plainly safe waits for your approval. Claude Code, Antigravity CLI and
-ChatGPT (Web) work on this computer's projects only.
+plainly safe waits for your approval. Claude Code and Antigravity CLI
+work on this computer's projects only.
 
 ## The phone app
 

@@ -45,10 +45,6 @@ func HandoffNeeded(cfg Config, history []Message) bool {
 		return false
 	}
 	previous, next := *cfg.RanWith, IdentityOf(cfg)
-	if next.Provider == "chatgptweb" && previous.Provider == next.Provider {
-		// The same Web account keeps the conversation when its model changes.
-		previous.Model = next.Model
-	}
 	if previous == next {
 		return false
 	}
@@ -441,9 +437,6 @@ func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Con
 	var note string
 	var err error
 	switch {
-	case summarizer.Provider == "chatgptweb":
-		note, err = backend.webHandoffNote(ctx, summarizer, handoffPrompt(budget, plan.To)+todoSnapshot(next)+
-			"\n\nConversation ("+levelName(choice.Level)+"):\n"+levelText(clean, choice.Level, ModelContextWindow(summarizer)))
 	case CLIHarness(summarizer.Provider):
 		input := ""
 		if HarnessSession(summarizer) == "" {

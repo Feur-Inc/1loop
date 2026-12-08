@@ -300,7 +300,7 @@ func claudeImportConnection(connections []agent.Connection, session agent.Import
 // Claude Code resumes its own session, another model goes through a handoff.
 func (ui *desktopUI) addImportedChat(session agent.ImportSession, read agent.ImportedChat, claudeConnection string) {
 	cfg := ui.cfg
-	cfg.Workspace, cfg.WebConversation = session.Folder, nil
+	cfg.Workspace = session.Folder
 	cfg.ClearSessions()
 	ran := agent.RunIdentity{Provider: session.Source, Model: read.Model}
 	if session.Source == "claudecode" {

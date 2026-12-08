@@ -608,7 +608,7 @@ func (panel *toolPanel) tabView(i int, tab panelTab) fyne.CanvasObject {
 		case "read_file", "list_directory", "edit_file", "apply_patch": // a path: its file's name
 			target = filepath.Base(target)
 		}
-		icon = toolGlyph(item.Tool)
+		icon = itemGlyph(item)
 	}
 	tabFrame := newPanelTabFrame(fitText(target, 13, fyne.TextStyle{}, 190), icon, i == panel.active, func() { panel.choose(i) })
 	closeTab := newIconButton(iconClose, color.NRGBA{}, color.NRGBA{}, func() { panel.close(i) })

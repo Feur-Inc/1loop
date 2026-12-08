@@ -1035,7 +1035,7 @@ private fun ToolView(app: RemoteApp, item: Item?) {
     val args = remember(item.args) { runCatching { JSONObject(item.args) }.getOrDefault(JSONObject()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.forTool(item.tool), null, tint = Palette.text, modifier = Modifier.size(18.dp))
+            Icon(Icons.forTool(item.tool, item.verb), null, tint = Palette.text, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
             Text("${item.verb} ${item.target}", style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }

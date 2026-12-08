@@ -871,7 +871,7 @@ func tabLabel(tab panelTab) string {
 // tabIcon is a tab's glyph: its tool's for a call.
 func tabIcon(tab panelTab) fyne.Resource {
 	if tab.chat != nil && tab.index >= 0 && tab.index < len(tab.chat.Items) {
-		return toolGlyph(tab.chat.Items[tab.index].Tool)
+		return itemGlyph(tab.chat.Items[tab.index])
 	}
 	return tab.icon
 }

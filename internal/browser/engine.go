@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,6 +52,7 @@ type Info struct {
 	Mobile     bool    `json:"mobile"`
 	Error      string  `json:"error,omitempty"`
 	Status     string  `json:"status,omitempty"` // what the page waits for (Chromium's first download)
+	Waking     bool    `json:"waking,omitempty"` // Chrome starts again for the page, which slept (idle.go)
 }
 
 type browserLog struct {
@@ -64,25 +66,27 @@ type browserLog struct {
 // One engine serves the live tabs. Its process generation ends when the
 // final tab closes; another tab starts a fresh generation using the profile.
 type Engine struct {
-	Native    NativeHost
-	Remote    RemoteHost // a browser a paired client lends, where there is none here (remote.go)
-	lent      atomic.Bool
-	Profile   string // a separate persistent profile, when this is not Browser Use
-	Language  string // native pages' requests and navigator.language (WebView follows the phone's)
-	ctx       context.Context
-	Cancel    func()
-	mu        sync.Mutex
-	refs      atomic.Int64
-	runCtx    context.Context
-	runCancel context.CancelFunc
-	once      sync.Once
-	root      context.Context
-	err       error
-	Pages     sync.Map
-	userAgent string
-	metadata  *emulation.UserAgentMetadata
-	Scale     float64       // the window's scale when Chrome starts: its pages' native density
-	closed    chan struct{} // closed after the current Chrome generation exits
+	Native      NativeHost
+	Remote      RemoteHost // a browser a paired client lends, where there is none here (remote.go)
+	lent        atomic.Bool
+	Profile     string // a separate persistent profile, when this is not Browser Use
+	Language    string // native pages' requests and navigator.language (WebView follows the phone's)
+	ctx         context.Context
+	Cancel      func()
+	mu          sync.Mutex
+	refs        atomic.Int64
+	runCtx      context.Context
+	runCancel   context.CancelFunc
+	once        sync.Once
+	root        context.Context
+	err         error
+	Pages       sync.Map
+	userAgent   string
+	metadata    *emulation.UserAgentMetadata
+	Scale       float64       // the window's scale when Chrome starts: its pages' native density
+	IdleTimeout time.Duration // when set, Chrome closes after this long with no tab shown or used; its tabs sleep (idle.go)
+	lastUsed    atomic.Int64  // UnixNano of the last use of a tab
+	closed      chan struct{} // closed after the current Chrome generation exits
 }
 
 // browserStartTimeout is how long Chrome has to say where its DevTools are.
@@ -91,7 +95,9 @@ const browserStartTimeout = 60 * time.Second
 func NewBrowserEngine(parent context.Context) *Engine {
 	ctx, cancel := context.WithCancel(parent)
 	runCtx, runCancel := context.WithCancel(ctx)
-	return &Engine{ctx: ctx, Cancel: cancel, runCtx: runCtx, runCancel: runCancel}
+	engine := &Engine{ctx: ctx, Cancel: cancel, runCtx: runCtx, runCancel: runCancel}
+	engine.touch()
+	return engine
 }
 
 func (engine *Engine) start() error {
@@ -180,10 +186,20 @@ func (engine *Engine) start() error {
 			Metadata  *emulation.UserAgentMetadata
 		}
 		probe := func() error {
-			profileAlloc, stopProfileAlloc := chromedp.NewExecAllocator(engine.runCtx, opts...)
+			var probeCmd *exec.Cmd
+			probeOpts := append(append([]chromedp.ExecAllocatorOption(nil), opts...),
+				chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+					prepareChrome(cmd)
+					probeCmd = cmd
+				}),
+			)
+			profileAlloc, stopProfileAlloc := chromedp.NewExecAllocator(engine.runCtx, probeOpts...)
 			profileRoot, stopProfileRoot := chromedp.NewContext(profileAlloc, contextOptions...)
-			defer stopProfileAlloc()
-			defer stopProfileRoot()
+			defer func() {
+				stopProfileRoot()
+				stopProfileAlloc()
+				killChromeLeftovers(probeCmd)
+			}()
 			return chromedp.Run(profileRoot, chromedp.Navigate("chrome://version"), chromedp.Evaluate(`(async()=>({userAgent:navigator.userAgent,metadata:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','platformVersion','fullVersionList','model','wow64']):null}))()`, &native, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
 		}
 		if os.Getenv("ONELOOP_CHROMIUM_NO_SANDBOX") == "1" {
@@ -213,7 +229,14 @@ func (engine *Engine) start() error {
 		// Chrome outlives the engine's context by a moment: it is asked to
 		// close, which writes its cookies and history to the profile, and
 		// killed only if it does not. Killed at once, it lost the session.
-		alloc, stopAlloc := chromedp.NewExecAllocator(context.WithoutCancel(engine.runCtx), opts...)
+		var mainCmd *exec.Cmd
+		runOpts := append(append([]chromedp.ExecAllocatorOption(nil), opts...),
+			chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
+				prepareChrome(cmd)
+				mainCmd = cmd
+			}),
+		)
+		alloc, stopAlloc := chromedp.NewExecAllocator(context.WithoutCancel(engine.runCtx), runOpts...)
 		contextOptions = append(contextOptions, chromedp.WithErrorf(func(f string, a ...any) { platform.Devf("browser", f, a...) }))
 		root, stopRoot := chromedp.NewContext(alloc, contextOptions...)
 		closedSignal := make(chan struct{})
@@ -228,10 +251,15 @@ func (engine *Engine) start() error {
 			}
 			stopRoot()
 			stopAlloc()
+			killChromeLeftovers(mainCmd) // its GPU, renderer and utility processes too
 		})
 		engine.root = root
 		if engine.err = chromedp.Run(root); engine.err != nil { // Chrome starts here, owned by root
 			return
+		}
+		engine.touch()
+		if engine.IdleTimeout > 0 {
+			go engine.watchIdle(engine.runCtx)
 		}
 		engine.listen(root)
 		engine.err = chromedp.Run(root)
@@ -267,9 +295,9 @@ func (engine *Engine) stopLocked() {
 
 type Session struct {
 	engine    *Engine
+	mu        sync.Mutex
 	ctx       context.Context
 	cancel    func()
-	once      sync.Once
 	root      context.Context
 	err       error
 	userAgent string
@@ -283,32 +311,36 @@ func NewBrowserSession(engine *Engine) *Session {
 }
 
 func (session *Session) start() error {
-	session.once.Do(func() {
-		if session.err = session.ctx.Err(); session.err != nil {
-			return
-		}
-		if session.err = session.engine.start(); session.err != nil {
-			return
-		}
-		session.engine.mu.Lock()
-		if session.err = session.ctx.Err(); session.err != nil {
-			session.engine.mu.Unlock()
-			return
-		}
-		engineRoot := session.engine.root
-		session.userAgent, session.metadata = session.engine.userAgent, session.engine.metadata
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.root != nil && session.root.Err() == nil && session.engine.running() {
+		session.engine.touch()
+		return nil
+	}
+	// Not started yet, or its Chrome closed while its tabs slept (idle.go):
+	// the engine starts a new one, and the session a new root in it.
+	if session.err = session.engine.start(); session.err != nil {
+		return session.err
+	}
+	session.engine.mu.Lock()
+	if session.err = session.ctx.Err(); session.err != nil {
 		session.engine.mu.Unlock()
-		// The browser's own context, the one its profile keeps: a separate
-		// browser context is a private window, whose cookies never reach disk.
-		if session.engine.Native != nil {
-			session.root = engineRoot
-			return
-		}
-		root, cancel := chromedp.NewContext(engineRoot)
-		context.AfterFunc(session.ctx, cancel)
-		session.root = root
-		session.err = chromedp.Run(root)
-	})
+		return session.err
+	}
+	engineRoot := session.engine.root
+	session.userAgent, session.metadata = session.engine.userAgent, session.engine.metadata
+	session.engine.mu.Unlock()
+	// The browser's own context, the one its profile keeps: a separate
+	// browser context is a private window, whose cookies never reach disk.
+	if session.engine.Native != nil {
+		session.root = engineRoot
+		session.err = nil
+		return nil
+	}
+	root, cancel := chromedp.NewContext(engineRoot)
+	context.AfterFunc(session.ctx, cancel)
+	session.root = root
+	session.err = chromedp.Run(root)
 	return session.err
 }
 
@@ -346,8 +378,11 @@ type Page struct {
 	closeOnce    sync.Once
 	OnPopup      func(target.ID, string)
 	OnClosed     func()
-	requests     *requestLog // kept when Record was called (requests.go)
-	used         time.Time   // the user's last input
+	requests     *requestLog     // kept when Record was called (requests.go)
+	used         time.Time       // the user's last input
+	asleep       bool            // its Chrome closed while no one used it (idle.go)
+	waking       bool            // starting again after a sleep
+	awake        context.Context // Ctx before the sleep, for unsleep
 }
 
 func NewBrowserPage(session *Session, info Info) *Page {
@@ -367,6 +402,7 @@ func NewBrowserPage(session *Session, info Info) *Page {
 	if info.PixelRatio <= 0 {
 		info.PixelRatio = 1
 	}
+	info.Waking = false
 	life, cancel := context.WithCancel(session.ctx)
 	browser := &Page{
 		Session:   session,
@@ -379,8 +415,11 @@ func NewBrowserPage(session *Session, info Info) *Page {
 		inputWake: make(chan struct{}, 1),
 		info:      info,
 	}
+	session.mu.Lock()
 	session.refs++
+	session.mu.Unlock()
 	session.engine.refs.Add(1)
+	session.engine.touch()
 	return browser
 }
 
@@ -388,11 +427,25 @@ func NewBrowserPage(session *Session, info Info) *Page {
 // good when its browser could not.
 func (browser *Page) Started() bool {
 	select {
-	case <-browser.ready:
-		return browser.Ctx != nil
+	case <-browser.readyChan():
+		return browser.context() != nil
 	default:
 		return false
 	}
+}
+
+// readyChan closes when the page has started, or woken (idle.go).
+func (browser *Page) readyChan() chan struct{} {
+	browser.mu.Lock()
+	defer browser.mu.Unlock()
+	return browser.ready
+}
+
+// context is the page's in its Chrome: nil before it started, and while it sleeps.
+func (browser *Page) context() context.Context {
+	browser.mu.Lock()
+	defer browser.mu.Unlock()
+	return browser.Ctx
 }
 
 func (browser *Page) Snapshot() Info {
@@ -438,7 +491,12 @@ func (browser *Page) LogSnapshot(after int) []browserLog {
 	return out
 }
 
-func (browser *Page) Start() {
+func (browser *Page) Start() { browser.launch(true) }
+
+// launch starts the page in its session's Chrome: the first time (first),
+// or again after a sleep, at the address it had, in a new tab.
+func (browser *Page) launch(first bool) {
+	ready := browser.readyChan()
 	var waiting atomic.Bool
 	stop := watchChromium(func(text string) {
 		waiting.Store(true)
@@ -453,18 +511,29 @@ func (browser *Page) Start() {
 	if err == nil && (native != nil || browser.Session.engine.lent.Load()) {
 		err = nativeURL(browser.Snapshot().URL)
 	}
-	if err == nil && native != nil {
-		browser.AttachTarget, err = native.Open(browser.Life, browser.Snapshot())
+	attach := browser.AttachTarget
+	if !first {
+		attach = "" // the popup's tab closed with the Chrome that opened it
 	}
+	if err == nil && native != nil {
+		attach, err = native.Open(browser.Life, browser.Snapshot())
+		if first {
+			browser.AttachTarget = attach
+		}
+	}
+	var ctx context.Context
 	if err == nil {
 		options := []chromedp.ContextOption{}
-		if browser.AttachTarget != "" {
-			options = append(options, chromedp.WithTargetID(browser.AttachTarget))
+		if attach != "" {
+			options = append(options, chromedp.WithTargetID(attach))
 		}
-		ctx, cancel := chromedp.NewContext(browser.Session.root, options...)
+		var cancel context.CancelFunc
+		ctx, cancel = chromedp.NewContext(browser.Session.root, options...)
 		context.AfterFunc(browser.Life, cancel)
+		browser.mu.Lock()
 		browser.Ctx = ctx
-		chromedp.ListenTarget(ctx, browser.event)
+		browser.mu.Unlock()
+		chromedp.ListenTarget(ctx, func(event any) { browser.event(ctx, event) })
 		info := browser.Snapshot()
 		actions := []chromedp.Action{runtime.Enable(), log.Enable(), network.Enable()}
 		if native == nil {
@@ -481,15 +550,21 @@ func (browser *Page) Start() {
 		err = chromedp.Run(ctx, actions...)
 	}
 	if err != nil {
-		browser.change(func(info *Info) { info.Error = err.Error() })
-		close(browser.ready)
+		browser.mu.Lock()
+		if !first { // the next use tries again
+			browser.asleep, browser.Ctx = true, nil
+		}
+		browser.waking = false
+		browser.mu.Unlock()
+		browser.change(func(info *Info) { info.Error, info.Waking = err.Error(), false })
+		close(ready)
 		return
 	}
-	id := chromedp.FromContext(browser.Ctx).Target.TargetID
+	id := chromedp.FromContext(ctx).Target.TargetID
 	browser.Session.engine.Pages.Store(id, browser)
-	context.AfterFunc(browser.Life, func() { browser.Session.engine.Pages.Delete(id) })
-	if browser.AttachTarget == "" || native != nil {
-		navigation, stop := context.WithTimeout(browser.Ctx, 30*time.Second)
+	context.AfterFunc(ctx, func() { browser.Session.engine.Pages.CompareAndDelete(id, browser) })
+	if attach == "" || native != nil {
+		navigation, stop := context.WithTimeout(ctx, 30*time.Second)
 		err = chromedp.Run(navigation, chromedp.Navigate(browser.Snapshot().URL))
 		stop()
 	}
@@ -498,45 +573,51 @@ func (browser *Page) Start() {
 	} else {
 		// The page's own title, before anyone reads the tab: until then
 		// Chrome gives its address as its title.
-		titled, stop := context.WithTimeout(browser.Ctx, 5*time.Second)
+		titled, stop := context.WithTimeout(ctx, 5*time.Second)
 		var title, location string
 		if chromedp.Run(titled, chromedp.Title(&title), chromedp.Location(&location)) == nil {
 			browser.change(func(info *Info) { info.Title = title; info.URL = location })
 		}
 		stop()
 	}
-	close(browser.ready)
-	go browser.frameLoop()
-	go browser.inputLoop()
-	go func() {
-		for {
-			select {
-			case <-browser.Life.Done():
-				return
-			case job := <-browser.jobs:
-				if err := job(browser.Life); err != nil && browser.Life.Err() == nil {
-					browser.AddLog("error", err.Error(), "1loop")
+	browser.mu.Lock()
+	browser.waking = false
+	browser.mu.Unlock()
+	if !first {
+		browser.change(func(info *Info) { info.Waking = false })
+	}
+	close(ready)
+	if first {
+		go browser.frameLoop()
+		go browser.inputLoop()
+		go func() {
+			for {
+				select {
+				case <-browser.Life.Done():
+					return
+				case job := <-browser.jobs:
+					if err := job(browser.Life); err != nil && browser.Life.Err() == nil {
+						browser.AddLog("error", err.Error(), "1loop")
+					}
 				}
 			}
-		}
-	}()
-	browser.mu.Lock()
+		}()
+	}
 	// A phone may have started following the page while it loaded.
-	wanted := browser.visible || len(browser.phones) > 0
-	browser.mu.Unlock()
-	if wanted {
+	if browser.wanted() {
 		browser.stream()
 	}
 	go browser.refreshTitle()
 }
 
-func (browser *Page) event(event any) {
+// event is one of the page's in the Chrome where ctx is its tab.
+func (browser *Page) event(ctx context.Context, event any) {
 	browser.record(event)
 	switch e := event.(type) {
 	case *page.EventScreencastFrame:
 		// Event handlers must not issue synchronous CDP commands: that would
 		// block the reader needed for their replies. Decode only the latest frame.
-		go func() { _ = chromedp.Run(browser.Ctx, page.ScreencastFrameAck(e.SessionID)) }()
+		go func() { _ = chromedp.Run(ctx, page.ScreencastFrameAck(e.SessionID)) }()
 		select {
 		case browser.frames <- e:
 		default:
@@ -554,9 +635,9 @@ func (browser *Page) event(event any) {
 			browser.change(func(info *Info) { info.URL = e.Frame.URL; info.Error = "" })
 		}
 	case *page.EventFrameStartedLoading:
-		browser.mainLoading(string(e.FrameID), true)
+		browser.mainLoading(ctx, string(e.FrameID), true)
 	case *page.EventFrameStoppedLoading:
-		browser.mainLoading(string(e.FrameID), false)
+		browser.mainLoading(ctx, string(e.FrameID), false)
 	case *page.EventNavigatedWithinDocument:
 		browser.change(func(browserInfoValue *Info) { browserInfoValue.URL = e.URL })
 	case *page.EventLoadEventFired:
@@ -625,15 +706,26 @@ func (browser *Page) frameLoop() {
 }
 
 func (browser *Page) Run(ctx context.Context, actions ...chromedp.Action) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-browser.Life.Done():
-		return fmt.Errorf("Browser tab is closed")
-	case <-browser.ready:
-	}
-	if info := browser.Snapshot(); info.Error != "" && browser.Ctx == nil {
-		return fmt.Errorf("%s", info.Error)
+	browser.Session.engine.touch()
+	var pageCtx context.Context
+	for attempt := 0; pageCtx == nil; attempt++ {
+		browser.wake() // when it sleeps (idle.go)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-browser.Life.Done():
+			return fmt.Errorf("Browser tab is closed")
+		case <-browser.readyChan():
+		}
+		if pageCtx = browser.context(); pageCtx == nil {
+			if attempt == 0 && browser.isAsleep() { // it fell asleep meanwhile, or did not wake
+				continue
+			}
+			if info := browser.Snapshot(); info.Error != "" {
+				return fmt.Errorf("%s", info.Error)
+			}
+			return fmt.Errorf("Browser tab did not start")
+		}
 	}
 	select {
 	case browser.gate <- struct{}{}:
@@ -643,7 +735,7 @@ func (browser *Page) Run(ctx context.Context, actions ...chromedp.Action) error 
 		return fmt.Errorf("Browser tab is closed")
 	}
 	defer func() { <-browser.gate }()
-	operation, cancel := context.WithTimeout(browser.Ctx, 30*time.Second)
+	operation, cancel := context.WithTimeout(pageCtx, 30*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
@@ -699,9 +791,6 @@ func (browser *Page) wakeInput() {
 // inputLoop sends the user's input outside the commands' gate, so a slow
 // navigation or script never holds a click back.
 func (browser *Page) inputLoop() {
-	if browser.Ctx == nil {
-		return
-	}
 	for {
 		select {
 		case <-browser.Life.Done():
@@ -721,7 +810,12 @@ func (browser *Page) inputLoop() {
 			if action == nil {
 				break
 			}
-			ctx, cancel := context.WithTimeout(browser.Ctx, 5*time.Second)
+			pageCtx := browser.context()
+			if pageCtx == nil { // asleep: the input aimed at the last frame of a page that reloads
+				browser.wake()
+				continue
+			}
+			ctx, cancel := context.WithTimeout(pageCtx, 5*time.Second)
 			err := chromedp.Run(ctx, action)
 			cancel()
 			if err != nil && browser.Life.Err() == nil {
@@ -735,15 +829,17 @@ func (browser *Page) SetVisible(visible bool) {
 	browser.mu.Lock()
 	changed := browser.visible != visible
 	browser.visible = visible
+	if !visible && len(browser.phones) == 0 {
+		browser.nativeFrame = nil
+		browser.phoneFrame = nil
+	}
 	browser.mu.Unlock()
+	if visible {
+		browser.Session.engine.touch()
+		browser.wake() // when it sleeps (idle.go): it streams once awake
+	}
 	if changed {
-		select {
-		case <-browser.ready:
-			if browser.Ctx != nil {
-				go browser.stream()
-			}
-		default:
-		}
+		browser.restream()
 	}
 }
 
@@ -782,10 +878,13 @@ func (browser *Page) Close() {
 			defer cancel()
 			_ = native.Close(ctx, browser.Snapshot().ID)
 		}
+		browser.Session.mu.Lock()
 		browser.Session.refs--
-		if browser.Session.refs == 0 {
+		if browser.Session.refs <= 0 {
+			browser.Session.refs = 0
 			browser.Session.cancel()
 		}
+		browser.Session.mu.Unlock()
 		if browser.Session.engine.refs.Add(-1) == 0 {
 			go browser.Session.engine.stopIfIdle()
 		}
@@ -1191,8 +1290,8 @@ func browserKeyChord(text string) (string, []input.Modifier, error) {
 
 // mainLoading follows the loading of the page itself (not of its frames),
 // for the phone's progress bar.
-func (browser *Page) mainLoading(frame string, loading bool) {
-	if browser.Ctx == nil || frame != string(chromedp.FromContext(browser.Ctx).Target.TargetID) {
+func (browser *Page) mainLoading(ctx context.Context, frame string, loading bool) {
+	if frame != string(chromedp.FromContext(ctx).Target.TargetID) {
 		return
 	}
 	browser.mu.Lock()
@@ -1281,7 +1380,7 @@ func (engine *Engine) listen(root context.Context) {
 				}
 			}
 		case *target.EventTargetInfoChanged:
-			if value, ok := engine.Pages.Load(event.TargetInfo.TargetID); ok {
+			if value, ok := engine.Pages.Load(event.TargetInfo.TargetID); ok && value.(*Page).showing(event.TargetInfo.TargetID) {
 				browser := value.(*Page)
 				browser.change(func(info *Info) {
 					info.Title = event.TargetInfo.Title
@@ -1289,7 +1388,8 @@ func (engine *Engine) listen(root context.Context) {
 				})
 			}
 		case *target.EventTargetDestroyed:
-			if value, ok := engine.Pages.Load(event.TargetID); ok {
+			// A tab put to sleep (idle.go) is not closed: its Chrome is.
+			if value, ok := engine.Pages.Load(event.TargetID); ok && value.(*Page).showing(event.TargetID) {
 				closedBrowser := value.(*Page)
 				if closedBrowser.Life.Err() == nil && closedBrowser.OnClosed != nil {
 					closedBrowser.OnClosed()

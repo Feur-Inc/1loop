@@ -16,6 +16,11 @@ var FrameTimes func(sizes, paint, present time.Duration)
 // animation runner busy.)
 var TurnHook func()
 
+// ScreenRate is the fastest refresh rate of the screens, in Hz, once the
+// driver has asked them (0 before). (1loop: its work ring has one position
+// per frame shown, so that it turns without jerks.)
+var ScreenRate atomic.Int32
+
 // Refreshes counts the refreshes asked of objects (canvas.Refresh, which
 // widgets reach too), whether or not the object was found in a window.
 // (1loop: a window nothing was refreshed in has nothing new to show.)

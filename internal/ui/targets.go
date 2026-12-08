@@ -371,7 +371,7 @@ func (ui *desktopUI) sideChatOf(chat *conversation) sideChat {
 	}
 	return sideChat{
 		id: chat.ID, parent: parent, ended: ended, seen: seen,
-		title: chat.Title, folder: chat.Config.Workspace, scratch: chat.Config.InScratch(), running: chat.run != nil, selected: chat == ui.current,
+		title: chat.Title, folder: chat.Config.Workspace, scratch: chat.Config.InScratch(), running: chat.run != nil || chat.runningBackgroundTasks() > 0, selected: chat == ui.current,
 		status: status, blocked: blocked,
 		open:   func() { ui.openLocalChat(chat) },
 		window: window,

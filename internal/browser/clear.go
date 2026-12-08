@@ -27,8 +27,10 @@ func ClearData(engine *Engine) error {
 	var ctx context.Context
 	if engine != nil {
 		engine.Pages.Range(func(_, value any) bool {
-			if page := value.(*Page); page.Ctx != nil && page.Life.Err() == nil {
-				ctx = page.Ctx
+			if page := value.(*Page); page.Life.Err() == nil {
+				ctx = page.context()
+			}
+			if ctx != nil {
 				return false
 			}
 			return true

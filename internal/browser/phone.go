@@ -187,9 +187,12 @@ func (browser *Page) watch(lossless ...bool) (*phoneWatcher, func()) {
 
 // restream starts or stops the screencast for what now watches the page.
 func (browser *Page) restream() {
+	if browser.wanted() {
+		browser.wake() // when it sleeps (idle.go): it streams once awake
+	}
 	select {
-	case <-browser.ready:
-		if browser.Ctx != nil {
+	case <-browser.readyChan():
+		if browser.context() != nil {
 			go browser.stream()
 		}
 	default:

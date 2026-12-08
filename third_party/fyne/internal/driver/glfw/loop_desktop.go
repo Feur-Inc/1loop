@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver"
 
 	"github.com/go-gl/glfw/v3.3/glfw"
 )
@@ -20,6 +21,7 @@ func (d *gLDriver) initGLFW() {
 	initCursors()
 	glfw.SetMonitorCallback(func(*glfw.Monitor, glfw.PeripheralEvent) { screensChanged.Store(true) })
 	screensChanged.Store(true)
+	d.refreshRate() // known before the first window draws (driver.ScreenRate)
 }
 
 // The loop turns at the fastest refresh rate of the screens (1loop): at a
@@ -49,6 +51,7 @@ func (d *gLDriver) refreshRate() int {
 		rate = maxRefreshRate
 	}
 	screensRate = rate
+	driver.ScreenRate.Store(int32(rate))
 	return screensRate
 }
 

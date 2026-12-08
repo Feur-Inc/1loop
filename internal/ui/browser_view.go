@@ -68,6 +68,7 @@ func (panel *toolPanel) browserTabAttached(chat *conversation, info browser.Info
 	if panel.ui.browser == nil {
 		panel.ui.browser = browser.NewBrowserEngine(panel.ui.ctx)
 		panel.ui.browser.Scale = float64(panel.ui.window.Canvas().Scale())
+		panel.ui.browser.IdleTimeout = browser.DefaultIdleTimeout // its tabs sleep, Chrome closes
 	}
 	var session *browser.Session
 	for _, tab := range tabs {
@@ -306,11 +307,15 @@ func (view *browserView) changed(info browser.Info) {
 	} else if info.Status != "" {
 		view.status.Text = info.Status
 		view.status.Color = colMuted
+	} else if info.Waking {
+		view.status.Text = "Waking the browser: it closed while no tab was in use"
+		view.status.Color = colMuted
 	} else {
 		view.status.Text = fmt.Sprintf("%d × %d CSS px", info.Width, info.Height)
 		view.status.Color = colMuted
 	}
 	view.status.Refresh()
+	view.screen.setWaking(info.Waking)
 	view.screen.zoom.follow(info.URL)
 	view.screen.Refresh()
 	tabs := view.panel.tabs
@@ -409,6 +414,12 @@ type browserScreen struct {
 	zoomText         *canvas.Text
 	panning          bool
 	panFrom          fyne.Position
+	// While its browser starts again after sleeping (browser/idle.go), the
+	// tab's last frame stays, shaded, with the turning ring.
+	waking      *fyne.Container
+	wakingShade *canvas.Rectangle
+	wakingBadge *fyne.Container
+	wakingMark  *loopMark
 }
 
 func newBrowserScreen(view *browserView) *browserScreen {
@@ -421,8 +432,35 @@ func newBrowserScreen(view *browserView) *browserScreen {
 	screen.image.FillMode = canvas.ImageFillStretch
 	screen.modelCursor.Hide()
 	screen.zoomBadge, screen.zoomText = newZoomBadge(screen.resetZoom)
+	screen.wakingShade = canvas.NewRectangle(withAlpha(colBackground, 0.55))
+	screen.wakingBadge = container.NewStack()
+	screen.waking = container.NewWithoutLayout(screen.wakingShade, screen.wakingBadge)
+	screen.waking.Hide()
 	screen.ExtendBaseWidget(screen)
 	return screen
+}
+
+// setWaking shows or hides that the page's browser starts again.
+func (screen *browserScreen) setWaking(waking bool) {
+	if waking == screen.waking.Visible() {
+		return
+	}
+	if !waking {
+		screen.waking.Hide()
+		screen.wakingMark.setState("brand") // stops its animation
+		return
+	}
+	if screen.wakingMark == nil { // made the first time: each mark is redrawn on every accent change
+		screen.wakingMark = newLoopMark(22)
+		background := canvas.NewRectangle(colPopover)
+		background.StrokeColor, background.StrokeWidth, background.CornerRadius = colPopBorder, 1, rounded(16)
+		row := container.NewHBox(screen.wakingMark.image, container.NewCenter(textLine("Waking the browser…", 12, colText)))
+		screen.wakingBadge.Objects = []fyne.CanvasObject{background, padded(5, 5, 8, 14, row)}
+	}
+	screen.wakingShade.FillColor = withAlpha(colBackground, 0.55)
+	screen.waking.Show()
+	screen.wakingMark.setState("wait")
+	screen.Refresh()
 }
 
 // viewOnly: nothing reaches the page, while it is locked or zoomed.
@@ -437,7 +475,7 @@ func (screen *browserScreen) resetZoom() {
 }
 
 func (screen *browserScreen) CreateRenderer() fyne.WidgetRenderer {
-	return &browserScreenRenderer{screen: screen, objects: []fyne.CanvasObject{screen.background, screen.image, screen.modelCursor, screen.zoomBadge}}
+	return &browserScreenRenderer{screen: screen, objects: []fyne.CanvasObject{screen.background, screen.image, screen.modelCursor, screen.zoomBadge, screen.waking}}
 }
 
 type browserScreenRenderer struct {
@@ -476,6 +514,11 @@ func (renderer *browserScreenRenderer) Layout(size fyne.Size) {
 		screen.modelCursor.Move(screen.cursorTarget())
 	}
 	placeZoomBadge(screen.zoomBadge, screen.zoomText, &screen.zoom, size)
+	screen.waking.Resize(size)
+	screen.wakingShade.Resize(size)
+	badge := screen.wakingBadge.MinSize()
+	screen.wakingBadge.Resize(badge)
+	screen.wakingBadge.Move(fyne.NewPos((size.Width-badge.Width)/2, (size.Height-badge.Height)/2))
 	width, height := max(240, min(3840, int(size.Width))), max(200, min(2160, int(size.Height)))
 	ratio := float64(screen.view.window.Canvas().Scale())
 	if ratio != info.PixelRatio || (info.Adaptive && (width != info.Width || height != info.Height)) {

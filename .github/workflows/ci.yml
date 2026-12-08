@@ -270,6 +270,10 @@ jobs:
           { yes || true; } | "$sdkmanager" --licenses >/dev/null
           "$sdkmanager" --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370' >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          # Maven Central limits GitHub's shared machines: Gradle reads
+          # Google's copy of it first (every build of this job).
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/maven-central-mirror.init.gradle.kts ~/.gradle/init.d/
 
       # Every build makes the debug app, signed with the shared debug key of
       # the repository; a beta also makes the release app (next step).

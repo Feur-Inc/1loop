@@ -43,6 +43,7 @@ import (
 	"1loop/internal/crash"
 	"1loop/internal/discord"
 	"1loop/internal/extensions"
+	"1loop/internal/ipc"
 	"1loop/internal/keyring"
 	"1loop/internal/loopy"
 	"1loop/internal/platform"
@@ -340,7 +341,8 @@ type desktopApp struct {
 	shutdown         context.CancelFunc
 	plan             agent.PlanUsage          // Claude Code connection: the subscription windows in use
 	claudeOffered    bool                     // the Claude Code connection was proposed once
-	remote           *remoteServer            // the phone remote, nil when off
+	remote           *remoteServer            // the phone remote and IPC event hub
+	ipcServer        *ipc.Server              // local IPC socket + token (ipc.go)
 	links            []*serverLink            // the paired servers, each followed for the sidebar (target_link.go)
 	home             string                   // the browser client's own server, the page's origin; "" on the desktop
 	serverProjects   map[string][]string      // their projects as last listed, by address: listed while it does not answer
@@ -526,6 +528,7 @@ func runDesktop(backend *agent.App, root, asked string) {
 		ui.startTray(a)
 		benchMark("tray started")
 		ui.startRemote()
+		ui.startIPC()
 		ui.wakeLoopy() // its routines go on
 		ui.linkLoopy()
 		ui.linkServers()
@@ -716,6 +719,7 @@ func (ui *desktopUI) release() {
 		}
 	}
 	ui.panel.dispose()
+	ui.ipcServer.Close()
 	ui.remote.close()
 	extensions.Servers.CloseAll() // the MCP servers 1loop started
 	ui.mark.stop()
@@ -1509,6 +1513,15 @@ func (ui *desktopUI) runStarted(chat *conversation, run *chatRun) {
 	chat.run = run
 	chat.failed = false
 	ui.remote.metaChanged(chat)
+	if ui.remote != nil {
+		ui.remote.broadcast("turn_start", ipc.TurnStartEvent{
+			Chat:      chat.ID,
+			Title:     chat.Title,
+			Workspace: chat.Config.Workspace,
+			Model:     chat.Config.Model,
+			Effort:    chat.Config.Effort,
+		})
+	}
 	if parent := ui.parentOf(chat); parent != nil { // its state in the parent's Tasks
 		ui.panel.todoChanged(parent)
 	}
@@ -1535,6 +1548,20 @@ func (ui *desktopUI) runEnded(chat *conversation, ended string) {
 		defer close(run.ended)
 	}
 	ui.remote.metaChanged(chat)
+	if ui.remote != nil {
+		status := ended
+		if run != nil && !run.stopped && ended == "stopped" {
+			status = "failed"
+		}
+		ui.remote.broadcast("turn_end", ipc.TurnEndEvent{
+			Chat:        chat.ID,
+			Title:       chat.Title,
+			Workspace:   chat.Config.Workspace,
+			Ended:       status,
+			Paused:      run != nil && run.paused,
+			LastMessage: lastChatMessage(chat),
+		})
+	}
 	ui.syncPresence()
 	ui.staleAccountLimits(chat.Config.ConnectionID)
 	ui.loopyEnded(chat, ended) // a coding task Loopy handed over
@@ -2191,6 +2218,16 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 		if chat.run != nil {
 			chat.run.approval = dialog
 			ui.remote.metaChanged(chat)
+			if ui.remote != nil {
+				ui.remote.broadcast("approval", ipc.PendingApproval{
+					ID:        id,
+					Chat:      chat.ID,
+					ChatTitle: chat.Title,
+					Title:     title,
+					Preview:   preview,
+					Review:    review,
+				})
+			}
 			ui.syncTray()
 		}
 	}

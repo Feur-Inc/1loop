@@ -33,6 +33,14 @@ func (*Painter) Paint(c fyne.Canvas) image.Image {
 			scale.ToScreenCoordinate(c, w),
 			scale.ToScreenCoordinate(c, h),
 		)
+		// A shape laid out smaller than its padding has a negative size: it
+		// shows nothing, and rasterizing it panics (1loop, see 1LOOP.md).
+		switch obj.(type) {
+		case *canvas.Rectangle, *canvas.Circle, *canvas.Arc, *canvas.Polygon:
+			if size := obj.Size(); size.Width < 0 || size.Height < 0 {
+				return false
+			}
+		}
 		switch o := obj.(type) {
 		case *canvas.Image:
 			drawImage(c, o, pos, base, clip)

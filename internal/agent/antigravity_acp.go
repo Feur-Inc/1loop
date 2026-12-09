@@ -299,9 +299,11 @@ type acpPermissionParams struct {
 type acpPromptResult struct {
 	StopReason string `json:"stopReason"`
 	Usage      *struct {
-		InputTokens      int `json:"inputTokens"`
-		OutputTokens     int `json:"outputTokens"`
-		CachedReadTokens int `json:"cachedReadTokens"`
+		InputTokens       int `json:"inputTokens"`
+		OutputTokens      int `json:"outputTokens"`
+		CachedReadTokens  int `json:"cachedReadTokens"`
+		CachedWriteTokens int `json:"cachedWriteTokens"`
+		ThoughtTokens     int `json:"thoughtTokens"`
 	} `json:"usage,omitempty"`
 }
 
@@ -1029,7 +1031,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			var pr acpPromptResult
 			_ = json.Unmarshal(res.raw, &pr)
 			if pr.Usage != nil {
-				recordUsage(cfg, spentTokens{tokens: usageTokens(pr.Usage.InputTokens, pr.Usage.OutputTokens, pr.Usage.CachedReadTokens)})
+				tokens := usageTokens(pr.Usage.InputTokens, pr.Usage.OutputTokens, pr.Usage.CachedReadTokens)
+				tokens.CacheWrite = pr.Usage.CachedWriteTokens
+				tokens.Reasoning = pr.Usage.ThoughtTokens
+				recordUsage(cfg, spentTokens{tokens: tokens})
 			}
 			flushText()
 			if pr.StopReason == "cancelled" {

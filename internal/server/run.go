@@ -123,6 +123,7 @@ func Main() {
 	}
 	server.shutdown = stop
 	server.webDir = *webDir
+	go func() { _, _ = server.prices.Sync(ctx) }()
 	if err := server.useStartupMachines(startupMachines); err != nil {
 		log.Fatal(err)
 	}

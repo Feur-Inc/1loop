@@ -89,5 +89,16 @@ func Handlers(ledger *Ledger, prices *Prices, names Names, disabled func(connect
 			}
 			core.WriteJSON(w, 200, prices.Table(ledger.Models()))
 		},
+		"POST /api/usage/prices/refresh": func(w http.ResponseWriter, r *http.Request) {
+			updated, err := prices.Refresh(r.Context())
+			if err != nil {
+				core.Fail(w, 502, err.Error())
+				return
+			}
+			if updated && changed != nil {
+				changed()
+			}
+			core.WriteJSON(w, 200, prices.Table(ledger.Models()))
+		},
 	}
 }

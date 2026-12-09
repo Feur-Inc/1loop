@@ -99,8 +99,10 @@ func TestAntigravityViewsPictures(t *testing.T) {
 		if !strings.Contains(agyProfileFiles[profile+".md"], "view_file") {
 			t.Errorf("%s: view_file is not offered", profile)
 		}
-		if action, _, _ := acpPermissionDecision(Config{}, profile, "view_file", json.RawMessage(`{"Path":"/x.png"}`)); action != acpPermAllow {
-			t.Errorf("%s: view_file is not allowed: %v", profile, action)
+		for _, name := range []string{"view_file", "read_file"} { // read_file: how agy asks for a read outside the workspace
+			if action, _, _ := acpPermissionDecision(Config{}, profile, name, json.RawMessage(`{"Path":"/x.png"}`)); action != acpPermAllow {
+				t.Errorf("%s: %s is not allowed: %v", profile, name, action)
+			}
 		}
 	}
 	dir := t.TempDir()

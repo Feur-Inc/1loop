@@ -413,7 +413,7 @@ func acpPermissionDecision(cfg Config, profile, rawName string, input json.RawMe
 		return acpPermDeny, "", ""
 	}
 	switch rawName {
-	case "search_web", "view_file": // as Claude Code's WebSearch and Read
+	case "search_web", "view_file", "read_file": // as Claude Code's WebSearch and Read; agy asks for view_file's reads outside the workspace as read_file
 		return acpPermAllow, "", ""
 	case "run_command":
 		if profile != agyProfileLocal {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,101 @@ func TestAgyIsolatedArgsAndProfiles(t *testing.T) {
 	// Second call must be idempotent.
 	if _, err := agyIsolatedArgs(agyProfileRemote); err != nil {
 		t.Fatalf("second agyIsolatedArgs failed: %v", err)
+	}
+}
+
+func TestEnsureAgyAppDataLinksHostAuthDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory symlinks require elevated privileges on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	src := filepath.Join(home, ".gemini", "antigravity-cli")
+
+	// Without ~/.gemini/antigravity-cli, ensureAgyProfiles still succeeds,
+	// writes .migrated, and creates no broken symlink.
+	geminiMissingSrc := filepath.Join(t.TempDir(), "antigravity")
+	if err := ensureAgyProfiles(geminiMissingSrc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(geminiMissingSrc, "config", ".migrated")); err != nil {
+		t.Fatalf("missing .migrated marker: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(geminiMissingSrc, "antigravity-cli")); !os.IsNotExist(err) {
+		t.Fatalf("expected no antigravity-cli entry when source does not exist, got err=%v", err)
+	}
+
+	// Create ~/.gemini/antigravity-cli as if the user signed in via `agy`.
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh isolated dir gets symlinked to ~/.gemini/antigravity-cli.
+	fresh := filepath.Join(t.TempDir(), "antigravity")
+	if err := ensureAgyProfiles(fresh); err != nil {
+		t.Fatal(err)
+	}
+	gotTarget, err := os.Readlink(filepath.Join(fresh, "antigravity-cli"))
+	if err != nil {
+		t.Fatalf("expected antigravity-cli symlink: %v", err)
+	}
+	if gotTarget != src {
+		t.Fatalf("symlink target = %q, want %q", gotTarget, src)
+	}
+
+	// Upgrade path: an empty antigravity-cli dir left behind by failed headless
+	// auth is replaced with the symlink.
+	stale := filepath.Join(t.TempDir(), "antigravity")
+	staleApp := filepath.Join(stale, "antigravity-cli")
+	for _, sub := range []string{"conversations", "brain", "log"} {
+		if err := os.MkdirAll(filepath.Join(staleApp, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(staleApp, "installation_id"), []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureAgyProfiles(stale); err != nil {
+		t.Fatal(err)
+	}
+	gotTarget, err = os.Readlink(filepath.Join(stale, "antigravity-cli"))
+	if err != nil || gotTarget != src {
+		t.Fatalf("stale empty dir not replaced with symlink: target=%q err=%v", gotTarget, err)
+	}
+
+	// Non-empty dir with saved conversations is preserved untouched.
+	withConv := filepath.Join(t.TempDir(), "antigravity")
+	convFile := filepath.Join(withConv, "antigravity-cli", "conversations", "sess-1.pb")
+	if err := os.MkdirAll(filepath.Dir(convFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(convFile, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureAgyProfiles(withConv); err != nil {
+		t.Fatal(err)
+	}
+	if linfo, err := os.Lstat(filepath.Join(withConv, "antigravity-cli")); err != nil || linfo.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("non-empty dir with conversations should not be replaced: err=%v mode=%v", err, linfo)
+	}
+	if _, err := os.Stat(convFile); err != nil {
+		t.Fatalf("conversation file was lost: %v", err)
+	}
+
+	// Non-empty dir with its own token is also preserved untouched.
+	withToken := filepath.Join(t.TempDir(), "antigravity")
+	tokenFile := filepath.Join(withToken, "antigravity-cli", "antigravity-oauth-token")
+	if err := os.MkdirAll(filepath.Dir(tokenFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureAgyProfiles(withToken); err != nil {
+		t.Fatal(err)
+	}
+	if linfo, err := os.Lstat(filepath.Join(withToken, "antigravity-cli")); err != nil || linfo.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("dir with own token should not be replaced: err=%v mode=%v", err, linfo)
 	}
 }
 

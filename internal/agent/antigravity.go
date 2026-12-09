@@ -310,7 +310,10 @@ func agyGeminiDir() (string, error) {
 }
 
 // ensureAgyProfiles writes 1loop's isolated agy agent profiles idempotently
-// and atomically inside geminiDir/config/agents.
+// and atomically inside geminiDir/config/agents, and links
+// geminiDir/antigravity-cli to ~/.gemini/antigravity-cli so agy acp keeps
+// access to its own sign-in token on headless systems without a keyring while
+// geminiDir/config stays isolated from ~/.gemini/config customizations.
 func ensureAgyProfiles(geminiDir string) error {
 	agyProfilesMu.Lock()
 	defer agyProfilesMu.Unlock()
@@ -355,7 +358,72 @@ func ensureAgyProfiles(geminiDir string) error {
 			}
 		}
 	}
+	ensureAgyAppData(geminiDir)
 	return nil
+}
+
+// ensureAgyAppData links geminiDir/antigravity-cli to the user's own
+// ~/.gemini/antigravity-cli so agy acp can load its file-based OAuth token on
+// headless systems without a D-Bus keyring (and resume pre-existing agy
+// conversations), while geminiDir/config stays isolated from ~/.gemini/config.
+// Pre-creating geminiDir/config/.migrated prevents agy's startup migration
+// from copying legacy files out of antigravity-cli into the isolated config.
+func ensureAgyAppData(geminiDir string) {
+	migrated := filepath.Join(geminiDir, "config", ".migrated")
+	if _, err := os.Lstat(migrated); os.IsNotExist(err) {
+		if f, err := os.OpenFile(migrated, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	src := filepath.Join(home, ".gemini", "antigravity-cli")
+	if info, err := os.Stat(src); err != nil || !info.IsDir() {
+		return
+	}
+	dst := filepath.Join(geminiDir, "antigravity-cli")
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return
+	}
+	if linfo, err := os.Lstat(dst); err == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return
+		}
+		// Upgrade from earlier isolated-dir runs that failed auth and left an
+		// empty antigravity-cli directory behind: only replace it when it has
+		// no token and no saved conversations or brain state.
+		if !linfo.IsDir() || !isEmptyAgyAppData(dst) {
+			return
+		}
+		if err := os.RemoveAll(dst); err != nil {
+			platform.Devf("agy", "cannot replace empty %s with symlink to %s: %v", dst, src, err)
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
+	if err := os.Symlink(src, dst); err != nil {
+		platform.Devf("agy", "cannot link %s to %s: %v", dst, src, err)
+	}
+}
+
+func isEmptyAgyAppData(dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, "antigravity-oauth-token")); !os.IsNotExist(err) {
+		return false
+	}
+	for _, sub := range []string{"conversations", "brain"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err == nil && len(entries) > 0 {
+			return false
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
 }
 
 // agyIsolatedArgs prepares 1loop's isolated --gemini-dir and returns the ACP

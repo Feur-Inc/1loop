@@ -191,3 +191,10 @@ shows every change.
   once the app runs is started at once; before, only `runGL` started it,
   so 1loop had to make the tray (its hidden window and GL context,
   ~100 ms) before the first frame.
+- `internal/painter/software/painter.go`: the CPU painter skips a
+  rectangle, circle, arc or polygon whose size is negative (a layout gives
+  one to a shape narrower than its padding, the composer's box among them,
+  while a window is still being laid out). It shows nothing, and the
+  rasterizer cut its buffer at width × height: "slice bounds out of range
+  [:-3102]" when a test captured a window then (1loop's tests, the CPU
+  painter only; the GL painter draws them with shaders).

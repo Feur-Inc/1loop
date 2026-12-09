@@ -29,6 +29,11 @@ type updateState struct {
 	installer bool   // an installation is running
 }
 
+// checkRelease reads the release page's manifest. Tests replace it
+// (main_test.go): a real check from a test finds every release newer than
+// "dev" and opens its dialog in whatever test runs then.
+var checkRelease = update.Check
+
 // watchUpdates checks shortly after start, then every six hours.
 func (ui *desktopUI) watchUpdates() {
 	go func() {
@@ -59,7 +64,7 @@ func (ui *desktopUI) checkUpdates(done func()) {
 	go func() {
 		ctx, cancel := context.WithTimeout(ui.ctx, 30*time.Second)
 		defer cancel()
-		status, manifest := update.Check(ctx, "desktop")
+		status, manifest := checkRelease(ctx, "desktop")
 		fyne.Do(func() {
 			ui.updates.checking = false
 			ui.updates.status, ui.updates.manifest, ui.updates.checked = status, manifest, time.Now()

@@ -12,12 +12,13 @@ import (
 	"testing"
 
 	"1loop/internal/platform"
+	"1loop/internal/testhome"
 )
 
 // The test binary is the sandbox helper too, as 1loop is.
 func TestMain(m *testing.M) {
 	platform.SandboxMain()
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m))
 }
 
 // autoShell runs the shell tool in Auto mode with a reviewer that records

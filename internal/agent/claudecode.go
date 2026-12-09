@@ -1159,9 +1159,18 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					emit("session", claudeSessionRef(cfg.ClaudeHome, claudeEventValue.SessionID))
 				}
 			case "status":
-				if claudeEventValue.Status == "requesting" {
+				switch {
+				case claudeEventValue.Status == "requesting":
 					idle = false
 					status.set(Activity{State: "wait"})
+				case claudeEventValue.Status == "compacting":
+					// Claude Code says when it starts compacting, automatically or
+					// on /compact: the chat shows it while it lasts, not only the
+					// "Context compacted" note once it is over.
+					idle = false
+					status.set(Activity{State: "compact"})
+				case claudeEventValue.Status == "" && status.last.State == "compact":
+					status.set(Activity{State: "wait"}) // the compaction is over
 				}
 			case "api_retry":
 				emit("notice", "Claude Code is retrying the request…")

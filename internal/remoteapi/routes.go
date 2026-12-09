@@ -122,6 +122,7 @@ var PhoneRoutes = []string{
 	"POST /api/sync/export",
 	"POST /api/sync/import",
 	"POST /api/usage/prices",
+	"POST /api/usage/prices/refresh",
 	"POST /api/wrap-up",
 }
 

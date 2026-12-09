@@ -4,11 +4,13 @@ package usage
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"1loop/internal/core"
 )
@@ -29,7 +31,7 @@ func (price Price) Cost(tokens Tokens) float64 {
 
 // PricesAsOf is when the shipped table was last checked against the
 // providers' price pages.
-const PricesAsOf = "2026-11"
+const PricesAsOf = "2026-12"
 
 // shipped are the API list prices 1loop knows, by model as Key spells it.
 // A model matches the longest entry it starts with, so a dated or suffixed
@@ -50,7 +52,7 @@ var shipped = map[string]Price{
 	"claude-opus-4-1":   {15, 75, 1.5, 18.75},
 	"claude-opus-4":     {15, 75, 1.5, 18.75},
 	"claude-3-opus":     {15, 75, 1.5, 18.75},
-	"claude-sonnet-5-5": {2, 10, 0.2, 2.5},
+	"claude-sonnet-5-5": {2, 10, 0.1, 2.5},
 	"claude-sonnet-5":   {2, 10, 0.2, 2.5},
 	"claude-sonnet-4":   {3, 15, 0.3, 3.75},
 	"claude-3-7-sonnet": {3, 15, 0.3, 3.75},
@@ -76,7 +78,19 @@ var shipped = map[string]Price{
 	"o3-mini":            {1.1, 4.4, 0.55, 0},
 	"o4-mini":            {1.1, 4.4, 0.275, 0},
 	// Google (prompts up to 200k tokens)
+	"gemini-4-argon":        {4, 20, 0.2, 0},
+	"gemini-4-carbon":       {4, 20, 0.2, 0},
+	"gemini-4-neon":         {3, 15, 0.15, 0},
+	"gemini-4-hydrogen":     {1.5, 7.5, 0.075, 0},
+	"gemini-3-8-flash":      {0.75, 3.75, 0.075, 0},
+	"gemini-3-7-flash":      {0.75, 3.75, 0.075, 0},
+	"gemini-3-6-flash":      {0.75, 3.75, 0.075, 0},
+	"gemini-3-5-flash":      {1.5, 9, 0.15, 0},
+	"gemini-3-5-flash-lite": {0.3, 2.5, 0.03, 0},
+	"gemini-3-1-pro":        {2, 12, 0.2, 0},
+	"gemini-3-1-flash-lite": {0.25, 1.5, 0.025, 0},
 	"gemini-3-pro":          {2, 12, 0.2, 0},
+	"gemini-3-flash":        {0.5, 3, 0.05, 0},
 	"gemini-2-5-pro":        {1.25, 10, 0.125, 0},
 	"gemini-2-5-flash":      {0.3, 2.5, 0.03, 0},
 	"gemini-2-5-flash-lite": {0.1, 0.4, 0.01, 0},
@@ -121,8 +135,8 @@ func Billing(provider string) string {
 	return "api"
 }
 
-// Prices are the shipped table with the user's own prices over it, kept
-// beside the ledger.
+// Prices are the automatic public directory and shipped fallback table with
+// the user's own prices over them, kept beside the ledger.
 type Prices struct {
 	mu        sync.Mutex
 	path      string
@@ -131,15 +145,35 @@ type Prices struct {
 	// a compatible API that says them), by model id exactly as called:
 	// "deepseek/deepseek-chat-v3:free" is not "deepseek/deepseek-chat-v3".
 	catalog map[string]Price
+	// directory are the official API list prices synced automatically from
+	// models.dev (directory.go), keyed by Key(model), cached on disk so past
+	// and future calls stay priced offline too.
+	directory        map[string]Price
+	directoryAsOf    string
+	directoryAt      time.Time
+	directoryETag    string
+	directoryAttempt time.Time
+	directoryURL     string
+	httpClient       *http.Client
+	syncing          bool
 }
 
-// OpenPrices reads the user's prices at path.
+// OpenPrices reads the user's prices and cached price catalogs at path.
 func OpenPrices(path string) *Prices {
-	prices := &Prices{path: path, overrides: map[string]Price{}, catalog: map[string]Price{}}
+	prices := &Prices{
+		path:      path,
+		overrides: map[string]Price{},
+		catalog:   map[string]Price{},
+		directory: map[string]Price{},
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		var saved struct {
-			Overrides map[string]Price `json:"overrides"`
-			Catalog   map[string]Price `json:"catalog"`
+			Overrides     map[string]Price `json:"overrides"`
+			Catalog       map[string]Price `json:"catalog"`
+			Directory     map[string]Price `json:"directory"`
+			DirectoryAsOf string           `json:"directoryAsOf"`
+			DirectoryAt   time.Time        `json:"directoryAt"`
+			DirectoryETag string           `json:"directoryETag"`
 		}
 		if json.Unmarshal(data, &saved) == nil {
 			for model, price := range saved.Overrides {
@@ -148,17 +182,54 @@ func OpenPrices(path string) *Prices {
 			for model, price := range saved.Catalog {
 				prices.catalog[catalogKey(model)] = price
 			}
+			for model, price := range saved.Directory {
+				if key := Key(model); key != "" && validPrice(price) {
+					prices.directory[key] = price
+				}
+			}
+			prices.directoryAsOf = saved.DirectoryAsOf
+			prices.directoryAt = saved.DirectoryAt
+			prices.directoryETag = saved.DirectoryETag
 		}
 	}
 	return prices
 }
 
-// For finds a model's price: the most specific entry of the user's and
-// the shipped table, the user's on a tie; ok is false for a model 1loop
-// does not know, which is shown in tokens only.
+// AsOf describes when the active list prices were last updated: the synced
+// models.dev date when cached, else PricesAsOf for the shipped fallback table.
+func (prices *Prices) AsOf() string {
+	if prices != nil {
+		prices.mu.Lock()
+		asOf := prices.directoryAsOf
+		prices.mu.Unlock()
+		if asOf != "" {
+			return asOf
+		}
+	}
+	return PricesAsOf
+}
+
+// For finds a model's price: the most specific entry of the user's,
+// the synced directory and the shipped table, the user's on a tie; ok is
+// false for a model 1loop does not know, which is shown in tokens only.
 func (prices *Prices) For(model string) (price Price, ok bool) {
 	price, _, ok = prices.listed(model)
 	return price, ok
+}
+
+// listPrice finds the best automatic/shipped list price for key, ignoring
+// user overrides. The synced directory wins over shipped on a tie.
+func (prices *Prices) listPrice(key string) (string, Price, bool) {
+	entry, price, ok := match(shipped, key)
+	if prices != nil {
+		prices.mu.Lock()
+		dirEntry, dirPrice, dirFound := match(prices.directory, key)
+		prices.mu.Unlock()
+		if dirFound && len(dirEntry) >= len(entry) {
+			entry, price, ok = dirEntry, dirPrice, true
+		}
+	}
+	return entry, price, ok
 }
 
 // listed is For with where the price comes from: "yours" or "list".
@@ -167,7 +238,7 @@ func (prices *Prices) listed(model string) (Price, string, bool) {
 	if key == "" {
 		return Price{}, "", false
 	}
-	entry, price, ok := match(shipped, key)
+	entry, price, ok := prices.listPrice(key)
 	if prices != nil {
 		prices.mu.Lock()
 		own, ownPrice, found := match(prices.overrides, key)
@@ -281,10 +352,26 @@ func (prices *Prices) Set(model string, price *Price) error {
 	return prices.save()
 }
 
-// save writes the user's prices and the providers' listed ones.
+// save writes the user's prices, provider catalogs, and synced directory.
 func (prices *Prices) save() error {
 	prices.mu.Lock()
-	data, _ := json.MarshalIndent(map[string]any{"overrides": prices.overrides, "catalog": prices.catalog}, "", "  ")
+	payload := map[string]any{
+		"overrides": prices.overrides,
+		"catalog":   prices.catalog,
+	}
+	if len(prices.directory) > 0 {
+		payload["directory"] = prices.directory
+	}
+	if prices.directoryAsOf != "" {
+		payload["directoryAsOf"] = prices.directoryAsOf
+	}
+	if !prices.directoryAt.IsZero() {
+		payload["directoryAt"] = prices.directoryAt
+	}
+	if prices.directoryETag != "" {
+		payload["directoryETag"] = prices.directoryETag
+	}
+	data, _ := json.MarshalIndent(payload, "", "  ")
 	path := prices.path
 	prices.mu.Unlock()
 	if path == "" {
@@ -345,8 +432,8 @@ func (prices *Prices) Table(used []string) []PriceRow {
 			}
 		}
 		prices.mu.Unlock()
-		if shippedPrice, ok := Shipped(key); ok && row.Custom {
-			row.Shipped = &shippedPrice
+		if _, listPrice, ok := prices.listPrice(key); ok && row.Custom {
+			row.Shipped = &listPrice
 		}
 		rows = append(rows, row)
 	}

@@ -80,3 +80,27 @@ func TestUsageRemovedConnections(t *testing.T) {
 		t.Errorf("by model %+v", model.Totals)
 	}
 }
+
+func TestRowDetailShowsCacheHitRate(t *testing.T) {
+	withCache := usage.Row{
+		Detail: "Subscription: what the API would cost",
+		Totals: usage.Totals{
+			Calls:  10,
+			Tokens: usage.Tokens{Input: 50_000, Output: 5_000, CacheRead: 950_000},
+		},
+	}
+	got := rowDetail(withCache)
+	if want := "Subscription: what the API would cost · 1M tokens · 95% cached · 10 calls"; got != want {
+		t.Fatalf("rowDetail(withCache) = %q, want %q", got, want)
+	}
+	noCache := usage.Row{
+		Detail: "API list price",
+		Totals: usage.Totals{
+			Calls:  1,
+			Tokens: usage.Tokens{Input: 1000, Output: 500},
+		},
+	}
+	if got := rowDetail(noCache); got != "API list price · 1.5k tokens · 1 call" {
+		t.Fatalf("rowDetail(noCache) = %q", got)
+	}
+}

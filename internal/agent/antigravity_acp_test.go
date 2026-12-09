@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"1loop/internal/usage"
 )
 
 // fakeAgyACP puts a Python-backed fake `agy` on PATH that implements the
@@ -157,7 +160,7 @@ for line in sys.stdin:
         send({
             "jsonrpc": "2.0",
             "id": pending_prompt_id,
-            "result": {"stopReason": "end_turn", "usage": {"inputTokens": 42, "outputTokens": 5, "cachedReadTokens": 10}},
+            "result": {"stopReason": "end_turn", "usage": {"inputTokens": 42, "outputTokens": 5, "cachedReadTokens": 10, "cachedWriteTokens": 3, "thoughtTokens": 2}},
         })
 `
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o755); err != nil {
@@ -175,7 +178,7 @@ func TestRunAntigravityACPApprovesInSession(t *testing.T) {
 	backend := &App{Approvals: map[string]chan ApprovalAnswer{}}
 	var events []string
 	var session, delta string
-	var usage int
+	var usedTokens int
 	emit := func(kind string, value any) {
 		events = append(events, kind)
 		switch kind {
@@ -186,19 +189,29 @@ func TestRunAntigravityACPApprovesInSession(t *testing.T) {
 		case "delta":
 			delta += value.(string)
 		case "usage":
-			usage = value.(int)
+			usedTokens = value.(int)
 		}
 	}
+	ledger := usage.Open("")
 	cfg := Config{
 		Provider:         "antigravity",
 		Model:            "gemini-4-neon",
 		Effort:           "medium",
 		Workspace:        t.TempDir(),
 		UserInstructions: "Be concise.",
+		Usage:            &UsageTag{Ledger: ledger, Chat: "c1"},
 	}
 	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
 	if err := backend.runAntigravity(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit); err != nil {
 		t.Fatal(err)
+	}
+	recs := ledger.Between(time.Time{}, time.Time{})
+	if len(recs) != 1 {
+		t.Fatalf("ledger records = %d, want 1", len(recs))
+	}
+	tok := recs[0].Tokens
+	if tok.Input != 42 || tok.Output != 5 || tok.CacheRead != 10 || tok.CacheWrite != 3 || tok.Reasoning != 2 {
+		t.Fatalf("recorded tokens = %+v, want {42 5 10 3 2}", tok)
 	}
 	if session != "agy:acp-sess-1" {
 		t.Fatalf("session = %q, want agy:acp-sess-1", session)
@@ -206,8 +219,8 @@ func TestRunAntigravityACPApprovesInSession(t *testing.T) {
 	if delta != "Found a.txt" {
 		t.Fatalf("delta = %q, want Found a.txt", delta)
 	}
-	if usage != 42 {
-		t.Fatalf("usage = %d, want 42", usage)
+	if usedTokens != 42 {
+		t.Fatalf("usage = %d, want 42", usedTokens)
 	}
 	raw, _ := os.ReadFile(logPath)
 	logText := string(raw)

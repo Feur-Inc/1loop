@@ -171,7 +171,7 @@ func Build(ledger *Ledger, prices *Prices, names Names, query Query, now time.Ti
 		query.Offset = 0
 	}
 	from, to, label := Range(query.Period, query.Offset, now)
-	report := Report{Query: query, Label: label, From: from, To: to, AsOf: PricesAsOf}
+	report := Report{Query: query, Label: label, From: from, To: to, AsOf: prices.AsOf()}
 	keep := func(record Record) bool { return query.Chat == "" || record.Chat == query.Chat }
 	rows := map[string]*Row{}
 	for _, record := range ledger.Between(from, to) {

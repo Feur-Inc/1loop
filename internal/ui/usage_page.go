@@ -46,6 +46,7 @@ type usageSource interface {
 	report(ctx context.Context, query usage.Query) (usage.Report, error)
 	priceTable(ctx context.Context) ([]usage.PriceRow, error)
 	setPrice(ctx context.Context, model string, price *usage.Price) error
+	refreshPrices(ctx context.Context) ([]usage.PriceRow, error)
 }
 
 func (ui *desktopUI) usageSource() usageSource {
@@ -71,6 +72,13 @@ func (local localUsage) priceTable(context.Context) ([]usage.PriceRow, error) {
 
 func (local localUsage) setPrice(_ context.Context, model string, price *usage.Price) error {
 	return local.ui.prices.Set(model, price)
+}
+
+func (local localUsage) refreshPrices(ctx context.Context) ([]usage.PriceRow, error) {
+	if _, err := local.ui.prices.Refresh(ctx); err != nil {
+		return nil, err
+	}
+	return local.ui.prices.Table(local.ui.usage.Models()), nil
 }
 
 // usageNames names the chats and connections the ledger keeps by id.
@@ -115,6 +123,11 @@ func (server serverUsage) priceTable(ctx context.Context) (rows []usage.PriceRow
 
 func (server serverUsage) setPrice(ctx context.Context, model string, price *usage.Price) error {
 	return server.remote.client.json(ctx, "POST", "/api/usage/prices", map[string]any{"model": model, "price": price}, nil)
+}
+
+func (server serverUsage) refreshPrices(ctx context.Context) (rows []usage.PriceRow, err error) {
+	err = server.remote.client.json(ctx, "POST", "/api/usage/prices/refresh", nil, &rows)
+	return rows, err
 }
 
 // usagePage is the page while it is open.
@@ -170,6 +183,16 @@ func (page *usagePage) pick() {
 	page.where.Refresh()
 	page.load()
 	if _, local := page.source.(localUsage); local {
+		// Sync the public price directory if stale so new models get automatic
+		// API prices and past calls re-price live.
+		go func() {
+			if changed, err := ui.prices.Sync(ui.ctx); err == nil && changed {
+				fyne.Do(func() {
+					ui.usageChanged()
+					page.load()
+				})
+			}
+		}()
 		// The subscriptions' windows as they are now, for their pace; a
 		// server reads its own when asked for the report.
 		for _, conn := range ui.connectionsList {
@@ -487,17 +510,22 @@ func share(row, total usage.Totals) float64 {
 	return 0
 }
 
-// rowDetail is a row's second line: what it is, its tokens and calls.
+// rowDetail is a row's second line: what it is, its tokens, cache hit rate
+// when cached reads occurred, and calls.
 func rowDetail(row usage.Row) string {
 	parts := []string{}
 	if row.Detail != "" {
 		parts = append(parts, row.Detail)
 	}
+	parts = append(parts, core.CompactCount(row.Total())+" tokens")
+	if read := row.Input + row.CacheRead + row.CacheWrite; read > 0 && row.CacheRead > 0 {
+		parts = append(parts, usage.Percent(100*float64(row.CacheRead)/float64(read))+" cached")
+	}
 	calls := fmt.Sprintf("%d calls", row.Calls)
 	if row.Calls == 1 {
 		calls = "1 call"
 	}
-	return strings.Join(append(parts, core.CompactCount(row.Total())+" tokens", calls), " · ")
+	return strings.Join(append(parts, calls), " · ")
 }
 
 // shareRow is a breakdown row: its name and detail, a bar of its share of
@@ -689,7 +717,9 @@ func (page *usagePage) openPrices() {
 	ui := page.ui
 	body := container.NewVBox(note("Loading…"))
 	var refresh func()
-	show := func(rows []usage.PriceRow) {
+	status := note("")
+	var show func([]usage.PriceRow)
+	show = func(rows []usage.PriceRow) {
 		var items []fyne.CanvasObject
 		for _, row := range rows {
 			detail := "No price known: counted in tokens only"
@@ -708,9 +738,27 @@ func (page *usagePage) openPrices() {
 			items = append(items, padded(16, 16, 16, 16, note("No model has been used yet.")))
 		}
 		add := newRow("Price another model", iconPlus, styleChip, func() { page.editPrice(usage.PriceRow{}, refresh) })
+		var syncBtn *tapRow
+		syncBtn = newRow("Refresh prices", nil, styleChip, func() {
+			syncBtn.Disable()
+			status.SetText("Refreshing automatic list prices…")
+			go func() {
+				updatedRows, err := page.source.refreshPrices(ui.ctx)
+				fyne.Do(func() {
+					syncBtn.Enable()
+					if err != nil {
+						status.SetText("Could not refresh prices: " + err.Error())
+						return
+					}
+					status.SetText("Automatic list prices updated.")
+					ui.usageChanged()
+					show(updatedRows)
+				})
+			}()
+		})
 		body.Objects = []fyne.CanvasObject{
-			note("US dollars per million tokens. Your prices also apply to past calls."),
-			spacer(0, 8), card(items...), padded(10, 0, 0, 0, container.NewHBox(add)),
+			note("US dollars per million tokens. Automatic prices sync from models.dev and apply to past calls too."),
+			spacer(0, 8), card(items...), padded(10, 0, 0, 0, container.NewHBox(add, syncBtn)), status,
 		}
 		body.Refresh()
 	}
@@ -831,7 +879,7 @@ func (page *usagePage) editPrice(row usage.PriceRow, done func()) {
 	if row.Shipped != nil {
 		detail = "1loop's price: " + priceText(*row.Shipped)
 	} else if row.Price != nil && !row.Custom {
-		detail = "1loop's price, as shipped."
+		detail = "1loop's automatic list price."
 	}
 	if row.Model == "" {
 		detail = "A model without a price here, or one that differs for you."
@@ -861,6 +909,11 @@ func todayText(totals usage.Totals) string {
 func (ui *desktopUI) followUsage() {
 	ui.usage.OnAdd(func(usage.Record) { fyne.Do(ui.usageChanged) })
 	ui.usageChanged()
+	go func() {
+		if changed, err := ui.prices.Sync(ui.ctx); err == nil && changed {
+			fyne.Do(ui.usageChanged)
+		}
+	}()
 }
 
 func (ui *desktopUI) usageChanged() {

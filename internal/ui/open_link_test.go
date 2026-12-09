@@ -47,7 +47,7 @@ func TestOpenOnGitHubOpensTheBrowser(t *testing.T) {
 	browser, panel := links(t)
 	address := "https://github.com/Feur-Inc/1loop/issues/441"
 	ref, _ := referenceOf(address)
-	view := referenceView(&gitrepo.Detail{Item: gitrepo.Item{Ref: ref, URL: address, Title: "Open on GitHub", State: "open", Created: time.Now()}}, func() {})
+	view := referenceView(nil, &gitrepo.Detail{Item: gitrepo.Item{Ref: ref, URL: address, Title: "Open on GitHub", State: "open", Created: time.Now()}}, func() {})
 	open := tapRowNamed(view, "Open on GitHub")
 	if open == nil {
 		t.Fatal("no Open on GitHub button")

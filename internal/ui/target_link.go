@@ -130,16 +130,23 @@ func readServerListing(ctx context.Context, client *remoteClient) (serverListing
 	defer cancel()
 	var state struct {
 		Name, Workspace string
+		Projects        *[]string
 		Chats           []remoteapi.Chat
 		Worktrees       map[string]string
 	}
 	if err := client.json(ctx, "GET", "/api/state", nil, &state); err != nil {
 		return serverListing{}, err
 	}
-	var listed struct{ Projects []string }
-	client.json(ctx, "GET", "/api/projects", nil, &listed) // an older server has none to list
+	var projects []string
+	if state.Projects != nil {
+		projects = *state.Projects
+	} else {
+		var listed struct{ Projects []string }
+		client.json(ctx, "GET", "/api/projects", nil, &listed) // an older server has none to list
+		projects = listed.Projects
+	}
 	return serverListing{name: state.Name, chats: state.Chats, worktrees: state.Worktrees,
-		projects: serverProjectList(state.Workspace, listed.Projects, state.Chats, state.Worktrees)}, nil
+		projects: serverProjectList(state.Workspace, projects, state.Chats, state.Worktrees)}, nil
 }
 
 func (listing serverListing) equal(other serverListing) bool {

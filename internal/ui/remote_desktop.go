@@ -23,7 +23,6 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -882,10 +881,17 @@ func (remote *remoteDesktop) showItems(conv *conversation, items []remoteapi.Ite
 		return
 	}
 	added := len(next) > len(conv.Items)
+	bulk := len(next)-len(conv.Items) > 1
+	if bulk {
+		ui.building = true
+	}
 	for i := len(conv.Items); i < len(next); i++ {
 		conv.Items = append(conv.Items, next[i])
 		conv.states[i] = states[i]
 		ui.appendItem(conv, i)
+	}
+	if bulk {
+		ui.building = false
 	}
 	if added {
 		ui.syncCopies()
@@ -900,7 +906,7 @@ func (remote *remoteDesktop) updateRow(conv *conversation, i int, next agent.Cha
 	ui := remote.parent
 	old := conv.Items[i]
 	switch {
-	case reflect.DeepEqual(old, next) && conv.states[i] == state:
+	case sameItem(old, next) && conv.states[i] == state:
 	case old.Kind == next.Kind && old.ID == next.ID && (old.Kind == "assistant" || old.Kind == "tool"):
 		conv.Items[i], conv.states[i] = next, state
 		switch view := ui.liveView(conv, i).(type) {

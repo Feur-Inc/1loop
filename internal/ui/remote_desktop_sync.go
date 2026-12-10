@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -353,13 +354,25 @@ func (remote *remoteDesktop) refreshLoop() {
 			}
 		}
 		var read remoteChatRead
-		if parts&wantChat != 0 && stateErr == nil {
-			read = remote.readChat(ctx, id, tag)
-		}
 		var tabs struct{ Tabs []remoteapi.Tab }
 		var tabsErr error
-		if parts&wantPanel != 0 && stateErr == nil {
-			tabsErr = remote.client.json(ctx, "GET", "/api/chats/"+id+"/panel", nil, &tabs)
+		if stateErr == nil {
+			var wg sync.WaitGroup
+			if parts&wantChat != 0 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					read = remote.readChat(ctx, id, tag)
+				}()
+			}
+			if parts&wantPanel != 0 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					tabsErr = remote.client.json(ctx, "GET", "/api/chats/"+id+"/panel", nil, &tabs)
+				}()
+			}
+			wg.Wait()
 		}
 		cancel()
 		if remote.ctx.Err() != nil {

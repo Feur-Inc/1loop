@@ -171,13 +171,21 @@ func (ui *desktopUI) shaderFailed(path string, err error) {
 	ui.themeChanged()
 }
 
+var shaderFPSMu sync.RWMutex
+
+func currentShaderFPS() string {
+	shaderFPSMu.RLock()
+	defer shaderFPSMu.RUnlock()
+	return shaderFPS
+}
+
 // animateBackdrop draws frames at the chosen rate while the window is on
 // screen and in front; with animations off, one still frame.
 func (ui *desktopUI) animateBackdrop(b *backdrop, stop chan struct{}) {
 	last := time.Now()
 	for {
 		fps := 30
-		switch shaderFPS {
+		switch currentShaderFPS() {
 		case "15":
 			fps = 15
 		case "60":
@@ -227,7 +235,7 @@ func (ui *desktopUI) animateBackdrop(b *backdrop, stop chan struct{}) {
 // the app's foreground missed the window losing the focus on Xwayland,
 // and the shader went on at full rate behind another window (#474).
 func (ui *desktopUI) backdropPaused() bool {
-	if ui.tray != nil && ui.tray.hidden {
+	if ui.trayHiddenAtom.Load() {
 		return true
 	}
 	if w, ok := ui.window.(interface{ InFront() (bool, bool) }); ok {
@@ -235,23 +243,27 @@ func (ui *desktopUI) backdropPaused() bool {
 			return !front
 		}
 	}
-	return !ui.inForeground
+	return !ui.inForegroundAtom.Load()
 }
 
 // shaderFPSSaved is the setting as saved: empty for the default.
 func shaderFPSSaved() string {
-	if shaderFPS == "30" {
+	v := currentShaderFPS()
+	if v == "30" {
 		return ""
 	}
-	return shaderFPS
+	return v
 }
 
 // setShaderFPS is the Shader background setting.
 func (ui *desktopUI) setShaderFPS(value string) {
+	shaderFPSMu.Lock()
 	if value == shaderFPS {
+		shaderFPSMu.Unlock()
 		return
 	}
 	shaderFPS = value
+	shaderFPSMu.Unlock()
 	ui.themeChanged()
 }
 
@@ -271,7 +283,9 @@ func (ui *desktopUI) syncMainFill() {
 		}
 		fill.Refresh()
 	}
-	sync(ui.mainFill)
+	for _, win := range ui.allWindows() {
+		sync(win.mainFill)
+	}
 	if ui.loopy != nil {
 		sync(ui.loopy.mainFill)
 		ui.loopy.syncBubblesBlur() // their blur follows the background too

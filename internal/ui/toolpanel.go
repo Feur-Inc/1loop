@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -61,6 +62,8 @@ type toolPanel struct {
 	stripLeft, stripRight, stripList *tapRow
 	stripViews                       map[int]fyne.CanvasObject
 	stripMotion                      *fyne.Animation
+	stop                             chan struct{}
+	stopOnce                         sync.Once
 }
 
 type panelTab struct {
@@ -94,13 +97,15 @@ type panelTab struct {
 const panelWidth = 840
 
 func newToolPanel(ui *desktopUI) *toolPanel {
-	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}}
+	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}, stop: make(chan struct{})}
 	go func() {
 		timer := time.NewTicker(time.Second)
 		defer timer.Stop()
 		for {
 			select {
 			case <-ui.ctx.Done():
+				return
+			case <-panel.stop:
 				return
 			case <-timer.C:
 				fyne.Do(func() {

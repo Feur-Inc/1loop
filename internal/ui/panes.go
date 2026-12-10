@@ -120,7 +120,15 @@ func (pane *desktopUI) shareWindow(window *desktopUI) {
 	pane.pane, pane.sideHandle, pane.root = window.pane, window.sideHandle, window.root
 	pane.usageRow, pane.updateRow = window.usageRow, window.updateRow
 	pane.sideChats, pane.sideOrder, pane.sideMarker = window.sideChats, window.sideOrder, window.sideMarker
+	pane.sideColumn, pane.drops = window.sideColumn, window.drops
 	pane.panel, pane.panelToggle, pane.split = window.panel, window.panelToggle, window.split
+}
+
+// shutdown stops the panel's 1 s clock ticker when a non-main window closes.
+func (panel *toolPanel) shutdown() {
+	if panel != nil && panel.stop != nil {
+		panel.stopOnce.Do(func() { close(panel.stop) })
+	}
 }
 
 // buildPaneBox puts ui's chat area under its pane header, shown while the
@@ -493,10 +501,24 @@ func (ui *desktopUI) closePane() {
 		gone = window.tree.find(window).sibling().leaves(nil)[0]
 	}
 	moved := gone.current
+	var movedServer *remoteDesktop
+	if ui == window && moved != nil && moved.server != nil {
+		// Transfer the remote server to window before releasing gone so
+		// releaseWindow does not tear down the live server connection.
+		movedServer = moved.server
+		movedServer.parent = window
+		if window.server != nil && window.server != movedServer {
+			window.server.close()
+		}
+		window.server = movedServer
+		gone.server = nil
+	}
 	gone.releaseWindow() // its chat's side panel goes back to the chat
 	gone.current = nil   // a chat is never shown twice
 	if ui == window {
-		if moved != nil {
+		if movedServer != nil && moved != nil {
+			movedServer.openChat(moved.serverID)
+		} else if moved != nil {
 			window.openLocalChat(moved)
 		} else {
 			window.startNew()

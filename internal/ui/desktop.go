@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "golang.org/x/image/bmp"
@@ -277,12 +278,14 @@ type desktopUI struct {
 	sideLists     *fyne.Container
 	sideChats     []sideChat        // the chats listed, for search
 	sideOrder     []sideChat        // the same in the sidebar's order, for the previous and next chat
-	sideRank      map[string]int64  // when each project and chat was last used or moved (sidebar_order.go)
-	pinned        []string          // the pinned projects and chats, in order (sidebar_order.go)
 	sideDrag      *sideDrag         // the sidebar row being dragged, nil when none (sidebar_drag.go)
 	sideMarker    *canvas.Rectangle // the line where a dragged sidebar row would land
 	sideColumn    fyne.CanvasObject // the sidebar, where a chat row dragged reorders rather than splits (split_drag.go)
 	drops         *dropView         // a split drag's preview over the window (split_drag.go)
+	mainFill      *canvas.Rectangle // the window colour behind the conversation, clear over a shader (#503)
+	titleBar      fyne.CanvasObject // the bar over the conversation: its title, and the window buttons with chrome
+	pictureLayer  *fyne.Container   // where pictures open, under titleBar (picture_viewer.go); nil without chrome
+	windowGlasses []*elementGlass   // blurred backgrounds owned by this window, removed when it closes
 	searchRow     *tapRow
 	find          *chatFind
 	subchatsShown map[string]bool           // chats whose many subchats the user unfolded (true) or folded (false), by ID
@@ -325,7 +328,8 @@ type desktopApp struct {
 	worktreeSort     string                         // how the sidebar and Repository order worktrees
 	theme            themeChoice                    // dark, light or the system's, and the accent
 	projectThemes    map[string]string              // project → its own theme setting (#464)
-	mainFill         *canvas.Rectangle              // the window colour behind the conversation, clear over a shader (#503)
+	sideRank         map[string]int64               // when each project and chat was last used or moved (sidebar_order.go)
+	pinned           []string                       // the pinned projects and chats, in order (sidebar_order.go)
 	backdrop         *backdrop                      // a theme's shader behind the window (#464)
 	repos            map[string]*repoState          // repositories read, by target and project
 	repoWindow       *repoWindow                    // the open Repository window
@@ -351,10 +355,10 @@ type desktopApp struct {
 	devices          []remoteapi.PairedDevice // phones paired with the remote (setDevices)
 	tokens           remoteapi.Tokens         // their tokens, read by the remote's requests
 	chrome           bool
-	titleBar         fyne.CanvasObject // the bar over the conversation: its title, and the window buttons with chrome
-	pictureLayer     *fyne.Container   // where pictures open, under titleBar (picture_viewer.go); nil without chrome
-	updates          updateState       // the release page's latest version (updates.go)
-	panelWidth       float32           // last width chosen by dragging, independent of window size
+	updates          updateState // the release page's latest version (updates.go)
+	panelWidth       float32     // last width chosen by dragging, independent of window size
+	inForegroundAtom atomic.Bool // thread-safe mirror of inForeground for animateBackdrop
+	trayHiddenAtom   atomic.Bool // thread-safe mirror of tray.hidden for animateBackdrop
 	// Projects' environment variables, by projectEnvKey (project_env.go).
 	projectEnv map[string]map[string]string
 	// Projects' default models for their new chats, by projectEnvKey (project_model.go).
@@ -568,8 +572,9 @@ func runDesktop(backend *agent.App, root, asked string) {
 	launch.show()
 	// Notifications are for chats the user is not looking at (notify.go).
 	ui.inForeground = true
-	a.Lifecycle().SetOnEnteredForeground(func() { ui.inForeground = true })
-	a.Lifecycle().SetOnExitedForeground(func() { ui.inForeground = false })
+	ui.inForegroundAtom.Store(true)
+	a.Lifecycle().SetOnEnteredForeground(func() { ui.inForeground = true; ui.inForegroundAtom.Store(true) })
+	a.Lifecycle().SetOnExitedForeground(func() { ui.inForeground = false; ui.inForegroundAtom.Store(false) })
 	a.Lifecycle().SetOnStarted(func() {
 		if ui.chrome {
 			chromeReady()

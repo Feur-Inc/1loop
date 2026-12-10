@@ -52,6 +52,7 @@ func WebMain() {
 	ui.listenBrowserFiles()
 	ui.updateHeader()
 	ui.inForeground = true
+	ui.inForegroundAtom.Store(true)
 	a.Lifecycle().SetOnStarted(func() {
 		ui.startFrames()
 		ui.watchTextInput()

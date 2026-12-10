@@ -155,6 +155,15 @@ type selectLayer struct {
 	menu func()
 }
 
+// selectable lets the text drawn in object be selected and copied, as an
+// answer's: the side panel's call details, pull requests and issues.
+func (ui *desktopUI) selectable(object fyne.CanvasObject) fyne.CanvasObject {
+	if ui == nil {
+		return object
+	}
+	return container.NewStack(object, newSelectLayer(ui, object))
+}
+
 func newSelectLayer(ui *desktopUI, under fyne.CanvasObject) *selectLayer {
 	selection := &selectLayer{ui: ui, under: under, stale: true}
 	selection.ExtendBaseWidget(selection)

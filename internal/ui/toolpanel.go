@@ -18,6 +18,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
@@ -512,7 +513,7 @@ func (panel *toolPanel) render() {
 		} else {
 			item := tab.chat.Items[tab.index]
 			if item.Diff != "" {
-				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(12, 8, 12, 12, toolDetailHeading(item, runState(tab.chat, tab.index))), nil, nil, nil, newDiffView(item.Diff))}
+				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(12, 8, 12, 12, panel.ui.selectable(toolDetailHeading(item, runState(tab.chat, tab.index)))), nil, nil, nil, newDiffView(item.Diff))}
 			} else {
 				panel.body.Content = padded(16, 20, 18, 18, panel.details(item, runState(tab.chat, tab.index)))
 				panel.page.Objects = []fyne.CanvasObject{panel.body}
@@ -679,12 +680,12 @@ func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
 	verb, target, _ := agent.DescribeTool(item, running)
 	icon := canvas.NewImageFromResource(tinted(itemGlyph(item), colText))
 	icon.SetMinSize(fyne.NewSquareSize(20))
-	title := widget.NewLabel(verb + " " + target)
+	heading := verb + " " + target
 	if item.Tool == "shell" {
-		title.SetText(verb + " a command")
+		heading = verb + " a command"
 	}
-	title.Wrapping = fyne.TextWrapWord
-	title.TextStyle = fyne.TextStyle{Bold: true}
+	title := plainFlow(heading, theme.TextSize(), colText)
+	title.bold = true
 
 	// Outcome line: status, size of the change, timing.
 	var facts []fyne.CanvasObject
@@ -712,16 +713,14 @@ func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
 		fact(elapsed(item.Millis), colMuted)
 	}
 	line := container.New(layout.NewCustomPaddedHBoxLayout(10), facts...)
-	heading := container.NewBorder(nil, nil, container.NewVBox(padded(9, 0, 0, 0, icon)), nil,
-		container.NewVBox(title, padded(0, 0, 8, 0, line)))
-
-	return heading
+	return container.NewBorder(nil, nil, container.NewVBox(padded(9, 0, 0, 0, icon)), nil,
+		container.NewVBox(padded(8, 8, 8, 8, title), padded(0, 0, 8, 0, line)))
 }
 
 func (panel *toolPanel) details(item agent.ChatItem, state string) fyne.CanvasObject {
 	running := state == "pending" || state == "running"
 	_, command, _ := agent.ToolArgs(item.Args)
-	sections := container.New(placedLayout{layout.NewVBoxLayout(), panel.place}, toolDetailHeading(item, state))
+	sections := container.New(placedLayout{layout.NewVBoxLayout(), panel.place}, panel.ui.selectable(toolDetailHeading(item, state)))
 	add := func(name, text, empty string) {
 		sections.Add(spacer(0, 10))
 		sections.Add(panel.section(name, text, empty))
@@ -832,7 +831,7 @@ func (panel *toolPanel) section(name, text, empty string) fyne.CanvasObject {
 	header := container.NewBorder(nil, nil, container.NewCenter(caption), actions)
 	well := newOutputView(strings.TrimRight(text, "\n"))
 	panel.texts = append(panel.texts, well)
-	return container.NewVBox(padded(0, 2, 2, 0, header), surface(well, colCode, colBorderSoft, 10, 12))
+	return container.NewVBox(padded(0, 2, 2, 0, header), surface(panel.ui.selectable(well), colCode, colBorderSoft, 10, 12))
 }
 
 // showOutput shows a call's command or output as large as the window
@@ -840,7 +839,7 @@ func (panel *toolPanel) section(name, text, empty string) fyne.CanvasObject {
 func (ui *desktopUI) showOutput(name, text string) {
 	area := ui.window.Canvas().Size()
 	well := newOutputView(strings.TrimRight(text, "\n"))
-	scroll := newKineticVScroll(padded(12, 12, 12, 12, well))
+	scroll := newKineticVScroll(padded(12, 12, 12, 12, ui.selectable(well)))
 	scroll.SetMinSize(fyne.NewSize(area.Width-160, area.Height-220))
 	scroll.OnScrolled = func(offset fyne.Position) {
 		well.show(offset.Y-12, offset.Y-12+scroll.Size().Height)
@@ -874,6 +873,7 @@ type outputView struct {
 type outputRow struct {
 	text string
 	ink  color.Color
+	cut  bool // the line goes on in the next row: no line break between them
 }
 
 const outputTextSize = 12.5
@@ -913,10 +913,10 @@ func (view *outputView) wrap(cols int) {
 		}
 		runes := []rune(expandTabs(line))
 		for len(runes) > cols {
-			view.rows = append(view.rows, outputRow{string(runes[:cols]), ink})
+			view.rows = append(view.rows, outputRow{string(runes[:cols]), ink, true})
 			runes = runes[cols:]
 		}
-		view.rows = append(view.rows, outputRow{string(runes), ink})
+		view.rows = append(view.rows, outputRow{string(runes), ink, false})
 	}
 }
 
@@ -938,6 +938,25 @@ func expandTabs(line string) string {
 		}
 	}
 	return builder.String()
+}
+
+// selPieces are its rows, all of them, those off screen too: a selection
+// layer over it selects and copies the text (selection.go), the lines
+// whole however they wrap.
+func (view *outputView) selPieces() []selPiece {
+	cell, height := outputCell(), outputRowHeight()
+	style := fyne.TextStyle{Monospace: true}
+	pieces := make([]selPiece, len(view.rows))
+	for i, row := range view.rows {
+		runes := []rune(row.text)
+		after := "\n"
+		if row.cut {
+			after = ""
+		}
+		pieces[i] = selPiece{runes: runes, at: fyne.NewPos(0, float32(i)*height),
+			size: fyne.NewSize(float32(len(runes))*cell.Width, height), textSize: outputTextSize, style: style, after: after}
+	}
+	return pieces
 }
 
 // show sets which part of the view is on screen (in its own coordinates).

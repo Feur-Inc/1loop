@@ -327,7 +327,7 @@ func (panel *toolPanel) referenceTab(ref gitrepo.Ref, project string) panelTab {
 					}
 					body.Objects = []fyne.CanvasObject{padded(20, 20, 18, 18, container.NewVBox(note(err.Error()), container.NewHBox(retry)))}
 				} else {
-					body.Objects = []fyne.CanvasObject{referenceView(&detail, load)}
+					body.Objects = []fyne.CanvasObject{referenceView(panel.ui, &detail, load)}
 				}
 				body.Refresh()
 			})
@@ -339,7 +339,7 @@ func (panel *toolPanel) referenceTab(ref gitrepo.Ref, project string) panelTab {
 
 // referenceView is the page: a header, then the conversation, commits,
 // checks and files, one at a time.
-func referenceView(detail *gitrepo.Detail, refresh func()) fyne.CanvasObject {
+func referenceView(ui *desktopUI, detail *gitrepo.Detail, refresh func()) fyne.CanvasObject {
 	kind := "Issue"
 	if detail.Pull {
 		kind = "Pull request"
@@ -354,8 +354,7 @@ func referenceView(detail *gitrepo.Detail, refresh func()) fyne.CanvasObject {
 	again := newRow("Refresh", nil, styleOutline, refresh)
 	header := padded(12, 8, 16, 16, container.NewVBox(
 		container.NewBorder(nil, nil, textLine(stateName(detail.State), 12.5, stateColor(detail.State)), container.NewHBox(again, open)),
-		title,
-		plainFlow(meta, 12.5, colMuted)))
+		ui.selectable(container.NewVBox(title, plainFlow(meta, 12.5, colMuted)))))
 
 	views := []struct {
 		name  string
@@ -363,7 +362,7 @@ func referenceView(detail *gitrepo.Detail, refresh func()) fyne.CanvasObject {
 		build func() fyne.CanvasObject
 	}{{"Conversation", len(detail.Posts), func() fyne.CanvasObject {
 		media := &mdMedia{} // its images and videos (markdown_media.go)
-		scroll := newKineticVScroll(conversationView(detail, media))
+		scroll := newKineticVScroll(ui.selectable(conversationView(detail, media)))
 		media.relayout = scroll.Refresh
 		return scroll
 	}}}
@@ -373,7 +372,7 @@ func referenceView(detail *gitrepo.Detail, refresh func()) fyne.CanvasObject {
 				name  string
 				count int
 				build func() fyne.CanvasObject
-			}{"Commits", len(detail.CommitList), func() fyne.CanvasObject { return newKineticVScroll(commitsView(detail)) }},
+			}{"Commits", len(detail.CommitList), func() fyne.CanvasObject { return newKineticVScroll(ui.selectable(commitsView(detail))) }},
 			struct {
 				name  string
 				count int

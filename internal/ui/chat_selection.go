@@ -143,6 +143,13 @@ func (chatSel *chatSelection) extend(at fyne.Position) bool {
 			from = i
 		}
 	}
+	if from < 0 && anchor.Visible() { // a layer outside the conversation (the side panel): it alone
+		layers = []placed{{layer: anchor, shown: true}}
+		if app := fyne.CurrentApp(); app != nil {
+			layers[0].at = app.Driver().AbsolutePositionForObject(anchor)
+		}
+		from, to = 0, 0
+	}
 	if from < 0 || to < 0 {
 		return false
 	}

@@ -26,7 +26,7 @@ func TestWriteChatsMatchesWholeEncoding(t *testing.T) {
 	before, after, _ := bytes.Cut(head, []byte(`"chats":null`))
 	var got bytes.Buffer
 	var written int64
-	if err := writeChats(&got, &written, before, chats, after); err != nil {
+	if err := writeChats(&got, &written, before, chats, after, nil); err != nil {
 		t.Fatal(err)
 	}
 	whole, _ := json.Marshal(chats)
@@ -34,7 +34,7 @@ func TestWriteChatsMatchesWholeEncoding(t *testing.T) {
 	if got.String() != want || written != int64(got.Len()) {
 		t.Fatalf("got  %s\nwant %s (written %d)", got.String(), want, written)
 	}
-	if err := writeChats(&got, &written, before, nil, after); err != nil {
+	if err := writeChats(&got, &written, before, nil, after, nil); err != nil {
 		t.Fatal(err)
 	}
 }

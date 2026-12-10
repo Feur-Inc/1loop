@@ -56,7 +56,11 @@ func skillInstructions(cfg Config) string {
 	for _, skill := range skills {
 		lines = append(lines, "- "+skill.Name+": "+strings.TrimSpace(skill.Description))
 	}
-	return "\n\nSkills the user installed (load one with the skill tool when the task matches it; its scripts run with shell from the folder skill gives):\n" + strings.Join(lines, "\n")
+	shellTool := "shell"
+	if cfg.Provider == "antigravity" && cfg.Machine == nil {
+		shellTool = "run_command"
+	}
+	return "\n\nSkills the user installed (load one with the skill tool when the task matches it; its scripts run with " + shellTool + " from the folder skill gives):\n" + strings.Join(lines, "\n")
 }
 
 // loadSkill answers the skill tool.

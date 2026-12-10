@@ -134,18 +134,102 @@ func fileURIPath(name string) string {
 	return filepath.FromSlash(name)
 }
 
-// agyPicturePath is the picture an Antigravity view_file call looks at, ""
-// when it reads another file.
+// picturePathIn resolves a raw file path or file:// URI (relative to
+// workspace when not absolute) and returns it if it has a known image
+// extension, else "".
+func picturePathIn(workspace, rawPath string) string {
+	name := fileURIPath(strings.TrimSpace(rawPath))
+	if name == "" {
+		return ""
+	}
+	if !filepath.IsAbs(name) {
+		if workspace == "" {
+			return ""
+		}
+		name = filepath.Join(workspace, name)
+	}
+	if !imageExtensions[strings.ToLower(filepath.Ext(name))] {
+		return ""
+	}
+	return filepath.Clean(name)
+}
+
+// agyPicturePath is the picture an Antigravity view_file/read_file call looks
+// at, "" when it reads another file.
 func agyPicturePath(input json.RawMessage) string {
+	return agyPicturePathIn("", input)
+}
+
+// agyPicturePathIn is agyPicturePath with optional workspace resolution for
+// relative paths.
+func agyPicturePathIn(workspace string, input json.RawMessage) string {
 	var in agyParameters
 	if json.Unmarshal(input, &in) != nil {
 		return ""
 	}
-	name := fileURIPath(in.path())
-	if !filepath.IsAbs(name) || !imageExtensions[strings.ToLower(filepath.Ext(name))] {
-		return ""
+	return picturePathIn(workspace, in.path())
+}
+
+// IsImagePlaceholderText reports whether text is Antigravity's binary-image
+// placeholder ("Showing binary file of type image/png") rather than real text
+// content to show beside the picture.
+func IsImagePlaceholderText(text string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "showing binary file of type image/")
+}
+
+// acpContentImages extracts any inline ACP image content blocks from a
+// tool_call_update content payload.
+func acpContentImages(raw json.RawMessage) []core.ImagePart {
+	if len(raw) == 0 {
+		return nil
 	}
-	return name
+	type block struct {
+		Type     string `json:"type"`
+		Data     string `json:"data"`
+		MimeType string `json:"mimeType"`
+		Content  *struct {
+			Type     string `json:"type"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+		} `json:"content,omitempty"`
+	}
+	var parts []core.ImagePart
+	add := func(kind, data string) {
+		if kind != "image" || data == "" {
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(data))
+		if err != nil || len(decoded) == 0 {
+			return
+		}
+		part, _, _, err := imagePart(decoded)
+		if err != nil {
+			return
+		}
+		parts = append(parts, compactToolImage(part))
+	}
+	var single block
+	if json.Unmarshal(raw, &single) == nil {
+		if single.Type == "image" {
+			add(single.Type, single.Data)
+		} else if single.Content != nil {
+			add(single.Content.Type, single.Content.Data)
+		}
+		if len(parts) > 0 {
+			return parts
+		}
+	}
+	var list []block
+	if json.Unmarshal(raw, &list) == nil {
+		for _, item := range list {
+			if item.Type == "image" {
+				add(item.Type, item.Data)
+			} else if item.Content != nil {
+				add(item.Content.Type, item.Content.Data)
+			}
+		}
+	}
+	return parts
 }
 
 // localPicture is a picture of this computer as the call's details show it,

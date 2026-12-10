@@ -56,6 +56,7 @@ type loopyMode struct {
 	sleepZ         *sleepZ
 	onScreen       bool
 	hourly         *time.Ticker      // while on screen: Loopy falls asleep at 23:00, wakes at 07:00, with nothing else happening
+	hourlyStop     chan struct{}     // closes the hourly goroutine when Loopy leaves the screen
 	feedRoom       *canvas.Rectangle // the composer's height at the feed's end
 	pageRoom       *canvas.Rectangle // the same at a page's end: one, moved into each page opened (the page before is dropped)
 	waiting        *fyne.Container
@@ -381,16 +382,28 @@ func (mode *loopyMode) shown(on bool) {
 		mode.hourly.Stop()
 		mode.hourly = nil
 	}
+	if mode.hourlyStop != nil {
+		close(mode.hourlyStop)
+		mode.hourlyStop = nil
+	}
 	if on {
 		ticker := time.NewTicker(time.Minute)
+		stop := make(chan struct{})
 		mode.hourly = ticker
+		mode.hourlyStop = stop
 		go func() {
-			for range ticker.C {
-				fyne.Do(func() {
-					if mode.hourly == ticker && mode.bigFace.state != "hello" {
-						mode.show()
-					}
-				})
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					fyne.Do(func() {
+						if mode.hourly == ticker && mode.bigFace.state != "hello" {
+							mode.show()
+						}
+					})
+				}
 			}
 		}()
 	}

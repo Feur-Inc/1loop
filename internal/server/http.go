@@ -224,12 +224,12 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 }
 
 func (server *headlessServer) state(w http.ResponseWriter, r *http.Request) {
+	claudeCode := hasClaudeCode() // disk LookPath outside server.mu
 	server.mu.Lock()
-	defer server.mu.Unlock()
-	server.writeSnapshotLocked(w, r, map[string]any{
+	snapshot := map[string]any{
 		"name":              server.name,
-		"projects":          server.projects,
-		"worktrees":         server.worktrees,
+		"projects":          slices.Clone(server.projects),
+		"worktrees":         maps.Clone(server.worktrees),
 		"machines":          server.machinesLocked(),
 		"projectMachines":   server.projectMachinesLocked(),
 		"workspace":         server.cfg.Workspace,
@@ -241,16 +241,19 @@ func (server *headlessServer) state(w http.ResponseWriter, r *http.Request) {
 		"browser":           server.hasBrowser(), // false: no Browser Use here (the slim image, no client lending its browser)
 		"ownBrowser":        server.ownBrowser(), // false: no Chromium of its own (Install Chromium)
 		"lentBrowser":       server.browserStateLocked()["lentBrowser"],
-		"claudeCode":        hasClaudeCode(), // false: no claude command (the slim image)
+		"claudeCode":        claudeCode, // false: no claude command (the slim image)
 		"installs":          server.installsLocked(),
-	})
+	}
+	seq := server.hub.Seq()
+	server.mu.Unlock()
+	writeSnapshot(w, r, seq, snapshot)
 }
 
 func (server *headlessServer) chat(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
-	defer server.mu.Unlock()
 	chat := server.chatLocked(r.PathValue("id"))
 	if chat == nil {
+		server.mu.Unlock()
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
@@ -259,21 +262,25 @@ func (server *headlessServer) chat(w http.ResponseWriter, r *http.Request) {
 	for i := first; i < end; i++ {
 		items = append(items, server.itemLocked(chat, i))
 	}
-	server.writeSnapshotLocked(w, r, map[string]any{
+	snapshot := map[string]any{
 		"chat":  remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Machine: server.machineLabelLocked(chat.Config.MachineID), Running: chat.run != nil, Items: len(chat.Items)},
 		"items": items,
 		"first": first,
 		"total": len(chat.Items),
 		"meta":  server.metaLocked(chat),
-	})
+	}
+	seq := server.hub.Seq()
+	server.mu.Unlock()
+	writeSnapshot(w, r, seq, snapshot)
 }
 
-// writeSnapshotLocked answers a read of the state or of a chat with the
+// writeSnapshot answers a read of the state or of a chat with the
 // number of the last event sent (X-1loop-Seq): the events after it are
 // newer than this answer. Its ETag spares the body when nothing changed
 // since the client's copy (If-None-Match). Both are new with #591: older
-// clients ignore them.
-func (server *headlessServer) writeSnapshotLocked(w http.ResponseWriter, r *http.Request, value any) {
+// clients ignore them. Runs without server.mu so JSON marshaling, hashing
+// and slow TCP writes never stall other requests or agent state updates.
+func writeSnapshot(w http.ResponseWriter, r *http.Request, seq uint64, value any) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		core.Fail(w, 500, "Unable to encode the reply")
@@ -282,7 +289,7 @@ func (server *headlessServer) writeSnapshotLocked(w http.ResponseWriter, r *http
 	sum := sha256.Sum256(data)
 	tag := `"` + hex.EncodeToString(sum[:12]) + `"`
 	w.Header().Set("ETag", tag)
-	w.Header().Set("X-1loop-Seq", strconv.FormatUint(server.hub.Seq(), 10))
+	w.Header().Set("X-1loop-Seq", strconv.FormatUint(seq, 10))
 	if r.Header.Get("If-None-Match") == tag {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -295,13 +302,18 @@ func (server *headlessServer) writeSnapshotLocked(w http.ResponseWriter, r *http
 // chatContext is the chat's window by category with the MCP tools' list.
 func (server *headlessServer) chatContext(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
-	defer server.mu.Unlock()
 	chat := server.chatLocked(r.PathValue("id"))
 	if chat == nil {
+		server.mu.Unlock()
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	usage := agent.ChatContextUsage(chat.Config, chat.History, chat.ContextUsage, server.classic)
+	cfg := chat.Config
+	history := slices.Clone(chat.History)
+	cached := chat.ContextUsage
+	classic := server.classic
+	server.mu.Unlock()
+	usage := agent.ChatContextUsage(cfg, history, cached, classic)
 	if usage == nil {
 		core.Fail(w, 404, "No context usage yet")
 		return
@@ -312,25 +324,28 @@ func (server *headlessServer) chatContext(w http.ResponseWriter, r *http.Request
 // compactions are the chat's last ones, before and after (#128).
 func (server *headlessServer) compactions(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
-	defer server.mu.Unlock()
 	chat := server.chatLocked(r.PathValue("id"))
 	if chat == nil {
+		server.mu.Unlock()
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	core.WriteJSON(w, 200, map[string]any{"records": chat.Compaction.List()})
+	records := chat.Compaction.List()
+	server.mu.Unlock()
+	core.WriteJSON(w, 200, map[string]any{"records": records})
 }
 
 // mentions are what a chat's composer offers after "@" (?chat=, a new
 // chat's without it).
 func (server *headlessServer) mentions(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
-	defer server.mu.Unlock()
 	chat := server.chatLocked(r.URL.Query().Get("chat"))
 	if chat == nil {
 		chat = &serverChat{Config: server.cfg, Todo: &agent.TodoState{}, Cache: &agent.ContextCache{}}
 	}
-	mentions := agent.Mentions(server.runConfigLocked(chat, nil))
+	cfg := server.runConfigLocked(chat, nil)
+	server.mu.Unlock()
+	mentions := agent.Mentions(cfg)
 	if mentions == nil {
 		mentions = []agent.Mention{}
 	}
@@ -352,13 +367,15 @@ func (server *headlessServer) renameChat(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	server.mu.Lock()
-	defer server.mu.Unlock()
 	chat := server.chatLocked(r.PathValue("id"))
 	if chat == nil {
+		server.mu.Unlock()
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	if err := server.setTitleLocked(chat, title); err != nil {
+	err := server.setTitleLocked(chat, title)
+	server.mu.Unlock()
+	if err != nil {
 		core.Fail(w, 500, err.Error())
 		return
 	}

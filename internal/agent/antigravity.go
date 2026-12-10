@@ -41,13 +41,15 @@ const agySessionPrefix = "agy:"
 func HarnessSession(cfg Config) string {
 	switch cfg.Provider {
 	case "claudecode":
-		if strings.HasPrefix(cfg.Session, agySessionPrefix) {
-			return ""
-		}
 		return cfg.ClaudeSession()
 	case "antigravity":
 		if id, found := strings.CutPrefix(cfg.Session, agySessionPrefix); found {
 			return id
+		}
+		if kept, ok := cfg.OtherSessions["agy"]; ok {
+			if id, found := strings.CutPrefix(kept.Session, agySessionPrefix); found {
+				return id
+			}
 		}
 	}
 	return ""
@@ -55,10 +57,18 @@ func HarnessSession(cfg Config) string {
 
 // HarnessMark is how many of the chat's items that session has seen.
 func HarnessMark(cfg Config) int {
-	if cfg.Provider == "claudecode" {
+	switch cfg.Provider {
+	case "claudecode":
 		return cfg.ClaudeMark()
+	case "antigravity":
+		if strings.HasPrefix(cfg.Session, agySessionPrefix) {
+			return cfg.SessionMark
+		}
+		if kept, ok := cfg.OtherSessions["agy"]; ok {
+			return kept.Mark
+		}
 	}
-	return cfg.SessionMark
+	return 0
 }
 
 // CLIHarness says whether a provider runs in a coding agent's own harness
@@ -250,15 +260,12 @@ func parseAgyModels(output string) []agyModel {
 
 // agyModels asks the installed agy which models the account can use.
 func agyModels(ctx context.Context) ([]agyModel, error) {
-	path, err := AgyExecutable()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, err := agyProcess(ctx, os.TempDir(), "models")
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "models")
-	cmd.Dir = os.TempDir()
-	platform.PrepareProcess(cmd)
 	var stderr outputBuffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -528,6 +535,8 @@ func normalizeMCPArgs(raw json.RawMessage) json.RawMessage {
 type agyParameters struct {
 	CommandLine   string `json:"CommandLine"`
 	Path          string `json:"Path"`
+	FilePath      string `json:"file_path"`
+	FilePathCamel string `json:"filePath"`
 	AbsolutePath  string `json:"AbsolutePath"`
 	TargetFile    string `json:"TargetFile"`
 	DirectoryPath string `json:"DirectoryPath"`
@@ -538,7 +547,7 @@ type agyParameters struct {
 }
 
 func (p agyParameters) path() string {
-	for _, path := range []string{p.Path, p.AbsolutePath, p.TargetFile, p.DirectoryPath, p.SearchPath} {
+	for _, path := range []string{p.Path, p.FilePath, p.FilePathCamel, p.AbsolutePath, p.TargetFile, p.DirectoryPath, p.SearchPath} {
 		if path != "" {
 			return path
 		}

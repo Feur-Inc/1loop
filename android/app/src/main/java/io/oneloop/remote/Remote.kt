@@ -1759,6 +1759,12 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         return onConnection(target, connectionGeneration) { if (body == null) it.get(path) else it.post(path, body, timeout) }
     }
 
+    /** Same as [extensionsCall] for routes that return a JSON array (such as /api/usage/prices). */
+    suspend fun extensionsArray(path: String, post: Boolean = false, body: JSONObject? = null, timeout: Int = 20000): JSONArray {
+        val target = server ?: error("Connect first.")
+        return onConnection(target, connectionGeneration) { if (!post && body == null) it.getArray(path) else it.postArray(path, body, timeout) }
+    }
+
     /** The hooks file of the machine the agent runs on, as text. */
     suspend fun loadHooks(): String {
         val target = server ?: error("Connect first.")

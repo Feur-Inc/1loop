@@ -85,6 +85,24 @@ func blurBehind(element string, fill *canvas.Rectangle, base *color.NRGBA) fyne.
 	return container.New(glassLayout{glass}, glass.blur, fill)
 }
 
+func removeElementGlasses(gone []*elementGlass) {
+	if len(gone) == 0 {
+		return
+	}
+	drop := make(map[*elementGlass]bool, len(gone))
+	for _, g := range gone {
+		drop[g] = true
+	}
+	kept := elementGlasses[:0]
+	for _, g := range elementGlasses {
+		if !drop[g] {
+			kept = append(kept, g)
+		}
+	}
+	clear(elementGlasses[len(kept):])
+	elementGlasses = kept
+}
+
 func syncElementGlasses() {
 	for _, glass := range elementGlasses {
 		glass.sync()

@@ -182,7 +182,22 @@ func newDiffView(patch string) fyne.CanvasObject {
 		}
 	}
 	copy := newRow("Copy diff", iconCopy, styleChip, func() { fyne.CurrentApp().Clipboard().SetContent(patch) })
-	header := padded(6, 6, 12, 8, container.NewBorder(nil, nil, textLine(fmt.Sprintf("%d file(s)", files), 12, colMuted), copy))
+	label := fmt.Sprintf("%d files", files)
+	if files == 1 {
+		label = "1 file"
+	}
+	summary := container.NewHBox(textLine(label, 12, colMuted))
+	if files > 1 {
+		added, removed := diffStat(patch)
+		plus := textLine(fmt.Sprintf("+%d", added), 12, colAdded)
+		plus.TextStyle = fyne.TextStyle{Bold: true}
+		minus := textLine(fmt.Sprintf("−%d", removed), 12, colDanger)
+		minus.TextStyle = fyne.TextStyle{Bold: true}
+		summary.Add(spacer(6, 0))
+		summary.Add(plus)
+		summary.Add(minus)
+	}
+	header := padded(6, 6, 12, 8, container.NewBorder(nil, nil, summary, copy))
 	return container.NewBorder(header, nil, nil, nil, container.NewHScroll(content))
 }
 

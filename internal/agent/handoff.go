@@ -597,10 +597,15 @@ func claudeHandoffNote(ctx context.Context, cfg Config, prompt string) (string, 
 		args = append(args, "--resume", session)
 	}
 	dir := cfg.Workspace
-	if cfg.MachineID != "" { // the workspace is on an SSH machine, not here
-		dir = ""
+	if cfg.MachineID != "" { // SSH workspace: use the same local session folder as runClaudeCode
+		var err error
+		if dir, err = claudeMachineDir(cfg); err != nil {
+			return "", err
+		}
 	}
-	cmd, err := claudeCommand(ctx, cfg.ClaudeHome, dir, args...)
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	cmd, err := claudeCommand(runCtx, cfg.ClaudeHome, dir, args...)
 	if err != nil {
 		return "", err
 	}
@@ -617,17 +622,27 @@ func claudeHandoffNote(ctx context.Context, cfg Config, prompt string) (string, 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64<<10), 64<<20)
 	for scanner.Scan() {
-		var event struct {
-			Type, Result string
-			IsError      bool `json:"is_error"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &event) != nil || event.Type != "result" {
+		var event claudeEvent
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
 			continue
 		}
-		if event.IsError {
-			return "", fmt.Errorf("%s", core.TruncateText(event.Result, 300))
+		switch event.Type {
+		case "system":
+			if event.Subtype == "init" && event.APIKeySource != "" && event.APIKeySource != "none" {
+				stop()
+				return "", fmt.Errorf("Claude Code is not using your subscription here (credentials: %s). 1loop stopped before anything was billed to an API key.", event.APIKeySource)
+			}
+		case "rate_limit_event":
+			if event.RateLimit != nil && event.RateLimit.IsUsingOverage {
+				stop()
+				return "", fmt.Errorf("Claude Code started drawing on extra usage, beyond your plan's limits. 1loop stopped the task.")
+			}
+		case "result":
+			if event.IsError {
+				return "", fmt.Errorf("%s", core.TruncateText(event.Result, 300))
+			}
+			return event.Result, nil
 		}
-		return event.Result, nil
 	}
 	if text := strings.TrimSpace(stderr.String()); text != "" {
 		return "", fmt.Errorf("%s", core.TruncateText(text, 300))

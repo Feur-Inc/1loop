@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "golang.org/x/image/bmp"
@@ -43,6 +44,7 @@ import (
 	"1loop/internal/crash"
 	"1loop/internal/discord"
 	"1loop/internal/extensions"
+	"1loop/internal/ipc"
 	"1loop/internal/keyring"
 	"1loop/internal/loopy"
 	"1loop/internal/platform"
@@ -276,12 +278,14 @@ type desktopUI struct {
 	sideLists     *fyne.Container
 	sideChats     []sideChat        // the chats listed, for search
 	sideOrder     []sideChat        // the same in the sidebar's order, for the previous and next chat
-	sideRank      map[string]int64  // when each project and chat was last used or moved (sidebar_order.go)
-	pinned        []string          // the pinned projects and chats, in order (sidebar_order.go)
 	sideDrag      *sideDrag         // the sidebar row being dragged, nil when none (sidebar_drag.go)
 	sideMarker    *canvas.Rectangle // the line where a dragged sidebar row would land
 	sideColumn    fyne.CanvasObject // the sidebar, where a chat row dragged reorders rather than splits (split_drag.go)
 	drops         *dropView         // a split drag's preview over the window (split_drag.go)
+	mainFill      *canvas.Rectangle // the window colour behind the conversation, clear over a shader (#503)
+	titleBar      fyne.CanvasObject // the bar over the conversation: its title, and the window buttons with chrome
+	pictureLayer  *fyne.Container   // where pictures open, under titleBar (picture_viewer.go); nil without chrome
+	windowGlasses []*elementGlass   // blurred backgrounds owned by this window, removed when it closes
 	searchRow     *tapRow
 	find          *chatFind
 	subchatsShown map[string]bool           // chats whose many subchats the user unfolded (true) or folded (false), by ID
@@ -324,7 +328,8 @@ type desktopApp struct {
 	worktreeSort     string                         // how the sidebar and Repository order worktrees
 	theme            themeChoice                    // dark, light or the system's, and the accent
 	projectThemes    map[string]string              // project → its own theme setting (#464)
-	mainFill         *canvas.Rectangle              // the window colour behind the conversation, clear over a shader (#503)
+	sideRank         map[string]int64               // when each project and chat was last used or moved (sidebar_order.go)
+	pinned           []string                       // the pinned projects and chats, in order (sidebar_order.go)
 	backdrop         *backdrop                      // a theme's shader behind the window (#464)
 	repos            map[string]*repoState          // repositories read, by target and project
 	repoWindow       *repoWindow                    // the open Repository window
@@ -340,7 +345,8 @@ type desktopApp struct {
 	shutdown         context.CancelFunc
 	plan             agent.PlanUsage          // Claude Code connection: the subscription windows in use
 	claudeOffered    bool                     // the Claude Code connection was proposed once
-	remote           *remoteServer            // the phone remote, nil when off
+	remote           *remoteServer            // the phone remote and IPC event hub
+	ipcServer        *ipc.Server              // local IPC socket + token (ipc.go)
 	links            []*serverLink            // the paired servers, each followed for the sidebar (target_link.go)
 	home             string                   // the browser client's own server, the page's origin; "" on the desktop
 	serverProjects   map[string][]string      // their projects as last listed, by address: listed while it does not answer
@@ -349,10 +355,10 @@ type desktopApp struct {
 	devices          []remoteapi.PairedDevice // phones paired with the remote (setDevices)
 	tokens           remoteapi.Tokens         // their tokens, read by the remote's requests
 	chrome           bool
-	titleBar         fyne.CanvasObject // the bar over the conversation: its title, and the window buttons with chrome
-	pictureLayer     *fyne.Container   // where pictures open, under titleBar (picture_viewer.go); nil without chrome
-	updates          updateState       // the release page's latest version (updates.go)
-	panelWidth       float32           // last width chosen by dragging, independent of window size
+	updates          updateState // the release page's latest version (updates.go)
+	panelWidth       float32     // last width chosen by dragging, independent of window size
+	inForegroundAtom atomic.Bool // thread-safe mirror of inForeground for animateBackdrop
+	trayHiddenAtom   atomic.Bool // thread-safe mirror of tray.hidden for animateBackdrop
 	// Projects' environment variables, by projectEnvKey (project_env.go).
 	projectEnv map[string]map[string]string
 	// Projects' default models for their new chats, by projectEnvKey (project_model.go).
@@ -448,9 +454,14 @@ func runDesktop(backend *agent.App, root, asked string) {
 	benchMark("fyne app")
 	a.Settings().SetTheme(loopTheme{theme.DefaultTheme()})
 	ctx, cancel := context.WithCancel(context.Background())
-	ui := &desktopUI{desktopApp: &desktopApp{backend: backend, ctx: ctx, shutdown: cancel, keys: make(map[string]string), keyed: map[string]bool{}, vault: newKeyVault(keyring.System()), shortcutKeys: map[string]string{}, statePath: statePath(root),
-		foldedProjects: map[string]bool{}, allChatsShown: map[string]bool{}, worktreesShown: map[string]bool{}, lastCrash: lastCrash},
-		cfg: agent.Config{Provider: "compatible", Workspace: root}}
+	appState := newDesktopAppMaps()
+	appState.backend = backend
+	appState.ctx = ctx
+	appState.shutdown = cancel
+	appState.vault = newKeyVault(keyring.System())
+	appState.statePath = statePath(root)
+	appState.lastCrash = lastCrash
+	ui := &desktopUI{desktopApp: appState, cfg: agent.Config{Provider: "compatible", Workspace: root}}
 	ui.windows = []*desktopUI{ui}
 	// Our own title bar on X11, native Wayland and Windows; the system bar
 	// elsewhere. Nothing is drawn in the window before its content is set
@@ -526,6 +537,7 @@ func runDesktop(backend *agent.App, root, asked string) {
 		ui.startTray(a)
 		benchMark("tray started")
 		ui.startRemote()
+		ui.startIPC()
 		ui.wakeLoopy() // its routines go on
 		ui.linkLoopy()
 		ui.linkServers()
@@ -560,8 +572,9 @@ func runDesktop(backend *agent.App, root, asked string) {
 	launch.show()
 	// Notifications are for chats the user is not looking at (notify.go).
 	ui.inForeground = true
-	a.Lifecycle().SetOnEnteredForeground(func() { ui.inForeground = true })
-	a.Lifecycle().SetOnExitedForeground(func() { ui.inForeground = false })
+	ui.inForegroundAtom.Store(true)
+	a.Lifecycle().SetOnEnteredForeground(func() { ui.inForeground = true; ui.inForegroundAtom.Store(true) })
+	a.Lifecycle().SetOnExitedForeground(func() { ui.inForeground = false; ui.inForegroundAtom.Store(false) })
 	a.Lifecycle().SetOnStarted(func() {
 		if ui.chrome {
 			chromeReady()
@@ -716,6 +729,7 @@ func (ui *desktopUI) release() {
 		}
 	}
 	ui.panel.dispose()
+	ui.ipcServer.Close()
 	ui.remote.close()
 	extensions.Servers.CloseAll() // the MCP servers 1loop started
 	ui.mark.stop()
@@ -1057,15 +1071,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 		ui.finishEdit(false)
 		ui.clearSelection()
 	}
-	ui.window.Canvas().SetOnTypedKey(func(key *fyne.KeyEvent) {
-		if key.Name == fyne.KeyEscape && ui.closePicture() {
-			return // a click on the title bar took the viewer's focus
-		}
-		if key.Name == fyne.KeyEscape && ui.prefs.open { // Escape goes back a page, then to the conversation
-			ui.prefs.back()
-		}
-		ui.selectionKey(key)
-	})
+	ui.window.Canvas().SetOnTypedKey(ui.windowTypedKey)
 	ui.prompt.shortcut = ui.shortcut
 	ui.prompt.paste = ui.pasteFromClipboard
 	ui.prompt.oversize = ui.attachText
@@ -1507,6 +1513,15 @@ func (ui *desktopUI) runStarted(chat *conversation, run *chatRun) {
 	chat.run = run
 	chat.failed = false
 	ui.remote.metaChanged(chat)
+	if ui.remote != nil {
+		ui.remote.broadcast("turn_start", ipc.TurnStartEvent{
+			Chat:      chat.ID,
+			Title:     chat.Title,
+			Workspace: chat.Config.Workspace,
+			Model:     chat.Config.Model,
+			Effort:    chat.Config.Effort,
+		})
+	}
 	if parent := ui.parentOf(chat); parent != nil { // its state in the parent's Tasks
 		ui.panel.todoChanged(parent)
 	}
@@ -1533,6 +1548,20 @@ func (ui *desktopUI) runEnded(chat *conversation, ended string) {
 		defer close(run.ended)
 	}
 	ui.remote.metaChanged(chat)
+	if ui.remote != nil {
+		status := ended
+		if run != nil && !run.stopped && ended == "stopped" {
+			status = "failed"
+		}
+		ui.remote.broadcast("turn_end", ipc.TurnEndEvent{
+			Chat:        chat.ID,
+			Title:       chat.Title,
+			Workspace:   chat.Config.Workspace,
+			Ended:       status,
+			Paused:      run != nil && run.paused,
+			LastMessage: lastChatMessage(chat),
+		})
+	}
 	ui.syncPresence()
 	ui.staleAccountLimits(chat.Config.ConnectionID)
 	ui.loopyEnded(chat, ended) // a coding task Loopy handed over
@@ -2189,6 +2218,16 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 		if chat.run != nil {
 			chat.run.approval = dialog
 			ui.remote.metaChanged(chat)
+			if ui.remote != nil {
+				ui.remote.broadcast("approval", ipc.PendingApproval{
+					ID:        id,
+					Chat:      chat.ID,
+					ChatTitle: chat.Title,
+					Title:     title,
+					Preview:   preview,
+					Review:    review,
+				})
+			}
 			ui.syncTray()
 		}
 	}
@@ -2480,8 +2519,9 @@ func (ui *desktopUI) saveNow() { ui.persist(false) }
 // list, message by message (agent.WriteChatJSON), and the rest of the head.
 // written counts the bytes. It is what json.Marshal makes of the whole,
 // which a chat of 200 MB took a gigabyte to encode, at every save.
-func writeChats(w io.Writer, written *int64, before []byte, chats []*conversation, after []byte) error {
+func writeChats(w io.Writer, written *int64, before []byte, chats []*conversation, after []byte, blobs *core.BlobPass) error {
 	writer := core.NewJSONWriter(w)
+	writer.SetBlobs(blobs)
 	writer.Raw(before)
 	writer.Raw([]byte(`"chats":[`))
 	for i, chat := range chats {
@@ -2601,9 +2641,13 @@ func (ui *desktopUI) persist(wait bool) {
 			err = errors.New("the state has no place for the chats")
 		}
 		if err == nil {
+			blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")).BeginPass()
 			err = core.WriteFileStreamed(path, 0600, true, func(w io.Writer) error {
-				return writeChats(w, &written, before, chats, after)
+				return writeChats(w, &written, before, chats, after, blobs)
 			})
+			if err == nil {
+				blobs.Prune()
+			}
 		}
 		platform.Devf("app", "state saved: %d chats, %d KiB, %s in all, %s of it on the interface's thread (error: %v)",
 			len(chats), written>>10, time.Since(started).Round(time.Millisecond), snapshot.Round(10*time.Microsecond), err)
@@ -2646,6 +2690,14 @@ func readSavedState(path string) (state savedState, err error) {
 	state = savedState{}
 	if err == nil {
 		err = json.Unmarshal(data, &state)
+		if err == nil {
+			blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs"))
+			for _, chat := range state.Chats {
+				if chat != nil {
+					agent.HydrateChatBlobs(blobs, chat.History, chat.Items, chat.Versions)
+				}
+			}
+		}
 	}
 	return state, err
 }
@@ -2660,6 +2712,7 @@ func streamSavedState(path string) (state savedState, err error) {
 	}
 	defer file.Close()
 	reader := core.NewJSONReader(file)
+	reader.SetBlobs(core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")))
 	rest, err := reader.Object(map[string]func() error{"chats": func() (err error) {
 		state.Chats, err = core.ReadJSONList(reader, func(read **conversation) error {
 			chat := &conversation{}

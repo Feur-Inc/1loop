@@ -31,20 +31,28 @@ func WebMain() {
 	a.Settings().SetTheme(loopTheme{theme.DefaultTheme()})
 	ctx, cancel := context.WithCancel(context.Background())
 	backend := &agent.App{Approvals: make(map[string]chan agent.ApprovalAnswer)}
-	ui := &desktopUI{desktopApp: &desktopApp{backend: backend, ctx: ctx, shutdown: cancel, keys: make(map[string]string), keyed: map[string]bool{},
-		home: js.Global().Get("location").Get("origin").String(), loopyAt: loadWebLoopyAt(), serverProjects: loadWebProjects()},
-		cfg: agent.Config{Provider: "compatible"}}
+	appState := newDesktopAppMaps()
+	appState.backend = backend
+	appState.ctx = ctx
+	appState.shutdown = cancel
+	appState.home = js.Global().Get("location").Get("origin").String()
+	appState.loopyAt = loadWebLoopyAt()
+	appState.serverProjects = loadWebProjects()
+	ui := &desktopUI{desktopApp: appState, cfg: agent.Config{Provider: "compatible"}}
 	ui.windows = []*desktopUI{ui}
 	ui.window = a.NewWindow("1loop")
 	ui.window.SetPadded(false)
 	ui.followTheme()
 	ui.window.SetContent(ui.build())
 	ui.prompt.switchDraft(ui.draftKey())
-	ui.window.Canvas().AddShortcut(&fyne.ShortcutCopy{}, func(fyne.Shortcut) { ui.copySelection() })
+	ui.registerShortcuts()
+	ui.window.Canvas().AddShortcut(&fyne.ShortcutCopy{}, func(fyne.Shortcut) { ui.focused().copySelection() })
+	ui.window.Canvas().SetOnTypedKey(ui.windowTypedKey)
 	ui.prompt.paste = nil // pictures come with the page's paste event (web_attach_js.go)
 	ui.listenBrowserFiles()
 	ui.updateHeader()
 	ui.inForeground = true
+	ui.inForegroundAtom.Store(true)
 	a.Lifecycle().SetOnStarted(func() {
 		ui.startFrames()
 		ui.watchTextInput()

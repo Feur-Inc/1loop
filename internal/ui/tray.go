@@ -246,7 +246,9 @@ func (ui *desktopUI) hideWindow() {
 	}
 	platform.Devf("ui", "window hidden in the tray")
 	ui.tray.hidden = true
+	ui.trayHiddenAtom.Store(true)
 	ui.inForeground = false // notifications are for every chat now
+	ui.inForegroundAtom.Store(false)
 	for _, view := range ui.allWindows() {
 		view.window.Hide()
 	}
@@ -259,6 +261,7 @@ func (ui *desktopUI) showWindow() {
 	if ui.tray != nil && ui.tray.hidden {
 		platform.Devf("ui", "window shown from the tray")
 		ui.tray.hidden = false
+		ui.trayHiddenAtom.Store(false)
 		for _, view := range ui.allWindows()[1:] { // the others hidden with it
 			view.window.Show()
 		}

@@ -179,7 +179,6 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 		mode := newPicker(remote.window, "Changes", styleChip, nil)
 		mode.Options = []string{"Unstaged", "Staged"}
 		mode.SetSelected(mode.Options[0])
-		stats := textLine("", 12, colMuted)
 		var generation int
 		var refresh *tapRow
 		load := func() {
@@ -199,9 +198,6 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 						return
 					}
 					refresh.Enable()
-					added, removed := diffStat(result.Diff)
-					stats.Text = fmt.Sprintf("+%d  −%d", added, removed)
-					stats.Refresh()
 					switch {
 					case err != nil:
 						body.Objects = []fyne.CanvasObject{padded(20, 20, 18, 18, note(err.Error()))}
@@ -216,7 +212,7 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 		}
 		refresh = newRow("Refresh", nil, styleOutline, load)
 		mode.onChanged = func(string) { load() }
-		header := padded(10, 10, 12, 12, container.NewBorder(nil, nil, mode.row, refresh, container.NewCenter(stats)))
+		header := padded(10, 10, 12, 12, container.NewBorder(nil, nil, mode.row, refresh))
 		load()
 		return container.NewBorder(header, nil, nil, nil, body), cancel, func(bool) {}
 	}

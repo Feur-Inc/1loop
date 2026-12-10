@@ -94,6 +94,8 @@ func (auth *openAIAuth) save() error {
 	if err != nil {
 		return err
 	}
+	tempPath := file.Name()
+	defer os.Remove(tempPath) // no-op once renamed
 	if _, err = file.Write(data); err != nil {
 		file.Close()
 		return err
@@ -101,7 +103,7 @@ func (auth *openAIAuth) save() error {
 	if err = file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), auth.path)
+	return os.Rename(tempPath, auth.path)
 }
 
 func tokenExchange(ctx context.Context, form url.Values) (openAITokens, error) {

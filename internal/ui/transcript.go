@@ -898,6 +898,12 @@ func measureTranscriptText(object fyne.CanvasObject, measuring bool) {
 		measureTranscriptText(object.Content, measuring)
 	case *sideScroll:
 		measureTranscriptText(object.Content, measuring)
+	case *markdownTable:
+		for _, row := range object.cells {
+			for _, cell := range row {
+				measureTranscriptText(cell, measuring)
+			}
+		}
 	case *fyne.Container:
 		for _, child := range object.Objects {
 			measureTranscriptText(child, measuring)
@@ -915,6 +921,12 @@ func releaseTranscriptText(object fyne.CanvasObject) {
 		releaseTranscriptText(object.Content)
 	case *sideScroll:
 		releaseTranscriptText(object.Content)
+	case *markdownTable:
+		for _, row := range object.cells {
+			for _, cell := range row {
+				releaseTranscriptText(cell)
+			}
+		}
 	case *fyne.Container:
 		for _, child := range object.Objects {
 			releaseTranscriptText(child)
@@ -1232,9 +1244,7 @@ func copyChip(text func() string) *tapRow {
 // is the one on screen.
 func (ui *desktopUI) addItem(chat *conversation, item agent.ChatItem) int {
 	ui = ui.viewOf(chat) // the window showing it (windows.go)
-	if ui.cachedChat != nil && ui.cachedChat.chat == chat {
-		ui.cachedChat = nil
-	}
+	ui.dropChatView(chat)
 	if item.ID == "" {
 		item.ID = core.Identifier()[:16]
 	}
@@ -1275,9 +1285,18 @@ func (ui *desktopUI) relayoutColumn() {
 	content := ui.scroll.Content.(*fyne.Container)
 	// The column, over the selectCatcher.
 	column := content.Objects[len(content.Objects)-1].(*fyne.Container)
-	relayout(ui.transcript) // first: it measures the items the sizes below are made of
+	// Measure row heights without materializing off-screen rows before the
+	// scroll offset settles, then lay out the transcript once at the final
+	// scroll position.
+	if w := ui.transcript.Size().Width; w > 0 {
+		if w != ui.items.width {
+			ui.items.stale = true
+		}
+		ui.items.width = w
+		ui.items.prepare(ui.transcript.Objects, w)
+	}
 	content.Resize(content.MinSize().Max(ui.scroll.Size()))
-	for _, c := range []*fyne.Container{content, column, ui.column, ui.transcriptBox, ui.transcript} {
+	for _, c := range []*fyne.Container{content, column, ui.column, ui.transcriptBox} {
 		if c == nil {
 			continue
 		}
@@ -1289,7 +1308,7 @@ func (ui *desktopUI) relayoutColumn() {
 		ui.scroll.ScrollToOffset(ui.scroll.Offset) // the bars follow the new height
 	}
 	ui.syncFooterFade()     // the height changed without a scroll event
-	relayout(ui.transcript) // the view moved without a scroll event: bring its items in
+	relayout(ui.transcript) // bring the final viewport's items in once
 }
 
 // ---------------------------------------------------------------------------

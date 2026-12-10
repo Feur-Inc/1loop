@@ -1163,8 +1163,8 @@ func (ui *desktopUI) refreshContextUsage() {
 			usage = message.Usage
 		}
 	}
-	if ui.current.Config.Provider == "claudecode" && ui.current.ContextUsage != nil {
-		usage = ui.current.ContextUsage.Used // Claude Code keeps its own history
+	if agent.CLIHarness(ui.current.Config.Provider) && ui.current.ContextUsage != nil {
+		usage = ui.current.ContextUsage.Used // CLI harnesses keep their own history
 	}
 	ui.setContextUsage(usage, agent.ModelContextWindow(ui.resolveModel(ui.current.Config)))
 }

@@ -145,7 +145,9 @@ func savedConfigs(ui *desktopUI) string {
 }
 
 // showChatModel puts the open chat's model in the picker, from the catalog
-// already loaded; it is fetched again only when the model is not in it.
+// already loaded; it fetches the catalog only when none is loaded yet.
+// Unlike selectModel (a user choice), opening a chat never mutates RanWith,
+// triggers ui.save, or overwrites the chat's model on a catalog miss.
 func (ui *desktopUI) showChatModel() {
 	if ui.server != nil { // the server names it (remote_desktop.go)
 		return
@@ -153,12 +155,38 @@ func (ui *desktopUI) showChatModel() {
 	for label, choice := range ui.choices {
 		if choice.Connection.ID == ui.cfg.ConnectionID && choice.ID == ui.cfg.Model {
 			ui.model.Selected = label
-			ui.selectModel(choice)
+			display := choice.Display()
+			if runes := []rune(display); len(runes) > 32 {
+				display = string(runes[:32]) + "…"
+			}
+			ui.model.row.SetText(display)
+			ui.showModelTrailing(choice, ui.cfg)
+			ui.updateApprovalControl()
+			if ui.model.relayout != nil {
+				ui.model.relayout()
+			}
 			return
 		}
 	}
+	if ui.cfg.Model != "" && len(ui.choices) > 0 {
+		ui.displayMissingChatModel(ui.cfg.Model)
+		return
+	}
 	if !ui.modelsLoading {
 		ui.refreshModels()
+	}
+}
+
+func (ui *desktopUI) displayMissingChatModel(model string) {
+	ui.model.Selected = ""
+	display := model
+	if runes := []rune(display); len(runes) > 32 {
+		display = string(runes[:32]) + "…"
+	}
+	ui.model.row.SetText(display)
+	ui.updateApprovalControl()
+	if ui.model.relayout != nil {
+		ui.model.relayout()
 	}
 }
 

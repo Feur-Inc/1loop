@@ -39,10 +39,10 @@ func claudeOwnTools(tools []string) []string {
 	return own
 }
 
-// ChatContextUsage is a chat's breakdown: Claude Code's last count for a
-// Claude Code chat (nil before its first turn ends), else 1loop's own.
+// ChatContextUsage is a chat's breakdown: the CLI harness's last count for
+// Claude Code / Antigravity (nil when unavailable), else 1loop's own.
 func ChatContextUsage(cfg Config, history []Message, claude *ContextUsage, classic bool) *ContextUsage {
-	if cfg.Provider == "claudecode" {
+	if CLIHarness(cfg.Provider) {
 		return claude
 	}
 	usage := ContextBreakdown(cfg, history, classic)

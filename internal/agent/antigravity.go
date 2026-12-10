@@ -538,6 +538,8 @@ func normalizeMCPArgs(raw json.RawMessage) json.RawMessage {
 type agyParameters struct {
 	CommandLine   string `json:"CommandLine"`
 	Path          string `json:"Path"`
+	FilePath      string `json:"file_path"`
+	FilePathCamel string `json:"filePath"`
 	AbsolutePath  string `json:"AbsolutePath"`
 	TargetFile    string `json:"TargetFile"`
 	DirectoryPath string `json:"DirectoryPath"`
@@ -548,7 +550,7 @@ type agyParameters struct {
 }
 
 func (p agyParameters) path() string {
-	for _, path := range []string{p.Path, p.AbsolutePath, p.TargetFile, p.DirectoryPath, p.SearchPath} {
+	for _, path := range []string{p.Path, p.FilePath, p.FilePathCamel, p.AbsolutePath, p.TargetFile, p.DirectoryPath, p.SearchPath} {
 		if path != "" {
 			return path
 		}

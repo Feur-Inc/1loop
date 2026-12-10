@@ -200,6 +200,32 @@ func (ui *desktopUI) registerShortcuts() {
 	}
 }
 
+// newDesktopAppMaps returns a desktopApp with every map initialized so both
+// desktop and browser (GOOS=js) entrypoints share the same safe baseline.
+func newDesktopAppMaps() *desktopApp {
+	return &desktopApp{
+		keys:           map[string]string{},
+		keyed:          map[string]bool{},
+		shortcutKeys:   map[string]string{},
+		foldedProjects: map[string]bool{},
+		allChatsShown:  map[string]bool{},
+		worktreesShown: map[string]bool{},
+	}
+}
+
+// windowTypedKey handles window-level key presses across the main window,
+// second windows and the browser client: Escape closes the picture viewer or
+// steps back in Settings before selectionKey handles transcript selection.
+func (ui *desktopUI) windowTypedKey(key *fyne.KeyEvent) {
+	if key.Name == fyne.KeyEscape && ui.closePicture() {
+		return // a click on the title bar took the viewer's focus
+	}
+	if key.Name == fyne.KeyEscape && ui.prefs != nil && ui.prefs.open { // Escape goes back a page, then to the conversation
+		ui.prefs.back()
+	}
+	ui.selectionKey(key)
+}
+
 // runShortcut does what the key pressed is bound to; false when it is
 // bound to nothing.
 func (ui *desktopUI) runShortcut(s fyne.Shortcut) bool {

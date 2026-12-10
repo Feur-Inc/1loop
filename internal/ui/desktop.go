@@ -448,9 +448,14 @@ func runDesktop(backend *agent.App, root, asked string) {
 	benchMark("fyne app")
 	a.Settings().SetTheme(loopTheme{theme.DefaultTheme()})
 	ctx, cancel := context.WithCancel(context.Background())
-	ui := &desktopUI{desktopApp: &desktopApp{backend: backend, ctx: ctx, shutdown: cancel, keys: make(map[string]string), keyed: map[string]bool{}, vault: newKeyVault(keyring.System()), shortcutKeys: map[string]string{}, statePath: statePath(root),
-		foldedProjects: map[string]bool{}, allChatsShown: map[string]bool{}, worktreesShown: map[string]bool{}, lastCrash: lastCrash},
-		cfg: agent.Config{Provider: "compatible", Workspace: root}}
+	appState := newDesktopAppMaps()
+	appState.backend = backend
+	appState.ctx = ctx
+	appState.shutdown = cancel
+	appState.vault = newKeyVault(keyring.System())
+	appState.statePath = statePath(root)
+	appState.lastCrash = lastCrash
+	ui := &desktopUI{desktopApp: appState, cfg: agent.Config{Provider: "compatible", Workspace: root}}
 	ui.windows = []*desktopUI{ui}
 	// Our own title bar on X11, native Wayland and Windows; the system bar
 	// elsewhere. Nothing is drawn in the window before its content is set
@@ -1057,15 +1062,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 		ui.finishEdit(false)
 		ui.clearSelection()
 	}
-	ui.window.Canvas().SetOnTypedKey(func(key *fyne.KeyEvent) {
-		if key.Name == fyne.KeyEscape && ui.closePicture() {
-			return // a click on the title bar took the viewer's focus
-		}
-		if key.Name == fyne.KeyEscape && ui.prefs.open { // Escape goes back a page, then to the conversation
-			ui.prefs.back()
-		}
-		ui.selectionKey(key)
-	})
+	ui.window.Canvas().SetOnTypedKey(ui.windowTypedKey)
 	ui.prompt.shortcut = ui.shortcut
 	ui.prompt.paste = ui.pasteFromClipboard
 	ui.prompt.oversize = ui.attachText

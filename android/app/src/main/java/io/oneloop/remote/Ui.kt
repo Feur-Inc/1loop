@@ -840,13 +840,40 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
         val workspace = app.chats.firstOrNull { it.id == app.current }?.workspace ?: app.selectedProject ?: app.workspace
         ReferenceSheet(app, app.worktrees[workspace] ?: workspace, ref) { referencing = null }
     }
+    val endsTurnSet = remember(items) {
+        val set = HashSet<Int>()
+        var seenAssistant = false
+        for (i in items.lastIndex downTo 0) {
+            when (items[i].kind) {
+                "user" -> seenAssistant = false
+                "assistant" -> {
+                    if (!seenAssistant) set.add(i)
+                    seenAssistant = true
+                }
+            }
+        }
+        set
+    }
+    val answeredWrapUps = remember(items) {
+        val map = HashMap<Int, WrapUp>()
+        for (i in items.indices) {
+            if (items[i].kind == "user" && items[i].fromId.isEmpty()) {
+                WrapUp.answered(items, i)?.let { map[i] = it }
+            }
+        }
+        map
+    }
     LazyColumn(
         state = list, modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        itemsIndexed(items, contentType = { _, item -> item.kind }) { index, item ->
+        itemsIndexed(
+            items,
+            key = { index, item -> if (item.id.isNotEmpty()) "${item.id}:${app.firstItem + index}" else "${app.firstItem + index}:${item.kind}" },
+            contentType = { _, item -> item.kind },
+        ) { index, item ->
             // A message that arrives while the chat is on screen rises into place; those already there do not move.
             val rise = remember { index >= fresh && appeared.add(index) }
             Box(Modifier.fillMaxWidth().appear(rise), contentAlignment = Alignment.TopCenter) {
@@ -854,7 +881,7 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
                     when (item.kind) {
                         "user" -> if (item.fromId.isNotEmpty()) FromChatCard(item) { app.open(item.fromId) } else Column {
                             // The question this message answers stays above it.
-                            WrapUp.answered(items, index)?.let { NextStepCard(it, null, item.text); Spacer(Modifier.height(12.dp)) }
+                            answeredWrapUps[index]?.let { NextStepCard(it, null, item.text); Spacer(Modifier.height(12.dp)) }
                             UserBubble(item, images = { if (item.images > 0) ItemImages(app, app.firstItem + index, item.images) }) {
                                 MessageActions(app, item, running) { editing = app.firstItem + index to item.text }
                             }
@@ -862,8 +889,7 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
                         "assistant" -> Column {
                             Markdown(item.text, onCite = onCite, onRef = { referencing = it })
                             // One Copy per finished answer: under its last text, not while it runs.
-                            val endsTurn = (index + 1 until items.size).takeWhile { items[it].kind != "user" }.none { items[it].kind == "assistant" }
-                            if (endsTurn && !(running && index > lastUser)) {
+                            if (index in endsTurnSet && !(running && index > lastUser)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     CopyChip { answerText(items, index) }
                                     MessageActions(app, item, running) { app.retryMessage(index) }

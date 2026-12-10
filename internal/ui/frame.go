@@ -145,10 +145,16 @@ func (hook *frameHook) turn() {
 			ui.window.Content().Refresh()
 		}
 	}
-	ui.advanceChatLoad()
-	ui.remeasure()
-	ui.panel.flushResize()
-	ui.flushSidebarResize()
+	for _, view := range ui.allPanes() {
+		view.advanceChatLoad()
+		view.remeasure()
+	}
+	for _, win := range ui.allWindows() {
+		if win.panel != nil {
+			win.panel.flushResize()
+		}
+		win.flushSidebarResize()
+	}
 }
 
 // heal redraws now and refreshes everything two turns later.

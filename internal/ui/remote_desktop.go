@@ -222,10 +222,11 @@ func (remote *remoteDesktop) askPairing(data string) {
 		status.Wrapping = fyne.TextWrapWord
 		var sheet *sheet
 		answer := func(approve bool) {
+			code := strings.TrimSpace(entry.Text)
 			go func() {
 				ctx, cancel := context.WithTimeout(remote.ctx, 10*time.Second)
 				defer cancel()
-				err := remote.client.json(ctx, "POST", "/api/pairings/"+asked.ID, map[string]any{"code": strings.TrimSpace(entry.Text), "approve": approve}, nil)
+				err := remote.client.json(ctx, "POST", "/api/pairings/"+asked.ID, map[string]any{"code": code, "approve": approve}, nil)
 				fyne.Do(func() {
 					if err != nil {
 						status.SetText(err.Error())

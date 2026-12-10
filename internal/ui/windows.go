@@ -206,7 +206,11 @@ func (ui *desktopUI) newWindowView(cfg agent.Config, size fyne.Size) *desktopUI 
 	view.window.SetPadded(false)
 	view.window.Resize(size)
 	view.window.SetIcon(brandResource("1loop-ring-on-black.png"))
+	glassStart := len(elementGlasses)
 	view.window.SetContent(view.build())
+	if len(elementGlasses) > glassStart {
+		view.windowGlasses = append([]*elementGlass(nil), elementGlasses[glassStart:]...)
+	}
 	view.window.SetOnDropped(func(at fyne.Position, uris []fyne.URI) {
 		var files []string
 		for _, uri := range uris {
@@ -281,6 +285,25 @@ func (ui *desktopUI) releaseWindow() {
 		}
 		ui.panel.home.tabs = nil
 		ui.panel.owner = nil
+		ui.panel.shutdown()
+	}
+	if ui.server != nil {
+		// Close this pane/window's remoteDesktop unless another live pane still holds it.
+		shared := false
+		for _, other := range ui.allPanes() {
+			if other != ui && other.server == ui.server {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			ui.server.close()
+		}
+		ui.server = nil
+	}
+	if len(ui.windowGlasses) > 0 {
+		removeElementGlasses(ui.windowGlasses)
+		ui.windowGlasses = nil
 	}
 	ui.mark.stop()
 	ui.workMark.stop()

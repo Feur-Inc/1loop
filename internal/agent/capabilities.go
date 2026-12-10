@@ -248,6 +248,7 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 		return nil, err
 	}
 	var choices []ModelChoice
+	batchWindows := map[string]int{}
 	rows, _ := result["data"].([]any)
 	for _, raw := range rows {
 		row, ok := raw.(map[string]any)
@@ -277,7 +278,9 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 			efforts, def, mode, source = backend.localCapabilities(ctx, cfg, row)
 		}
 		choice := ModelChoice{Connection: conn, ID: id, Name: name, Efforts: efforts, DefaultEffort: def, ReasoningMode: mode, Source: source, Price: catalogPrice(row)}
-		learnWindow(conn.ID, id, catalogWindow(row))
+		if w := catalogWindow(row); w > 0 {
+			batchWindows[id] = w
+		}
 		if conn.Provider == "openai" {
 			// Only the speeds the account's plan offers are listed.
 			if tiers, ok := row["service_tiers"].([]any); ok {
@@ -296,6 +299,7 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 		}
 		choices = append(choices, choice)
 	}
+	learnWindows(conn.ID, batchWindows)
 	return DefaultModelChoices(conn, choices), nil
 }
 

@@ -15,6 +15,34 @@ import (
 	"1loop/internal/platform"
 )
 
+func jsonValueSize(v any) int {
+	switch x := v.(type) {
+	case nil:
+		return 4
+	case string:
+		return len(x) + 2
+	case bool:
+		return 5
+	case float64, int, int64, json.Number:
+		return 8
+	case []any:
+		n := 2
+		for _, item := range x {
+			n += jsonValueSize(item) + 1
+		}
+		return n
+	case map[string]any:
+		n := 2
+		for k, val := range x {
+			n += len(k) + 4 + jsonValueSize(val)
+		}
+		return n
+	default:
+		raw, _ := json.Marshal(x)
+		return len(raw)
+	}
+}
+
 func tokenEstimate(messageValue Message) int {
 	if len(messageValue.Responses) > 0 {
 		n := 0
@@ -27,9 +55,8 @@ func tokenEstimate(messageValue Message) int {
 	for _, call := range messageValue.ToolCalls {
 		n += len(call.Function.Name) + len(call.Function.Arguments)
 	}
-	if len(messageValue.ReasoningDetails) > 0 {
-		raw, _ := json.Marshal(messageValue.ReasoningDetails)
-		n += len(raw)
+	for _, detail := range messageValue.ReasoningDetails {
+		n += jsonValueSize(detail) + 1
 	}
 	return (n+3)/4 + 4 + 1024*len(messageValue.Images)
 }

@@ -619,27 +619,6 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	ctx = toolContext(ctx, cfg)
 
-	// Always start 1loop's MCP server for isolated Antigravity sessions so
-	// project and 1loop tools are available and self-approved by 1loop.
-	binding = newTodoMCPBinding(ctx, cfg, emit)
-	binding.selfApprove = true
-	endpoint, token, stopMCP, err := backend.startTodoMCPServer(binding)
-	if err != nil {
-		return err
-	}
-	defer stopMCP()
-	mcpServers := []map[string]any{{
-		"type": "http",
-		"name": "1loop_todo",
-		"url":  endpoint,
-		"headers": []map[string]string{
-			{"name": "Authorization", "value": "Bearer " + token},
-		},
-	}}
-
-	processCtx, stopProcess := context.WithCancel(ctx)
-	defer stopProcess()
-
 	cwd := cfg.Workspace
 	if machineDir != "" {
 		cwd = machineDir
@@ -647,60 +626,186 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		cwd = os.TempDir()
 	}
 
-	args, err := agyIsolatedArgs(profile)
-	if err != nil {
-		return err
-	}
-	cmd, err := agyACPCommand(processCtx, cwd, args...)
-	if err != nil {
-		return err
-	}
-	platform.Devf("agy", "start acp (%s) in %s: %s", profile, cwd, strings.Join(cmd.Args, " "))
-	conn, err := startACPConn(processCtx, cmd)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		stopProcess()
-		conn.close(ctx.Err() != nil)
-	}()
-
-	emit("activity", Activity{State: "wait"})
-
-	// 1. ACP initialize handshake.
-	initRaw, err := conn.call(ctx, "initialize", map[string]any{
-		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
-		"clientInfo":         map[string]any{"name": "1loop", "version": "1"},
-	})
-	if err != nil {
-		return err
-	}
-	var initResp struct {
-		AgentCapabilities struct {
-			SessionCapabilities *struct {
-				Resume *json.RawMessage `json:"resume"`
-			} `json:"sessionCapabilities"`
-			Meta struct {
-				Antigravity struct {
-					SystemPrompt struct {
-						Append bool `json:"append"`
-					} `json:"systemPrompt"`
-				} `json:"antigravity"`
-			} `json:"_meta"`
-		} `json:"agentCapabilities"`
-	}
-	_ = json.Unmarshal(initRaw, &initResp)
-	supportsSystemAppend := initResp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
-	supportsResume := initResp.AgentCapabilities.SessionCapabilities == nil || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
-
-	// 2. Build session metadata and recap preface.
 	messages := append([]Message(nil), history...)
 	prompt := messages[len(messages)-1]
 	session := HarnessSession(cfg)
 	budget := RecapBudget(cfg)
-
 	systemAppend := agySystemAppend(cfg, profile)
+	keep := cfg.ContextKey != "" && cfg.Assistant == nil
+	processKey := agyProcessKey(cfg, profile, cwd, systemAppend)
+
+	var (
+		stopMCP              func()
+		stopProcess          context.CancelFunc
+		conn                 *acpConn
+		supportsSystemAppend bool
+		resumed              bool
+		parked               *agyParkedProcess
+	)
+
+	if keep {
+		if reused := takeAgyProcess(cfg.ContextKey, processKey, session); reused != nil {
+			platform.Devf("agy", "reusing parked acp process (%s) for chat %s session %s", profile, cfg.ContextKey, reused.session)
+			binding = reused.binding
+			binding.set(ctx, cfg, emit)
+			stopMCP = reused.stopMCP
+			stopProcess = reused.stopProcess
+			conn = reused.conn
+			supportsSystemAppend = reused.supportsSystemAppend
+			session = reused.session
+			resumed = true
+		}
+	}
+
+	if conn == nil {
+		// Always start 1loop's MCP server for isolated Antigravity sessions so
+		// project and 1loop tools are available and self-approved by 1loop.
+		binding = newTodoMCPBinding(ctx, cfg, emit)
+		binding.selfApprove = true
+		endpoint, token, stop, err := backend.startTodoMCPServer(binding)
+		if err != nil {
+			return err
+		}
+		stopMCP = stop
+		mcpServers := []map[string]any{{
+			"type": "http",
+			"name": "1loop_todo",
+			"url":  endpoint,
+			"headers": []map[string]string{
+				{"name": "Authorization", "value": "Bearer " + token},
+			},
+		}}
+
+		// Derive processCtx from Background so a cleanly completed turn can
+		// park the subprocess for the chat's next prompt.
+		var processCtx context.Context
+		processCtx, stopProcess = context.WithCancel(context.Background())
+
+		args, err := agyIsolatedArgs(profile)
+		if err != nil {
+			stopProcess()
+			stopMCP()
+			return err
+		}
+		cmd, err := agyACPCommand(processCtx, cwd, args...)
+		if err != nil {
+			stopProcess()
+			stopMCP()
+			return err
+		}
+		platform.Devf("agy", "start acp (%s) in %s: %s", profile, cwd, strings.Join(cmd.Args, " "))
+		conn, err = startACPConn(processCtx, cmd)
+		if err != nil {
+			stopProcess()
+			stopMCP()
+			return err
+		}
+
+		emit("activity", Activity{State: "wait"})
+
+		// 1. ACP initialize handshake.
+		initRaw, err := conn.call(ctx, "initialize", map[string]any{
+			"protocolVersion":    1,
+			"clientCapabilities": map[string]any{},
+			"clientInfo":         map[string]any{"name": "1loop", "version": "1"},
+		})
+		if err != nil {
+			stopProcess()
+			conn.close(true)
+			stopMCP()
+			return err
+		}
+		var initResp struct {
+			AgentCapabilities struct {
+				SessionCapabilities *struct {
+					Resume *json.RawMessage `json:"resume"`
+				} `json:"sessionCapabilities"`
+				Meta struct {
+					Antigravity struct {
+						SystemPrompt struct {
+							Append bool `json:"append"`
+						} `json:"systemPrompt"`
+					} `json:"antigravity"`
+				} `json:"_meta"`
+			} `json:"agentCapabilities"`
+		}
+		_ = json.Unmarshal(initRaw, &initResp)
+		supportsSystemAppend = initResp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+		supportsResume := initResp.AgentCapabilities.SessionCapabilities == nil || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
+
+		sessionParams := map[string]any{
+			"cwd":        cwd,
+			"mcpServers": mcpServers,
+		}
+		if supportsSystemAppend && systemAppend != "" {
+			sessionParams["_meta"] = map[string]any{
+				"antigravity": map[string]any{
+					"systemPrompt": map[string]any{"append": systemAppend},
+				},
+			}
+		}
+
+		var sessRaw json.RawMessage
+		if session != "" && supportsResume {
+			resumeParams := map[string]any{
+				"sessionId":  session,
+				"cwd":        cwd,
+				"mcpServers": mcpServers,
+			}
+			if meta, ok := sessionParams["_meta"]; ok {
+				resumeParams["_meta"] = meta
+			}
+			if raw, rerr := conn.call(ctx, "session/resume", resumeParams); rerr == nil {
+				sessRaw = raw
+				resumed = true
+			} else {
+				platform.Devf("agy", "acp session/resume %s failed (%v); starting new session", session, rerr)
+			}
+		}
+		if !resumed {
+			sessRaw, err = conn.call(ctx, "session/new", sessionParams)
+			if err != nil {
+				stopProcess()
+				conn.close(true)
+				stopMCP()
+				return err
+			}
+		}
+		var sessResp struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal(sessRaw, &sessResp); err != nil || sessResp.SessionID == "" {
+			stopProcess()
+			conn.close(true)
+			stopMCP()
+			return fmt.Errorf("Antigravity did not return a session id")
+		}
+		if sessResp.SessionID != session {
+			session = sessResp.SessionID
+			emit("session", agySessionPrefix+session)
+		}
+	} else {
+		emit("activity", Activity{State: "wait"})
+	}
+
+	defer func() {
+		if parked != nil {
+			canceled, cancel := context.WithCancel(context.Background())
+			cancel()
+			binding.set(canceled, cfg, func(string, any) {})
+			parkAgyProcess(cfg.ContextKey, parked)
+			return
+		}
+		if stopProcess != nil {
+			stopProcess()
+		}
+		if conn != nil {
+			conn.close(ctx.Err() != nil)
+		}
+		if stopMCP != nil {
+			stopMCP()
+		}
+	}()
 
 	buildPreface := func(resumed bool) string {
 		preface := ""
@@ -724,53 +829,6 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		preface += claudeTurnNote(cfg, prompt)
 		return preface
-	}
-
-	sessionParams := map[string]any{
-		"cwd":        cwd,
-		"mcpServers": mcpServers,
-	}
-	if supportsSystemAppend && systemAppend != "" {
-		sessionParams["_meta"] = map[string]any{
-			"antigravity": map[string]any{
-				"systemPrompt": map[string]any{"append": systemAppend},
-			},
-		}
-	}
-
-	resumed := false
-	var sessRaw json.RawMessage
-	if session != "" && supportsResume {
-		resumeParams := map[string]any{
-			"sessionId":  session,
-			"cwd":        cwd,
-			"mcpServers": mcpServers,
-		}
-		if meta, ok := sessionParams["_meta"]; ok {
-			resumeParams["_meta"] = meta
-		}
-		if raw, rerr := conn.call(ctx, "session/resume", resumeParams); rerr == nil {
-			sessRaw = raw
-			resumed = true
-		} else {
-			platform.Devf("agy", "acp session/resume %s failed (%v); starting new session", session, rerr)
-		}
-	}
-	if !resumed {
-		sessRaw, err = conn.call(ctx, "session/new", sessionParams)
-		if err != nil {
-			return err
-		}
-	}
-	var sessResp struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(sessRaw, &sessResp); err != nil || sessResp.SessionID == "" {
-		return fmt.Errorf("Antigravity did not return a session id")
-	}
-	if sessResp.SessionID != session {
-		session = sessResp.SessionID
-		emit("session", agySessionPrefix+session)
 	}
 
 	// 3. Configure model, effort, and default mode (permissions enforced by
@@ -831,18 +889,18 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	var denialMu sync.Mutex
 	var denialNotes []string
 	status := &announcer{emit: emit}
-	text := ""
+	var text strings.Builder
 	usage := 0
 	todoSent := todoSnapshot(cfg)
 	var todo todoWatch
 
 	flushText := func() {
-		if strings.TrimSpace(text) != "" {
+		if s := text.String(); strings.TrimSpace(s) != "" {
 			answered = true
-			messages = append(messages, Message{Role: "assistant", Content: text, Usage: usage})
+			messages = append(messages, Message{Role: "assistant", Content: s, Usage: usage})
 			emit("message_end", nil)
 		}
-		text = ""
+		text.Reset()
 	}
 	recordTool := func(p *pendingCall) {
 		call := ToolCall{ID: p.outcome.ID, Type: "function"}
@@ -898,12 +956,12 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		u := envelope.Update
 		switch u.SessionUpdate {
 		case "agent_thought_chunk":
-			if text == "" {
+			if text.Len() == 0 {
 				status.set(Activity{State: "think"})
 			}
 		case "agent_message_chunk":
 			if delta := acpTextContent(u.Content); delta != "" {
-				text += delta
+				text.WriteString(delta)
 				status.last = Activity{State: "write"}
 				emit("delta", delta)
 			}
@@ -1189,6 +1247,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	if !answered && ctx.Err() == nil {
 		return fmt.Errorf("Antigravity stopped without answering")
+	}
+	if ctx.Err() == nil && answered && keep && session != "" {
+		parked = &agyParkedProcess{
+			key:                  processKey,
+			session:              session,
+			supportsSystemAppend: supportsSystemAppend,
+			conn:                 conn,
+			stopProcess:          stopProcess,
+			binding:              binding,
+			stopMCP:              stopMCP,
+		}
 	}
 	return ctx.Err()
 }

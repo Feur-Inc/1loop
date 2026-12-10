@@ -15,37 +15,57 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"1loop/internal/core"
 )
 
 const agentsFileLimit = 32 << 10
+
+type agentsMDEntry struct {
+	stamps *core.FileStamps
+	text   string
+}
+
+var agentsMDCache = struct {
+	sync.Mutex
+	byPath map[string]agentsMDEntry
+}{byPath: map[string]agentsMDEntry{}}
 
 // projectInstructions is the workspace's AGENTS.md, or "".
 func projectInstructions(workspace string) string {
 	if workspace == "" {
 		return ""
 	}
-	path := filepath.Join(workspace, "AGENTS.md")
+	filePath := filepath.Join(workspace, "AGENTS.md")
 	if os.Getenv("ONELOOP_PROJECT_LAUNCHER") != "" {
 		var err error
-		path, err = WorkspacePath(workspace, path)
+		filePath, err = WorkspacePath(workspace, filePath)
 		if err != nil {
 			return ""
 		}
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
+	agentsMDCache.Lock()
+	defer agentsMDCache.Unlock()
+	if entry, ok := agentsMDCache.byPath[filePath]; ok && entry.stamps.Fresh() {
+		return entry.text
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, agentsFileLimit+1))
-	if err != nil || strings.TrimSpace(string(data)) == "" {
-		return ""
+	stamps := &core.FileStamps{}
+	stamps.Add(filePath)
+	result := ""
+	if file, err := os.Open(filePath); err == nil {
+		data, readErr := io.ReadAll(io.LimitReader(file, agentsFileLimit+1))
+		file.Close()
+		if readErr == nil && strings.TrimSpace(string(data)) != "" {
+			text := strings.ToValidUTF8(string(data[:min(len(data), agentsFileLimit)]), "")
+			if len(data) > agentsFileLimit {
+				text += "\n[AGENTS.md is longer than 32 KiB; the rest was left out.]"
+			}
+			result = "\n\nProject instructions from AGENTS.md (the user's rules for this workspace):\n" + text
+		}
 	}
-	text := strings.ToValidUTF8(string(data[:min(len(data), agentsFileLimit)]), "")
-	if len(data) > agentsFileLimit {
-		text += "\n[AGENTS.md is longer than 32 KiB; the rest was left out.]"
-	}
-	return "\n\nProject instructions from AGENTS.md (the user's rules for this workspace):\n" + text
+	agentsMDCache.byPath[filePath] = agentsMDEntry{stamps: stamps, text: result}
+	return result
 }
 
 // ProjectMemory is the workspace's AGENTS.md, "" when it has none, for the

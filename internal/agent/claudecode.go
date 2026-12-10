@@ -980,8 +980,12 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			}
 		}
 	}
-	streaming := map[int]*ToolCall{} // tool calls being written, by block index
-	sawText := false                 // the current text arrived as deltas
+	type claudeStreamCall struct {
+		name string
+		args strings.Builder
+	}
+	streaming := map[int]*claudeStreamCall{} // tool calls being written, by block index
+	sawText := false                         // the current text arrived as deltas
 	status := &announcer{emit: emit}
 	usage := 0
 	tally := &callTally{cfg: cfg}
@@ -1202,10 +1206,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				case "thinking":
 					status.set(Activity{State: "think"})
 				case "tool_use":
-					call := &ToolCall{ID: claudeEventValue.Event.ContentBlock.ID}
-					call.Function.Name = claudeEventValue.Event.ContentBlock.Name
+					call := &claudeStreamCall{name: claudeEventValue.Event.ContentBlock.Name}
 					streaming[claudeEventValue.Event.Index] = call
-					tool, _ := claudeTool(cfg.Workspace, call.Function.Name, nil)
+					tool, _ := claudeTool(cfg.Workspace, call.name, nil)
 					status.set(Activity{State: "call", Tool: tool})
 				}
 			case "content_block_delta":
@@ -1220,13 +1223,13 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					}
 				case "input_json_delta":
 					if call := streaming[claudeEventValue.Event.Index]; call != nil && status.last.Detail == "" {
-						call.Function.Arguments += claudeEventValue.Event.Delta.PartialJSON
-						tool, _ := claudeTool(cfg.Workspace, call.Function.Name, nil)
-						status.set(Activity{State: "call", Tool: tool, Detail: claudeTarget(cfg.Workspace, call.Function.Arguments)})
+						call.args.WriteString(claudeEventValue.Event.Delta.PartialJSON)
+						tool, _ := claudeTool(cfg.Workspace, call.name, nil)
+						status.set(Activity{State: "call", Tool: tool, Detail: claudeTarget(cfg.Workspace, call.args.String())})
 					}
 				}
 			case "message_start":
-				streaming = map[int]*ToolCall{}
+				streaming = map[int]*claudeStreamCall{}
 				tally.seeClaude(claudeEventValue.Event.Message)
 			case "message_delta":
 				if u := claudeEventValue.Event.Usage; u != nil {

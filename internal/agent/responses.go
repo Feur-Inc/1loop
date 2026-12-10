@@ -122,10 +122,15 @@ func responsesCompletion(ctx context.Context, cfg Config, messages []Message, to
 // tool call or text was dropped without a word.
 func readResponses(stream io.Reader, emit emitter) (Message, error) {
 	out := Message{Role: "assistant"}
+	var contentBuf strings.Builder
 	var arrived []json.RawMessage // the items, as each was completed
 	completed := false
 	status := &announcer{emit: emit}
-	calls := map[string]*struct{ name, args string }{} // function calls being streamed, by item id
+	type responseCall struct {
+		name string
+		args strings.Builder
+	}
+	calls := map[string]*responseCall{} // function calls being streamed, by item id
 	consume := func(raw string) error {
 		if strings.TrimSpace(raw) == "" {
 			return nil
@@ -179,7 +184,7 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 			case "reasoning":
 				status.set(Activity{State: "think"})
 			case "function_call":
-				calls[item.ID] = &struct{ name, args string }{name: item.Name}
+				calls[item.ID] = &responseCall{name: item.Name}
 				status.set(Activity{State: "call", Tool: item.Name})
 			case "web_search_call", "tool_search_call":
 				status.set(Activity{State: "call", Tool: strings.TrimSuffix(item.Type, "_call")})
@@ -229,11 +234,11 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 			status.set(Activity{State: "think"})
 		case "response.function_call_arguments.delta":
 			if call := calls[event.ItemID]; call != nil && status.last.Detail == "" {
-				call.args += event.Delta
-				status.set(Activity{State: "call", Tool: call.name, Detail: toolTarget(call.args)})
+				call.args.WriteString(event.Delta)
+				status.set(Activity{State: "call", Tool: call.name, Detail: toolTarget(call.args.String())})
 			}
 		case "response.output_text.delta":
-			out.Content += event.Delta
+			contentBuf.WriteString(event.Delta)
 			status.last = Activity{State: "write"} // the delta itself tells the interface
 			emit("delta", event.Delta)
 		case "response.failed", "response.incomplete":
@@ -289,6 +294,7 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 					out.ToolCalls = append(out.ToolCalls, call)
 				}
 			}
+			out.Content = contentBuf.String()
 			if out.Content == "" && len(out.ToolCalls) == 0 {
 				// Nothing to show and nothing to run: say so rather than
 				// end the turn in silence.
@@ -299,15 +305,18 @@ func readResponses(stream io.Reader, emit emitter) (Message, error) {
 	}
 	for event, err := range sse.Events(stream, 8<<20) {
 		if err != nil {
+			out.Content = contentBuf.String()
 			return out, err
 		}
 		if err := consume(event.Data); err != nil {
+			out.Content = contentBuf.String()
 			return out, err
 		}
 		if completed {
 			return out, nil
 		}
 	}
+	out.Content = contentBuf.String()
 	if !completed {
 		return out, fmt.Errorf("OpenAI stream interrupted before the response completed")
 	}

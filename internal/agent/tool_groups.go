@@ -17,6 +17,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"1loop/internal/extensions"
 	"1loop/internal/gitforge"
@@ -39,14 +40,39 @@ func appToolDefinitions() []map[string]any {
 	return []map[string]any{memoryToolDefinition(), settingsToolDefinition(), subchatToolDefinition(), chatsToolDefinition(), permissionsToolDefinition(), changeDirectoryToolDefinition(), requestDirectoryToolDefinition(), goalToolDefinitions()[1]}
 }
 
+var (
+	staticToolMapsOnce sync.Once
+	staticAppTools     map[string]bool
+	staticToolGroups   map[string]string
+)
+
+func initStaticToolMaps() {
+	staticToolMapsOnce.Do(func() {
+		staticAppTools = make(map[string]bool)
+		for _, definition := range appToolDefinitions() {
+			if fn, ok := definition["function"].(map[string]any); ok {
+				if name, _ := fn["name"].(string); name != "" {
+					staticAppTools[name] = true
+				}
+			}
+		}
+		staticToolGroups = make(map[string]string)
+		for _, group := range toolGroups() {
+			for _, definition := range group.tools() {
+				if fn, ok := definition["function"].(map[string]any); ok {
+					if name, _ := fn["name"].(string); name != "" {
+						staticToolGroups[name] = group.name
+					}
+				}
+			}
+		}
+	})
+}
+
 // isAppTool: a tool of appToolGroup.
 func isAppTool(name string) bool {
-	for _, definition := range appToolDefinitions() {
-		if definition["function"].(map[string]any)["name"] == name {
-			return true
-		}
-	}
-	return false
+	initStaticToolMaps()
+	return staticAppTools[name]
 }
 
 func appGroupInstructions(cfg Config) string {
@@ -181,14 +207,8 @@ func groupOfTool(name string) string {
 	if extensions.IsToolName(name) {
 		return mcpGroupOf(name)
 	}
-	for _, group := range toolGroups() {
-		for _, definition := range group.tools() {
-			if definition["function"].(map[string]any)["name"] == name {
-				return group.name
-			}
-		}
-	}
-	return ""
+	initStaticToolMaps()
+	return staticToolGroups[name]
 }
 
 func toolSearchInstructions(cfg Config) string {

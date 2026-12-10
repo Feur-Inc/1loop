@@ -249,6 +249,7 @@ func DropClaudeChat(id string) {
 	for _, chat := range chats {
 		DropClaudeProcess(chat)
 	}
+	DropAgyChat(id)
 }
 
 // StopEveryClaude ends every kept process: 1loop quits.
@@ -263,4 +264,5 @@ func StopEveryClaude() {
 		}
 		process.kill()
 	}
+	StopEveryAgy()
 }

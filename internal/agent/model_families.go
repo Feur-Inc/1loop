@@ -139,5 +139,40 @@ func CompareModels(left, right ModelChoice) int {
 
 // SortModels orders a provider's models for the pickers (CompareModels).
 func SortModels(choices []ModelChoice) {
-	slices.SortStableFunc(choices, CompareModels)
+	if len(choices) < 2 {
+		return
+	}
+	type keyed struct {
+		choice ModelChoice
+		family ModelFamily
+	}
+	items := make([]keyed, len(choices))
+	for i, c := range choices {
+		items[i] = keyed{choice: c, family: FamilyOf(c)}
+	}
+	slices.SortStableFunc(items, func(l, r keyed) int {
+		a, b := l.family, r.family
+		if a.rank != b.rank {
+			return a.rank - b.rank
+		}
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		if (len(a.version) == 0) != (len(b.version) == 0) {
+			if len(a.version) == 0 {
+				return 1
+			}
+			return -1
+		}
+		if c := slices.Compare(b.version, a.version); c != 0 {
+			return c
+		}
+		if c := len(l.choice.ID) - len(r.choice.ID); c != 0 {
+			return c
+		}
+		return strings.Compare(l.choice.ID, r.choice.ID)
+	})
+	for i, item := range items {
+		choices[i] = item.choice
+	}
 }

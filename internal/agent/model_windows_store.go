@@ -31,16 +31,34 @@ func learnWindow(connection, model string, tokens int) {
 	if tokens <= 0 {
 		return
 	}
+	learnWindows(connection, map[string]int{model: tokens})
+}
+
+// learnWindows records a batch of model windows and writes context-windows.json
+// at most once when any value changed.
+func learnWindows(connection string, windows map[string]int) {
+	if len(windows) == 0 {
+		return
+	}
 	loadWindows.Do(readWindows)
 	learnedMu.Lock()
-	key := connection + "|" + model
-	if learnedWindows[key] == tokens {
+	changed := false
+	for model, tokens := range windows {
+		if tokens <= 0 {
+			continue
+		}
+		key := connection + "|" + model
+		if learnedWindows[key] != tokens {
+			learnedWindows[key] = tokens
+			changed = true
+		}
+	}
+	if !changed {
 		learnedMu.Unlock()
 		return
 	}
-	learnedWindows[key] = tokens
-	defer learnedMu.Unlock()
 	data, _ := json.Marshal(learnedWindows)
+	learnedMu.Unlock()
 	if path := windowsPath(); path != "" {
 		core.WriteFileSafely(path, 0600, false, data)
 	}

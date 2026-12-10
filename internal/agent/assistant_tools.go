@@ -51,6 +51,8 @@ func Ask(ctx context.Context, backend *App, cfg Config, system, prompt string) (
 	switch cfg.Provider {
 	case "claudecode":
 		return claudeHandoffNote(ctx, cfg, system+"\n\n"+prompt)
+	case "antigravity":
+		return agyHandoffNote(ctx, cfg, system+"\n\n"+prompt)
 	case "openai":
 		var err error
 		if cfg, err = backend.openAIConfig(ctx, cfg); err != nil {

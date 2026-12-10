@@ -67,11 +67,14 @@ type acpConn struct {
 	respMu sync.Mutex
 	resps  map[string]chan acpMessage
 
-	updates  chan acpMessage
-	requests chan acpMessage
-	readDone chan struct{}
-	readErr  error
-	procDone chan struct{}
+	updates   chan acpMessage
+	requests  chan acpMessage
+	quit      chan struct{}
+	quitOnce  sync.Once
+	closeOnce sync.Once
+	readDone  chan struct{}
+	readErr   error
+	procDone  chan struct{}
 }
 
 func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
@@ -89,6 +92,7 @@ func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
 		resps:    map[string]chan acpMessage{},
 		updates:  make(chan acpMessage, 256),
 		requests: make(chan acpMessage, 32),
+		quit:     make(chan struct{}),
 		readDone: make(chan struct{}),
 		procDone: make(chan struct{}),
 	}
@@ -133,10 +137,28 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		switch {
 		case msg.Method != "" && len(msg.ID) > 0:
 			// Agent -> Client request (e.g. session/request_permission).
-			c.requests <- msg
+			select {
+			case c.requests <- msg:
+			case <-c.quit:
+			}
 		case msg.Method != "":
-			// Agent -> Client notification (e.g. session/update).
-			c.updates <- msg
+			// Agent -> Client notification (e.g. session/update). Never block
+			// readLoop while nobody is draining updates (e.g. during initialize,
+			// session/resume, or shutdown) or RPC responses behind it deadlock.
+			select {
+			case c.updates <- msg:
+			case <-c.quit:
+			default:
+				select {
+				case <-c.updates:
+				default:
+				}
+				select {
+				case c.updates <- msg:
+				case <-c.quit:
+				default:
+				}
+			}
 		case len(msg.ID) > 0:
 			// Response to a Client -> Agent request.
 			key := string(msg.ID)
@@ -188,12 +210,25 @@ func (c *acpConn) closeStdin() {
 }
 
 func (c *acpConn) close(forceKill bool) {
-	c.closeStdin()
-	_ = c.cmd.Wait()
-	close(c.procDone)
-	if forceKill {
-		platform.KillProcessTree(c.cmd)
-	}
+	c.closeOnce.Do(func() {
+		c.quitOnce.Do(func() { close(c.quit) })
+		c.closeStdin()
+		if forceKill {
+			platform.KillProcessTree(c.cmd)
+		}
+		done := make(chan struct{})
+		go func() {
+			_ = c.cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			platform.KillProcessTree(c.cmd)
+			<-done
+		}
+		close(c.procDone)
+	})
 }
 
 func (c *acpConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -213,6 +248,9 @@ func (c *acpConn) call(ctx context.Context, method string, params any) (json.Raw
 	}
 	select {
 	case <-ctx.Done():
+		c.respMu.Lock()
+		delete(c.resps, key)
+		c.respMu.Unlock()
 		return nil, ctx.Err()
 	case resp, ok := <-ch:
 		if !ok {
@@ -613,6 +651,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		return err
 	}
 	defer func() {
+		stopProcess()
 		conn.close(ctx.Err() != nil)
 	}()
 
@@ -722,24 +761,34 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	// 3. Configure model, effort, and default mode (permissions enforced by
 	// 1loop in handleRequest and todoMCPBinding.selfApprove).
+	usedLegacyModelEffort := false
 	if cfg.Model != "" && cfg.Model != "default" {
 		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{
 			"sessionId": session, "configId": "model", "value": cfg.Model,
 		}); err != nil {
+			platform.Devf("agy", "acp set_config_option model=%s failed (%v); trying session/set_model", cfg.Model, err)
 			modelID := cfg.Model
 			if cfg.Effort != "" {
 				modelID = cfg.Model + "-" + cfg.Effort
+				usedLegacyModelEffort = true
 			}
-			_, _ = conn.call(ctx, "session/set_model", map[string]any{
+			if _, serr := conn.call(ctx, "session/set_model", map[string]any{
 				"sessionId": session, "modelId": modelID,
-			})
-		} else if cfg.Effort != "" {
-			_, _ = conn.call(ctx, "session/set_config_option", map[string]any{
-				"sessionId": session, "configId": "thought_level", "value": cfg.Effort,
-			})
+			}); serr != nil {
+				platform.Devf("agy", "acp session/set_model %s failed: %v", modelID, serr)
+			}
 		}
 	}
-	_, _ = conn.call(ctx, "session/set_mode", map[string]any{"sessionId": session, "modeId": "default"})
+	if cfg.Effort != "" && !usedLegacyModelEffort {
+		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{
+			"sessionId": session, "configId": "thought_level", "value": cfg.Effort,
+		}); err != nil {
+			platform.Devf("agy", "acp set_config_option thought_level=%s failed: %v", cfg.Effort, err)
+		}
+	}
+	if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": session, "modeId": "default"}); err != nil {
+		platform.Devf("agy", "acp session/set_mode default failed: %v", err)
+	}
 
 	answered := false
 	defer func() {
@@ -763,6 +812,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		picture    string // view_file's picture, shown in the call's details
 	}
 	calls := map[string]*pendingCall{}
+	doneCalls := map[string]bool{}
+	var confirmMu sync.Mutex
+	var denialMu sync.Mutex
+	var denialNotes []string
 	status := &announcer{emit: emit}
 	text := ""
 	usage := 0
@@ -841,14 +894,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			}
 		case "tool_call", "tool_call_update":
 			id := u.ToolCallID
-			if id == "" {
+			if id == "" || doneCalls[id] {
 				return
 			}
+			p := calls[id]
 			rawName := cmp.Or(u.Name, u.Title, u.Kind, "tool")
+			if p != nil && u.Name == "" && p.tool != "" {
+				rawName = p.tool
+			}
 			input := acpToolInput(u.RawInput, u.Args)
 			mcp, isMCP := unwrapACPMCPCall(rawName, input)
 			isMCP1loop := isMCP && mcp.Server == "1loop_todo"
-			p := calls[id]
 			if p == nil {
 				flushText()
 				tool, toolArgs := agyTool(cfg.Workspace, rawName, input)
@@ -911,6 +967,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					emit("tool", p.outcome)
 				}
 				delete(calls, id)
+				doneCalls[id] = true
 				answered = true
 				p.outcome.Elapsed = time.Since(p.started)
 				p.outcome.Output = acpToolOutput(u.RawOutput, u.Content)
@@ -988,14 +1045,20 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			return
 		}
 		go func() {
-			approved := backend.confirm(ctx, emit, title, preview)
+			confirmMu.Lock()
+			answer := backend.confirmAnswer(ctx, emit, title, preview, nil)
+			confirmMu.Unlock()
 			if ctx.Err() != nil {
 				conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 				return
 			}
 			chosen := denyOpt
-			if approved {
+			if answer.Allow {
 				chosen = allowOpt
+			} else if note := strings.TrimSpace(answer.Note); note != "" {
+				denialMu.Lock()
+				denialNotes = append(denialNotes, note)
+				denialMu.Unlock()
 			}
 			conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": chosen}})
 		}()
@@ -1003,18 +1066,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	sendPrompt(prompt, buildPreface(resumed))
 
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-
 	for inFlight > 0 {
 		select {
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
 			return ctx.Err()
-		case <-tick.C:
-			for _, extra := range inboxValue.Steer() {
-				injectUser(extra)
-			}
 		case upd := <-conn.updates:
 			handleUpdate(upd.Params)
 		case req := <-conn.requests:
@@ -1057,7 +1113,15 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				return fmt.Errorf("Antigravity canceled the turn before finishing")
 			}
 			if inFlight == 0 {
-				if extras := inboxValue.Steer(); len(extras) > 0 {
+				denialMu.Lock()
+				notes := denialNotes
+				denialNotes = nil
+				denialMu.Unlock()
+				if len(notes) > 0 {
+					noteMsg := Message{Role: "user", Internal: true, Content: "User note on denied tool call: " + strings.Join(notes, "\n")}
+					messages = append(messages, noteMsg)
+					sendPrompt(noteMsg, "")
+				} else if extras := inboxValue.Steer(); len(extras) > 0 {
 					for _, extra := range extras {
 						injectUser(extra)
 					}

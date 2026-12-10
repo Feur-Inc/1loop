@@ -175,11 +175,18 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 		// one: the window stopped answering.
 		return shell, func() { cancel(); writer.Close() }, active.Store
 	default:
-		body := container.NewStack(note("Loading…"))
-		mode := widget.NewSelect([]string{"Unstaged and new files", "Staged"}, nil)
-		mode.SetSelected("Unstaged and new files")
+		body := container.NewStack(note("Loading changes…"))
+		mode := newPicker(remote.window, "Changes", styleChip, nil)
+		mode.Options = []string{"Unstaged", "Staged"}
+		mode.SetSelected(mode.Options[0])
+		stats := textLine("", 12, colMuted)
+		var generation int
+		var refresh *tapRow
 		load := func() {
+			generation++
+			current := generation
 			staged := mode.Selected == "Staged"
+			refresh.Disable()
 			go func() {
 				var result struct{ Diff string }
 				endpoint := path
@@ -188,21 +195,30 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 				}
 				err := remote.client.json(ctx, "GET", endpoint, nil, &result)
 				fyne.Do(func() {
-					if ctx.Err() != nil {
+					if ctx.Err() != nil || current != generation {
 						return
 					}
-					if err != nil {
-						body.Objects = []fyne.CanvasObject{container.NewVScroll(note(err.Error()))} // a long error must not grow the window
-					} else {
-						body.Objects = []fyne.CanvasObject{container.NewVScroll(newDiffView(result.Diff))}
+					refresh.Enable()
+					added, removed := diffStat(result.Diff)
+					stats.Text = fmt.Sprintf("+%d  −%d", added, removed)
+					stats.Refresh()
+					switch {
+					case err != nil:
+						body.Objects = []fyne.CanvasObject{padded(20, 20, 18, 18, note(err.Error()))}
+					case strings.TrimSpace(result.Diff) == "":
+						body.Objects = []fyne.CanvasObject{padded(20, 20, 18, 18, note("No changes in this view."))}
+					default:
+						body.Objects = []fyne.CanvasObject{newDiffView(result.Diff)}
 					}
 					body.Refresh()
 				})
 			}()
 		}
-		mode.OnChanged = func(string) { load() }
+		refresh = newRow("Refresh", nil, styleOutline, load)
+		mode.onChanged = func(string) { load() }
+		header := padded(10, 10, 12, 12, container.NewBorder(nil, nil, mode.row, refresh, container.NewCenter(stats)))
 		load()
-		return container.NewBorder(container.NewBorder(nil, nil, mode, newRow("Refresh", nil, styleChip, load), nil), nil, nil, nil, body), cancel, func(bool) {}
+		return container.NewBorder(header, nil, nil, nil, body), cancel, func(bool) {}
 	}
 
 }

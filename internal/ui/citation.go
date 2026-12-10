@@ -60,6 +60,16 @@ func (ui *desktopUI) openCitation(link string) {
 	if _, err := fmt.Sscanf(lines, "%d-%d", &from, &to); err != nil || file == "" {
 		return
 	}
+	if ui.server != nil {
+		ui.server.openFileAt(file, from, to)
+		return
+	}
+	// SSH workspaces live on the remote machine: skip local filesystem probes
+	// and open through the panel's SSH file browser.
+	if ui.cfg.MachineID != "" {
+		ui.panel.openFileAt(file, from, to)
+		return
+	}
 	root := ui.cfg.Workspace
 	if preview, err := remoteapi.ReadPreview(root, file); from == 0 && err == nil && (preview.Binary || preview.Image) {
 		if target, err := agent.WorkspacePath(root, file); err == nil {

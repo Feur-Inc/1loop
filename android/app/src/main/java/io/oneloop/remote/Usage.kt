@@ -12,8 +12,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -25,10 +29,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -162,12 +169,94 @@ fun spentText(o: JSONObject?): String {
     return text
 }
 
+data class ModelPrice(
+    val input: Double,
+    val output: Double,
+    val cacheRead: Double = 0.0,
+    val cacheWrite: Double = 0.0,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("in", input)
+        put("out", output)
+        if (cacheRead > 0.0) put("cacheRead", cacheRead)
+        if (cacheWrite > 0.0) put("cacheWrite", cacheWrite)
+    }
+
+    companion object {
+        fun from(o: JSONObject?) = o?.let {
+            ModelPrice(
+                it.optDouble("in", 0.0),
+                it.optDouble("out", 0.0),
+                it.optDouble("cacheRead", 0.0),
+                it.optDouble("cacheWrite", 0.0),
+            )
+        }
+    }
+}
+
+data class UsagePriceRow(
+    val model: String,
+    val price: ModelPrice?,
+    val shipped: ModelPrice?,
+    val custom: Boolean,
+    val listed: Boolean,
+) {
+    companion object {
+        fun listFrom(array: JSONArray): List<UsagePriceRow> =
+            (0 until array.length()).mapNotNull { i ->
+                array.optJSONObject(i)?.let { o ->
+                    UsagePriceRow(
+                        o.optString("model"),
+                        ModelPrice.from(o.optJSONObject("price")),
+                        ModelPrice.from(o.optJSONObject("shipped")),
+                        o.optBoolean("custom", false),
+                        o.optBoolean("listed", false),
+                    )
+                }
+            }
+    }
+}
+
+private fun priceNumber(value: Double): String {
+    val text = String.format(Locale.US, "%.4f", value).trimEnd('0').trimEnd('.')
+    return if (text.isEmpty() || text == "-0") "0" else text
+}
+
+private fun priceSummary(price: ModelPrice): String = buildList {
+    add("$${priceNumber(price.input)} in")
+    add("$${priceNumber(price.output)} out")
+    if (price.cacheRead > 0.0) add("$${priceNumber(price.cacheRead)} cached")
+    if (price.cacheWrite > 0.0) add("$${priceNumber(price.cacheWrite)} cache write")
+}.joinToString(" · ")
+
+private fun rowSubtitle(row: UsageRow): String = buildList {
+    if (row.detail.isNotEmpty()) add(row.detail)
+    add("${tokenCount(row.totals.total)} tokens")
+    val read = row.totals.input + row.totals.cacheRead + row.totals.cacheWrite
+    if (row.totals.cacheRead > 0 && read > 0) {
+        add("${percent(100.0 * row.totals.cacheRead / read)} cached")
+    }
+    add(if (row.totals.calls == 1) "1 call" else "${row.totals.calls} calls")
+}.joinToString(" · ")
+
 suspend fun RemoteApp.usageReport(period: String, offset: Int, group: String, chat: String = "", compare: Int? = null): UsageReport {
     var query = "period=$period&group=$group"
     if (offset != 0) query += "&offset=$offset"
     if (chat.isNotEmpty()) query += "&chat=" + URLEncoder.encode(chat, "UTF-8")
     if (compare != null) query += "&compare=$compare"
     return UsageReport.from(extensionsCall("/api/usage?$query"))
+}
+
+suspend fun RemoteApp.usagePrices(): List<UsagePriceRow> =
+    UsagePriceRow.listFrom(extensionsArray("/api/usage/prices"))
+
+suspend fun RemoteApp.refreshUsagePrices(): List<UsagePriceRow> =
+    UsagePriceRow.listFrom(extensionsArray("/api/usage/prices/refresh", post = true, timeout = 30000))
+
+suspend fun RemoteApp.saveUsagePrice(model: String, price: ModelPrice?): List<UsagePriceRow> {
+    val body = JSONObject().put("model", model)
+    if (price != null) body.put("price", price.toJson()) else body.put("price", JSONObject.NULL)
+    return UsagePriceRow.listFrom(extensionsArray("/api/usage/prices", post = true, body = body))
 }
 
 private val periodNames = listOf("day" to "Today", "week" to "Week", "month" to "Month", "all" to "All time")
@@ -200,13 +289,22 @@ fun UsageScreen(app: RemoteApp, onBack: () -> Unit) {
     var group by rememberSaveable { mutableStateOf("model") }
     var comparing by rememberSaveable { mutableStateOf(false) }
     var chat by remember { mutableStateOf<UsageRow?>(null) } // a chat whose turns are open
+    var showPrices by rememberSaveable { mutableStateOf(false) }
+    var pricesVersion by rememberSaveable { mutableIntStateOf(0) }
     // One account's subscription windows at a time, a tab per account, as on the desktop (#701, #415).
     var account by rememberSaveable { mutableStateOf("") }
     var report by remember { mutableStateOf<UsageReport?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    if (showPrices) {
+        UsagePricesScreen(app) {
+            showPrices = false
+            pricesVersion++
+        }
+        return
+    }
     val leave = { if (chat != null) chat = null else onBack() }
     val back = predictiveBack(onBack = leave)
-    LaunchedEffect(period, offset, group, comparing, chat, app.server?.key) {
+    LaunchedEffect(period, offset, group, comparing, chat, app.server?.key, pricesVersion) {
         problem = null
         report = try {
             val open = chat
@@ -220,7 +318,10 @@ fun UsageScreen(app: RemoteApp, onBack: () -> Unit) {
     Column(back.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundButton(Icons.back, Color.Transparent, Palette.muted, description = "Back", onClick = leave)
-            Text(chat?.label ?: "Usage", style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+            Text(chat?.label ?: "Usage", style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp))
+            if (chat == null) {
+                Chip("Prices", false) { showPrices = true }
+            }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Whose usage this is: the target's chats and accounts, not this phone's others (#701, a37604c).
@@ -296,8 +397,7 @@ fun UsageScreen(app: RemoteApp, onBack: () -> Unit) {
                             val calls = (if (row.totals.calls == 1) "1 model call" else "${row.totals.calls} model calls") + " · "
                             Text(calls + listOf(row.detail, breakdown(row.totals)).filter { it.isNotEmpty() }.joinToString(" · "), style = Type.caption.copy(color = Palette.muted))
                         } else {
-                            val calls = if (row.totals.calls == 1) "1 call" else "${row.totals.calls} calls"
-                            Text(listOf(row.detail, "${tokenCount(row.totals.total)} tokens", calls).filter { it.isNotEmpty() }.joinToString(" · "), style = Type.caption.copy(color = Palette.muted))
+                            Text(rowSubtitle(row), style = Type.caption.copy(color = Palette.muted))
                             val part = share(row.totals, shown.totals)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 LeftBar(part * 100, null, Palette.amber, Modifier.weight(1f))
@@ -314,12 +414,223 @@ fun UsageScreen(app: RemoteApp, onBack: () -> Unit) {
             }
             item {
                 Text(
-                    "A call costs what its provider reported (OpenRouter), else the price set on the desktop, else the price its provider lists, else the model's API list price (as of ${shown.pricesAsOf}); \":free\" models cost nothing. Subscriptions are not billed by the token: their cost is what the same tokens would cost on the API.",
+                    "A call costs what its provider reported (OpenRouter), else your own price, else the price its provider lists, else the model's automatic API list price from models.dev (as of ${shown.pricesAsOf}); \":free\" models cost nothing. Subscriptions are not billed by the token: their cost is what the same tokens would cost on the API.",
                     style = Type.caption, modifier = Modifier.padding(top = 4.dp, bottom = 24.dp),
                 )
             }
         }
     }
+}
+
+@Composable
+private fun UsagePricesScreen(app: RemoteApp, onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf<List<UsagePriceRow>?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<UsagePriceRow?>(null) }
+    val back = predictiveBack(onBack = onBack)
+
+    LaunchedEffect(app.server?.key) {
+        problem = null
+        rows = try {
+            app.usagePrices()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            problem = e.message ?: "Prices could not be loaded."
+            null
+        }
+    }
+
+    Column(back.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            RoundButton(Icons.back, Color.Transparent, Palette.muted, description = "Back", onClick = onBack)
+            Text("Prices", style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp))
+        }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Text(
+                    "US dollars per million tokens. Automatic prices sync from models.dev and apply to past calls too.",
+                    style = Type.caption.copy(color = Palette.muted),
+                )
+            }
+            item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip(if (refreshing) "Refreshing…" else "Refresh prices", refreshing) {
+                        if (refreshing) return@Chip
+                        refreshing = true
+                        status = "Refreshing automatic list prices…"
+                        problem = null
+                        scope.launch {
+                            try {
+                                rows = app.refreshUsagePrices()
+                                status = "Automatic list prices updated."
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                status = "Could not refresh prices: ${e.message ?: "unknown error"}"
+                            } finally {
+                                refreshing = false
+                            }
+                        }
+                    }
+                    Chip("Price another model", false) {
+                        editing = UsagePriceRow("", null, null, custom = false, listed = false)
+                    }
+                }
+            }
+            status?.let { item { Text(it, style = Type.caption.copy(color = Palette.muted)) } }
+            problem?.let { item { Text(it, style = Type.small.copy(color = Palette.danger)) } }
+            val current = rows
+            if (current == null) {
+                if (problem == null) item { Text("Loading…", style = Type.small) }
+            } else if (current.isEmpty()) {
+                item { Text("No model has been used yet.", style = Type.small) }
+            } else {
+                items(current, key = { it.model }) { row ->
+                    val detail = when {
+                        row.price == null -> "No price known: counted in tokens only"
+                        row.custom -> "Your price · ${priceSummary(row.price)}"
+                        row.listed -> "The provider's listed price · ${priceSummary(row.price)}"
+                        else -> priceSummary(row.price)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface)
+                            .border(1.dp, Palette.borderSoft, RoundedCornerShape(12.dp))
+                            .clickable { editing = row }.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(row.model, style = Type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(detail, style = Type.caption.copy(color = Palette.muted))
+                        }
+                        Text("Edit", style = Type.small.copy(color = Palette.amber, fontWeight = FontWeight.Medium), modifier = Modifier.padding(start = 12.dp))
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    editing?.let { row ->
+        EditPriceDialog(
+            row = row,
+            onDismiss = { editing = null },
+            onSave = { model, price ->
+                scope.launch {
+                    try {
+                        rows = app.saveUsagePrice(model, price)
+                        status = if (price == null) "Reset price for $model." else "Saved price for $model."
+                        editing = null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        status = e.message ?: "Could not save price."
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun EditPriceDialog(
+    row: UsagePriceRow,
+    onDismiss: () -> Unit,
+    onSave: (String, ModelPrice?) -> Unit,
+) {
+    var model by remember(row) { mutableStateOf(row.model) }
+    var inputText by remember(row) { mutableStateOf(row.price?.let { priceNumber(it.input) }.orEmpty()) }
+    var outputText by remember(row) { mutableStateOf(row.price?.let { priceNumber(it.output) }.orEmpty()) }
+    var cacheReadText by remember(row) { mutableStateOf(row.price?.let { priceNumber(it.cacheRead) }.orEmpty()) }
+    var cacheWriteText by remember(row) { mutableStateOf(row.price?.let { priceNumber(it.cacheWrite) }.orEmpty()) }
+    var error by remember(row) { mutableStateOf<String?>(null) }
+
+    fun parseNumber(raw: String, label: String): Double? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 0.0
+        val value = trimmed.replace(',', '.').toDoubleOrNull()
+        if (value == null || value < 0.0) {
+            error = "$label must be a non-negative number."
+            return null
+        }
+        return value
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (row.model.isEmpty()) "Price a model" else row.model, style = Type.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("US dollars per million tokens.", style = Type.caption.copy(color = Palette.muted))
+                if (row.model.isEmpty()) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it; error = null },
+                        label = { Text("Model") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it; error = null },
+                    label = { Text("Input") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = outputText,
+                    onValueChange = { outputText = it; error = null },
+                    label = { Text("Output") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = cacheReadText,
+                    onValueChange = { cacheReadText = it; error = null },
+                    label = { Text("Cache read") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = cacheWriteText,
+                    onValueChange = { cacheWriteText = it; error = null },
+                    label = { Text("Cache write") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let { Text(it, style = Type.caption.copy(color = Palette.danger)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val name = model.trim()
+                if (name.isEmpty()) {
+                    error = "Name a model."
+                    return@TextButton
+                }
+                error = null
+                val inp = parseNumber(inputText, "Input") ?: return@TextButton
+                val out = parseNumber(outputText, "Output") ?: return@TextButton
+                val cr = parseNumber(cacheReadText, "Cache read") ?: return@TextButton
+                val cw = parseNumber(cacheWriteText, "Cache write") ?: return@TextButton
+                onSave(name, ModelPrice(inp, out, cr, cw))
+            }) { Text("Save") }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (row.custom && row.model.isNotEmpty()) {
+                    TextButton(onClick = { onSave(row.model, null) }) { Text("Reset") }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
 }
 
 /** A row's part of the period: of the cost, or of the tokens when nothing has a price. */

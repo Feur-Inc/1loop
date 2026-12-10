@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -193,6 +194,8 @@ class Api(val server: Server) {
 
     fun get(path: String): JSONObject = call("GET", path, null)
 
+    fun getArray(path: String): JSONArray = callArray("GET", path, null)
+
     /** Raw bytes, as a browser tab's picture. */
     fun bytes(path: String): ByteArray {
         val connection = connection(path).apply {
@@ -231,6 +234,8 @@ class Api(val server: Server) {
     /** readTimeout: 20 s by default; longer only for a call known to wait (a browser's first start). */
     fun post(path: String, body: JSONObject, readTimeout: Int = 20000): JSONObject = call("POST", path, body, readTimeout)
 
+    fun postArray(path: String, body: JSONObject? = null, readTimeout: Int = 20000): JSONArray = callArray("POST", path, body, readTimeout)
+
     /** A file as the request body, streamed (attachments, up to 64 MiB). */
     fun upload(path: String, input: java.io.InputStream, length: Long): JSONObject {
         val connection = connection(path).apply {
@@ -257,7 +262,7 @@ class Api(val server: Server) {
         }
     }
 
-    private fun call(method: String, path: String, body: JSONObject?, timeout: Int = 20000): JSONObject {
+    private fun callText(method: String, path: String, body: JSONObject?, timeout: Int = 20000): String {
         val connection = connection(path).apply {
             requestMethod = method
             connectTimeout = 4000
@@ -272,9 +277,11 @@ class Api(val server: Server) {
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val json = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
-            if (status !in 200..299) throw ApiError(json.optString("error", "1loop answered $status"), status, json)
-            return json
+            if (status !in 200..299) {
+                val json = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+                throw ApiError(json.optString("error", "1loop answered $status"), status, json)
+            }
+            return text
         } catch (e: ApiError) {
             throw e
         } catch (e: Exception) {
@@ -282,6 +289,16 @@ class Api(val server: Server) {
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun call(method: String, path: String, body: JSONObject?, timeout: Int = 20000): JSONObject {
+        val text = callText(method, path, body, timeout)
+        return runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+    }
+
+    private fun callArray(method: String, path: String, body: JSONObject?, timeout: Int = 20000): JSONArray {
+        val text = callText(method, path, body, timeout)
+        return runCatching { JSONArray(text) }.getOrDefault(JSONArray())
     }
 
     /**

@@ -104,8 +104,26 @@ func (remote *remoteDesktop) openFiles() {
 		home, _ := os.UserHomeDir()
 		remote.parent.pick(pickRequest{title: "Add files to the server project", start: home, multiple: true}, done)
 	}
-	view := newFileBrowser(ctx, remote.window, source, actions, pick)
-	remote.addPanelTab("files", "Files", "files", view, cancel, func(bool) {}, true)
+	browser := buildFileBrowser(ctx, remote.window, source, actions, pick)
+	remote.addPanelTab("files", "Files", "files", browser.content, cancel, func(bool) {}, true)
+	for i := len(panel.tabs) - 1; i >= 0; i-- {
+		if panel.tabs[i].kind == "server:files" {
+			panel.tabs[i].files = browser
+			break
+		}
+	}
+}
+
+// openFileAt shows a citation or file link from a server chat in the server's
+// Files tab, highlighting lines from..to when given.
+func (remote *remoteDesktop) openFileAt(file string, from, to int) {
+	remote.openFiles()
+	for _, tab := range remote.parent.panel.tabs {
+		if tab.kind == "server:files" && tab.files != nil {
+			tab.files.showLines(file, from, to)
+			return
+		}
+	}
 }
 
 // download saves a server file into ~/Downloads, never over another file.

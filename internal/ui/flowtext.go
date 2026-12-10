@@ -730,9 +730,12 @@ func (renderer *flowRenderer) MinSize() fyne.Size {
 // extent measures the block when nothing limits its width: how wide it
 // then is, and its widest word. Tables size their columns with it.
 func (flow *flowText) extent() (natural, widest float32) {
+	measuring := flow.measuring
+	flow.measuring = true
 	flow.flow(100000)
 	natural, widest = flow.natural, flow.widest
 	flow.width = 0
+	flow.measuring = measuring
 	return natural, widest
 }
 

@@ -1501,9 +1501,7 @@ func (ui *desktopUI) syncRun() {
 // runStarted marks a chat as working.
 func (ui *desktopUI) runStarted(chat *conversation, run *chatRun) {
 	ui = ui.viewOf(chat) // the window showing it (windows.go)
-	if ui.cachedChat != nil && ui.cachedChat.chat == chat {
-		ui.cachedChat = nil
-	}
+	ui.dropChatView(chat)
 	platform.Devf("run", "start %q [%s]: %s %s, effort %q, approval %q, session %q, on screen %v",
 		chat.Title, chat.ID, chat.Config.Provider, chat.Config.Model, chat.Config.Effort, agent.ApprovalFor(ui.approvalMode, chat.Config), chat.Config.Session, chat == ui.current)
 	run.started = time.Now()
@@ -2429,6 +2427,14 @@ func (ui *desktopUI) refreshModels() {
 				return
 			}
 			if selected == "" {
+				if ui.current != nil && previous.Model != "" {
+					// Keep the open chat's saved model instead of overwriting it
+					// with options[0] when its provider catalog missed or failed.
+					ui.displayMissingChatModel(previous.Model)
+					ui.send.Enable()
+					ui.refreshContextUsage()
+					return
+				}
 				selected = options[0]
 			}
 			ui.model.SetSelected(selected)

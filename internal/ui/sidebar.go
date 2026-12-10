@@ -436,6 +436,10 @@ func (ui *desktopUI) reloadChat(chat *conversation) {
 }
 
 func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
+	prev := ui.current
+	if reuse && prev != nil && prev != chat {
+		ui.cacheCurrentChatView()
+	}
 	ui.cancelChatLoad()
 	platform.Devf("ui", "open chat %q [%s]: %d items, running %v", chat.Title, chat.ID, len(chat.Items), chat.run != nil)
 	defer platform.DevSlow("opening the chat", 30*time.Millisecond, time.Now())
@@ -464,7 +468,7 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 			preview.progress.Stop()
 		}
 	}
-	ui.transcript.RemoveAll()
+	ui.transcript.Objects = nil
 	ui.items.reset()
 	ui.views, ui.copyRows = map[int]any{}, map[int]*fyne.Container{}
 	ui.find.reset()
@@ -473,13 +477,17 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 		return
 	}
 	if len(chat.Items) > chatLoadThreshold {
-		ui.cachedChat = nil // never retain a second large widget tree
 		ui.beginChatLoad(chat)
 		return
 	}
 	ui.building = true
 	for i := range chat.Items {
 		ui.appendItem(chat, i)
+	}
+	// Measure off-screen rows in lightweight hidden mode first; only rows in
+	// the final viewport build drawing objects when relayoutColumn brings them in.
+	for _, obj := range ui.transcript.Objects {
+		obj.Hide()
 	}
 	ui.building = false
 	ui.finishChatLoad()
@@ -598,9 +606,7 @@ func (ui *desktopUI) renderChats() {
 	ui.remote.chatsChanged()
 	ui.syncTray()                        // a chat removed, or its run started or ended
 	for _, view := range ui.allPanes() { // every pane of every window (panes.go)
-		if view.cachedChat != nil && !slices.Contains(ui.chats, view.cachedChat.chat) {
-			view.cachedChat = nil
-		}
+		view.pruneChatViews(ui.chats)
 		if view.server == nil && view.worktreeMap()[view.cfg.Workspace] == "" && !view.cfg.InScratch() {
 			view.ensureTargetProject(view.cfg.Workspace)
 		}

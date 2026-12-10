@@ -41,13 +41,15 @@ const agySessionPrefix = "agy:"
 func HarnessSession(cfg Config) string {
 	switch cfg.Provider {
 	case "claudecode":
-		if strings.HasPrefix(cfg.Session, agySessionPrefix) {
-			return ""
-		}
 		return cfg.ClaudeSession()
 	case "antigravity":
 		if id, found := strings.CutPrefix(cfg.Session, agySessionPrefix); found {
 			return id
+		}
+		if kept, ok := cfg.OtherSessions["agy"]; ok {
+			if id, found := strings.CutPrefix(kept.Session, agySessionPrefix); found {
+				return id
+			}
 		}
 	}
 	return ""
@@ -55,10 +57,18 @@ func HarnessSession(cfg Config) string {
 
 // HarnessMark is how many of the chat's items that session has seen.
 func HarnessMark(cfg Config) int {
-	if cfg.Provider == "claudecode" {
+	switch cfg.Provider {
+	case "claudecode":
 		return cfg.ClaudeMark()
+	case "antigravity":
+		if strings.HasPrefix(cfg.Session, agySessionPrefix) {
+			return cfg.SessionMark
+		}
+		if kept, ok := cfg.OtherSessions["agy"]; ok {
+			return kept.Mark
+		}
 	}
-	return cfg.SessionMark
+	return 0
 }
 
 // CLIHarness says whether a provider runs in a coding agent's own harness

@@ -178,9 +178,13 @@ type LoginSession struct {
 	Mark    int    `json:"mark,omitempty"`
 }
 
-// sessionLogin is the login a session reference belongs to: its folder
-// name, "" for the system login.
+// sessionLogin is the login a session reference belongs to: "agy" for
+// Antigravity sessions, its folder name for a Claude account, or "" for
+// Claude Code's system login.
 func sessionLogin(ref string) string {
+	if strings.HasPrefix(ref, agySessionPrefix) {
+		return "agy"
+	}
 	_, key, _ := strings.Cut(ref, "@")
 	return key
 }

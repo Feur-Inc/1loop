@@ -725,7 +725,11 @@ func (e *Engine) runLink(ctx context.Context, link loopy.AutoLink, why string, i
 func lastLine(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	line := lines[len(lines)-1]
-	return line[:min(len(line), 300)]
+	runes := []rune(line)
+	if len(runes) > 300 {
+		return string(runes[:300])
+	}
+	return line
 }
 
 func slug(name string) string {

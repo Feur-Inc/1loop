@@ -629,6 +629,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 	var initResp struct {
 		AgentCapabilities struct {
+			SessionCapabilities *struct {
+				Resume *json.RawMessage `json:"resume"`
+			} `json:"sessionCapabilities"`
 			Meta struct {
 				Antigravity struct {
 					SystemPrompt struct {
@@ -640,6 +643,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 	_ = json.Unmarshal(initRaw, &initResp)
 	supportsSystemAppend := initResp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+	supportsResume := initResp.AgentCapabilities.SessionCapabilities == nil || initResp.AgentCapabilities.SessionCapabilities.Resume != nil
 
 	// 2. Build session metadata and recap preface.
 	messages := append([]Message(nil), history...)
@@ -687,7 +691,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	resumed := false
 	var sessRaw json.RawMessage
-	if session != "" {
+	if session != "" && supportsResume {
 		resumeParams := map[string]any{
 			"sessionId":  session,
 			"cwd":        cwd,
@@ -1036,7 +1040,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					return ctx.Err()
 				}
 				failure := res.err
-				if limited, ok := claudeLimit(0, res.err.Error()); ok {
+				if limited, ok := agyRateLimit(res.err.Error()); ok {
 					failure = &RateLimitError{Cause: failure, Reset: limited}
 				}
 				return failure
@@ -1077,6 +1081,21 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		return fmt.Errorf("Antigravity stopped without answering")
 	}
 	return ctx.Err()
+}
+
+// agyRateLimit detects Google / Antigravity quota and rate-limit errors in ACP
+// error text, falling back to claudeLimit's reset-time parser when present.
+func agyRateLimit(text string) (time.Time, bool) {
+	if reset, ok := claudeLimit(0, text); ok {
+		return reset, true
+	}
+	lower := strings.ToLower(text)
+	for _, needle := range []string{"resource_exhausted", "quota exceeded", "quota_exceeded", "rate limit", "rate_limit", "too many requests", "status 429", "code 429", "http 429"} {
+		if strings.Contains(lower, needle) {
+			return time.Time{}, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // agyHandoffNote asks agy for a handoff summary or chat name over ACP, in its

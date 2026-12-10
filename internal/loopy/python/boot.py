@@ -93,13 +93,14 @@ def _guard(job):
             no("reach %s (its sites: %s)" % (host, ", ".join(sites) or "none"))
 
     blocked = ("os.system", "os.exec", "os.fork", "os.forkpty", "os.posix_spawn", "os.spawn", "os.startfile", "os.startfile/2",
-               "subprocess.Popen", "pty.spawn", "os.symlink", "os.link", "os.chown", "os.kill", "os.killpg", "os.putenv", "winreg.ConnectRegistry",
+               "subprocess.Popen", "pty.spawn", "os.symlink", "os.link", "os.chown", "os.kill", "os.killpg", "winreg.ConnectRegistry",
                "winreg.OpenKey", "winreg.CreateKey", "winreg.SetValue", "winreg.DeleteKey", "ctypes.dlsym", "ctypes.dlsym/handle",
-               "socket.bind", "syslog.openlog", "ftplib.connect", "webbrowser.open", "mmap.__new__", "sys.addaudithook", "_winapi.CreateProcess",
+               "socket.bind", "syslog.openlog", "ftplib.connect", "webbrowser.open", "sys.addaudithook", "_winapi.CreateProcess",
                "_winapi.OpenProcess", "cpython.run_command", "cpython.run_interactivehook", "gc.get_objects", "gc.get_referrers", "gc.get_referents")
     changes = ("os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.truncate", "os.utime", "os.mkfifo", "os.mknod", "os.setxattr", "os.removexattr",
                "shutil.rmtree", "shutil.chown")
-    lists = ("os.listdir", "os.scandir", "os.walk", "os.chdir", "glob.glob")
+    # os.walk and glob.glob delegate directory traversal to os.scandir, which is checked below.
+    lists = ("os.listdir", "os.scandir", "os.chdir")
     native = (os.sep + "lib-dynload" + os.sep,)
 
     def hook(event, args):
@@ -132,8 +133,6 @@ def _guard(job):
             else:
                 no("use local sockets")
         elif event in blocked:
-            if event == "mmap.__new__" or event == "os.putenv":
-                return
             no("do %s" % event)
         elif event in changes:
             if not under(args[0], writes):

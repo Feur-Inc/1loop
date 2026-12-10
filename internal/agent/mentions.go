@@ -49,14 +49,17 @@ func Mentions(cfg Config) []Mention {
 		add("computer_use", "Computer Use", "Control the computer's screen, mouse and keyboard", "computer_use")
 	}
 	add("github", "GitHub", "Use the GitHub connector", githubIssuesTool, githubPullsTool, githubCodeTool, githubActionsTool)
+	add("git_forge", "Git forge", "Use the GitLab, Forgejo, Gitea or Bitbucket connector", gitForgeTool)
 	add("image_gen", "Image generation", "Generate or edit an image", "imagegen")
-	for _, server := range extensions.Enabled().MCP {
-		name := mentionName(server.Name)
-		if name == "" || slices.ContainsFunc(mentions, func(m Mention) bool { return m.Name == name }) {
-			continue
+	if cfg.Provider != "antigravity" {
+		for _, server := range extensions.Enabled().MCP {
+			name := mentionName(server.Name)
+			if name == "" || slices.ContainsFunc(mentions, func(m Mention) bool { return m.Name == name }) {
+				continue
+			}
+			about := "Use the MCP server " + server.Name
+			mentions = append(mentions, Mention{name, server.Name, about, "the MCP server " + server.Name + " (tools " + extensions.ToolName(server.Name, "") + "*)"})
 		}
-		about := "Use the MCP server " + server.Name
-		mentions = append(mentions, Mention{name, server.Name, about, "the MCP server " + server.Name + " (tools " + extensions.ToolName(server.Name, "") + "*)"})
 	}
 	return mentions
 }

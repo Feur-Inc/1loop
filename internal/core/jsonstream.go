@@ -23,6 +23,7 @@ type JSONWriter struct {
 	to      io.Writer
 	buffer  bytes.Buffer
 	encoder *json.Encoder
+	blobs   *BlobPass
 	err     error
 }
 
@@ -31,6 +32,13 @@ func NewJSONWriter(to io.Writer) *JSONWriter {
 	writer.encoder = json.NewEncoder(&writer.buffer)
 	return writer
 }
+
+// SetBlobs attaches a BlobPass so chat image payloads are externalized once on
+// disk instead of duplicated inline in state JSON.
+func (writer *JSONWriter) SetBlobs(pass *BlobPass) { writer.blobs = pass }
+
+// Blobs returns the active BlobPass, or nil for self-contained inline output.
+func (writer *JSONWriter) Blobs() *BlobPass { return writer.blobs }
 
 // Err is the first error met; nothing is written after it.
 func (writer *JSONWriter) Err() error { return writer.err }
@@ -142,11 +150,19 @@ type JSONReader struct {
 	from  *bufio.Reader
 	value []byte // the last value read, in a buffer the next one takes
 	texts map[string]string
+	blobs *BlobStore
 }
 
 func NewJSONReader(from io.Reader) *JSONReader {
 	return &JSONReader{from: bufio.NewReaderSize(from, 256<<10), texts: map[string]string{}}
 }
+
+// SetBlobs attaches a BlobStore so externalized image references are hydrated
+// back into ImagePart.Data on load.
+func (reader *JSONReader) SetBlobs(store *BlobStore) { reader.blobs = store }
+
+// Blobs returns the attached BlobStore, or nil.
+func (reader *JSONReader) Blobs() *BlobStore { return reader.blobs }
 
 // sharedText is the length from which equal texts are kept once.
 const sharedText = 256

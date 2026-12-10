@@ -260,15 +260,12 @@ func parseAgyModels(output string) []agyModel {
 
 // agyModels asks the installed agy which models the account can use.
 func agyModels(ctx context.Context) ([]agyModel, error) {
-	path, err := AgyExecutable()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, err := agyProcess(ctx, os.TempDir(), "models")
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "models")
-	cmd.Dir = os.TempDir()
-	platform.PrepareProcess(cmd)
 	var stderr outputBuffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -106,7 +106,9 @@ func (chat Chat) Portable() Chat {
 			var responses []json.RawMessage
 			for _, raw := range message.Responses {
 				var item struct{ Type string }
-				if json.Unmarshal(raw, &item) == nil && item.Type != "reasoning" {
+				// Reasoning and compaction items hold encrypted account/session-bound
+				// payloads that cannot be replayed across accounts or synced devices.
+				if json.Unmarshal(raw, &item) == nil && item.Type != "reasoning" && item.Type != "compaction" {
 					responses = append(responses, raw)
 				}
 			}

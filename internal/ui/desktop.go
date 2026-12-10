@@ -2474,8 +2474,9 @@ func (ui *desktopUI) saveNow() { ui.persist(false) }
 // list, message by message (agent.WriteChatJSON), and the rest of the head.
 // written counts the bytes. It is what json.Marshal makes of the whole,
 // which a chat of 200 MB took a gigabyte to encode, at every save.
-func writeChats(w io.Writer, written *int64, before []byte, chats []*conversation, after []byte) error {
+func writeChats(w io.Writer, written *int64, before []byte, chats []*conversation, after []byte, blobs *core.BlobPass) error {
 	writer := core.NewJSONWriter(w)
+	writer.SetBlobs(blobs)
 	writer.Raw(before)
 	writer.Raw([]byte(`"chats":[`))
 	for i, chat := range chats {
@@ -2595,9 +2596,13 @@ func (ui *desktopUI) persist(wait bool) {
 			err = errors.New("the state has no place for the chats")
 		}
 		if err == nil {
+			blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")).BeginPass()
 			err = core.WriteFileStreamed(path, 0600, true, func(w io.Writer) error {
-				return writeChats(w, &written, before, chats, after)
+				return writeChats(w, &written, before, chats, after, blobs)
 			})
+			if err == nil {
+				blobs.Prune()
+			}
 		}
 		platform.Devf("app", "state saved: %d chats, %d KiB, %s in all, %s of it on the interface's thread (error: %v)",
 			len(chats), written>>10, time.Since(started).Round(time.Millisecond), snapshot.Round(10*time.Microsecond), err)
@@ -2640,6 +2645,14 @@ func readSavedState(path string) (state savedState, err error) {
 	state = savedState{}
 	if err == nil {
 		err = json.Unmarshal(data, &state)
+		if err == nil {
+			blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs"))
+			for _, chat := range state.Chats {
+				if chat != nil {
+					agent.HydrateChatBlobs(blobs, chat.History, chat.Items, chat.Versions)
+				}
+			}
+		}
 	}
 	return state, err
 }
@@ -2654,6 +2667,7 @@ func streamSavedState(path string) (state savedState, err error) {
 	}
 	defer file.Close()
 	reader := core.NewJSONReader(file)
+	reader.SetBlobs(core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")))
 	rest, err := reader.Object(map[string]func() error{"chats": func() (err error) {
 		state.Chats, err = core.ReadJSONList(reader, func(read **conversation) error {
 			chat := &conversation{}

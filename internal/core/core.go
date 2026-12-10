@@ -19,10 +19,12 @@ func Identifier() string {
 }
 
 // ImagePart is a picture attached to a message (clipboard paste, file…),
-// stored as base64 so a conversation stays a single self-contained record.
+// stored as base64 in memory and optionally externalized to content-addressed
+// blob files on disk via Blob.
 type ImagePart struct {
 	Mime string `json:"mime"`
-	Data string `json:"data"` // base64, no data: prefix
+	Data string `json:"data,omitempty"` // base64, no data: prefix
+	Blob string `json:"blob,omitempty"` // SHA-256 hex in blobs/ when externalized on disk
 }
 
 // TruncateText cuts long strings, keeping both ends: the start holds the

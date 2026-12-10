@@ -383,14 +383,20 @@ func (server *headlessServer) stateLocked() (write func() error) {
 			return nil // a newer state is already on disk
 		}
 		server.saveDone = count
-		return core.WriteFileStreamed(path, 0600, false, func(w io.Writer) error { return writeServerState(w, chats, devices) })
+		blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")).BeginPass()
+		err := core.WriteFileStreamed(path, 0600, false, func(w io.Writer) error { return writeServerState(w, chats, devices, blobs) })
+		if err == nil {
+			blobs.Prune()
+		}
+		return err
 	}
 }
 
 // writeServerState writes the state, message by message (agent.WriteChatJSON):
 // encoded whole, it took several times its size in memory at every save.
-func writeServerState(w io.Writer, chats []*serverChat, devices []remoteapi.PairedDevice) error {
+func writeServerState(w io.Writer, chats []*serverChat, devices []remoteapi.PairedDevice, blobs *core.BlobPass) error {
 	writer := core.NewJSONWriter(w)
+	writer.SetBlobs(blobs)
 	writer.Raw([]byte(`{"chats":`))
 	core.WriteJSONList(writer, chats, func(chat **serverChat) {
 		copied := **chat
@@ -410,6 +416,7 @@ func readServerState(path string) (chats []*serverChat, devices []remoteapi.Pair
 		Chats   []*serverChat
 		Devices []remoteapi.PairedDevice
 	}
+	blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs"))
 	var saved savedServer
 	err = func() error {
 		file, err := os.Open(path)
@@ -418,6 +425,7 @@ func readServerState(path string) (chats []*serverChat, devices []remoteapi.Pair
 		}
 		defer file.Close()
 		reader := core.NewJSONReader(file)
+		reader.SetBlobs(blobs)
 		rest, err := reader.Object(map[string]func() error{"chats": func() (err error) {
 			saved.Chats, err = core.ReadJSONList(reader, func(read **serverChat) error {
 				chat := &serverChat{}
@@ -442,7 +450,13 @@ func readServerState(path string) (chats []*serverChat, devices []remoteapi.Pair
 		var data []byte
 		if data, err = os.ReadFile(path); err == nil {
 			saved = savedServer{}
-			err = json.Unmarshal(data, &saved)
+			if err = json.Unmarshal(data, &saved); err == nil {
+				for _, chat := range saved.Chats {
+					if chat != nil {
+						agent.HydrateChatBlobs(blobs, chat.History, chat.Items, chat.Versions)
+					}
+				}
+			}
 		}
 	}
 	return saved.Chats, saved.Devices, err

@@ -562,6 +562,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					emit(event, value)
 				}
 			})
+			if len(outcome.Images) > 0 {
+				compacted := make([]core.ImagePart, len(outcome.Images))
+				for i, img := range outcome.Images {
+					compacted[i] = compactToolImage(img)
+				}
+				outcome.Images = compacted
+			}
 			if binding != nil {
 				binding.recordOutcome(name, raw, outcome)
 			}
@@ -780,8 +787,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	recordTool := func(p *pendingCall) {
 		call := ToolCall{ID: p.outcome.ID, Type: "function"}
 		call.Function.Name, call.Function.Arguments = p.outcome.Name, p.outcome.Args
+		historyImgs := p.outcome.Images
+		if len(historyImgs) > 0 {
+			compacted := make([]core.ImagePart, len(historyImgs))
+			for i, img := range historyImgs {
+				compacted[i] = compactToolImage(img)
+			}
+			historyImgs = compacted
+		}
 		messages = append(messages, Message{Role: "assistant", ToolCalls: []ToolCall{call}},
-			Message{Role: "tool", ToolCallID: p.outcome.ID, Content: p.outcome.modelText(), Images: p.outcome.Images})
+			Message{Role: "tool", ToolCallID: p.outcome.ID, Content: inputToolOutput(cfg, p.outcome), Images: historyImgs})
+		messages = slimHistoryImages(messages, 4)
 		emit("tool_result", p.outcome)
 	}
 

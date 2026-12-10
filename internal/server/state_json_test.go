@@ -30,7 +30,7 @@ func TestServerStateJSON(t *testing.T) {
 			Devices []remoteapi.PairedDevice `json:"devices"`
 		}{chats, []remoteapi.PairedDevice{}})
 		var out bytes.Buffer
-		if err := writeServerState(&out, chats, []remoteapi.PairedDevice{}); err != nil || !bytes.Equal(out.Bytes(), want) {
+		if err := writeServerState(&out, chats, []remoteapi.PairedDevice{}, nil); err != nil || !bytes.Equal(out.Bytes(), want) {
 			t.Fatalf("%v\ngot  %s\nwant %s", err, out.Bytes(), want)
 		}
 		path := filepath.Join(t.TempDir(), "state.json")

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -127,5 +128,28 @@ func TestAntigravityViewsPictures(t *testing.T) {
 	}
 	if images := localPicture(filepath.Join(dir, "notes.txt")); images != nil {
 		t.Errorf("a text file was shown as a picture")
+	}
+	// Relative path inside workspace and alternate parameter names resolve cleanly.
+	if got := agyPicturePathIn(dir, json.RawMessage(`{"file_path":"media_0.png"}`)); got != picture {
+		t.Errorf("relative file_path = %q, want %q", got, picture)
+	}
+	// Inline ACP image blocks (both flat and wrapped) are extracted.
+	rawPNG, err := os.ReadFile(picture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.StdEncoding.EncodeToString(rawPNG)
+	wrapped, _ := json.Marshal([]map[string]any{
+		{"type": "content", "content": map[string]any{"type": "text", "text": "Showing binary file of type image/png"}},
+		{"type": "content", "content": map[string]any{"type": "image", "mimeType": "image/png", "data": b64}},
+	})
+	if imgs := acpContentImages(wrapped); len(imgs) != 1 || imgs[0].Data == "" {
+		t.Errorf("acpContentImages(wrapped) = %d images, want 1", len(imgs))
+	}
+	if !IsImagePlaceholderText("Showing binary file of type image/png") {
+		t.Error("expected IsImagePlaceholderText to match agy placeholder")
+	}
+	if IsImagePlaceholderText("line 1 of real file") {
+		t.Error("IsImagePlaceholderText matched normal text")
 	}
 }

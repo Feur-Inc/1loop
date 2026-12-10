@@ -275,8 +275,11 @@ type acpSessionUpdate struct {
 	Args          json.RawMessage `json:"args,omitempty"`
 	RawInput      json.RawMessage `json:"rawInput,omitempty"`
 	RawOutput     json.RawMessage `json:"rawOutput,omitempty"`
-	Used          int             `json:"used,omitempty"`
-	Size          int             `json:"size,omitempty"`
+	Locations     []struct {
+		Path string `json:"path"`
+	} `json:"locations,omitempty"`
+	Used int `json:"used,omitempty"`
+	Size int `json:"size,omitempty"`
 }
 
 type acpPermissionParams struct {
@@ -861,7 +864,15 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					mcpArgs:    mcp.Args,
 				}
 				if tool == "read_file" && !isMCP {
-					p.picture = agyPicturePath(input)
+					p.picture = agyPicturePathIn(cfg.Workspace, input)
+					if p.picture == "" {
+						for _, loc := range u.Locations {
+							if pic := picturePathIn(cfg.Workspace, loc.Path); pic != "" {
+								p.picture = pic
+								break
+							}
+						}
+					}
 				}
 				calls[id] = p
 				// Defer emitting the UI row if agy sent an empty call_mcp_tool
@@ -901,6 +912,18 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				p.execSent = true
 				emit("tool_exec", p.outcome)
 			}
+			if p.picture == "" && p.outcome.Name == "read_file" && !p.isMCP1loop {
+				if pic := agyPicturePathIn(cfg.Workspace, input); pic != "" {
+					p.picture = pic
+				} else {
+					for _, loc := range u.Locations {
+						if pic := picturePathIn(cfg.Workspace, loc.Path); pic != "" {
+							p.picture = pic
+							break
+						}
+					}
+				}
+			}
 			if u.Status == "completed" || u.Status == "failed" {
 				if !p.emitted {
 					p.emitted = true
@@ -930,8 +953,15 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 						}
 					}
 				}
-				if p.picture != "" && u.Status == "completed" && len(p.outcome.Images) == 0 {
-					p.outcome.Images = localPicture(p.picture)
+				if u.Status == "completed" && len(p.outcome.Images) == 0 {
+					if imgs := acpContentImages(u.Content); len(imgs) > 0 {
+						p.outcome.Images = imgs
+					} else if p.picture != "" {
+						p.outcome.Images = localPicture(p.picture)
+					}
+				}
+				if p.outcome.Name == "read_file" && len(p.outcome.Images) > 0 && IsImagePlaceholderText(p.outcome.Output) {
+					p.outcome.Output = ""
 				}
 				if p.outcome.Name == "memory" && p.outcome.Diff == "" {
 					p.outcome.Diff = memoryDiff(p.outcome.Output)

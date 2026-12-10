@@ -396,7 +396,8 @@ const (
 //   - 1loop_todo MCP tools are allowed at ACP (when cfg.toolAvailable permits
 //     them) because todoMCPBinding.selfApprove enforces 1loop's own approvals
 //     and editable diff reviews inside the MCP server.
-//   - search_web is always allowed (matching Claude Code's WebSearch).
+//   - search_web and view_file are always allowed (matching Claude Code's
+//     WebSearch and Read).
 //   - run_command and manage_task are allowed only in oneloop-local (asked in
 //     approval mode, allowed in yolo).
 //   - Everything else (unknown MCP servers, native file/subagent tools, or
@@ -412,7 +413,7 @@ func acpPermissionDecision(cfg Config, profile, rawName string, input json.RawMe
 		return acpPermDeny, "", ""
 	}
 	switch rawName {
-	case "search_web":
+	case "search_web", "view_file", "read_file": // as Claude Code's WebSearch and Read; agy asks for view_file's reads outside the workspace as read_file
 		return acpPermAllow, "", ""
 	case "run_command":
 		if profile != agyProfileLocal {
@@ -466,6 +467,11 @@ func agyGuidance(cfg Config, profile string) string {
 		} else {
 			guidance = append(guidance, "Project tools: Use 1loop_todo's MCP tools (via call_mcp_tool) for project work and search_web for web search.")
 		}
+	}
+	if cfg.Machine != nil {
+		guidance = append(guidance, "Images: view_file shows you a picture of this computer, never one of the machine: for the project's pictures, call 1loop_todo's read_file, which returns the image. When a tool's picture comes back as \"[Resource offloaded to file:///…]\", call view_file on that path to look at it.")
+	} else {
+		guidance = append(guidance, "Images: to look at a picture, call view_file on it. When a tool's picture (a screenshot of the browser, the phone or the screen) comes back as \"[Resource offloaded to file:///…]\", call view_file on that path to look at it.")
 	}
 	guidance = append(guidance, "1loop's tools on the 1loop_todo MCP server (update_todo, wrap_up, read_file, list_directory, search_files, edit_file, apply_patch, request_user_input, recall, memory, settings, subchat, chats, browser, terminals, phone, computer, GitHub, git forge) are invoked with call_mcp_tool (ServerName: \"1loop_todo\"). Each tool's description carries its rules.")
 	schemas := "Core 1loop_todo tool schemas (use exact field names in call_mcp_tool Arguments; never run shell commands to read schema files):\n" +
@@ -754,6 +760,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		isMCP1loop bool
 		mcpTool    string
 		mcpArgs    json.RawMessage
+		picture    string // view_file's picture, shown in the call's details
 	}
 	calls := map[string]*pendingCall{}
 	status := &announcer{emit: emit}
@@ -853,6 +860,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					mcpTool:    mcp.Tool,
 					mcpArgs:    mcp.Args,
 				}
+				if tool == "read_file" && !isMCP {
+					p.picture = agyPicturePath(input)
+				}
 				calls[id] = p
 				// Defer emitting the UI row if agy sent an empty call_mcp_tool
 				// shell whose rawInput will arrive on the next tool_call_update.
@@ -919,6 +929,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 							p.outcome.Err = recorded.Err
 						}
 					}
+				}
+				if p.picture != "" && u.Status == "completed" && len(p.outcome.Images) == 0 {
+					p.outcome.Images = localPicture(p.picture)
 				}
 				if p.outcome.Name == "memory" && p.outcome.Diff == "" {
 					p.outcome.Diff = memoryDiff(p.outcome.Output)

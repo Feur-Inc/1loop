@@ -275,15 +275,16 @@ func agyModels(ctx context.Context) ([]agyModel, error) {
 // agyProfileLocal and agyProfileRemote are the isolated agent profiles 1loop
 // writes into its dedicated --gemini-dir so agy runs without the user's
 // personal ~/.gemini customizations and exposes only the native tools 1loop
-// intends (run_command + search_web locally; search_web only remotely/Loopy).
+// intends (run_command + search_web locally; search_web only remotely/Loopy;
+// view_file, its picture reader, in both, as Claude Code's Read).
 const (
 	agyProfileLocal  = "oneloop-local"
 	agyProfileRemote = "oneloop-remote"
 )
 
 var agyProfileFiles = map[string]string{
-	agyProfileLocal + ".md":  "---\nname: oneloop-local\ndescription: 1loop local project agent\ntools: [run_command, search_web]\n---\n",
-	agyProfileRemote + ".md": "---\nname: oneloop-remote\ndescription: 1loop isolated agent without local shell\ntools: [search_web]\n---\n",
+	agyProfileLocal + ".md":  "---\nname: oneloop-local\ndescription: 1loop local project agent\ntools: [run_command, search_web, view_file]\n---\n",
+	agyProfileRemote + ".md": "---\nname: oneloop-remote\ndescription: 1loop isolated agent without local shell\ntools: [search_web, view_file]\n---\n",
 }
 
 var agyProfilesMu sync.Mutex

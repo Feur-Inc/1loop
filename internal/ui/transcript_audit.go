@@ -27,6 +27,9 @@ func (layoutSpec *transcriptLayout) audit(lo, hi int, width float32) {
 	if layoutSpec.reported == nil {
 		layoutSpec.reported = map[fyne.CanvasObject]string{}
 	}
+	// Inside a frame's pass the minimum sizes are remembered: flush once for
+	// the whole visible audit range instead of per row.
+	fyne.ForgetMinSizes()
 	for i := lo; i < hi && i < len(layoutSpec.rows); i++ {
 		object := layoutSpec.rows[i].object
 		if !object.Visible() {
@@ -45,9 +48,6 @@ func (layoutSpec *transcriptLayout) audit(lo, hi int, width float32) {
 
 // auditRow is what is wrong with row i, shown at width; "" when nothing.
 func (layoutSpec *transcriptLayout) auditRow(i int, width float32) string {
-	// Inside a frame's pass the minimum sizes are remembered: measure
-	// afresh, or a stale one would agree with the stale slot.
-	fyne.ForgetMinSizes()
 	row := layoutSpec.rows[i]
 	object := row.object
 	var problems []string

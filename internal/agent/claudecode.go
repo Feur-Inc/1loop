@@ -1356,7 +1356,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				call := ToolCall{ID: b.ToolUseID, Type: "function"}
 				call.Function.Name, call.Function.Arguments = p.outcome.Name, p.outcome.Args
 				messages = append(messages, Message{Role: "assistant", ToolCalls: []ToolCall{call}},
-					Message{Role: "tool", ToolCallID: b.ToolUseID, Content: p.outcome.modelText(), Images: p.outcome.Images})
+					Message{Role: "tool", ToolCallID: b.ToolUseID, Content: inputToolOutput(cfg, p.outcome), Images: p.outcome.Images})
+				messages = slimHistoryImages(messages, 4)
 				emit("tool_result", p.outcome)
 				start() // the next ones in Claude Code's queue, if any
 			}

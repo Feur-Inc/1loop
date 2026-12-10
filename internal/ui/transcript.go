@@ -1189,18 +1189,31 @@ func (ui *desktopUI) syncCopies() {
 			break
 		}
 	}
-	for index, row := range ui.copyRows {
-		show := !(chat.run != nil && index > lastUser)
-		for next := index + 1; show && next < len(chat.Items) && chat.Items[next].Kind != "user"; next++ {
-			show = chat.Items[next].Kind != "assistant"
+	if len(ui.copyRows) == 0 {
+		return
+	}
+	// Single O(N) backward pass: an assistant row ends its turn iff no later
+	// assistant row appears before the next user message.
+	seenAssistant := false
+	for i := len(chat.Items) - 1; i >= 0; i-- {
+		kind := chat.Items[i].Kind
+		if kind == "user" {
+			seenAssistant = false
+			continue
 		}
-		if show != row.Visible() {
-			if show {
-				row.Show()
-			} else {
-				row.Hide()
+		if row, ok := ui.copyRows[i]; ok {
+			show := !(chat.run != nil && i > lastUser) && !seenAssistant
+			if show != row.Visible() {
+				if show {
+					row.Show()
+				} else {
+					row.Hide()
+				}
+				ui.items.changed(row)
 			}
-			ui.items.changed(row)
+		}
+		if kind == "assistant" {
+			seenAssistant = true
 		}
 	}
 }

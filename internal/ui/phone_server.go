@@ -109,13 +109,40 @@ type remoteServer struct {
 	flushing  bool
 }
 
-// startRemote opens the server; when the port is taken (another 1loop),
-// it picks any free port and still answers discovery when it can.
+// ensureRemote creates the in-process API and event hub without opening a
+// network port, so local IPC (#598) and the phone remote share one hub and
+// one set of routes even when the LAN phone remote is off.
+func (ui *desktopUI) ensureRemote() *remoteServer {
+	if ui.remote != nil {
+		return ui.remote
+	}
+	host, _ := os.Hostname()
+	ui.remote = &remoteServer{
+		ui:    ui,
+		name:  host,
+		hub:   remoteapi.NewEvents(ui.ctx),
+		dirty: map[*conversation]map[int]bool{},
+		meta:  map[*conversation]bool{},
+	}
+	return ui.remote
+}
+
+// listening reports whether the LAN phone remote HTTPS server is active.
+func (server *remoteServer) listening() bool {
+	return server != nil && server.http != nil
+}
+
+// startRemote opens the LAN phone remote server; when the port is taken
+// (another 1loop), it picks any free port and still answers discovery when it
+// can.
 func (ui *desktopUI) startRemote() {
 	if !ui.remoteEnabled {
 		return
 	}
-	host, _ := os.Hostname()
+	server := ui.ensureRemote()
+	if server.listening() {
+		return
+	}
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return // no private folder for the certificate: the window works without its remote
@@ -125,8 +152,6 @@ func (ui *desktopUI) startRemote() {
 		platform.Devf("remote", "certificate: %v", err)
 		return
 	}
-	server := &remoteServer{ui: ui, name: host, hub: remoteapi.NewEvents(ui.ctx),
-		fingerprint: remoteapi.Fingerprint(certificate), dirty: map[*conversation]map[int]bool{}, meta: map[*conversation]bool{}}
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", remoteHTTPPort))
 	if err != nil {
 		ln, err = net.Listen("tcp", ":0")
@@ -135,6 +160,7 @@ func (ui *desktopUI) startRemote() {
 		return // no network: the window works without its remote
 	}
 	server.port = ln.Addr().(*net.TCPAddr).Port
+	server.fingerprint = remoteapi.Fingerprint(certificate)
 	ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
 	mux := remoteapi.NewMux(server, true)
 	if hook := server.loopyHook(); hook != nil {
@@ -146,7 +172,6 @@ func (ui *desktopUI) startRemote() {
 		server.udp = udp
 		go server.answerDiscovery()
 	}
-	ui.remote = server
 }
 
 // Routes are the remote's routes behind a paired phone's token
@@ -263,6 +288,22 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	return routes
 }
 
+func (server *remoteServer) stopLAN() {
+	if server == nil {
+		return
+	}
+	if server.http != nil {
+		server.http.Close()
+		server.http = nil
+	}
+	if server.udp != nil {
+		server.udp.Close()
+		server.udp = nil
+	}
+	server.port = 0
+	server.fingerprint = ""
+}
+
 func (server *remoteServer) close() {
 	if server == nil {
 		return
@@ -270,10 +311,7 @@ func (server *remoteServer) close() {
 	for _, home := range server.panelHomes {
 		home.disposePanel()
 	}
-	server.http.Close()
-	if server.udp != nil {
-		server.udp.Close()
-	}
+	server.stopLAN()
 }
 
 // answerDiscovery replies to every "1loop?" broadcast with where to connect.
@@ -403,7 +441,7 @@ func (ui *desktopUI) showPairing(pending remoteapi.Pairing, fingerprint string) 
 // this computer's addresses, its fingerprint and a one-time secret.
 func (ui *desktopUI) showPairingQR() {
 	server := ui.remote
-	if server == nil {
+	if !server.listening() {
 		return
 	}
 	pending, err := server.book.Offer()
@@ -1461,7 +1499,7 @@ func (server *remoteServer) setApprovalMode(writer http.ResponseWriter, req *htt
 func (ui *desktopUI) phoneAppRows() []fyne.CanvasObject {
 	describe := func() string {
 		switch {
-		case ui.remote != nil:
+		case ui.remote.listening():
 			return fmt.Sprintf("Listening on port %d as “%s” (HTTPS). Pair a phone with its QR code.", ui.remote.port, ui.remote.name)
 		case ui.remoteEnabled:
 			return "The remote could not start: the network is unavailable."
@@ -1470,17 +1508,16 @@ func (ui *desktopUI) phoneAppRows() []fyne.CanvasObject {
 	}
 	enabled := newToggle(ui.remoteEnabled, func(on bool) {
 		ui.remoteEnabled = on
-		if on && ui.remote == nil {
+		if on && !ui.remote.listening() {
 			ui.startRemote()
-		} else if !on && ui.remote != nil {
-			ui.remote.close()
-			ui.remote = nil
+		} else if !on && ui.remote.listening() {
+			ui.remote.stopLAN()
 		}
 		ui.save()
 		ui.prefs.show("Remote") // the state line and the pairing row follow
 	})
 	rows := []fyne.CanvasObject{ui.prefs.mark("phone.remote", settingRow("Allow the 1loop phone app on this network", describe(), enabled))}
-	if ui.remote != nil {
+	if ui.remote.listening() {
 		rows = append(rows, settingRow("Pair a phone", "Shows a QR code to scan with the 1loop app; a phone without a camera types a six-digit code instead.", newRow("Pair a phone", iconPhone, styleChip, ui.showPairingQR)))
 	}
 	return rows

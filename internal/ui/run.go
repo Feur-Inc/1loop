@@ -17,12 +17,17 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/browser"
 	"1loop/internal/crash"
+	"1loop/internal/ipc"
 	"1loop/internal/platform"
 	"1loop/internal/update"
 )
 
-// Main runs the desktop program.
+// Main runs the desktop program, or "1loop ctl ..." when invoked as the CLI
+// control wrapper (#598).
 func Main() {
+	if len(os.Args) > 1 && os.Args[1] == "ctl" {
+		os.Exit(ipc.RunCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	workspace := flag.String("workspace", ".", "Workspace")
 	developer := flag.Bool("dev", false, "Write a detailed developer log (events, performance, stalls) to the terminal and to ~/.cache/1loop/dev.log")
 	flag.Parse()

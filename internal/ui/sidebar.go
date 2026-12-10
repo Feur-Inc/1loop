@@ -458,6 +458,12 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 	if reuse {
 		ui.curtain.reveal() // another chat takes the page: not a reload of this one
 	}
+	// Stop any running imagegen ProgressBarInfinite before detaching views.
+	for _, view := range ui.views {
+		if preview, ok := view.(*generatedImagePreview); ok && preview.progress != nil {
+			preview.progress.Stop()
+		}
+	}
 	ui.transcript.RemoveAll()
 	ui.items.reset()
 	ui.views, ui.copyRows = map[int]any{}, map[int]*fyne.Container{}

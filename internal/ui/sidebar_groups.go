@@ -149,7 +149,7 @@ func groupByProject[T any](projects []string, chats []T, folder func(T) string, 
 // with its own chats (#359): this computer's chats with no folder first,
 // then this computer's projects, each SSH machine's and the server's.
 func (ui *desktopUI) renderSidebar(groups []targetGroup) {
-	ui.projectList.RemoveAll()
+	ui.projectList.Objects = ui.projectList.Objects[:0]
 	ui.sideGlide.begin()
 	ui.sideRowsNext = make(map[string]*sideRow, len(ui.sideRows))
 	var all, scratch, pinned []sideChat
@@ -431,7 +431,7 @@ func (ui *desktopUI) addSide(key string, object fyne.CanvasObject) {
 	if !ui.sideGlide.key(object, key) {
 		platform.Devf("ui", "sidebar: %s is listed twice, one of its rows is not drawn (#600)", key)
 	}
-	ui.projectList.Add(object)
+	ui.projectList.Objects = append(ui.projectList.Objects, object)
 }
 
 // scratchGroup is the No folder group's key in foldedProjects and

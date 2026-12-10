@@ -154,7 +154,6 @@ func (panel *toolPanel) changesTab(root, machineID string) panelTab {
 	mode := newPicker(panel.ui.window, "Changes", styleChip, nil)
 	mode.Options = []string{"Unstaged", "Staged"}
 	mode.SetSelected(mode.Options[0])
-	stats := textLine("", 12, colMuted)
 	var generation int
 	var refresh *tapRow
 	load := func() {
@@ -178,9 +177,6 @@ func (panel *toolPanel) changesTab(root, machineID string) panelTab {
 					return
 				}
 				refresh.Enable()
-				added, removed := diffStat(diff)
-				stats.Text = fmt.Sprintf("+%d  −%d", added, removed)
-				stats.Refresh()
 				switch {
 				case err != nil:
 					body.Objects = []fyne.CanvasObject{padded(20, 20, 18, 18, note(err.Error()))}
@@ -195,7 +191,7 @@ func (panel *toolPanel) changesTab(root, machineID string) panelTab {
 	}
 	refresh = newRow("Refresh", nil, styleOutline, load)
 	mode.onChanged = func(string) { load() }
-	header := padded(10, 10, 12, 12, container.NewBorder(nil, nil, mode.row, refresh, container.NewCenter(stats)))
+	header := padded(10, 10, 12, 12, container.NewBorder(nil, nil, mode.row, refresh))
 	load()
 	return panelTab{kind: "changes", title: "Changes", icon: toolGlyph("edit_file"), cancel: cancel, workspace: root,
 		content: container.NewBorder(header, nil, nil, nil, body)}

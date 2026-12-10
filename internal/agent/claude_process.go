@@ -188,9 +188,11 @@ func parkClaude(chat string, process *claudeProcess) {
 	claudeParked.byChat[chat] = process
 	process.idle = time.AfterFunc(claudeIdleLimit, func() {
 		claudeParked.Lock()
-		if claudeParked.byChat[chat] == process {
-			delete(claudeParked.byChat, chat)
+		if claudeParked.byChat[chat] != process {
+			claudeParked.Unlock()
+			return // already reclaimed by takeClaude or dropped: never kill a live turn
 		}
+		delete(claudeParked.byChat, chat)
 		claudeParked.Unlock()
 		platform.Devf("claude", "kept process idle for %v: closing it", claudeIdleLimit)
 		process.end(false, 3*time.Second)

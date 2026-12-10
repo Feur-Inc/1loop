@@ -266,6 +266,9 @@ func (backend *App) askAnswer(ctx context.Context, emit emitter, title, preview 
 	id := core.Identifier()
 	ch := make(chan ApprovalAnswer, 1)
 	backend.mu.Lock()
+	if backend.Approvals == nil {
+		backend.Approvals = map[string]chan ApprovalAnswer{}
+	}
 	backend.Approvals[id] = ch
 	if len(files) > 0 {
 		if backend.reviews == nil {

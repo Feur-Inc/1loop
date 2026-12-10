@@ -119,10 +119,17 @@ func (ui *desktopUI) syncPicture(file palette.ThemeFile, on bool) {
 func (ui *desktopUI) playPicture(b *backdrop, stop chan struct{}, frames []image.Image, delays []time.Duration) {
 	i := 0
 	for {
+		wait := max(delays[i], 20*time.Millisecond)
+		if animationsOff || ui.backdropPaused() {
+			wait = 250 * time.Millisecond
+		}
 		select {
 		case <-stop:
 			return
-		case <-time.After(max(delays[i], 20*time.Millisecond)):
+		case <-time.After(wait):
+		}
+		if animationsOff || ui.backdropPaused() {
+			continue
 		}
 		fyne.DoAndWait(func() { // i is read again for the next delay
 			if b.picStop != stop || animationsOff || ui.backdropPaused() {

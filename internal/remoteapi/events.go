@@ -109,6 +109,12 @@ func (events *Events) Stream() (revoked <-chan struct{}, release func()) {
 
 // Serve is GET /api/events.
 func (events *Events) Serve(w http.ResponseWriter, r *http.Request) {
+	events.ServeFiltered(w, r, nil)
+}
+
+// ServeFiltered streams server-sent events for which accept returns true
+// (or all events when accept is nil).
+func (events *Events) ServeFiltered(w http.ResponseWriter, r *http.Request, accept func(kind string, data []byte) bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		core.Fail(w, http.StatusInternalServerError, "Streaming unsupported")
@@ -144,6 +150,9 @@ func (events *Events) Serve(w http.ResponseWriter, r *http.Request) {
 		case next, open := <-channel:
 			if !open {
 				return
+			}
+			if accept != nil && !accept(next.kind, next.data) {
+				continue
 			}
 			if _, err := fmt.Fprintf(w, "event: %s\nid: %d\ndata: %s\n\n", next.kind, next.seq, next.data); err != nil {
 				return

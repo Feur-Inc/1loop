@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -685,9 +686,13 @@ func (server *headlessServer) chatsEventLocked() map[string]any {
 	return map[string]any{"chats": server.summariesLocked(), "sidebar": server.sidebarLocked()}
 }
 
-// sidebarLocked is the sidebar's order as clients read it: never null.
+// sidebarLocked is the sidebar's order as clients read it: never null,
+// cloned so callers can marshal it after releasing server.mu.
 func (server *headlessServer) sidebarLocked() remoteapi.SidebarOrder {
-	order := server.sidebar
+	order := remoteapi.SidebarOrder{
+		Pinned: slices.Clone(server.sidebar.Pinned),
+		Rank:   maps.Clone(server.sidebar.Rank),
+	}
 	if order.Pinned == nil {
 		order.Pinned = []string{}
 	}

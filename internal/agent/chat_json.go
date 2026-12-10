@@ -84,6 +84,26 @@ func readVersion(reader *core.JSONReader, version *ChatVersion) error {
 	return json.Unmarshal(rest, version)
 }
 
+func shareAnyStrings(reader *core.JSONReader, v any) any {
+	switch x := v.(type) {
+	case string:
+		reader.Share(&x)
+		return x
+	case map[string]any:
+		for k, val := range x {
+			x[k] = shareAnyStrings(reader, val)
+		}
+		return x
+	case []any:
+		for i, val := range x {
+			x[i] = shareAnyStrings(reader, val)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
 func readMessages(reader *core.JSONReader) ([]Message, error) {
 	return core.ReadJSONList(reader, func(m *Message) error {
 		if err := reader.Value(m); err != nil {
@@ -96,6 +116,9 @@ func readMessages(reader *core.JSONReader) ([]Message, error) {
 		}
 		for i := range m.ToolCalls {
 			reader.Share(&m.ToolCalls[i].Function.Arguments)
+		}
+		for i := range m.ReasoningDetails {
+			shareAnyStrings(reader, m.ReasoningDetails[i])
 		}
 		return nil
 	})

@@ -254,14 +254,28 @@ func runHooks(ctx context.Context, event, target string, payload map[string]any)
 // their feedback, reach the model; TruncateText says what was cut.
 const hookContextLimit = 8000
 
+type cachedHookRegex struct {
+	re *regexp.Regexp
+}
+
+var hookRegexCache sync.Map // matcher string -> cachedHookRegex
+
 // hookMatches: an empty matcher or "*" matches every tool; otherwise a
 // regular expression on the whole tool name, as in Claude Code.
 func hookMatches(matcher, target string) bool {
 	if matcher == "" || matcher == "*" {
 		return true
 	}
+	if cached, ok := hookRegexCache.Load(matcher); ok {
+		re := cached.(cachedHookRegex).re
+		return re != nil && re.MatchString(target)
+	}
 	re, err := regexp.Compile("^(?:" + matcher + ")$")
-	return err == nil && re.MatchString(target)
+	if err != nil {
+		re = nil
+	}
+	hookRegexCache.Store(matcher, cachedHookRegex{re: re})
+	return re != nil && re.MatchString(target)
 }
 
 // claudeHookMatches tries Claude Code's names of a 1loop tool.

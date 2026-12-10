@@ -448,13 +448,28 @@ func chatCompletion(ctx context.Context, cfg Config, messages []Message, tools b
 	}
 	defer r.Body.Close()
 	out := Message{Role: "assistant"}
-	calls := map[int]*ToolCall{}
+	var contentBuf, reasoningBuf strings.Builder
+	type streamCall struct {
+		id, name, args strings.Builder
+	}
+	calls := map[int]*streamCall{}
+	var detailBufs []map[string]*strings.Builder
 	maxIndex := -1
 	finished := false
 	status := &announcer{emit: emit}
 	targeted := map[int]bool{}
+	finalize := func() {
+		out.Content = contentBuf.String()
+		out.ReasoningContent = reasoningBuf.String()
+		for i, builders := range detailBufs {
+			for k, b := range builders {
+				out.ReasoningDetails[i][k] = b.String()
+			}
+		}
+	}
 	for event, err := range sse.Events(r.Body, 2<<20) {
 		if err != nil {
+			finalize()
 			return out, err
 		}
 		data := strings.TrimSpace(event.Data)
@@ -541,79 +556,98 @@ func chatCompletion(ctx context.Context, cfg Config, messages []Message, tools b
 			status.set(Activity{State: "think"})
 		}
 		if choice.Delta.Content != "" {
-			out.Content += choice.Delta.Content
+			contentBuf.WriteString(choice.Delta.Content)
 			status.last = Activity{State: "write"} // the delta itself tells the interface
 			emit("delta", choice.Delta.Content)
 		}
-		out.ReasoningContent += reasoning
+		if reasoning != "" {
+			reasoningBuf.WriteString(reasoning)
+		}
 		for _, part := range choice.Delta.ReasoningDetails {
-			mergeReasoningDetail(&out.ReasoningDetails, part)
+			idx := mergeReasoningDetail(&out.ReasoningDetails, part, &detailBufs)
+			_ = idx
 		}
 		for _, part := range choice.Delta.ToolCalls {
 			if part.Index < 0 || part.Index > 32 {
+				finalize()
 				return out, fmt.Errorf("Invalid tool index")
 			}
 			call := calls[part.Index]
 			if call == nil {
-				call = &ToolCall{Type: "function"}
+				call = &streamCall{}
 				calls[part.Index] = call
 			}
 			if part.Index > maxIndex {
 				maxIndex = part.Index
 			}
-			call.ID += part.ID
-			call.Function.Name += part.Function.Name
-			call.Function.Arguments += part.Function.Arguments
+			call.id.WriteString(part.ID)
+			call.name.WriteString(part.Function.Name)
+			call.args.WriteString(part.Function.Arguments)
 			// Once a call's target is known there is nothing more to look
 			// for in arguments that may grow to a whole file.
-			if name := call.Function.Name; name != "" && !targeted[part.Index] {
-				detail := toolTarget(call.Function.Arguments)
+			if name := call.name.String(); name != "" && !targeted[part.Index] {
+				detail := toolTarget(call.args.String())
 				targeted[part.Index] = detail != ""
 				status.set(Activity{State: "call", Tool: name, Detail: detail})
 			}
 		}
 	}
+	finalize()
 	if !finished {
 		return out, fmt.Errorf("The provider stream was interrupted")
 	}
 	for i := 0; i <= maxIndex; i++ {
 		call := calls[i]
-		if call == nil || call.ID == "" || call.Function.Name == "" {
+		if call == nil || call.id.Len() == 0 || call.name.Len() == 0 {
 			return out, fmt.Errorf("Incomplete tool call")
 		}
-		out.ToolCalls = append(out.ToolCalls, *call)
+		tc := ToolCall{ID: call.id.String(), Type: "function"}
+		tc.Function.Name = call.name.String()
+		tc.Function.Arguments = call.args.String()
+		out.ToolCalls = append(out.ToolCalls, tc)
 	}
 	return out, nil
 }
 
 // Preserve signed reasoning blocks for the request following a tool result.
-func mergeReasoningDetail(details *[]map[string]any, part map[string]any) {
-	var block map[string]any
-	for _, existing := range *details {
+func mergeReasoningDetail(details *[]map[string]any, part map[string]any, bufs *[]map[string]*strings.Builder) int {
+	blockIdx := -1
+	for i, existing := range *details {
 		index, indexed := part["index"].(float64)
 		id, identified := part["id"].(string)
 		if (indexed && existing["index"] == index) || (!indexed && identified && id != "" && existing["id"] == id) {
-			block = existing
+			blockIdx = i
 			break
 		}
 	}
-	if block == nil {
-		block = map[string]any{}
-		*details = append(*details, block)
+	if blockIdx < 0 {
+		blockIdx = len(*details)
+		*details = append(*details, map[string]any{})
+		*bufs = append(*bufs, map[string]*strings.Builder{})
 	}
+	block := (*details)[blockIdx]
+	builders := (*bufs)[blockIdx]
 	for key, value := range part {
 		if value == nil {
 			continue
 		}
 		switch key {
 		case "text", "summary", "data", "signature":
-			previous, _ := block[key].(string)
 			text, _ := value.(string)
-			block[key] = previous + text
+			b := builders[key]
+			if b == nil {
+				b = &strings.Builder{}
+				if previous, ok := block[key].(string); ok && previous != "" {
+					b.WriteString(previous)
+				}
+				builders[key] = b
+			}
+			b.WriteString(text)
 		default:
 			block[key] = value
 		}
 	}
+	return blockIdx
 }
 
 // ---------------------------------------------------------------------------

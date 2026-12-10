@@ -71,11 +71,33 @@ func CLIHarness(provider string) bool {
 // agyHost is the Flatpak's launcher for the host's agy (host-run linked as agy).
 const agyHost = "/app/lib/1loop/host/agy"
 
+var agyFlatpakCache = struct {
+	sync.Mutex
+	checked time.Time
+	found   bool
+}{}
+
 // AgyExecutable is the agy command: on PATH, else in ~/.local/bin. In the
 // Flatpak it is the host's, started through host-run.
 func AgyExecutable() (string, error) {
 	if os.Getenv("ONELOOP_FLATPAK") != "" {
-		if exec.Command("/app/lib/1loop/host/host-run", "sh", "-c", "command -v agy >/dev/null").Run() == nil {
+		agyFlatpakCache.Lock()
+		if !agyFlatpakCache.checked.IsZero() && (agyFlatpakCache.found || time.Since(agyFlatpakCache.checked) < 30*time.Second) {
+			found := agyFlatpakCache.found
+			agyFlatpakCache.Unlock()
+			if found {
+				return agyHost, nil
+			}
+			return "", fmt.Errorf("Antigravity CLI is not installed on the system: no agy command was found on the host")
+		}
+		agyFlatpakCache.Unlock()
+
+		found := exec.Command("/app/lib/1loop/host/host-run", "sh", "-c", "command -v agy >/dev/null").Run() == nil
+		agyFlatpakCache.Lock()
+		agyFlatpakCache.checked = time.Now()
+		agyFlatpakCache.found = found
+		agyFlatpakCache.Unlock()
+		if found {
 			return agyHost, nil
 		}
 		return "", fmt.Errorf("Antigravity CLI is not installed on the system: no agy command was found on the host")
@@ -121,10 +143,57 @@ func agyProcess(ctx context.Context, dir string, args ...string) (*exec.Cmd, err
 	return cmd, nil
 }
 
+var agyLimitsCache = struct {
+	sync.Mutex
+	at       time.Time
+	limits   AccountLimits
+	err      error
+	inflight chan struct{}
+}{}
+
+const agyLimitsTTL = 30 * time.Second
+
 // agyLimits asks agy itself for its usage limits: /usage in print mode is
 // answered by agy without a model turn (no tokens). 1loop still never reads
-// agy's sign-in.
+// agy's sign-in. Concurrent callers share one probe and reuse a fresh result
+// for agyLimitsTTL.
 func agyLimits(ctx context.Context) (AccountLimits, error) {
+	for {
+		agyLimitsCache.Lock()
+		if !agyLimitsCache.at.IsZero() && time.Since(agyLimitsCache.at) < agyLimitsTTL && agyLimitsCache.err == nil {
+			limits := agyLimitsCache.limits
+			agyLimitsCache.Unlock()
+			return limits, nil
+		}
+		if wait := agyLimitsCache.inflight; wait != nil {
+			agyLimitsCache.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return AccountLimits{Note: NoLimitsNote}, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		agyLimitsCache.inflight = done
+		agyLimitsCache.Unlock()
+
+		limits, err := fetchAgyLimits(ctx)
+
+		agyLimitsCache.Lock()
+		if err == nil {
+			agyLimitsCache.at = time.Now()
+			agyLimitsCache.limits = limits
+			agyLimitsCache.err = nil
+		}
+		agyLimitsCache.inflight = nil
+		close(done)
+		agyLimitsCache.Unlock()
+		return limits, err
+	}
+}
+
+func fetchAgyLimits(ctx context.Context) (AccountLimits, error) {
 	limits := AccountLimits{Note: NoLimitsNote}
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -956,9 +956,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		u := envelope.Update
 		switch u.SessionUpdate {
 		case "agent_thought_chunk":
-			if text.Len() == 0 {
-				status.set(Activity{State: "think"})
-			}
+			status.set(Activity{State: "think"})
 		case "agent_message_chunk":
 			if delta := acpTextContent(u.Content); delta != "" {
 				text.WriteString(delta)

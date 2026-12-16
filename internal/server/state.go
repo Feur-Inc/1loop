@@ -1139,9 +1139,10 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 			limits.Checked = time.Time{}
 			server.limitsCache[chat.Config.ConnectionID] = limits
 		}
-		// And noted for the Usage page's pace, at most every 10 minutes.
+		// And noted for the Usage page's pace (at most every 5 minutes for
+		// Antigravity, 10 minutes for other subscriptions).
 		if connection, ok := server.connectionLocked(chat.Config.ConnectionID); ok {
-			go server.noteLimits(connection, server.keys[connection.ID], 10*time.Minute)
+			go server.noteLimits(connection, server.keys[connection.ID], agent.TurnLimitsInterval(connection.Provider))
 		}
 		if server.ctx.Err() != nil || paused || chat.moving {
 			return

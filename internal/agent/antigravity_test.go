@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"1loop/internal/usage"
 )
 
 func TestParseAgyModels(t *testing.T) {
@@ -283,5 +286,214 @@ func TestAgyLimitsPerModelGroup(t *testing.T) {
 	account := AccountLimits{Windows: []AccountLimitWindow{{Label: "5h", used: 100}}}
 	if HandoffAvailability("", account, "claude-sonnet-5-5") == "" {
 		t.Error("an account-wide exhausted limit was ignored")
+	}
+}
+
+func resetAgyLimitsCache(t *testing.T) {
+	t.Helper()
+	clear := func() {
+		agyLimitsCache.Lock()
+		agyLimitsCache.at = time.Time{}
+		agyLimitsCache.limits = AccountLimits{}
+		agyLimitsCache.err = nil
+		agyLimitsCache.inflight = nil
+		agyLimitsCache.Unlock()
+	}
+	clear()
+	t.Cleanup(clear)
+}
+
+func installFakeAgy(t *testing.T, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake agy test runs on Unix")
+	}
+	dir := t.TempDir()
+	agyPath := filepath.Join(dir, "agy")
+	if err := os.WriteFile(agyPath, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ONELOOP_FLATPAK", "")
+	return dir
+}
+
+func TestAgyProcessDisablesAutoUpdate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake agy test runs on Unix")
+	}
+	installFakeAgy(t, "exit 0\n")
+
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "")
+	os.Unsetenv("AGY_CLI_DISABLE_AUTO_UPDATE")
+	cmd, err := agyProcess(context.Background(), t.TempDir(), "usage", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDefault := false
+	for _, pair := range cmd.Env {
+		if pair == "AGY_CLI_DISABLE_AUTO_UPDATE=1" {
+			foundDefault = true
+			break
+		}
+	}
+	if !foundDefault {
+		t.Fatalf("expected AGY_CLI_DISABLE_AUTO_UPDATE=1 in default env, got %v", cmd.Env)
+	}
+
+	// Explicit user override must be preserved, not overwritten.
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "0")
+	cmd, err = agyProcess(context.Background(), t.TempDir(), "usage", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotVals []string
+	for _, pair := range cmd.Env {
+		if v, ok := strings.CutPrefix(pair, "AGY_CLI_DISABLE_AUTO_UPDATE="); ok {
+			gotVals = append(gotVals, v)
+		}
+	}
+	if !reflect.DeepEqual(gotVals, []string{"0"}) {
+		t.Fatalf("explicit AGY_CLI_DISABLE_AUTO_UPDATE override = %v, want [0]", gotVals)
+	}
+}
+
+func TestAgyLimitsUsageCommandFallbackAndAntiSpam(t *testing.T) {
+	reset := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	validJSON := fmt.Sprintf(`{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.4,"reset_time":"%s"},{"window":"5h","remaining_fraction":0.8,"reset_time":"%s"}]}]}}}`, reset, reset)
+
+	t.Run("prefers agy usage --json and caches for anti-spam TTL", func(t *testing.T) {
+		resetAgyLimitsCache(t)
+		t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "")
+		os.Unsetenv("AGY_CLI_DISABLE_AUTO_UPDATE")
+		logPath := filepath.Join(t.TempDir(), "calls.log")
+		installFakeAgy(t, fmt.Sprintf(`
+printf '%%s|%%s\n' "$*" "$AGY_CLI_DISABLE_AUTO_UPDATE" >> %q
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+  printf '%%s\n' '%s'
+  exit 0
+fi
+exit 1
+`, logPath, validJSON))
+
+		first, err := agyLimits(context.Background())
+		if err != nil {
+			t.Fatalf("first agyLimits: %v", err)
+		}
+		if len(first.Windows) != 2 || first.Checked.IsZero() {
+			t.Fatalf("unexpected first limits: %+v", first)
+		}
+		// Second immediate call must hit the anti-spam cache without running agy again.
+		second, err := agyLimits(context.Background())
+		if err != nil {
+			t.Fatalf("second agyLimits: %v", err)
+		}
+		if !second.Checked.Equal(first.Checked) {
+			t.Fatalf("cached Checked = %v, want %v", second.Checked, first.Checked)
+		}
+
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 1 || lines[0] != "usage --json|1" {
+			t.Fatalf("calls = %q, want single `usage --json|1`", lines)
+		}
+	})
+
+	t.Run("falls back to -p=/usage on older agy without usage subcommand", func(t *testing.T) {
+		resetAgyLimitsCache(t)
+		logPath := filepath.Join(t.TempDir(), "calls.log")
+		installFakeAgy(t, fmt.Sprintf(`
+printf '%%s\n' "$*" >> %q
+if [ "$1" = "usage" ]; then
+  echo 'Error: unexpected argument "usage".' >&2
+  exit 2
+fi
+if [ "$1" = "--output-format" ] && [ "$2" = "json" ] && [ "$3" = "-p=/usage" ]; then
+  printf '%%s\n' '%s'
+  exit 0
+fi
+exit 1
+`, logPath, validJSON))
+
+		limits, err := agyLimits(context.Background())
+		if err != nil {
+			t.Fatalf("fallback agyLimits: %v", err)
+		}
+		if len(limits.Windows) != 2 {
+			t.Fatalf("unexpected fallback limits: %+v", limits)
+		}
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		want := []string{"usage --json", "--output-format json -p=/usage"}
+		if !reflect.DeepEqual(lines, want) {
+			t.Fatalf("calls = %q, want %q", lines, want)
+		}
+	})
+
+	t.Run("does not fall back on runtime or auth error", func(t *testing.T) {
+		resetAgyLimitsCache(t)
+		logPath := filepath.Join(t.TempDir(), "calls.log")
+		installFakeAgy(t, fmt.Sprintf(`
+printf '%%s\n' "$*" >> %q
+echo 'authentication required' >&2
+exit 1
+`, logPath))
+
+		if _, err := agyLimits(context.Background()); err == nil {
+			t.Fatal("expected error from failing agy usage")
+		}
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 1 || lines[0] != "usage --json" {
+			t.Fatalf("calls = %q, want single `usage --json` without fallback", lines)
+		}
+	})
+}
+
+func TestNoteLimitsAntigravityMinInterval(t *testing.T) {
+	if got := TurnLimitsInterval("antigravity"); got != 5*time.Minute {
+		t.Fatalf("TurnLimitsInterval(antigravity) = %v, want 5m", got)
+	}
+	if got := TurnLimitsInterval("claudecode"); got != 10*time.Minute {
+		t.Fatalf("TurnLimitsInterval(claudecode) = %v, want 10m", got)
+	}
+
+	resetAgyLimitsCache(t)
+	reset := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	validJSON := fmt.Sprintf(`{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.8,"reset_time":"%s"}]}]}}}`, reset)
+	logPath := filepath.Join(t.TempDir(), "calls.log")
+	installFakeAgy(t, fmt.Sprintf(`
+printf '%%s\n' "$*" >> %q
+printf '%%s\n' '%s'
+`, logPath, validJSON))
+
+	ledger := usage.Open(filepath.Join(t.TempDir(), "usage.jsonl"))
+	conn := Connection{ID: "agy-1", Provider: "antigravity", Enabled: true}
+	now := time.Now()
+	ledger.NoteLimits(conn.ID, []usage.LimitWindow{{Label: "Gemini · 5h", Left: 90, Reset: now.Add(time.Hour)}}, now.Add(-3*time.Minute))
+
+	// Even when caller asks for 2 minutes (e.g. Usage page), Antigravity is
+	// clamped to 5 minutes so a 3-minute-old reading is not re-probed.
+	if _, ok := (&App{}).NoteLimits(context.Background(), conn, "", ledger, 2*time.Minute); ok {
+		t.Fatal("expected Antigravity NoteLimits to skip 3-minute-old reading")
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatal("agy should not have been executed within the 5-minute floor")
+	}
+
+	// Once older than 5 minutes, NoteLimits reads fresh limits.
+	ledgerOld := usage.Open(filepath.Join(t.TempDir(), "usage-old.jsonl"))
+	ledgerOld.NoteLimits(conn.ID, []usage.LimitWindow{{Label: "Gemini · 5h", Left: 90, Reset: now.Add(time.Hour)}}, now.Add(-6*time.Minute))
+	if limits, ok := (&App{}).NoteLimits(context.Background(), conn, "", ledgerOld, 2*time.Minute); !ok || len(limits.Windows) != 1 {
+		t.Fatalf("expected Antigravity NoteLimits to refresh after 6 minutes, got ok=%v limits=%+v", ok, limits)
 	}
 }

@@ -32,7 +32,9 @@ func (ui *desktopUI) loadAccountLimits(ctx context.Context, menu *sheet, conn ag
 		if err != nil {
 			limits = agent.AccountLimits{Note: agent.LimitsNote(err)}
 		} else {
-			limits.Checked = time.Now()
+			if limits.Checked.IsZero() {
+				limits.Checked = time.Now()
+			}
 			if agent.SubscriptionLimits(conn.Provider) {
 				ui.usage.NoteLimits(conn.ID, limits.UsageWindows(), limits.Checked) // the Usage page's pace
 			}

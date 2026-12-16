@@ -1278,6 +1278,7 @@ func (ui *desktopUI) settingsForPhone() map[string]any {
 // limits reads every account's usage windows for the phone's model picker,
 // with the desktop menu's cache (a minute).
 func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request) {
+	poll := req.URL.Query().Get("poll") == "1"
 	var accounts []agent.Connection
 	keys := map[string]string{}
 	cached := map[string]agent.AccountLimits{}
@@ -1288,7 +1289,7 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 			}
 			accounts = append(accounts, conn)
 			keys[conn.ID] = server.ui.keys[conn.ID]
-			if limits, ok := server.ui.accountLimits[conn.ID]; ok && time.Since(limits.Checked) < time.Minute {
+			if limits, ok := server.ui.accountLimits[conn.ID]; ok {
 				cached[conn.ID] = limits
 			}
 		}
@@ -1296,8 +1297,12 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 	results := make([]agent.AccountLimits, len(accounts))
 	var wg sync.WaitGroup
 	for i, conn := range accounts {
-		if limits, ok := cached[conn.ID]; ok {
+		if limits, ok := cached[conn.ID]; ok && (time.Since(limits.Checked) < time.Minute || (poll && conn.Provider == "antigravity")) {
 			results[i] = limits
+			continue
+		}
+		if poll && conn.Provider == "antigravity" {
+			results[i] = agent.AccountLimits{Note: agent.NoLimitsNote}
 			continue
 		}
 		wg.Add(1)
@@ -1306,7 +1311,7 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 			limits, err := server.ui.backend.ConnectionLimits(req.Context(), conn, keys[conn.ID])
 			if err != nil {
 				limits = agent.LimitsAfterError(cached[conn.ID], err) // last good numbers, and why they are old
-			} else {
+			} else if limits.Checked.IsZero() {
 				limits.Checked = time.Now()
 			}
 			if limits.Checked.IsZero() {

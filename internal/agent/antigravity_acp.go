@@ -945,6 +945,16 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		sendPrompt(msg, preface)
 	}
+	pollSteer := func() bool {
+		if inboxValue.Steer == nil {
+			return false
+		}
+		extras := inboxValue.Steer()
+		for _, extra := range extras {
+			injectUser(extra)
+		}
+		return len(extras) > 0
+	}
 
 	handleUpdate := func(raw json.RawMessage) {
 		var envelope struct {
@@ -1107,6 +1117,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					p.outcome.Err = errors.New(FirstLine(errText))
 				}
 				recordTool(p)
+				pollSteer()
 			}
 		}
 	}
@@ -1172,11 +1183,21 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	sendPrompt(prompt, buildPreface(resumed))
 
+	// Poll Steer while a prompt is in flight: agy supports concurrent ACP
+	// session/prompt steering natively (verified live against agy 1.5.32), and
+	// if a version answers the superseded prompt with stopReason "cancelled"
+	// while inFlight > 0, the handler below treats it as replaced instead of
+	// aborting the turn (avoiding the failure mode noted in #831/#840).
+	steerTick := time.NewTicker(100 * time.Millisecond)
+	defer steerTick.Stop()
+
 	for inFlight > 0 {
 		select {
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
 			return ctx.Err()
+		case <-steerTick.C:
+			pollSteer()
 		case upd := <-conn.updates:
 			handleUpdate(upd.Params)
 		case req := <-conn.requests:
@@ -1216,6 +1237,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				if inFlight > 0 {
+					// Superseded by a concurrent steered session/prompt still running.
+					continue
+				}
 				return fmt.Errorf("Antigravity canceled the turn before finishing")
 			}
 			if inFlight == 0 {
@@ -1227,17 +1252,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					noteMsg := Message{Role: "user", Internal: true, Content: "User note on denied tool call: " + strings.Join(notes, "\n")}
 					messages = append(messages, noteMsg)
 					sendPrompt(noteMsg, "")
-				} else if extras := inboxValue.Steer(); len(extras) > 0 {
-					for _, extra := range extras {
-						injectUser(extra)
-					}
+				} else if pollSteer() {
+					// steered: the new prompt continues the turn
 				} else if reminder := todo.endReminder(cfg); reminder != "" {
 					message := Message{Role: "user", Internal: true, Content: reminder}
 					messages = append(messages, message)
 					emit("context_note", "TODO check · steps not completed")
 					sendPrompt(message, "")
-				} else if next, ok := inboxValue.Next(); ok {
-					injectUser(next)
+				} else if inboxValue.Next != nil {
+					if next, ok := inboxValue.Next(); ok {
+						injectUser(next)
+					}
 				}
 			}
 		}

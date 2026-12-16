@@ -596,7 +596,7 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 	}
 	model := cfg.Provider + "/" + cfg.ConnectionID
 	cfg.ClearSessions()
-	if cfg.Provider == "claudecode" && session != "" && seenBy == model {
+	if (cfg.Provider == "claudecode" || cfg.Provider == "antigravity") && session != "" && seenBy == model {
 		cfg.SetClaudeSession(session)
 	}
 	if seenBy != "" && seenBy != model { // another model takes over: plain messages, which any reads

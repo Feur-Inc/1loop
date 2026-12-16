@@ -13,6 +13,18 @@ import (
 
 const trayWatcher = "org.kde.StatusNotifierWatcher"
 
+// trayAvailable reports whether a D-Bus session bus is reachable so
+// fyne.io/systray can initialize and close cleanly without a nil-conn panic.
+func trayAvailable() bool {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		platform.Devf("ui", "tray disabled: no session bus: %v", err)
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 // trayHostPresent asks the session bus, as the window closes, whether a
 // tray host would show 1loop's icon. Bars and panels come and go, so it is
 // asked each time rather than once at start.

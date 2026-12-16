@@ -345,6 +345,9 @@ func (panel *toolPanel) slide(to float32) {
 		}
 	})
 	panel.ui.panelToggle.SetSelected(to > 0)
+	for _, pane := range panel.ui.panesOf() {
+		pane.relayoutColumn()
+	}
 	panel.syncRows()
 	if to > 0 { // the context changed while the panel was folded: it was not redrawn
 		panel.refreshTodoStatus()

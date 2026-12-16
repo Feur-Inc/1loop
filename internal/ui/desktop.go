@@ -947,7 +947,7 @@ func (ui *desktopUI) buildChat() {
 	ui.column = container.NewVBox(ui.transcriptBox, ui.nextStep, ui.inlineRow, ui.pendingBox, ui.footerSpace)
 	// Behind the column, over the whole width: a press in the margins starts
 	// a selection too (selectCatcher).
-	ui.scroll = newKineticVScroll(container.NewStack(newSelectCatcher(ui), container.New(columnLayout{width: 760, inset: 24}, ui.column)))
+	ui.scroll = newKineticVScroll(container.NewStack(newSelectCatcher(ui), container.New(columnLayout{width: 760, inset: 24, endInset: ui.panelToggleInset}, ui.column)))
 	ui.followTail = true
 	ui.scroll.OnScrolled = func(position fyne.Position) {
 		// A small tolerance absorbs fractional pixel rounding at the bottom.
@@ -1004,6 +1004,7 @@ func (ui *desktopUI) buildPanel() {
 			ui.panel.unfold()
 		}
 	})
+	ui.panelToggle.surface = true
 	ui.panelToggle.onHover = func(in bool) {
 		if in {
 			ui.tips.show(ui.panelToggle, "Toggle side panel")
@@ -1013,6 +1014,18 @@ func (ui *desktopUI) buildPanel() {
 	}
 	ui.panel = newToolPanel(ui)
 	ui.split = container.New(splitLayout{ui.panel}, ui.chatArea, ui.panel.view, newPanelResizeHandle(ui.panel), ui.panelToggle)
+}
+
+// panelToggleInset is the right-hand clearance reserved in the chat column so
+// the folded panel toggle never overlaps transcript text, tables or buttons.
+func (ui *desktopUI) panelToggleInset() float32 {
+	if ui.panel == nil || ui.panel.target > 0 || ui.panelToggle == nil || !ui.panelToggle.Visible() {
+		return 0
+	}
+	if !ui.isTopRightPane() {
+		return 0
+	}
+	return 12 + ui.panelToggle.MinSize().Width + 8
 }
 
 // buildTitleBar builds the window around its panes: the title bar, the

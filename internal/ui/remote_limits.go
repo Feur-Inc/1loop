@@ -120,12 +120,17 @@ func (remote *remoteDesktop) watchLimits(ctx context.Context, show func()) {
 	go func() {
 		ticker := time.NewTicker(remoteLimitsEvery)
 		defer ticker.Stop()
+		poll := false
 		for {
 			if read {
 				var answer struct {
 					Accounts []remoteapi.Limits `json:"accounts"`
 				}
-				err := remote.client.json(ctx, "GET", "/api/limits", nil, &answer)
+				path := "/api/limits"
+				if poll {
+					path = "/api/limits?poll=1"
+				}
+				err := remote.client.json(ctx, "GET", path, nil, &answer)
 				if ctx.Err() != nil {
 					return
 				}
@@ -137,6 +142,7 @@ func (remote *remoteDesktop) watchLimits(ctx context.Context, show func()) {
 				})
 			}
 			read = true
+			poll = true
 			select {
 			case <-ctx.Done():
 				return

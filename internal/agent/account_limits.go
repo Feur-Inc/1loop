@@ -294,11 +294,24 @@ func SubscriptionLimits(provider string) bool {
 	return provider == "openai" || provider == "claudecode" || provider == "antigravity"
 }
 
+// TurnLimitsInterval is how often a finished turn may read subscription limits
+// into the usage ledger. Antigravity is capped at 5 minutes and only refreshed
+// after a turn or when the Usage page opens, never on an idle timer.
+func TurnLimitsInterval(provider string) time.Duration {
+	if provider == "antigravity" {
+		return agyNoteLimitsMinInterval
+	}
+	return 10 * time.Minute
+}
+
 // NoteLimits reads a subscription's limits into the usage ledger, at most
 // every interval for a connection: after a turn, or when the Usage page
 // opens. ok is false when nothing was read (not due, not a subscription,
 // or the provider did not answer).
 func (backend *App) NoteLimits(ctx context.Context, conn Connection, key string, ledger *usage.Ledger, every time.Duration) (limits AccountLimits, ok bool) {
+	if conn.Provider == "antigravity" && every < agyNoteLimitsMinInterval {
+		every = agyNoteLimitsMinInterval
+	}
 	if ledger == nil || !conn.Enabled || !SubscriptionLimits(conn.Provider) || !ledger.LimitsDue(conn.ID, every, time.Now()) {
 		return limits, false
 	}
@@ -306,7 +319,9 @@ func (backend *App) NoteLimits(ctx context.Context, conn Connection, key string,
 	if err != nil || len(limits.Windows) == 0 {
 		return limits, false
 	}
-	limits.Checked = time.Now()
+	if limits.Checked.IsZero() {
+		limits.Checked = time.Now()
+	}
 	ledger.NoteLimits(conn.ID, limits.UsageWindows(), limits.Checked)
 	return limits, true
 }

@@ -1016,8 +1016,17 @@ func thinkOpacity(t float64) float64 {
 
 // Keep chat and composer comfortably narrow while letting the window resize.
 type columnLayout struct {
-	width float32
-	inset float32
+	width    float32
+	inset    float32
+	endInset func() float32 // optional extra right clearance (e.g. folded panel toggle)
+}
+
+func (layoutSpec columnLayout) rightInset() float32 {
+	right := layoutSpec.inset
+	if layoutSpec.endInset != nil {
+		right = fyne.Max(right, layoutSpec.endInset())
+	}
+	return right
 }
 
 func (layoutSpec columnLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
@@ -1025,15 +1034,24 @@ func (layoutSpec columnLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 		return fyne.Size{}
 	}
 	size := objects[0].MinSize()
-	size.Width = fyne.Min(size.Width, layoutSpec.width) + 2*layoutSpec.inset
+	size.Width = fyne.Min(size.Width, layoutSpec.width) + layoutSpec.inset + layoutSpec.rightInset()
 	size.Height += 2 * layoutSpec.inset
 	return size
 }
 
 func (layoutSpec columnLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	width := fyne.Min(layoutSpec.width, fyne.Max(0, size.Width-2*layoutSpec.inset))
+	left := layoutSpec.inset
+	right := layoutSpec.rightInset()
+	width := fyne.Min(layoutSpec.width, fyne.Max(0, size.Width-left-right))
+	x := (size.Width - width) / 2
+	if x+width > size.Width-right {
+		x = size.Width - right - width
+	}
+	if x < left {
+		x = left
+	}
 	for _, object := range objects {
-		object.Move(fyne.NewPos((size.Width-width)/2, layoutSpec.inset))
+		object.Move(fyne.NewPos(x, layoutSpec.inset))
 		object.Resize(fyne.NewSize(width, fyne.Max(0, size.Height-2*layoutSpec.inset)))
 	}
 }

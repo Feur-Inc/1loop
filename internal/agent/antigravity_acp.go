@@ -1185,6 +1185,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	sendPrompt(prompt, buildPreface(resumed))
 
+	// Poll Steer while a prompt is in flight: agy supports concurrent ACP
+	// session/prompt steering natively (verified live against agy 1.5.32), and
+	// if a version answers the superseded prompt with stopReason "cancelled"
+	// while inFlight > 0, the handler below treats it as replaced instead of
+	// aborting the turn (avoiding the failure mode noted in #831/#840).
 	steerTick := time.NewTicker(100 * time.Millisecond)
 	defer steerTick.Stop()
 
@@ -1234,6 +1239,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				if inFlight > 0 {
+					// Superseded by a concurrent steered session/prompt still running.
+					continue
+				}
 				return fmt.Errorf("Antigravity canceled the turn before finishing")
 			}
 			if inFlight == 0 {
@@ -1246,6 +1255,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					messages = append(messages, noteMsg)
 					sendPrompt(noteMsg, "")
 				} else if pollSteer() {
+					// steered: the new prompt continues the turn
 				} else if reminder := todo.endReminder(cfg); reminder != "" {
 					message := Message{Role: "user", Internal: true, Content: reminder}
 					messages = append(messages, message)

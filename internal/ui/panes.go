@@ -72,6 +72,23 @@ func (ui *desktopUI) isSplit() bool {
 	return ui.windowOf().tree != nil
 }
 
+// isTopRightPane reports whether ui occupies the top-right corner of its
+// window's split tree, where the folded panel toggle floats.
+func (ui *desktopUI) isTopRightPane() bool {
+	node := ui.windowOf().tree
+	if node == nil {
+		return true
+	}
+	for node.pane == nil {
+		if node.vertical {
+			node = node.first
+		} else {
+			node = node.second
+		}
+	}
+	return node.pane == ui
+}
+
 // panesOf lists the panes of ui's window, left to right and top to bottom.
 func (ui *desktopUI) panesOf() []*desktopUI {
 	window := ui.windowOf()

@@ -435,6 +435,7 @@ type tapRow struct {
 	ink       color.NRGBA
 	hoverFill color.NRGBA
 	danger    bool          // destructive action: red ink or red fill
+	surface   bool          // opaque themed surface when floating (styleWindow)
 	onHover   func(bool)    // optional: reports pointer enter and leave
 	onMenu    func()        // optional: right click opens a context menu
 	onMiddle  func()        // optional: a middle click (a chat: in a new window)
@@ -977,7 +978,12 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 		if row.hoverFill.A != 0 {
 			target = row.hoverFill
 		}
-		fill = mix(clear, target, h)
+		if row.surface && !row.selected {
+			fill = mix(colSurface, target, h)
+			stroke = mix(colBorderSoft, colBorder, h)
+		} else {
+			fill = mix(clear, target, h)
+		}
 		ink = mix(colMuted, colText, h)
 	}
 	if row.disabled {

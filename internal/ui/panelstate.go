@@ -208,6 +208,9 @@ func (panel *toolPanel) switchTo(chat *conversation) {
 	panel.todoChanged(chat)
 	panel.render()
 	relayout(panel.ui.split)
+	for _, pane := range panel.ui.panesOf() {
+		pane.relayoutColumn()
+	}
 }
 
 // adopt gives the panel of the start screen to the chat just begun there.

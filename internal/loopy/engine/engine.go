@@ -1001,20 +1001,31 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 		e.set("done", "Done")
 		e.rest(3400 * time.Millisecond)
 	}
+	var droppedSteer []string
 	e.mu.Lock()
-	// Messages that came too late to join it start the next run.
-	var late []queued
-	for _, id := range r.steer {
-		if message, ok := e.messageUnder(id); ok {
-			late = append(late, queued{text: message.Text, message: id})
+	if stopped {
+		droppedSteer = r.steer
+		r.steer = nil
+	} else {
+		// Messages that came too late to join it start the next run.
+		var late []queued
+		for _, id := range r.steer {
+			if message, ok := e.messageUnder(id); ok {
+				late = append(late, queued{text: message.Text, message: id})
+			}
 		}
+		e.queue = append(late, e.queue...)
 	}
-	e.queue = append(late, e.queue...)
 	e.run = nil
 	e.mu.Unlock()
+	for _, id := range droppedSteer {
+		e.update(id, func(m *loopy.Message) { m.Pending = false })
+	}
 	e.tell(nil, nil, true)
 	e.save()
-	e.next()
+	if !stopped {
+		e.next()
+	}
 	e.learnSoon()
 }
 

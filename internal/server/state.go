@@ -813,6 +813,7 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 		Until:    item.Until,
 		State:    "done",
 	}
+	out.Dismissed = item.Dismissed
 	if chat.run != nil {
 		if state := chat.run.states[index]; state != "" {
 			out.State = state

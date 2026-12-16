@@ -411,7 +411,7 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 			newRow("Edit", iconPencil, styleChip, func() { ui.editMessage(chat, index) }), ui.versionControls(chat, item.ID))
 		view.box = container.New(layout.NewCustomPaddedVBoxLayout(2), bubble, copyRow)
 		if wrap, ok := answeredWrapUp(chat.Items, index); ok { // the question this message answers
-			view.box = container.NewVBox(padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, item.Text)), view.box)
+			view.box = container.NewVBox(padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, nil, item.Text)), view.box)
 		}
 		ui.views[index] = view
 		ui.items.alone(view.box)

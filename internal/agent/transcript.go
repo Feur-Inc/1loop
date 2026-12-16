@@ -16,19 +16,20 @@ import (
 )
 
 type ChatItem struct {
-	ID     string           `json:"id,omitempty"`    // stable prompt identity across edited versions
-	Kind   string           `json:"kind"`            // user, assistant, error, note or tool
-	Title  string           `json:"title,omitempty"` // tool rows saved by earlier versions
-	Text   string           `json:"text"`            // the message, or a tool's output
-	Images []core.ImagePart `json:"images,omitempty"`
-	Files  []FileAttachment `json:"files,omitempty"`  // user rows: the attached files, apart from the text
-	Tool   string           `json:"tool,omitempty"`   // tool rows: the tool's name
-	Args   string           `json:"args,omitempty"`   // tool rows: the call's JSON arguments
-	Diff   string           `json:"diff,omitempty"`   // edit_file rows: the diff, once shown for approval
-	Millis int64            `json:"millis,omitempty"` // tool rows: execution time
-	Failed string           `json:"failed,omitempty"` // tool rows: the error, when the call failed
-	From   *ChatSender      `json:"from,omitempty"`   // user and note rows: the chat that sent it (chats.go)
-	Until  int64            `json:"until,omitempty"`  // note rows: when the wait they tell of ends, in Unix ms (LiveNoteText)
+	ID        string           `json:"id,omitempty"`    // stable prompt identity across edited versions
+	Kind      string           `json:"kind"`            // user, assistant, error, note or tool
+	Title     string           `json:"title,omitempty"` // tool rows saved by earlier versions
+	Text      string           `json:"text"`            // the message, or a tool's output
+	Images    []core.ImagePart `json:"images,omitempty"`
+	Files     []FileAttachment `json:"files,omitempty"`     // user rows: the attached files, apart from the text
+	Tool      string           `json:"tool,omitempty"`      // tool rows: the tool's name
+	Args      string           `json:"args,omitempty"`      // tool rows: the call's JSON arguments
+	Diff      string           `json:"diff,omitempty"`      // edit_file rows: the diff, once shown for approval
+	Millis    int64            `json:"millis,omitempty"`    // tool rows: execution time
+	Failed    string           `json:"failed,omitempty"`    // tool rows: the error, when the call failed
+	From      *ChatSender      `json:"from,omitempty"`      // user and note rows: the chat that sent it (chats.go)
+	Until     int64            `json:"until,omitempty"`     // note rows: when the wait they tell of ends, in Unix ms (LiveNoteText)
+	Dismissed bool             `json:"dismissed,omitempty"` // wrap_up rows: the user closed the card without a reply, the model is told nothing (#869)
 }
 
 // StoppedText is the error row of a turn the user stopped, on every engine

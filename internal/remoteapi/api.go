@@ -97,6 +97,9 @@ type Item struct {
 	// Until: a note telling of a usage limit wait, counted down by the
 	// client until then, in Unix ms (agent.LiveNoteText).
 	Until int64 `json:"until,omitempty"`
+	// Dismissed: a wrap_up whose next-step card the user closed without a
+	// reply (#869), drawn no more.
+	Dismissed bool `json:"dismissed,omitempty"`
 }
 
 type Meta struct {

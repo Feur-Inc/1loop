@@ -109,6 +109,7 @@ var PhoneRoutes = []string{
 	"POST /api/model/compaction",
 	"POST /api/model/defaults",
 	"POST /api/naming-model",
+	"POST /api/next-step/dismiss",
 	"POST /api/preferences",
 	"POST /api/projects",
 	"POST /api/projects/env",

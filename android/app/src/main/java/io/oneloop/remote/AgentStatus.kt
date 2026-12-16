@@ -143,6 +143,12 @@ object AgentStatus {
         refresh(context)
     }
 
+    /** The next-step card's ×: closed in its chat without a reply (#869), and the finished badge goes away. */
+    fun closeNextStep(context: Context, chat: String) {
+        runs[chat]?.nextStep?.let { app.get()?.dismissNextStep(chat, it.index) }
+        dismiss(context, chat)
+    }
+
     /** A reply button of the next-step card: sent to its chat, and the finished badge goes away. */
     fun reply(context: Context, chat: String, text: String) {
         app.get()?.reply(chat, text)

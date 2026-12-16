@@ -115,6 +115,9 @@ type trayIcon struct {
 // so the tray host lists it at once; whether closing hides the window
 // depends on a host being there at that moment (trayHostPresent).
 func (ui *desktopUI) startTray(a fyne.App) {
+	if !trayAvailable() {
+		return
+	}
 	desk, ok := a.(desktop.App)
 	if !ok {
 		return

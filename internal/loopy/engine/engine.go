@@ -494,14 +494,15 @@ func (e *Engine) Send(text string, files []string) (loopy.Message, error) {
 		return loopy.Message{}, errors.New("1loop is closing")
 	}
 	running := e.run
-	// A run of Loopy's own lets the user's message come first, on its own.
-	steer := running != nil && running.why == ""
+	// A run of Loopy's own (or one already stopping) does not absorb new
+	// user messages as steer: they queue for the next turn instead.
+	steer := running != nil && running.why == "" && !running.stopped
 	e.mu.Unlock()
 	e.closeAnsweredInChat()
 	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: running != nil})
 	if steer {
 		e.mu.Lock()
-		if e.run == running {
+		if e.run == running && !running.stopped {
 			running.steer = append(running.steer, message.ID)
 			e.mu.Unlock()
 			return message, nil
@@ -549,16 +550,29 @@ func (e *Engine) next() {
 	}()
 }
 
-// Stop ends what Loopy does.
+// Stop ends what Loopy does, including any queued messages waiting behind
+// the current run so nothing auto-starts after Stopped.
 func (e *Engine) Stop() {
+	var dropped []string
 	e.mu.Lock()
 	r := e.run
 	if r != nil {
 		r.stopped = true
 	}
-	// What Loopy would do on its own stops too; the user's messages stay.
-	e.queue = slices.DeleteFunc(e.queue, func(q queued) bool { return q.message == "" })
+	for _, q := range e.queue {
+		if q.message != "" {
+			dropped = append(dropped, q.message)
+		}
+	}
+	e.queue = nil
 	e.mu.Unlock()
+	for _, id := range dropped {
+		e.update(id, func(m *loopy.Message) { m.Pending = false })
+	}
+	if len(dropped) > 0 && r == nil {
+		e.tell(nil, nil, true)
+		e.save()
+	}
 	if r != nil {
 		r.cancel()
 	}
@@ -1023,9 +1037,7 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 	}
 	e.tell(nil, nil, true)
 	e.save()
-	if !stopped {
-		e.next()
-	}
+	e.next()
 	e.learnSoon()
 }
 

@@ -98,6 +98,8 @@ data class Item(
     val questions: List<AskedQuestion> = emptyList(),
     // A usage limit wait's note: when the wait ends, Unix ms, to count it down (liveNoteText).
     val until: Long = 0,
+    // A wrap_up whose next-step card the user closed without a reply (#869): drawn no more.
+    val dismissed: Boolean = false,
 ) {
     companion object {
         fun from(o: JSONObject) = Item(
@@ -110,6 +112,7 @@ data class Item(
             o.optJSONObject("from")?.optString("id").orEmpty(), o.optJSONObject("from")?.optString("title").orEmpty(),
             AskedQuestion.list(o.optJSONArray("questions")),
             o.optLong("until"),
+            o.optBoolean("dismissed"),
         )
     }
 }
@@ -2312,11 +2315,31 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         val generation = connectionGeneration
         val target = server ?: return
         scope.launch {
-            val list = if (chat == current) items.toList() else runCatching {
-                val array = onConnection(target, generation) { it.get("/api/chats/$chat?limit=20") }.optJSONArray("items")
-                (0 until (array?.length() ?: 0)).map { Item.from(array!!.getJSONObject(it)) }
+            val (list, first) = if (chat == current) items.toList() to firstItem else runCatching {
+                val page = onConnection(target, generation) { it.get("/api/chats/$chat?limit=20") }
+                val array = page.optJSONArray("items")
+                (0 until (array?.length() ?: 0)).map { Item.from(array!!.getJSONObject(it)) } to page.optInt("first", 0)
             }.getOrNull() ?: return@launch
-            if (generation == connectionGeneration) AgentStatus.nextStep(context, chat, WrapUp.live(list))
+            if (generation == connectionGeneration) AgentStatus.nextStep(context, chat, WrapUp.live(list, first))
+        }
+    }
+
+    /**
+     * Closes a chat's next-step card without a reply (#869): nothing reaches the model. index is
+     * the wrap_up row as the server counts it. The open chat shows it closed at once; the server's
+     * item event confirms it, here and on the other devices.
+     */
+    fun dismissNextStep(chat: String, index: Int) {
+        if (index < 0) return
+        val generation = connectionGeneration
+        val target = server ?: return
+        if (chat == current) {
+            val local = index - firstItem
+            if (local in items.indices) items[local] = items[local].copy(dismissed = true)
+        }
+        val body = JSONObject().put("chat", chat).put("index", index)
+        scope.launch {
+            runCatching { onConnection(target, generation) { it.post("/api/next-step/dismiss", body) } }.onFailure { actionFailed(generation, it) }
         }
     }
 

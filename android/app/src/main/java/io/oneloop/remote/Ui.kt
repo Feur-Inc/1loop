@@ -937,11 +937,14 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
             }
         }
         // The turn's next-step card, under its last message until the user answers.
-        val live = WrapUp.live(items)
+        val live = WrapUp.live(items, app.firstItem)
         val liveChat = app.current
         if (live != null) item {
             Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-                NextStepCard(live, onReply = { if (liveChat != null) app.reply(liveChat, it) else app.send(it) })
+                NextStepCard(
+                    live, onReply = { if (liveChat != null) app.reply(liveChat, it) else app.send(it) },
+                    onClose = liveChat?.let { chat -> { app.dismissNextStep(chat, live.index) } },
+                )
             }
         }
         item {

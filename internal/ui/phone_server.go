@@ -31,6 +31,7 @@ package ui
 //   GET  /api/events                    server-sent events (remoteapi.Events)
 //   POST /api/send       {chat,text,mode,workspace}  mode: send, queue or steer
 //   POST /api/stop       {chat}
+//   POST /api/next-step/dismiss {chat,index}     closes a next-step card, nothing sent (#869)
 //   POST /api/approve    {id,allow,note,files,denied}
 //   GET  /api/review?id=                      the files of an edit waiting for approval
 //   POST /api/answer     {id,answers}         answers to the model's questions
@@ -262,6 +263,7 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["POST /api/send"] = server.send
 	routes["POST /api/sidebar"] = server.changeSidebar
 	routes["POST /api/stop"] = server.stop
+	routes["POST /api/next-step/dismiss"] = server.dismissNextStep
 	routes["POST /api/approve"] = server.approve
 	routes["GET /api/review"] = server.review
 	routes["GET /api/search"] = server.searchChats
@@ -617,7 +619,7 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 	}
 	versions := chat.branching()
 	item := chat.Items[index]
-	out := remoteapi.Item{ID: item.ID, Versions: remoteapi.ItemVersions(&versions, index), Kind: item.Kind, Text: agent.ToolText(item), Images: agent.ToolImageCount(item), Files: remoteapi.FileNames(item.Files), From: item.From, Until: item.Until}
+	out := remoteapi.Item{ID: item.ID, Versions: remoteapi.ItemVersions(&versions, index), Kind: item.Kind, Text: agent.ToolText(item), Images: agent.ToolImageCount(item), Files: remoteapi.FileNames(item.Files), From: item.From, Until: item.Until, Dismissed: item.Dismissed}
 	if item.Kind != "tool" {
 		return out
 	}
@@ -1075,6 +1077,25 @@ func (server *remoteServer) stop(writer http.ResponseWriter, req *http.Request) 
 	server.onUI(func() {
 		if chat := server.ui.chatByID(body.Chat); chat != nil && chat.run != nil {
 			chat.run.cancel()
+		}
+	})
+	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// dismissNextStep is POST /api/next-step/dismiss {chat, index}: the phone
+// closed a next-step card without a reply (#869).
+func (server *remoteServer) dismissNextStep(writer http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Chat  string `json:"chat"`
+		Index int    `json:"index"`
+	}
+	if core.ReadJSON(req, &body) != nil {
+		core.Fail(writer, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	server.onUI(func() {
+		if chat := server.ui.chatByID(body.Chat); chat != nil {
+			server.ui.dismissNextStep(chat, body.Index)
 		}
 	})
 	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})

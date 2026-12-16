@@ -136,6 +136,7 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		"POST /api/send":                               server.send,
 		"POST /api/sidebar":                            server.changeSidebar,
 		"POST /api/stop":                               server.stop,
+		"POST /api/next-step/dismiss":                  server.dismissNextStep,
 		"POST /api/approve":                            server.approve,
 		"GET /api/review":                              server.review,
 		"GET /api/search":                              server.searchChats,
@@ -774,6 +775,32 @@ func (server *headlessServer) stop(w http.ResponseWriter, r *http.Request) {
 		chat.run.cancel()
 		chat.queue = nil
 		chat.steer = nil
+	}
+	core.WriteJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// dismissNextStep is POST /api/next-step/dismiss {chat, index}: the user
+// closed the chat's next-step card without a reply (#869). The model hears
+// nothing; the clients see the card go and the chat stop waiting.
+func (server *headlessServer) dismissNextStep(w http.ResponseWriter, r *http.Request) {
+	var args struct {
+		Chat  string
+		Index int
+	}
+	if core.ReadJSON(r, &args) != nil {
+		core.Fail(w, 400, "Invalid request")
+		return
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	chat := server.chatLocked(args.Chat)
+	if chat == nil {
+		core.Fail(w, 404, "Chat not found")
+		return
+	}
+	if agent.DismissWrapUp(chat.Items, args.Index) {
+		server.changedLocked(chat, args.Index)
+		server.broadcastLocked("chats", server.chatsEventLocked())
 	}
 	core.WriteJSON(w, 200, map[string]bool{"ok": true})
 }

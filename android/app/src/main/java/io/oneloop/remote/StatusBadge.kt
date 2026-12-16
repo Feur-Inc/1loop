@@ -73,6 +73,7 @@ fun StatusBadge(
     ui: BadgeUi, onStop: (String) -> Unit, onTalk: (String) -> Unit,
     onAnswer: (Questions, Map<String, String>) -> Unit, onTyping: (Boolean) -> Unit,
     onDismiss: (String) -> Unit, onApprove: (Approval, Boolean) -> Unit, onReply: (String, String) -> Unit,
+    onCloseNextStep: (String) -> Unit,
 ) {
     val status by AgentStatus.status.collectAsState()
     val run = status ?: return
@@ -148,7 +149,7 @@ fun StatusBadge(
                 BadgeCard.Question -> QuestionCard(run.question!!, onAnswer, onTyping)
                 BadgeCard.Approval -> ApprovalCard(run.approval!!, onApprove)
                 BadgeCard.NextStep -> Box(Modifier.padding(top = 6.dp).widthIn(max = 300.dp)) {
-                    NextStepCard(run.nextStep!!, onReply = { onReply(run.chat, it) })
+                    NextStepCard(run.nextStep!!, onReply = { onReply(run.chat, it) }, onClose = { onCloseNextStep(run.chat) })
                 }
                 BadgeCard.Preview -> if (preview) Preview(run)
             }

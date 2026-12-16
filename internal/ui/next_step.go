@@ -6,9 +6,12 @@ package ui
 // last message with the question it leaves the user and one or two replies.
 // The live card sits after the transcript (ui.nextStep); once the user has
 // written, the card stays above their message, answered, with no buttons.
+// Its × closes it without a reply (#869): the model hears nothing, and the
+// card is drawn no more.
 
 import (
 	"image/color"
+	"strconv"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -20,15 +23,20 @@ import (
 	"1loop/internal/core"
 )
 
-// nextStepCard draws wrap. reply sends a button's message; nil draws the
-// card answered with chosen, the reply the user sent.
-func nextStepCard(wrap agent.WrapUp, reply func(string), chosen string) fyne.CanvasObject {
+// nextStepCard draws wrap. reply sends a button's message and close, when
+// given, is the × in its corner; a nil reply draws the card answered with
+// chosen, the reply the user sent.
+func nextStepCard(wrap agent.WrapUp, reply func(string), close *tapRow, chosen string) fyne.CanvasObject {
 	text := func(value string, size float32, ink color.Color, bold bool) fyne.CanvasObject {
 		flow := newFlowText(plainSpans(value), size, ink)
 		flow.tail, flow.tight, flow.bold = "", true, bold
 		return flow
 	}
-	lines := []fyne.CanvasObject{text(wrap.Recap, 13.5, colMuted, false), text(wrap.Ask, 14.5, colText, true)}
+	var recap fyne.CanvasObject = text(wrap.Recap, 13.5, colMuted, false)
+	if close != nil {
+		recap = container.NewBorder(nil, nil, nil, container.NewVBox(close), recap)
+	}
+	lines := []fyne.CanvasObject{recap, text(wrap.Ask, 14.5, colText, true)}
 	if reply != nil {
 		buttons := []fyne.CanvasObject{layout.NewSpacer()}
 		for i := len(wrap.Actions) - 1; i >= 0; i-- { // the model's pick, the main button, last
@@ -60,23 +68,24 @@ func chosenLabel(wrap agent.WrapUp, sent string) string {
 }
 
 // answeredWrapUp is the card the turn before the user's message at index
-// ended on, if it asked something.
+// ended on, if it asked something and was not closed.
 func answeredWrapUp(items []agent.ChatItem, index int) (agent.WrapUp, bool) {
 	for i := index - 1; i >= 0 && items[i].Kind != "user"; i-- {
 		if items[i].Kind == "tool" && agent.WrapUpTool(items[i].Tool) && items[i].Failed == "" {
 			wrap, err := agent.ParseWrapUp(items[i].Args)
-			return wrap, err == nil && wrap.Card()
+			return wrap, err == nil && wrap.Card() && !items[i].Dismissed
 		}
 	}
 	return agent.WrapUp{}, false
 }
 
-// liveWrapUp is the current turn's card, while the user has not answered it.
+// liveWrapUp is the current turn's card, while the user has not answered or
+// closed it.
 func liveWrapUp(items []agent.ChatItem) (agent.WrapUp, int) {
 	for i := len(items) - 1; i >= 0 && items[i].Kind != "user"; i-- {
 		item := items[i]
 		if item.Kind == "tool" && agent.WrapUpTool(item.Tool) && item.Failed == "" && item.Text != "" { // Text: the call has run
-			if wrap, err := agent.ParseWrapUp(item.Args); err == nil && wrap.Card() {
+			if wrap, err := agent.ParseWrapUp(item.Args); err == nil && wrap.Card() && !item.Dismissed {
 				return wrap, i
 			}
 			return agent.WrapUp{}, -1
@@ -93,11 +102,11 @@ func (ui *desktopUI) syncNextStep() {
 	}
 	key := ""
 	var wrap agent.WrapUp
+	index := -1
 	chat := ui.current
 	if chat != nil && ui.loadingChat == nil {
-		var index int
 		if wrap, index = liveWrapUp(chat.Items); index >= 0 {
-			key = chat.ID + "/" + chat.Items[index].ID
+			key = chat.ID + "/" + chat.Items[index].ID + "/" + strconv.Itoa(index)
 		}
 	}
 	if key == ui.nextStepKey {
@@ -106,9 +115,43 @@ func (ui *desktopUI) syncNextStep() {
 	ui.nextStepKey = key
 	ui.nextStep.RemoveAll()
 	if key != "" {
-		ui.nextStep.Add(padded(transcriptGap, 0, 0, 0, nextStepCard(wrap, func(text string) { ui.sendReply(chat, text) }, "")))
+		var closeRow *tapRow
+		closeRow = newRow("", iconClose, styleIcon, func() {
+			ui.tips.hide()
+			ui.dismissNextStep(chat, index)
+		})
+		closeRow.onHover = func(in bool) {
+			if in {
+				ui.tips.show(closeRow, "Close without replying")
+			} else {
+				ui.tips.hide()
+			}
+		}
+		ui.nextStep.Add(padded(transcriptGap, 0, 0, 0, nextStepCard(wrap, func(text string) { ui.sendReply(chat, text) }, closeRow, "")))
 	}
 	ui.nextStep.Refresh()
+}
+
+// dismissNextStep closes chat's card, the wrap_up at index, without a reply
+// (#869): nothing is sent to the model, the card goes and the chat stops
+// waiting on the user, here and on every device showing it. A server's
+// chat is closed there; its item event brings the change back.
+func (ui *desktopUI) dismissNextStep(chat *conversation, index int) {
+	if !agent.DismissWrapUp(chat.Items, index) {
+		return
+	}
+	if chat.server != nil {
+		chat.server.action("/api/next-step/dismiss", map[string]any{"chat": chat.serverID, "index": index})
+	} else {
+		ui.remote.itemChanged(chat, index)
+		ui.save()
+	}
+	ui.renderChats() // the sidebar's waiting ring, the tray
+	for _, view := range ui.allPanes() {
+		if view.current == chat {
+			view.relayoutColumn()
+		}
+	}
 }
 
 // sendReply sends a card's reply as the user's message, as if typed; the

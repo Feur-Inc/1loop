@@ -4,6 +4,7 @@ package io.oneloop.remote
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,9 +28,10 @@ import org.json.JSONObject
 /**
  * The model's wrap_up at the end of a turn (#215), read from the tool row's
  * arguments as the desktop does: a recap and, when something waits on the
- * user, one question with one or two replies.
+ * user, one question with one or two replies. index is the row in its chat,
+ * as the server counts it, to close the card (#869); -1 when unknown.
  */
-data class WrapUp(val recap: String, val ask: String, val actions: List<WrapUpAction>, val blocked: Boolean) {
+data class WrapUp(val recap: String, val ask: String, val actions: List<WrapUpAction>, val blocked: Boolean, val index: Int = -1) {
     /** Only a question is drawn: a recap alone is the chat's status. */
     val card get() = ask.isNotEmpty() && actions.isNotEmpty()
 
@@ -51,22 +54,27 @@ data class WrapUp(val recap: String, val ask: String, val actions: List<WrapUpAc
             return WrapUp(o.optString("recap").trim(), ask, actions, o.optBoolean("blocked"))
         }
 
-        /** The current turn's card, once its call has run, while the user has not answered. */
-        fun live(items: List<Item>): WrapUp? {
+        /**
+         * The current turn's card, once its call has run, while the user has not answered or
+         * closed it. first: the server's index of items[0], when they are the chat's last page.
+         */
+        fun live(items: List<Item>, first: Int = 0): WrapUp? {
             for (i in items.indices.reversed()) {
                 val item = items[i]
                 if (item.kind == "user") return null
-                if (item.kind == "tool" && isTool(item.tool)) return from(item)?.takeIf { it.card && item.state == "done" }
+                if (item.kind == "tool" && isTool(item.tool)) {
+                    return from(item)?.takeIf { it.card && item.state == "done" && !item.dismissed }?.copy(index = first + i)
+                }
             }
             return null
         }
 
-        /** The card of the turn the user's message at index answers. */
+        /** The card of the turn the user's message at index answers, unless it was closed. */
         fun answered(items: List<Item>, index: Int): WrapUp? {
             for (i in index - 1 downTo 0) {
                 val item = items[i]
                 if (item.kind == "user") return null
-                if (item.kind == "tool" && isTool(item.tool)) return from(item)?.takeIf { it.card }
+                if (item.kind == "tool" && isTool(item.tool)) return from(item)?.takeIf { it.card && !item.dismissed }
             }
             return null
         }
@@ -78,15 +86,27 @@ data class WrapUpAction(val label: String, val message: String) {
     val reply get() = message.ifEmpty { label }
 }
 
-/** The next-step card. onReply null draws it answered, with the reply chosen. */
+/**
+ * The next-step card. onReply null draws it answered, with the reply chosen; onClose, when
+ * given, is the × that closes it without a reply (#869).
+ */
 @Composable
-fun NextStepCard(wrap: WrapUp, onReply: ((String) -> Unit)?, sent: String = "") {
+fun NextStepCard(wrap: WrapUp, onReply: ((String) -> Unit)?, sent: String = "", onClose: (() -> Unit)? = null) {
     val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier.fillMaxWidth().background(Palette.surface, shape).border(1.dp, Palette.border, shape).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(wrap.recap, style = Type.small.copy(fontSize = 14.sp, lineHeight = 20.sp))
+        Row(verticalAlignment = Alignment.Top) {
+            Text(wrap.recap, style = Type.small.copy(fontSize = 14.sp, lineHeight = 20.sp), modifier = Modifier.weight(1f))
+            if (onClose != null) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.close, "Close without replying", tint = Palette.muted,
+                    modifier = Modifier.size(26.dp).clip(RoundedCornerShape(50)).clickable(onClick = onClose).padding(5.dp),
+                )
+            }
+        }
         Text(wrap.ask, style = Type.body.copy(fontWeight = FontWeight.SemiBold))
         if (onReply != null) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {

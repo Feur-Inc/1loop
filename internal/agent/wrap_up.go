@@ -54,7 +54,8 @@ func WrapUpTool(name string) bool {
 }
 
 // LastWrapUp is the chat's latest wrap_up and its item, and whether the user
-// has written since (the card is answered, the chat no longer blocked).
+// has written since or closed its card (the card is answered, the chat no
+// longer blocked).
 func LastWrapUp(items []ChatItem) (wrap WrapUp, index int, answered bool) {
 	for i := len(items) - 1; i >= 0; i-- {
 		switch {
@@ -62,11 +63,24 @@ func LastWrapUp(items []ChatItem) (wrap WrapUp, index int, answered bool) {
 			answered = true
 		case items[i].Kind == "tool" && WrapUpTool(items[i].Tool) && items[i].Failed == "":
 			if parsed, err := ParseWrapUp(items[i].Args); err == nil {
-				return parsed, i, answered
+				return parsed, i, answered || items[i].Dismissed
 			}
 		}
 	}
 	return WrapUp{}, -1, false
+}
+
+// DismissWrapUp closes the card of the wrap_up at index (#869): it is drawn
+// no more and the chat no longer waits on the user. Nothing reaches the
+// model. False when index is not the chat's open card, one answered or
+// closed meanwhile.
+func DismissWrapUp(items []ChatItem, index int) bool {
+	wrap, last, answered := LastWrapUp(items)
+	if last < 0 || last != index || answered || !wrap.Card() {
+		return false
+	}
+	items[index].Dismissed = true
+	return true
 }
 
 // WrapUpStatus is what the sidebar shows of a chat: its last recap's first

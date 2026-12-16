@@ -67,6 +67,39 @@ func TestLastWrapUp(t *testing.T) {
 	}
 }
 
+// A closed card (#869) is answered without a message: the chat no longer
+// waits on the user, and only the open card can be closed.
+func TestDismissWrapUp(t *testing.T) {
+	call := `{"recap":"Done.","ask":"Ship?","actions":[{"label":"Ship"}],"blocked":true}`
+	items := []ChatItem{{Kind: "user"}, {Kind: "tool", Tool: "wrap_up", Args: call}, {Kind: "assistant", Text: "Closing."}}
+	if _, blocked := WrapUpStatus(items); !blocked {
+		t.Fatal("the open card does not wait on the user")
+	}
+	if DismissWrapUp(items, 2) || DismissWrapUp(items, 0) || DismissWrapUp(items, 9) {
+		t.Fatal("closed a row that is not the card")
+	}
+	if !DismissWrapUp(items, 1) || !items[1].Dismissed {
+		t.Fatal("the card was not closed")
+	}
+	if _, _, answered := LastWrapUp(items); !answered {
+		t.Fatal("a closed card is still open")
+	}
+	if status, blocked := WrapUpStatus(items); blocked || status != "Done." {
+		t.Fatalf("after closing: %q, blocked %v", status, blocked)
+	}
+	if DismissWrapUp(items, 1) {
+		t.Fatal("closed twice")
+	}
+	recap := []ChatItem{{Kind: "tool", Tool: "wrap_up", Args: `{"recap":"Done."}`}}
+	if DismissWrapUp(recap, 0) {
+		t.Fatal("closed a recap that draws no card")
+	}
+	answered := []ChatItem{{Kind: "tool", Tool: "wrap_up", Args: call}, {Kind: "user", Text: "Ship"}}
+	if DismissWrapUp(answered, 0) {
+		t.Fatal("closed a card already answered")
+	}
+}
+
 func TestWrapUpChecksOffTheStep(t *testing.T) {
 	todo := &TodoState{}
 	if _, err := todo.update(json.RawMessage(`{"add":["one","two"],"updates":[{"id":"+1","status":"in_progress","text":null}],"remove":[],"order":[],"clear":false,"advance":false}`)); err != nil {

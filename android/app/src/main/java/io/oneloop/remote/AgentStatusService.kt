@@ -161,6 +161,7 @@ class AgentStatusService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 onDismiss = { chat -> AgentStatus.dismiss(this@AgentStatusService, chat) },
                 onApprove = AgentStatus::approve,
                 onReply = { chat, text -> AgentStatus.reply(this@AgentStatusService, chat, text) },
+                onCloseNextStep = { chat -> AgentStatus.closeNextStep(this@AgentStatusService, chat) },
             )
         }.also { badge = it }
         // Phone use: translucent and click-through, so the agent sees and taps behind it.

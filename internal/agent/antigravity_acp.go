@@ -945,6 +945,16 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		sendPrompt(msg, preface)
 	}
+	pollSteer := func() bool {
+		if inboxValue.Steer == nil {
+			return false
+		}
+		extras := inboxValue.Steer()
+		for _, extra := range extras {
+			injectUser(extra)
+		}
+		return len(extras) > 0
+	}
 
 	handleUpdate := func(raw json.RawMessage) {
 		var envelope struct {
@@ -1109,6 +1119,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					p.outcome.Err = errors.New(FirstLine(errText))
 				}
 				recordTool(p)
+				pollSteer()
 			}
 		}
 	}
@@ -1174,11 +1185,16 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	sendPrompt(prompt, buildPreface(resumed))
 
+	steerTick := time.NewTicker(100 * time.Millisecond)
+	defer steerTick.Stop()
+
 	for inFlight > 0 {
 		select {
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
 			return ctx.Err()
+		case <-steerTick.C:
+			pollSteer()
 		case upd := <-conn.updates:
 			handleUpdate(upd.Params)
 		case req := <-conn.requests:
@@ -1229,17 +1245,16 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					noteMsg := Message{Role: "user", Internal: true, Content: "User note on denied tool call: " + strings.Join(notes, "\n")}
 					messages = append(messages, noteMsg)
 					sendPrompt(noteMsg, "")
-				} else if extras := inboxValue.Steer(); len(extras) > 0 {
-					for _, extra := range extras {
-						injectUser(extra)
-					}
+				} else if pollSteer() {
 				} else if reminder := todo.endReminder(cfg); reminder != "" {
 					message := Message{Role: "user", Internal: true, Content: reminder}
 					messages = append(messages, message)
 					emit("context_note", "TODO check · steps not completed")
 					sendPrompt(message, "")
-				} else if next, ok := inboxValue.Next(); ok {
-					injectUser(next)
+				} else if inboxValue.Next != nil {
+					if next, ok := inboxValue.Next(); ok {
+						injectUser(next)
+					}
 				}
 			}
 		}

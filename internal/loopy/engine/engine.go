@@ -82,6 +82,7 @@ type Engine struct {
 
 	mu         sync.Mutex
 	version    int64
+	generation uint64
 	run        *run
 	queue      []queued // own runs waiting: routines, answers
 	state      string
@@ -105,11 +106,14 @@ type Engine struct {
 	links      links
 	mails      map[string]uint32
 	now        func() time.Time
+	clearWait  time.Duration // max wait in Clear() for an active run to exit; defaults to 2s
 }
 
 // run is a run in progress.
 type run struct {
 	cancel  context.CancelFunc
+	done    chan struct{}
+	gen     uint64
 	why     string // "" for the user's; else "routine …", "summary"
 	routine string
 	record  string // the memory record of the exchange
@@ -270,8 +274,36 @@ func (e *Engine) fail(text string) {
 // ---------------------------------------------------------------------------
 // Messages and changes.
 
+func (e *Engine) stale(r *run) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return r == nil || e.generation != r.gen
+}
+
+// withStoreFor runs fn while holding e.store's lock, unless r belongs to a
+// cleared generation. Lock order is always e.mu -> e.store so Clear() is atomic
+// with respect to every run write.
+func (e *Engine) withStoreFor(r *run, fn func()) bool {
+	e.mu.Lock()
+	if r != nil && e.generation != r.gen {
+		e.mu.Unlock()
+		return false
+	}
+	e.store.Lock()
+	e.mu.Unlock()
+	defer e.store.Unlock()
+	fn()
+	return true
+}
+
 // add appends a message.
 func (e *Engine) add(message loopy.Message) loopy.Message {
+	added, _ := e.addFor(nil, message)
+	return added
+}
+
+// addFor appends a message unless r belongs to a cleared generation.
+func (e *Engine) addFor(r *run, message loopy.Message) (loopy.Message, bool) {
 	if message.ID == "" {
 		message.ID = loopy.NewID()
 	}
@@ -279,24 +311,37 @@ func (e *Engine) add(message loopy.Message) loopy.Message {
 		message.Time = e.now()
 	}
 	e.mu.Lock()
+	if r != nil && e.generation != r.gen {
+		e.mu.Unlock()
+		return loopy.Message{}, false
+	}
 	e.version++
 	message.Version = e.version
-	e.mu.Unlock()
 	e.store.Lock()
+	e.mu.Unlock()
 	e.store.Messages = append(e.store.Messages, message)
 	e.store.Unlock()
 	e.tell([]loopy.Message{message}, nil, message.Card != nil)
 	e.save()
-	return message
+	return message, true
 }
 
 // update changes a message.
 func (e *Engine) update(id string, change func(*loopy.Message)) (loopy.Message, bool) {
+	return e.updateFor(nil, id, change)
+}
+
+// updateFor changes a message unless r belongs to a cleared generation.
+func (e *Engine) updateFor(r *run, id string, change func(*loopy.Message)) (loopy.Message, bool) {
 	e.mu.Lock()
+	if r != nil && e.generation != r.gen {
+		e.mu.Unlock()
+		return loopy.Message{}, false
+	}
 	e.version++
 	version := e.version
-	e.mu.Unlock()
 	e.store.Lock()
+	e.mu.Unlock()
 	for i := len(e.store.Messages) - 1; i >= 0; i-- {
 		if e.store.Messages[i].ID == id {
 			change(&e.store.Messages[i])
@@ -333,10 +378,14 @@ func (e *Engine) message(id string) (loopy.Message, bool) {
 	return loopy.Message{}, false
 }
 
-func (e *Engine) drop(id string) {
-	e.store.Lock()
-	e.store.Messages = slices.DeleteFunc(e.store.Messages, func(m loopy.Message) bool { return m.ID == id })
-	e.store.Unlock()
+func (e *Engine) drop(id string) { e.dropFor(nil, id) }
+
+func (e *Engine) dropFor(r *run, id string) {
+	if !e.withStoreFor(r, func() {
+		e.store.Messages = slices.DeleteFunc(e.store.Messages, func(m loopy.Message) bool { return m.ID == id })
+	}) {
+		return
+	}
 	e.tell(nil, []string{id}, false)
 	e.save()
 }
@@ -352,9 +401,17 @@ func (e *Engine) tell(messages []loopy.Message, gone []string, all bool) {
 // set is the face's state and its words.
 func (e *Engine) set(state, label string) { e.setCalling(state, label, "") }
 
+func (e *Engine) setFor(r *run, state, label string) { e.setCallingFor(r, state, label, "") }
+
 // setCalling changes the face for what a tool does.
-func (e *Engine) setCalling(state, label, tool string) {
+func (e *Engine) setCalling(state, label, tool string) { e.setCallingFor(nil, state, label, tool) }
+
+func (e *Engine) setCallingFor(r *run, state, label, tool string) {
 	e.mu.Lock()
+	if r != nil && e.generation != r.gen {
+		e.mu.Unlock()
+		return
+	}
 	if e.settle != nil {
 		e.settle.Stop()
 		e.settle = nil
@@ -368,18 +425,21 @@ func (e *Engine) setCalling(state, label, tool string) {
 }
 
 // rest brings the face back to rest after a while.
-func (e *Engine) rest(after time.Duration) {
+func (e *Engine) rest(after time.Duration) { e.restFor(nil, after) }
+
+func (e *Engine) restFor(r *run, after time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.closed {
+	if e.closed || (r != nil && e.generation != r.gen) {
 		return
 	}
 	if e.settle != nil {
 		e.settle.Stop()
 	}
+	gen := e.generation
 	e.settle = time.AfterFunc(after, func() {
 		e.mu.Lock()
-		running := e.run != nil
+		running := e.run != nil || e.generation != gen
 		e.mu.Unlock()
 		if running {
 			return
@@ -539,12 +599,13 @@ func (e *Engine) next() {
 	q := e.queue[0]
 	e.queue = e.queue[1:]
 	ctx, cancel := context.WithCancel(e.ctx)
-	r := &run{cancel: cancel, why: q.why, routine: q.routine, link: q.link}
+	r := &run{cancel: cancel, done: make(chan struct{}), gen: e.generation, why: q.why, routine: q.routine, link: q.link}
 	e.run = r
 	e.wait.Add(1)
 	e.mu.Unlock()
 	go func() {
 		defer e.wait.Done()
+		defer close(r.done)
 		defer cancel()
 		e.work(ctx, r, q)
 	}()
@@ -580,10 +641,10 @@ func (e *Engine) Stop() {
 
 // work is a run, from its message to its end.
 func (e *Engine) work(ctx context.Context, r *run, q queued) {
-	e.set("thinking", "Thinking")
+	e.setFor(r, "thinking", "Thinking")
 	var files []string
 	if q.message != "" {
-		message, ok := e.update(q.message, func(m *loopy.Message) { m.Pending = false })
+		message, ok := e.updateFor(r, q.message, func(m *loopy.Message) { m.Pending = false })
 		if !ok { // cleared meanwhile
 			e.finish(ctx, r, nil)
 			return
@@ -599,12 +660,16 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 	skip := maps.Clone(e.store.Records)
 	session, seenBy := e.store.Session, e.store.SeenBy
 	e.store.Unlock()
+	if e.stale(r) {
+		e.finish(ctx, r, context.Canceled)
+		return
+	}
 	cfg, err := e.host.Config(settings, e.folder.dir)
 	if err == nil {
 		err = usable(cfg)
 	}
 	if err != nil {
-		e.add(loopy.Message{From: "loopy", Text: err.Error()})
+		e.addFor(r, loopy.Message{From: "loopy", Text: err.Error()})
 		e.finish(ctx, r, err)
 		return
 	}
@@ -616,9 +681,10 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 	if seenBy != "" && seenBy != model { // another model takes over: plain messages, which any reads
 		history = plainHistory(history)
 	}
-	e.store.Lock()
-	e.store.SeenBy = model
-	e.store.Unlock()
+	if !e.withStoreFor(r, func() { e.store.SeenBy = model }) {
+		e.finish(ctx, r, context.Canceled)
+		return
+	}
 
 	content := q.text
 	if cfg.Provider == "claudecode" && session == "" || cfg.Provider == "claudecode" && seenBy != model {
@@ -634,12 +700,12 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 	if q.message != "" {
 		if record, err := e.memory.Add(memory.Record{User: q.text}); err == nil {
 			r.record = record.ID
-			e.store.Lock()
-			if e.store.Records == nil {
-				e.store.Records = map[string]bool{}
-			}
-			e.store.Records[record.ID] = true
-			e.store.Unlock()
+			e.withStoreFor(r, func() {
+				if e.store.Records == nil {
+					e.store.Records = map[string]bool{}
+				}
+				e.store.Records[record.ID] = true
+			})
 		}
 	}
 	history = append(history, agent.Message{Role: "user", Content: content, Internal: q.message == "", Images: e.pictures(files)})
@@ -648,6 +714,11 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 	cfg.Assistant = &agent.AssistantTools{Prompt: e.prompt(r), Definitions: tools(e), Run: e.toolRun}
 	cfg.Browser = e.guardBrowser(cfg.Browser)
 	e.mu.Lock()
+	if e.generation != r.gen {
+		e.mu.Unlock()
+		e.finish(ctx, r, context.Canceled)
+		return
+	}
 	e.window = agent.ModelContextWindow(cfg)
 	e.mu.Unlock()
 	inbox := agent.Inbox{
@@ -697,12 +768,16 @@ func recent(history []agent.Message) string {
 // takeSteer are the messages sent while Loopy worked.
 func (e *Engine) takeSteer(r *run) []agent.Message {
 	e.mu.Lock()
+	if e.generation != r.gen {
+		e.mu.Unlock()
+		return nil
+	}
 	ids := r.steer
 	r.steer = nil
 	e.mu.Unlock()
 	var out []agent.Message
 	for _, id := range ids {
-		message, ok := e.update(id, func(m *loopy.Message) { m.Pending = false })
+		message, ok := e.updateFor(r, id, func(m *loopy.Message) { m.Pending = false })
 		if !ok {
 			continue
 		}
@@ -718,6 +793,9 @@ func (e *Engine) takeSteer(r *run) []agent.Message {
 
 // event is one of the agent's.
 func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
+	if e.stale(r) {
+		return
+	}
 	switch kind {
 	case "delta", "text":
 		text, _ := data.(string)
@@ -728,17 +806,23 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 			if text == "" {
 				return
 			}
-			r.stream = e.add(loopy.Message{From: "loopy", Text: text}).ID
+			added, ok := e.addFor(r, loopy.Message{From: "loopy", Text: text})
+			if !ok {
+				return
+			}
+			r.stream = added.ID
 		} else {
-			e.update(r.stream, func(m *loopy.Message) {
+			if _, ok := e.updateFor(r, r.stream, func(m *loopy.Message) {
 				if kind == "text" {
 					m.Text = text
 				} else {
 					m.Text += text
 				}
-			})
+			}); !ok {
+				return
+			}
 		}
-		e.set("typing", "Writing to you")
+		e.setFor(r, "typing", "Writing to you")
 	case "message_end":
 		if r.stream == "" {
 			return
@@ -748,7 +832,7 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 		message, ok := e.message(id)
 		text := strings.TrimSpace(message.Text)
 		if !ok || text == "" {
-			e.drop(id)
+			e.dropFor(r, id)
 			return
 		}
 		if r.answer.Len() > 0 {
@@ -757,12 +841,18 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 		r.answer.WriteString(text)
 		// Text messages: one bubble a paragraph, unless it is a list or code.
 		if parts := bubbles(text); len(parts) > 1 {
-			e.update(id, func(m *loopy.Message) { m.Text = parts[0] })
+			if _, ok := e.updateFor(r, id, func(m *loopy.Message) { m.Text = parts[0] }); !ok {
+				return
+			}
 			for _, part := range parts[1:] {
-				e.add(loopy.Message{From: "loopy", Text: part})
+				if _, ok := e.addFor(r, loopy.Message{From: "loopy", Text: part}); !ok {
+					return
+				}
 			}
 		} else if text != message.Text {
-			e.update(id, func(m *loopy.Message) { m.Text = text })
+			if _, ok := e.updateFor(r, id, func(m *loopy.Message) { m.Text = text }); !ok {
+				return
+			}
 		}
 		r.said = true
 	case "activity":
@@ -772,42 +862,43 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 		if activity.State == "call" {
 			tool = activity.Tool
 		}
-		e.setCalling(state, label, tool)
+		e.setCallingFor(r, state, label, tool)
 	case "context_note", "wait_note":
 		if item, ok := data.(agent.ChatItem); ok {
 			data = item.Text
 		}
 		if text, ok := data.(string); ok && text != "" {
-			e.add(loopy.Message{From: "loopy", Note: text})
+			if _, ok := e.addFor(r, loopy.Message{From: "loopy", Note: text}); !ok {
+				return
+			}
 			// The history no longer holds the earlier exchanges word for
 			// word: the memory may bring them back.
-			e.store.Lock()
-			e.store.Records = nil
-			if r.record != "" {
-				e.store.Records = map[string]bool{r.record: true}
-			}
-			e.store.Unlock()
+			e.withStoreFor(r, func() {
+				e.store.Records = nil
+				if r.record != "" {
+					e.store.Records = map[string]bool{r.record: true}
+				}
+			})
 		}
 	case "usage":
 		if used, ok := data.(int); ok && used > 0 {
 			e.mu.Lock()
-			e.used = used
+			if e.generation == r.gen {
+				e.used = used
+			}
 			e.mu.Unlock()
 		}
 	case "history":
 		if history, ok := data.([]agent.Message); ok {
 			if raw, err := json.Marshal(slim(history)); err == nil {
-				e.store.Lock()
-				e.store.History = raw
-				e.store.Unlock()
-				e.save()
+				if e.withStoreFor(r, func() { e.store.History = raw }) {
+					e.save()
+				}
 			}
 		}
 	case "session":
 		if session, ok := data.(string); ok {
-			e.store.Lock()
-			e.store.Session = session
-			e.store.Unlock()
+			e.withStoreFor(r, func() { e.store.Session = session })
 		}
 	case "tool_result":
 		if outcome, ok := data.(agent.ToolOutcome); ok && strings.HasPrefix(outcome.Name, "browser_") {
@@ -958,6 +1049,16 @@ func toolActivity(tool, detail string) (state, label string) {
 
 // finish closes a run; what waits starts next.
 func (e *Engine) finish(ctx context.Context, r *run, err error) {
+	if e.stale(r) {
+		if r.routine != "" {
+			e.changeRoutine(r.routine, func(routine *loopy.Routine) {
+				if n := len(routine.Runs); n > 0 {
+					routine.Runs[n-1].Outcome = "stopped"
+				}
+			})
+		}
+		return
+	}
 	if r.stream != "" { // cut while it wrote
 		e.event(ctx, r, "message_end", nil)
 	}
@@ -967,7 +1068,7 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 	}
 	for id, ch := range e.takeWaits() { // cards nobody waits for any more
 		close(ch)
-		e.update(id, func(m *loopy.Message) {
+		e.updateFor(r, id, func(m *loopy.Message) {
 			if m.Card.Waiting() {
 				m.Card.Answer, m.Card.Result = "Stopped", ""
 			}
@@ -998,42 +1099,50 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 	switch {
 	case stopped:
 		if r.stopped {
-			e.add(loopy.Message{From: "loopy", Note: "Stopped"})
+			e.addFor(r, loopy.Message{From: "loopy", Note: "Stopped"})
 		}
-		e.set("idle", "")
+		e.setFor(r, "idle", "")
 	case err != nil:
 		if !errors.Is(err, errShown) {
-			e.add(loopy.Message{From: "loopy", Note: "Something went wrong: " + agent.FirstLine(err.Error())})
+			e.addFor(r, loopy.Message{From: "loopy", Note: "Something went wrong: " + agent.FirstLine(err.Error())})
 		}
-		e.set("blocked", "Something went wrong")
-		e.rest(6 * time.Second)
+		e.setFor(r, "blocked", "Something went wrong")
+		e.restFor(r, 6*time.Second)
 	case r.why != "" && !r.quiet && r.said:
-		e.set("ding", "Something new for you")
+		e.setFor(r, "ding", "Something new for you")
 		e.notify("Loopy", firstWords(answer, 20), nil, false)
-		e.rest(3 * time.Second)
+		e.restFor(r, 3*time.Second)
 	default:
-		e.set("done", "Done")
-		e.rest(3400 * time.Millisecond)
+		e.setFor(r, "done", "Done")
+		e.restFor(r, 3400*time.Millisecond)
 	}
 	var droppedSteer []string
 	e.mu.Lock()
-	if stopped {
-		droppedSteer = r.steer
-		r.steer = nil
-	} else {
-		// Messages that came too late to join it start the next run.
-		var late []queued
-		for _, id := range r.steer {
-			if message, ok := e.messageUnder(id); ok {
-				late = append(late, queued{text: message.Text, message: id})
+	cleared := e.generation != r.gen
+	if !cleared {
+		if stopped {
+			droppedSteer = r.steer
+			r.steer = nil
+		} else {
+			// Messages that came too late to join it start the next run.
+			var late []queued
+			for _, id := range r.steer {
+				if message, ok := e.messageUnder(id); ok {
+					late = append(late, queued{text: message.Text, message: id})
+				}
 			}
+			e.queue = append(late, e.queue...)
 		}
-		e.queue = append(late, e.queue...)
+		if e.run == r {
+			e.run = nil
+		}
 	}
-	e.run = nil
 	e.mu.Unlock()
+	if cleared {
+		return
+	}
 	for _, id := range droppedSteer {
-		e.update(id, func(m *loopy.Message) { m.Pending = false })
+		e.updateFor(r, id, func(m *loopy.Message) { m.Pending = false })
 	}
 	e.tell(nil, nil, true)
 	e.save()
@@ -1055,6 +1164,9 @@ func (e *Engine) takeWaits() map[string]chan loopy.Answer {
 
 // ask shows a card and waits for its answer.
 func (e *Engine) ask(ctx context.Context, card loopy.Card) (loopy.Answer, error) {
+	if ctx.Err() != nil {
+		return loopy.Answer{}, ctx.Err()
+	}
 	ch := make(chan loopy.Answer, 1)
 	id := loopy.NewID()
 	e.mu.Lock()
@@ -1136,30 +1248,46 @@ func firstWords(text string, n int) string {
 // Clear forgets the conversation (not the memory, the tasks, the routines).
 func (e *Engine) Clear() {
 	e.mu.Lock()
+	e.generation++
+	r := e.run
+	if r != nil {
+		r.stopped = true
+		r.steer = nil
+		e.run = nil
+	}
 	e.queue = nil
-	e.mu.Unlock()
-	e.Stop()
-	for range 100 { // the run ends
-		e.mu.Lock()
-		running := e.run != nil
-		e.mu.Unlock()
-		if !running {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	e.used = 0
+	if e.settle != nil {
+		e.settle.Stop()
+		e.settle = nil
+	}
+	e.state, e.label, e.calling = "idle", "", ""
+	wait := e.clearWait
+	if wait <= 0 {
+		wait = 2 * time.Second
 	}
 	e.store.Lock()
+	e.mu.Unlock()
 	var gone []string
 	for _, message := range e.store.Messages {
 		gone = append(gone, message.ID)
 	}
 	e.store.Messages, e.store.History, e.store.Records, e.store.Session = nil, nil, nil, ""
 	e.store.Unlock()
-	e.mu.Lock()
-	e.used = 0
-	e.mu.Unlock()
+	if r != nil {
+		r.cancel()
+		for _, ch := range e.takeWaits() {
+			close(ch)
+		}
+	}
 	e.tell(nil, gone, true)
 	e.save()
+	if r != nil {
+		select {
+		case <-r.done:
+		case <-time.After(wait):
+		}
+	}
 }
 
 // React puts the user's reaction on a message of Loopy's.

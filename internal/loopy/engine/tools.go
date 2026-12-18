@@ -175,11 +175,11 @@ func (e *Engine) tool(ctx context.Context, name string, arguments json.RawMessag
 	e.mu.Lock()
 	r := e.run
 	e.mu.Unlock()
-	if r == nil || ctx.Err() != nil {
+	if r == nil || ctx.Err() != nil || e.stale(r) {
 		return "", context.Canceled
 	}
 	state, label := toolActivity(name, "")
-	e.setCalling(state, label, name)
+	e.setCallingFor(r, state, label, name)
 	switch name {
 	case "loopy_react":
 		e.store.Lock()

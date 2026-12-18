@@ -1073,7 +1073,8 @@ func TestReactQuietAndWithReply(t *testing.T) {
 	}
 
 	// Empty answer after a reaction must not surface as an error note.
-	r := &run{reacted: true}
+	r := &run{}
+	r.reacted.Store(true)
 	e.mu.Lock()
 	e.run = r
 	e.mu.Unlock()

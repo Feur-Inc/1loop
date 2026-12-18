@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"1loop/internal/agent"
@@ -115,10 +116,10 @@ type run struct {
 	record  string // the memory record of the exchange
 	stream  string // the message being written
 	steer   []string
-	said    bool   // it wrote something or showed a card
-	quiet   bool   // it has nothing to say (loopy_quiet or silent loopy_react)
-	reacted bool   // it reacted to the user's message (loopy_react)
-	link    string // the AutoLink that woke it
+	said    atomic.Bool // it wrote something or showed a card
+	quiet   atomic.Bool // it has nothing to say (loopy_quiet or silent loopy_react)
+	reacted atomic.Bool // it reacted to the user's message (loopy_react)
+	link    string      // the AutoLink that woke it
 	stopped bool
 	answer  strings.Builder
 }
@@ -721,7 +722,7 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 	switch kind {
 	case "delta", "text":
 		text, _ := data.(string)
-		if r.quiet { // nothing to tell, it said: nor this ("Card closed.", "Nothing new.")
+		if r.quiet.Load() { // nothing to tell, it said: nor this ("Card closed.", "Nothing new.")
 			return
 		}
 		if r.stream == "" {
@@ -764,7 +765,7 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 		} else if text != message.Text {
 			e.update(id, func(m *loopy.Message) { m.Text = text })
 		}
-		r.said = true
+		r.said.Store(true)
 	case "activity":
 		activity, _ := data.(agent.Activity)
 		state, label := activityOf(activity)
@@ -962,7 +963,10 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 		e.event(ctx, r, "message_end", nil)
 	}
 	stopped := ctx.Err() != nil
-	if (r.quiet || r.reacted) && errors.Is(err, agent.ErrEmptyAnswer) {
+	quiet := r.quiet.Load()
+	reacted := r.reacted.Load()
+	said := r.said.Load()
+	if (quiet || reacted) && errors.Is(err, agent.ErrEmptyAnswer) {
 		err = nil
 	}
 	for id, ch := range e.takeWaits() { // cards nobody waits for any more
@@ -984,9 +988,9 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 			outcome = "stopped"
 		case err != nil:
 			outcome = agent.FirstLine(err.Error())
-		case !r.quiet && answer != "":
+		case !quiet && answer != "":
 			outcome = firstWords(answer, 24)
-		case r.said && !r.quiet:
+		case said && !quiet:
 			outcome = "showed a card"
 		}
 		e.changeRoutine(r.routine, func(routine *loopy.Routine) {
@@ -1007,7 +1011,7 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 		}
 		e.set("blocked", "Something went wrong")
 		e.rest(6 * time.Second)
-	case r.why != "" && !r.quiet && r.said:
+	case r.why != "" && !quiet && said:
 		e.set("ding", "Something new for you")
 		e.notify("Loopy", firstWords(answer, 20), nil, false)
 		e.rest(3 * time.Second)
@@ -1060,7 +1064,7 @@ func (e *Engine) ask(ctx context.Context, card loopy.Card) (loopy.Answer, error)
 	e.mu.Lock()
 	e.waits[id] = ch
 	if e.run != nil {
-		e.run.said = true
+		e.run.said.Store(true)
 	}
 	e.mu.Unlock()
 	message := e.add(loopy.Message{ID: id, From: "loopy", Card: &card})

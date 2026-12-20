@@ -920,20 +920,24 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 
 	type promptDone struct {
+		seq int
 		raw json.RawMessage
 		err error
 	}
 	promptCh := make(chan promptDone, 8)
 	inFlight := 0
+	latestPromptSeq := 0
 	sendPrompt := func(msg Message, preface string) {
 		inFlight++
+		latestPromptSeq++
+		seq := latestPromptSeq
 		blocks := acpPromptBlocks(msg, preface)
 		go func() {
 			raw, perr := conn.call(ctx, "session/prompt", map[string]any{
 				"sessionId": session,
 				"prompt":    blocks,
 			})
-			promptCh <- promptDone{raw: raw, err: perr}
+			promptCh <- promptDone{seq: seq, raw: raw, err: perr}
 		}()
 	}
 	injectUser := func(msg Message) {
@@ -1237,11 +1241,17 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				if inFlight > 0 {
-					// Superseded by a concurrent steered session/prompt still running.
+				if res.seq < latestPromptSeq {
+					// Superseded by a newer steered session/prompt, even if this
+					// cancelled response arrived on promptCh after the newer one.
+					if inFlight > 0 {
+						continue
+					}
+				} else if inFlight > 0 {
 					continue
+				} else {
+					return fmt.Errorf("Antigravity canceled the turn before finishing")
 				}
-				return fmt.Errorf("Antigravity canceled the turn before finishing")
 			}
 			if inFlight == 0 {
 				denialMu.Lock()

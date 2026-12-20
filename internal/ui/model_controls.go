@@ -341,7 +341,12 @@ func (ui *desktopUI) modelMenu() {
 					if ctx.Err() != nil || ui.model.open != menu || menu.closing {
 						return
 					}
-					for _, account := range accounts {
+					for i, account := range accounts {
+						// Do not blindly poll Antigravity while the menu stays open;
+						// opening the menu already refreshes it (with anti-spam).
+						if groups[0][i].disabled || ui.modelUnavailable[account.ID] == keyNeeded || account.Provider == "antigravity" {
+							continue
+						}
 						ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
 							values[account.ID] = limits
 							refreshStrip()

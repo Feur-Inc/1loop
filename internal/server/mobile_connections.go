@@ -388,6 +388,7 @@ func (server *headlessServer) refreshLocalModels(w http.ResponseWriter, r *http.
 }
 
 func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
+	poll := r.URL.Query().Get("poll") == "1"
 	server.mu.Lock()
 	connections := append([]agent.Connection(nil), server.connections...)
 	keys := make(map[string]string, len(server.keys))
@@ -405,8 +406,12 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 		if !connection.Enabled {
 			continue
 		}
-		if value, ok := cached[connection.ID]; ok && time.Since(value.Checked) < time.Minute {
+		if value, ok := cached[connection.ID]; ok && (time.Since(value.Checked) < time.Minute || (poll && connection.Provider == "antigravity")) {
 			results[index] = value
+			continue
+		}
+		if poll && connection.Provider == "antigravity" {
+			results[index] = agent.AccountLimits{Note: agent.NoLimitsNote}
 			continue
 		}
 		wait.Add(1)
@@ -416,7 +421,9 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				value = agent.LimitsAfterError(cached[connection.ID], err) // last good numbers, and why they are old
 			} else {
-				value.Checked = time.Now()
+				if value.Checked.IsZero() {
+					value.Checked = time.Now()
+				}
 				if agent.SubscriptionLimits(connection.Provider) {
 					server.usage.NoteLimits(connection.ID, value.UsageWindows(), value.Checked)
 				}

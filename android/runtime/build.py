@@ -21,9 +21,10 @@ ABWRAP_COMMIT = "047fd1038aa363cd2da2887c104f7aa3110cde92"
 ABWRAP_SHA256 = "de69984904f1c21cc23e0279d60f85764160eaa0166df7f459b4a0459686aede"
 PROOT_VERSION = "5.1.107.96"
 PROOT_SHA256 = "75f654fe60dea92dabff2bf083ae8bfe4f91baa6a1a374786a6bf391015eebaa"
-TALLOC_SHA256 = "556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7"
-TALLOC_URL = "https://packages.termux.dev/apt/termux-main/pool/main/libt/libtalloc/libtalloc_2.5.0_aarch64.deb"
-TALLOC_SOURCE_SHA256 = "912afa237510ae542a7733998eb18a12bcda35ab6729c8e2ddb43e8d0ebab007"
+TALLOC_VERSION = "2.6.0"
+TALLOC_SHA256 = "9e1a28ccd53d96cf3f45ee51275f006f642cada4ee551dc38a1a96d4978d753d"
+TALLOC_URL = f"https://packages.termux.dev/apt/termux-main/pool/main/libt/libtalloc/libtalloc_{TALLOC_VERSION}_aarch64.deb"
+TALLOC_SOURCE_SHA256 = "26e4cfaaf37ef924b453079fcc08ef5deb612caf6579b11fe29ebedd6f60d93d"
 
 
 def run(*args, cwd=None):
@@ -120,11 +121,11 @@ def build(ndk, output):
     working.mkdir(parents=True, exist_ok=True)
     libraries.mkdir(parents=True, exist_ok=True)
     abwrap, proot = sources(cache, working)
-    talloc = download(cache, "libtalloc.deb", TALLOC_URL, TALLOC_SHA256)
+    talloc = download(cache, f"libtalloc-{TALLOC_VERSION}.deb", TALLOC_URL, TALLOC_SHA256)
     talloc_root = working / "talloc"
     run("dpkg-deb", "--extract", talloc, talloc_root)
     prefix = talloc_root / "data/data/com.termux/files/usr"
-    shutil.copyfile(prefix / "lib/libtalloc.so.2.5.0", libraries / "libtalloc.so")
+    shutil.copyfile(prefix / f"lib/libtalloc.so.{TALLOC_VERSION}", libraries / "libtalloc.so")
     run("patchelf", "--set-soname", "libtalloc.so", libraries / "libtalloc.so")
     run(
         "make", "-C", proot / "src", "-j2",
@@ -169,8 +170,8 @@ def source_bundle(output, destination):
         download(cache, "abwrap.tar.gz", f"https://codeload.github.com/dukmu/abwrap-android/tar.gz/{ABWRAP_COMMIT}", ABWRAP_SHA256),
         download(cache, "proot.zip", f"https://codeload.github.com/termux/proot/zip/refs/tags/v{PROOT_VERSION}", PROOT_SHA256),
         # Samba's server times out in CI; BLFS mirrors the same pinned archive.
-        download(cache, "talloc-2.5.0.tar.gz", "https://ftp.osuosl.org/pub/blfs/conglomeration/talloc/talloc-2.5.0.tar.gz", TALLOC_SOURCE_SHA256),
-        download(cache, "termux-libtalloc-build.sh", "https://raw.githubusercontent.com/termux/termux-packages/bddd9721910e56bc36412a764b4b4f7bbdbb1eb1/packages/libtalloc/build.sh", "b722c5adb89e4d4ad4595dbba40be562d9894103a190777392c363b57b1a7201"),
+        download(cache, f"talloc-{TALLOC_VERSION}.tar.gz", f"https://ftp.osuosl.org/pub/blfs/conglomeration/talloc/talloc-{TALLOC_VERSION}.tar.gz", TALLOC_SOURCE_SHA256),
+        download(cache, "termux-libtalloc-build.sh", "https://raw.githubusercontent.com/termux/termux-packages/c11b2bd0df626d4e91b0c1875818ada9c4c13b4b/packages/libtalloc/build.sh", "1b704946a12cce342761d8ac18331ea78e244c6f5f263351ce4ca3c6ebb5b507"),
     ]
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:

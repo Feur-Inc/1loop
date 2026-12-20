@@ -1578,7 +1578,7 @@ func (ui *desktopUI) runEnded(chat *conversation, ended string) {
 	ui.syncPresence()
 	ui.staleAccountLimits(chat.Config.ConnectionID)
 	ui.loopyEnded(chat, ended) // a coding task Loopy handed over
-	ui.noteLimits(chat.Config.ConnectionID, 10*time.Minute, nil)
+	ui.noteLimits(chat.Config.ConnectionID, agent.TurnLimitsInterval(chat.Config.Provider), nil)
 	if run != nil && run.approval != nil {
 		run.approval.dismiss()
 	}

@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -129,7 +130,9 @@ func AgyExecutable() (string, error) {
 const AgyTerms = "1loop starts the Antigravity CLI installed on this computer, unmodified, in its documented ACP mode (agy acp), for you only. It never reads or reuses agy's sign-in, never contacts Antigravity's servers itself and never shares agy with other people."
 
 // agyProcess prepares an agy process. The environment is the user's minus
-// API keys, so the run uses the account agy is signed in with.
+// API keys, so the run uses the account agy is signed in with. CLI auto-updates
+// are disabled by default (unless explicitly configured in the environment) so
+// probes and ACP sessions do not trigger unexpected background downloads.
 func agyProcess(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	path, err := AgyExecutable()
 	if err != nil {
@@ -137,12 +140,19 @@ func agyProcess(ctx context.Context, dir string, args ...string) (*exec.Cmd, err
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
+	hasDisableAutoUpdate := false
 	for _, pair := range os.Environ() {
 		name, _, _ := strings.Cut(pair, "=")
 		if name == "GEMINI_API_KEY" || name == "GOOGLE_API_KEY" {
 			continue
 		}
+		if name == "AGY_CLI_DISABLE_AUTO_UPDATE" {
+			hasDisableAutoUpdate = true
+		}
 		cmd.Env = append(cmd.Env, pair)
+	}
+	if !hasDisableAutoUpdate {
+		cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
 	}
 	if machineOf(ctx) == nil {
 		platform.ApplyProjectEnv(ctx, cmd)
@@ -161,17 +171,25 @@ var agyLimitsCache = struct {
 	inflight chan struct{}
 }{}
 
-const agyLimitsTTL = 30 * time.Second
+const (
+	// agyLimitsTTL is the anti-spam floor for explicit Antigravity quota reads
+	// (such as repeated opens of the model menu).
+	agyLimitsTTL = time.Minute
+	// agyNoteLimitsMinInterval is the minimum interval between automatic
+	// Antigravity quota reads (after a turn or when opening the Usage page).
+	agyNoteLimitsMinInterval = 5 * time.Minute
+)
 
-// agyLimits asks agy itself for its usage limits: /usage in print mode is
-// answered by agy without a model turn (no tokens). 1loop still never reads
-// agy's sign-in. Concurrent callers share one probe and reuse a fresh result
-// for agyLimitsTTL.
+// agyLimits asks agy itself for its usage limits via `agy usage --json`
+// (falling back to `-p=/usage` on older CLI releases). Both are answered by
+// agy without a model turn (no tokens), and 1loop never reads agy's sign-in.
+// Concurrent callers share one probe and reuse a fresh result for agyLimitsTTL.
 func agyLimits(ctx context.Context) (AccountLimits, error) {
 	for {
 		agyLimitsCache.Lock()
 		if !agyLimitsCache.at.IsZero() && time.Since(agyLimitsCache.at) < agyLimitsTTL && agyLimitsCache.err == nil {
 			limits := agyLimitsCache.limits
+			limits.Checked = agyLimitsCache.at
 			agyLimitsCache.Unlock()
 			return limits, nil
 		}
@@ -192,7 +210,9 @@ func agyLimits(ctx context.Context) (AccountLimits, error) {
 
 		agyLimitsCache.Lock()
 		if err == nil {
-			agyLimitsCache.at = time.Now()
+			now := time.Now()
+			limits.Checked = now
+			agyLimitsCache.at = now
 			agyLimitsCache.limits = limits
 			agyLimitsCache.err = nil
 		}
@@ -211,15 +231,48 @@ func fetchAgyLimits(ctx context.Context) (AccountLimits, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd, err := agyProcess(ctx, home, "--output-format", "json", "-p=/usage")
-	if err != nil {
+	limits, stderr, err := runAgyLimits(ctx, home, "usage", "--json")
+	if err == nil || ctx.Err() != nil {
 		return limits, err
 	}
+	if agyUsageUnsupported(err, stderr) {
+		if fallback, _, ferr := runAgyLimits(ctx, home, "--output-format", "json", "-p=/usage"); ferr == nil {
+			return fallback, nil
+		}
+	}
+	return limits, err
+}
+
+func runAgyLimits(ctx context.Context, home string, args ...string) (AccountLimits, string, error) {
+	cmd, err := agyProcess(ctx, home, args...)
+	if err != nil {
+		return AccountLimits{Note: NoLimitsNote}, "", err
+	}
+	var stderr outputBuffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return limits, err
+		return AccountLimits{Note: NoLimitsNote}, stderr.String(), err
 	}
-	return parseAgyUsage(out)
+	limits, err := parseAgyUsage(out)
+	return limits, stderr.String(), err
+}
+
+// agyUsageUnsupported reports whether `agy usage --json` failed because an
+// older CLI (< 1.5.22) does not recognize the dedicated `usage` subcommand, as
+// opposed to a runtime, auth, or network failure.
+func agyUsageUnsupported(err error, stderr string) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(stderr)
+	for _, needle := range []string{"unexpected argument", "unknown command", "unknown subcommand", "unknown flag", "invalid argument"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 2
 }
 
 // agyGroupName is a model group's name short enough for a limit gauge's

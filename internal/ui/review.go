@@ -240,9 +240,9 @@ func newReviewView(ui *desktopUI, window fyne.Window, title string, files []agen
 	}
 	view.bar = container.NewBorder(nil, nil, container.NewCenter(view.state), view.tools)
 	top.Add(padded(0, 4, 14, 14, view.bar))
-	hint := newFitLabel("Ctrl+Enter approves  ·  Esc denies", 11.5, colFaint) // cut short in a narrow panel, never under the buttons
+	hint := textLine("Ctrl+Enter approves  ·  Esc denies", 11.5, colFaint)
 	bottom := padded(8, 12, 14, 14, container.NewVBox(view.reason,
-		padded(6, 0, 0, 0, container.NewBorder(nil, nil, nil, container.New(layout.NewCustomPaddedHBoxLayout(8), refuse, view.approve), padded(0, 0, 0, 8, hint)))))
+		padded(6, 0, 0, 0, container.NewBorder(nil, nil, container.NewCenter(hint), container.New(layout.NewCustomPaddedHBoxLayout(8), refuse, view.approve)))))
 	view.view = container.NewStack(view.keys, container.NewBorder(top, bottom, nil, nil, view.body))
 	view.draw()
 	return view

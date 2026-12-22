@@ -65,6 +65,10 @@ xvfb-run -a go test ./...     # the tests need a display
 ./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug --warning-mode fail
 ```
 
+These tests never open the real window. [`scripts/selftest`](../scripts/selftest/README.md)
+does: it uses 1loop with the mouse and the keyboard against a fake model, on
+Linux in a container and on a Windows PC through SSH. The CI does not run it.
+
 ## Linux desktop
 
 Needs the libraries above. The binaries use the libraries of the machine that

@@ -201,6 +201,7 @@ func (panel *toolPanel) switchTo(chat *conversation) {
 		panel.anim.Stop()
 	}
 	panel.shown, panel.target, panel.snap = 0, 0, false
+	panel.empty = len(kept) == 0
 	if state.open {
 		panel.shown, panel.target = 1, 1
 	}

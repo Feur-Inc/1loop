@@ -1767,11 +1767,30 @@ func (ui *desktopUI) steerNow() {
 
 // ready checks that a message can be sent now, and says why not.
 func (ui *desktopUI) ready() bool {
-	if problem := ui.notReady(); problem != "" {
+	problem := ui.notReady()
+	if problem == "" {
+		return true
+	}
+	if ui.cfg.Model != "" || ui.modelsLoading || ui.hasConnection() {
 		ui.notice("Not ready", problem)
 		return false
 	}
-	return true
+	// The first message of a new 1loop: the way to a connection is offered.
+	var dialog *sheet
+	later := newRow("Close", nil, styleOutline, func() { dialog.dismiss() })
+	add := newRow("Add a connection", iconPlus, stylePrimary, func() {
+		dialog.dismiss()
+		ui.settings()
+		ui.prefs.showNow("Models & accounts")
+		ui.newConnection()
+	})
+	dialog = ui.modal("Add a connection first", note("1loop needs a model to answer: an API, a local server, or your ChatGPT, Claude or Antigravity account."), 460, nil, later, add)
+	return false
+}
+
+// hasConnection says whether a connection is there to be used.
+func (ui *desktopUI) hasConnection() bool {
+	return slices.ContainsFunc(ui.connectionsList, func(connection agent.Connection) bool { return connection.Enabled })
 }
 
 // notReady is why a message cannot be sent now ("" when it can).
@@ -2301,7 +2320,7 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 	}
 	actions = append(actions, newRow("Allow", nil, stylePrimary, func() { resolve(agent.ApprovalAnswer{Allow: true}) }))
 	intro := textLine("1loop needs your approval to perform this action.", 14, colMuted)
-	body := container.NewBorder(padded(0, 10, 0, 0, intro), nil, nil, nil, codeBlock(preview, 360))
+	body := container.NewBorder(padded(0, 10, 0, 0, intro), padded(10, 0, 0, 0, textLine("To be asked less often, change “Approval required” under the message box.", 12.5, colFaint)), nil, nil, codeBlock(preview, 360))
 	dialog = ui.modal(shown, body, 680, func() { resolve(agent.ApprovalAnswer{}) }, actions...)
 	waiting()
 	return dialog
@@ -2376,7 +2395,7 @@ func (ui *desktopUI) refreshModels() {
 			ui.model.Details = map[string]string{}
 			ui.modelUnavailable = map[string]string{}
 			var options []string
-			selected := ""
+			selected, preferred := "", ""
 			for i, result := range results {
 				if problem := keyProblems[connections[i].ID]; problem != "" && connections[i].Enabled {
 					ui.modelUnavailable[connections[i].ID] = problem
@@ -2397,6 +2416,16 @@ func (ui *desktopUI) refreshModels() {
 					ui.modelUnavailable[connections[i].ID] = problem
 					continue
 				}
+				// A server of the user's own lists first the model it is for.
+				first := ""
+				if provider := connections[i].Provider; len(options) == 0 && len(result.choices) > 0 && (provider == "compatible" || provider == "vllm") {
+					for _, choice := range result.choices {
+						if !choice.IsDefaultPreset() && choice.Connection.Includes(choice.ID) {
+							first = choice.ID
+							break
+						}
+					}
+				}
 				agent.SortModels(result.choices)
 				for _, choice := range result.choices {
 					if !choice.Connection.Includes(choice.ID) {
@@ -2412,6 +2441,9 @@ func (ui *desktopUI) refreshModels() {
 					}
 					options = append(options, label)
 					ui.choices[label] = choice
+					if first != "" && choice.ID == first {
+						preferred = label
+					}
 					ui.model.Details[label] = choice.Connection.Name + " · " + choice.ID
 					if choice.Connection.Provider == "claudecode" {
 						ui.model.Details[label] = "Runs in Claude Code's own harness · " + choice.ID
@@ -2449,6 +2481,9 @@ func (ui *desktopUI) refreshModels() {
 					return
 				}
 				selected = options[0]
+				if preferred != "" {
+					selected = preferred
+				}
 			}
 			ui.model.SetSelected(selected)
 			ui.send.Enable()

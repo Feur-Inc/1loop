@@ -775,10 +775,7 @@ func (view *settingsView) intro(section string) fyne.CanvasObject {
 // a rate limit.
 func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 	view := ui.prefs
-	add := newRow("Add connection", iconPlus, stylePrimary, func() {
-		id := core.Identifier()
-		ui.connectionEditor(agent.Connection{ID: id, AuthProfile: id, Name: "New connection", Provider: "compatible", Enabled: true, AllModels: true})
-	})
+	add := newRow("Add connection", iconPlus, stylePrimary, ui.newConnection)
 	resume := ui.autoResume != nil && ui.autoResume.Enabled
 	resumeToggle := newToggle(resume, nil)
 	resumeToggle.onChange = func(on bool) {
@@ -802,6 +799,29 @@ func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 		card(view.mark(registry.KeyNamingModel, ui.namingSetting())),
 	)
 }
+
+// newConnection opens the page of a connection to add.
+func (ui *desktopUI) newConnection() {
+	id := core.Identifier()
+	ui.connectionEditor(agent.Connection{ID: id, AuthProfile: id, Name: "New connection", Provider: "compatible", Enabled: true, AllModels: true})
+}
+
+// addressField is a connection's API base URL field: missing marks it, and
+// writes in it, until the user types.
+func addressField(window fyne.Window, base *widget.Entry) (field fyne.CanvasObject, missing func()) {
+	mark := canvas.NewRectangle(color.Transparent)
+	mark.StrokeColor, mark.StrokeWidth, mark.CornerRadius = colDanger, 1.5, rounded(8)
+	mark.Hide()
+	base.OnChanged = func(string) { mark.Hide() }
+	return container.NewStack(base, mark), func() {
+		mark.Show()
+		window.Canvas().Focus(base)
+	}
+}
+
+// noAddress is what a connection's page says when its API base URL is
+// missing.
+const noAddress = "Enter the API base URL."
 
 // setAutoResume turns automatic resumption on or off; on needs steps.
 func (ui *desktopUI) setAutoResume(on bool) error {
@@ -1211,8 +1231,9 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 	var loadModels func() // set once its button is built
 
 	// Access: an address and a key, a ChatGPT sign-in, or nothing (Claude Code).
+	baseField, baseMissing := addressField(ui.window, base)
 	apiFields := card(
-		settingRow("API base URL", "", sized(340, base)),
+		settingRow("API base URL", "", sized(340, baseField)),
 		settingRow("API key", keyNote, sized(340, key)))
 	loginLink := widget.NewHyperlink("Open sign-in in your browser", nil)
 	loginLink.Hide()
@@ -1431,6 +1452,11 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		generation := loadGeneration
 		snapshot := draft
 		snapshot.BaseURL = strings.TrimSpace(base.Text)
+		if snapshot.Provider == "compatible" && snapshot.BaseURL == "" {
+			say(noAddress)
+			baseMissing()
+			return
+		}
 		apiKey := key.Text
 		say("Loading the model catalog…")
 		go func() {
@@ -1567,6 +1593,11 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		}
 		draft.Routing = route
 		draft.Parameters = params
+		if draft.Provider == "compatible" && draft.BaseURL == "" {
+			say(noAddress)
+			baseMissing()
+			return false
+		}
 		if draft.Provider != "openai" && !agent.CLIHarness(draft.Provider) {
 			cfg := draft.Config("")
 			cfg.APIKey = key.Text

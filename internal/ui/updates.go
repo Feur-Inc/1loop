@@ -71,7 +71,10 @@ func (ui *desktopUI) checkUpdates(done func()) {
 			platform.Devf("update", "current %s latest %s available %v problem %q", status.Current, status.Latest, status.Available, status.Problem)
 			if status.Available && ui.updates.notified != status.Latest {
 				ui.updates.notified = status.Latest
-				fyne.CurrentApp().SendNotification(fyne.NewNotification("1loop "+status.Latest+" is available", "Settings → Updates installs it and restarts 1loop."))
+				title, text := "1loop "+status.Latest+" is available", "Settings → Updates installs it and restarts 1loop."
+				if !sendClickableNotification(title, text, ui.openUpdates) {
+					fyne.CurrentApp().SendNotification(fyne.NewNotification(title, text))
+				}
 				var prompt *sheet
 				later := newRow("Later", nil, styleOutline, func() { prompt.dismiss() })
 				view := newRow("View update", nil, stylePrimary, func() {
@@ -87,6 +90,13 @@ func (ui *desktopUI) checkUpdates(done func()) {
 			}
 		})
 	}()
+}
+
+// openUpdates brings the window up on Settings → Updates.
+func (ui *desktopUI) openUpdates() {
+	ui.showWindow()
+	ui.settings()
+	ui.prefs.show("Updates")
 }
 
 // showUpdateRow shows the sidebar's "Update available" row when there is

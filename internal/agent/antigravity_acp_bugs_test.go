@@ -9,7 +9,7 @@ import (
 func TestOtherSessionsSeparatesAntigravityAndSystemClaude(t *testing.T) {
 	cfg := Config{Provider: "claudecode"}
 	cfg.SetClaudeSession("claude-sys-1")
-	cfg.SyncClaudeSession(5)
+	cfg.SyncClaudeSession("claude-sys-1", 5)
 	if got := HarnessSession(cfg); got != "claude-sys-1" {
 		t.Fatalf("claude HarnessSession = %q, want claude-sys-1", got)
 	}
@@ -17,7 +17,7 @@ func TestOtherSessionsSeparatesAntigravityAndSystemClaude(t *testing.T) {
 	// Switch to Antigravity: must stash Claude system login under "" instead of colliding.
 	cfg.Provider = "antigravity"
 	cfg.SetClaudeSession(agySessionPrefix + "agy-1")
-	cfg.SessionMark = 8
+	cfg.SyncClaudeSession(agySessionPrefix+"agy-1", 8)
 	if got := HarnessSession(cfg); got != "agy-1" {
 		t.Fatalf("antigravity HarnessSession = %q, want agy-1", got)
 	}

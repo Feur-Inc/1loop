@@ -294,9 +294,8 @@ func TestLentBrowserRunsTools(t *testing.T) {
 // ping long after the last message gets a deadline of its own.
 func TestLentBrowserIdlePing(t *testing.T) {
 	server, address, token := lendServer(t)
-	saved := lendWrite
-	lendWrite = 200 * time.Millisecond
-	t.Cleanup(func() { lendWrite = saved })
+	const writeTimeout = 200 * time.Millisecond
+	server.lenders.writeTimeout = writeTimeout
 	dialer := ws.Dialer{Header: ws.HandshakeHeaderHTTP(http.Header{"Authorization": {"Bearer " + token}})}
 	conn, _, _, err := dialer.Dial(context.Background(), "ws"+strings.TrimPrefix(address, "http")+browser.LendPath)
 	if err != nil {
@@ -305,13 +304,20 @@ func TestLentBrowserIdlePing(t *testing.T) {
 	defer conn.Close()
 	waitUntil(t, "the client to attach", func() bool { return server.lenders.current() != nil })
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go server.lenders.Connect(ctx) // a write from the server: its deadline passes below
+	connectDone := make(chan struct{})
+	go func() {
+		defer close(connectDone)
+		server.lenders.Connect(ctx) // a write from the server: its deadline passes below
+	}()
+	defer func() {
+		cancel()
+		<-connectDone
+	}()
 	data, err := wsutil.ReadServerText(conn)
 	if err != nil || !strings.Contains(string(data), `"open":true`) {
 		t.Fatalf("open: %s %v", data, err)
 	}
-	time.Sleep(3 * lendWrite)
+	time.Sleep(3 * writeTimeout)
 	if err := wsutil.WriteClientMessage(conn, ws.OpPing, nil); err != nil {
 		t.Fatal(err)
 	}

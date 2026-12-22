@@ -510,6 +510,7 @@ func (server *headlessServer) close() {
 	if shared != nil {
 		shared.Close()
 	}
+	server.lenders.close()
 	for _, tab := range tabs {
 		tab.close()
 	}

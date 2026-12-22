@@ -35,30 +35,48 @@ var lendReady = 5 * time.Minute
 
 // lendWrite is how long a write on a lending socket may take: every write,
 // the pongs that answer the client's pings too, gets its own deadline.
-var lendWrite = time.Minute
+const lendWrite = time.Minute
 
 // browserLenders are the clients lending their browser, the last one to
 // come first: the engine uses it (browser.RemoteHost).
 type browserLenders struct {
-	mu   sync.Mutex
-	list []*browserLender
+	mu           sync.Mutex
+	list         []*browserLender
+	closed       bool
+	wg           sync.WaitGroup
+	writeTimeout time.Duration // defaults to lendWrite when <= 0
 	// changed is told, outside mu, when the lender in use came or went
 	// (replaced), or started or stopped being used.
 	changed func(replaced bool)
 }
 
+func (lenders *browserLenders) writeTimeoutValue() time.Duration {
+	if lenders != nil && lenders.writeTimeout > 0 {
+		return lenders.writeTimeout
+	}
+	return lendWrite
+}
+
 // browserLender is a client's socket.
 type browserLender struct {
-	device  string
-	conn    net.Conn
-	reader  io.Reader
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	next    int
-	links   map[int]*lentLink
-	gone    chan struct{}
-	once    sync.Once
-	used    func() // its connections began or ended
+	device       string
+	conn         net.Conn
+	reader       io.Reader
+	writeTimeout time.Duration
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	next         int
+	links        map[int]*lentLink
+	gone         chan struct{}
+	once         sync.Once
+	used         func() // its connections began or ended
+}
+
+func (lender *browserLender) writeTimeoutValue() time.Duration {
+	if lender != nil && lender.writeTimeout > 0 {
+		return lender.writeTimeout
+	}
+	return lendWrite
 }
 
 // lentLink is one DevTools connection through the client: the engine's
@@ -94,8 +112,14 @@ func (lenders *browserLenders) Connect(ctx context.Context) (string, error) {
 	return lender.connect(ctx)
 }
 
-func (lenders *browserLenders) add(lender *browserLender) {
+func (lenders *browserLenders) add(lender *browserLender) bool {
 	lenders.mu.Lock()
+	if lenders.closed {
+		lenders.mu.Unlock()
+		lender.leave()
+		return false
+	}
+	lenders.wg.Add(1)
 	lenders.list = append(lenders.list, lender)
 	lenders.mu.Unlock()
 	lender.used = func() {
@@ -104,6 +128,21 @@ func (lenders *browserLenders) add(lender *browserLender) {
 		}
 	}
 	lenders.notify(true)
+	return true
+}
+
+func (lenders *browserLenders) close() {
+	if lenders == nil {
+		return
+	}
+	lenders.mu.Lock()
+	lenders.closed = true
+	list := append([]*browserLender(nil), lenders.list...)
+	lenders.mu.Unlock()
+	for _, lender := range list {
+		lender.leave()
+	}
+	lenders.wg.Wait()
 }
 
 func (lenders *browserLenders) remove(lender *browserLender) {
@@ -151,7 +190,7 @@ func (lender *browserLender) send(frame browser.LendFrame) error {
 	}
 	lender.writeMu.Lock()
 	defer lender.writeMu.Unlock()
-	lender.conn.SetWriteDeadline(time.Now().Add(lendWrite))
+	lender.conn.SetWriteDeadline(time.Now().Add(lender.writeTimeoutValue()))
 	return wsutil.WriteServerText(lender.conn, data)
 }
 
@@ -226,7 +265,7 @@ func (lender *browserLender) connect(ctx context.Context) (string, error) {
 			link.engine = conn
 			link.mu.Unlock()
 			for {
-				data, err := wsutil.ReadClientText(lockedConn{conn, conn, &link.writeMu})
+				data, err := wsutil.ReadClientText(lockedConn{conn, conn, &link.writeMu, lender.writeTimeoutValue()})
 				if err != nil {
 					stop()
 					lender.drop(id, true)
@@ -247,14 +286,19 @@ func (lender *browserLender) connect(ctx context.Context) (string, error) {
 // answers under the lock of its other writes.
 type lockedConn struct {
 	io.Reader
-	conn net.Conn
-	mu   *sync.Mutex
+	conn    net.Conn
+	mu      *sync.Mutex
+	timeout time.Duration
 }
 
 func (locked lockedConn) Write(data []byte) (int, error) {
 	locked.mu.Lock()
 	defer locked.mu.Unlock()
-	locked.conn.SetWriteDeadline(time.Now().Add(lendWrite)) // not the last write's, long past on an idle socket
+	timeout := locked.timeout
+	if timeout <= 0 {
+		timeout = lendWrite
+	}
+	locked.conn.SetWriteDeadline(time.Now().Add(timeout)) // not the last write's, long past on an idle socket
 	return locked.conn.Write(data)
 }
 
@@ -295,7 +339,7 @@ func (lender *browserLender) drop(id int, tell bool) {
 func (lender *browserLender) run() {
 	defer lender.leave()
 	for {
-		data, err := wsutil.ReadClientText(lockedConn{lender.reader, lender.conn, &lender.writeMu})
+		data, err := wsutil.ReadClientText(lockedConn{lender.reader, lender.conn, &lender.writeMu, lender.writeTimeoutValue()})
 		if err != nil {
 			return
 		}
@@ -333,7 +377,7 @@ func (lender *browserLender) run() {
 				continue
 			}
 			link.writeMu.Lock()
-			engine.SetWriteDeadline(time.Now().Add(lendWrite))
+			engine.SetWriteDeadline(time.Now().Add(lender.writeTimeoutValue()))
 			err := wsutil.WriteServerText(engine, frame.Message)
 			link.writeMu.Unlock()
 			if err != nil {
@@ -390,7 +434,7 @@ func (server *headlessServer) attachBrowser(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return // UpgradeHTTP answered the error
 	}
-	lender := &browserLender{device: device, conn: conn, reader: conn, links: map[int]*lentLink{}, gone: make(chan struct{})}
+	lender := &browserLender{device: device, conn: conn, reader: conn, writeTimeout: server.lenders.writeTimeoutValue(), links: map[int]*lentLink{}, gone: make(chan struct{})}
 	if reader != nil { // it holds what the client sent right after its handshake
 		lender.reader = reader.Reader
 	}
@@ -404,7 +448,10 @@ func (server *headlessServer) attachBrowser(w http.ResponseWriter, r *http.Reque
 		}
 		lender.leave()
 	}()
-	server.lenders.add(lender)
+	if !server.lenders.add(lender) {
+		return
+	}
+	defer server.lenders.wg.Done()
 	lender.run()
 	server.lenders.remove(lender)
 }

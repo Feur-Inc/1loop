@@ -41,16 +41,18 @@ const (
 
 type flowText struct {
 	widget.BaseWidget
-	spans  []span
-	size   float32
-	ink    color.Color
-	bold   bool    // a heading: everything is bold
-	mono   bool    // code: nothing wraps, spaces count
-	center bool    // a formula on its own line
-	tight  bool    // lines as close as a Fyne label's (user messages)
-	marker string  // a list item's bullet or number, drawn in the margin
-	hang   float32 // that margin
-	tail   string  // what follows the block in copied text
+	spans   []span
+	size    float32
+	ink     color.Color
+	bold    bool    // a heading: everything is bold
+	mono    bool    // code: nothing wraps, spaces count
+	center  bool    // a formula on its own line, or a centred column of a table
+	right   bool    // a column of a table aligned to the right
+	display bool    // a formula on its own line: typeset larger
+	tight   bool    // lines as close as a Fyne label's (user messages)
+	marker  string  // a list item's bullet or number, drawn in the margin
+	hang    float32 // that margin
+	tail    string  // what follows the block in copied text
 
 	width, height float32
 	paintedWidth  float32 // differs from width after measuring hidden text
@@ -64,6 +66,26 @@ type flowText struct {
 	cut           []atom     // the spans as measured words, kept from one width to the next
 	marks         []lineMark // where each line laid out starts (grow)
 	drawn         bool       // objects are those of the lines in marks
+}
+
+// The markers of a task list's items, as copied; drawn by taskBox.
+const taskOpen, taskDone = "☐", "☑"
+
+// taskBox draws a task's box, ticked or not.
+func taskBox(done bool, at fyne.Position, side float32) []fyne.CanvasObject {
+	box := canvas.NewRectangle(color.Transparent)
+	box.StrokeColor, box.StrokeWidth, box.CornerRadius = colFaint, 1.5, rounded(4)
+	box.Move(at)
+	box.Resize(fyne.NewSquareSize(side))
+	if !done {
+		return []fyne.CanvasObject{box}
+	}
+	box.FillColor, box.StrokeColor = colAmber, colAmber
+	tick := canvas.NewImageFromResource(tinted(iconCheck, colInk))
+	tick.FillMode = canvas.ImageFillContain
+	tick.Move(at.AddXY(side*0.12, side*0.12))
+	tick.Resize(fyne.NewSquareSize(side * 0.76))
+	return []fyne.CanvasObject{box, tick}
 }
 
 type flowLink struct {
@@ -178,7 +200,7 @@ func (flow *flowText) cutAtoms(out []atom, from, at int) []atom {
 			out = append(out, atom{hard: true, span: i})
 			continue
 		case span.math != "":
-			picture, pending := typeset(span.math, flow.center, flow.size)
+			picture, pending := typeset(span.math, flow.display, flow.size)
 			if picture != nil {
 				out = append(out, atom{text: span.text, span: i, image: picture, width: picture.width,
 					height: picture.height, base: picture.height - picture.depth})
@@ -205,6 +227,10 @@ func (flow *flowText) cutAtoms(out []atom, from, at int) []atom {
 			continue
 		}
 		first := len(out)
+		if span.indent {
+			add(strings.ReplaceAll(span.text, "\t", "    "), i, false)
+			continue
+		}
 		if flow.mono {
 			add(strings.ReplaceAll(span.text, "\t", "    "), i, false)
 		} else {
@@ -403,13 +429,21 @@ func (flow *flowText) flowFrom(width float32, from int) {
 	// under their text, rules and pictures over it.
 	var chips, marks, texts, pictures []fyne.CanvasObject
 	if flow.marker != "" && !flow.measuring && from == 0 {
-		mark := canvas.NewText(flow.marker, colMuted)
-		mark.TextSize = flow.size
 		w, h, _ := measureText(flow.marker, flow.size, fyne.TextStyle{})
-		mark.Move(fyne.NewPos(fyne.Max(0, flow.hang-w-7), 0))
-		mark.Resize(fyne.NewSize(w, h))
-		flow.objects = append(flow.objects, mark)
-		flow.pieces = append(flow.pieces, selPiece{runes: []rune(flow.marker + " "), at: mark.Position(), size: fyne.NewSize(w, h),
+		if flow.marker == taskOpen || flow.marker == taskDone {
+			w = h * 0.7 // drawn: the character is another colour and size in each font
+		}
+		at := fyne.NewPos(fyne.Max(0, flow.hang-w-7), 0)
+		if flow.marker == taskOpen || flow.marker == taskDone {
+			flow.objects = append(flow.objects, taskBox(flow.marker == taskDone, at.AddXY(0, (h-w)/2), w)...)
+		} else {
+			mark := canvas.NewText(flow.marker, colMuted)
+			mark.TextSize = flow.size
+			mark.Move(at)
+			mark.Resize(fyne.NewSize(w, h))
+			flow.objects = append(flow.objects, mark)
+		}
+		flow.pieces = append(flow.pieces, selPiece{runes: []rune(flow.marker + " "), at: at, size: fyne.NewSize(w, h),
 			textSize: flow.size, solid: true, mark: true})
 	}
 	for n, line := range lines {
@@ -438,6 +472,8 @@ func (flow *flowText) flowFrom(width float32, from int) {
 		x := flow.hang
 		if flow.center {
 			x = fyne.Max(0, (width-lineWidth)/2)
+		} else if flow.right {
+			x = fyne.Max(0, width-lineWidth)
 		}
 		// Atoms of one span that follow each other on the line are one run.
 		for i := 0; i < len(line.atoms); {

@@ -354,8 +354,12 @@ func plainSpans(text string) []span {
 		if i > 0 {
 			out = append(out, span{hard: true})
 		}
-		if line != "" {
-			out = append(out, span{text: line})
+		text := strings.TrimLeft(line, " \t")
+		if indent := line[:len(line)-len(text)]; indent != "" && text != "" {
+			out = append(out, span{text: indent, indent: true})
+		}
+		if text != "" {
+			out = append(out, span{text: text})
 		}
 	}
 	return out

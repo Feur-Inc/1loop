@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +87,18 @@ func mathTools() bool {
 		platform.Devf("app", "formulas: TeX system found %v", formulas.tools == 1)
 	}
 	return formulas.tools == 1
+}
+
+// formulasNeedTeX tells whether formulas stay LaTeX because this computer
+// has no TeX system, which the user can install. A browser and a phone have
+// none to install.
+func formulasNeedTeX() bool {
+	if runtime.GOOS == "js" || runtime.GOOS == "android" {
+		return false
+	}
+	formulas.Lock()
+	defer formulas.Unlock()
+	return !mathTools()
 }
 
 // typeset returns the picture of a formula when it is ready. Otherwise it

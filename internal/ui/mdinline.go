@@ -34,6 +34,7 @@ type span struct {
 	link   string // where the run leads, when it is a link
 	math   string // LaTeX source, drawn typeset when a TeX system is installed
 	hard   bool   // a line break
+	indent bool   // the spaces a line of plain text starts with, kept
 	// An image (or, with video, a video) as GitHub shows one: the preview of
 	// an issue or pull request draws it (markdown_media.go); elsewhere it is
 	// a link to it, labelled with its alt text.
@@ -195,6 +196,10 @@ func (builder *spanBuilder) html(raw string, style span) {
 		builder.mediaSpan(attrs["src"], attrs["alt"], name == "video", float32(width), style)
 		return
 	}
+	switch strings.ToLower(strings.TrimSpace(strings.Trim(raw, "<>/"))) {
+	case "details", "details open", "summary": // shown open: only their tags go (htmlSpans)
+		return
+	}
 	builder.text(raw, style)
 }
 
@@ -231,25 +236,39 @@ func openingTag(raw string) (string, map[string]string, bool) {
 // as text whose tags are read by html.
 func htmlSpans(source string) []span {
 	builder := &spanBuilder{}
+	style := span{} // bold between <summary> and </summary>: the title of a folded part
 	for i, line := range strings.Split(strings.TrimSpace(source), "\n") {
 		if i > 0 {
-			builder.text(" ", span{})
+			builder.text(" ", style)
 		}
 		for line != "" {
 			at := strings.IndexByte(line, '<')
 			if at < 0 {
-				builder.text(line, span{})
+				builder.text(line, style)
 				break
 			}
-			builder.text(line[:at], span{})
+			builder.text(line[:at], style)
 			end := strings.IndexByte(line[at:], '>')
 			if end < 0 {
-				builder.text(line[at:], span{})
+				builder.text(line[at:], style)
 				break
 			}
-			builder.html(line[at:at+end+1], span{})
+			tag := line[at : at+end+1]
 			line = line[at+end+1:]
+			switch strings.ToLower(tag) {
+			case "<summary>":
+				style.bold = true
+			case "</summary>":
+				style.bold = false
+				if strings.TrimSpace(strings.TrimSuffix(line, "</details>")) != "" {
+					builder.out = append(builder.out, span{hard: true})
+				}
+			}
+			builder.html(tag, span{})
 		}
+	}
+	for len(builder.out) > 0 && !builder.out[0].hard && strings.TrimSpace(builder.out[0].text) == "" && builder.out[0].media == "" && builder.out[0].math == "" {
+		builder.out = builder.out[1:] // the line breaks between tags that show nothing
 	}
 	return builder.out
 }

@@ -303,8 +303,8 @@ func TestTableImages(t *testing.T) {
 	})
 	media := &mdMedia{}
 	view := newMarkdownMediaView("| | Before |\n| - | - |\n| First | ![Before]("+shot+") |", media)
-	table, ok := view.box.Objects[0].(*markdownTable)
-	if !ok {
+	table := firstTable(view)
+	if table == nil {
 		t.Fatalf("got %T, want a table", view.box.Objects[0])
 	}
 	picture := table.pictures[1][1]

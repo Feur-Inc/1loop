@@ -79,3 +79,54 @@ func TestTodoContextFollowsWhatChangedOffScreen(t *testing.T) {
 		t.Errorf("after the Tasks tab was chosen again: %q, want 60%% used", footer())
 	}
 }
+
+// A chat that moves to another harness, or a second one that runs, shows its
+// own context at once: not the count of the harness it left, nor nothing.
+func TestTodoContextAcrossHarnesses(t *testing.T) {
+	test.NewTempApp(t)
+	ui, _ := twoWindows(t)
+	ui.windows = ui.windows[:1]
+	ui.window = test.NewWindow(nil)
+	ui.window.SetContent(ui.build())
+	ui.window.Resize(fyne.NewSize(1400, 820))
+	claude := agent.Config{Provider: "claudecode", Model: "opus"}
+	gemini := agent.Config{Provider: "antigravity", Model: "gemini-4-neon"}
+	window := agent.ModelContextWindow(gemini)
+	chat := &conversation{ID: "a", Title: "A", Config: claude, History: []agent.Message{{Role: "user", Content: "hello"}},
+		ContextUsage: &agent.ContextUsage{Used: 700000, Window: 1000000, Categories: []agent.ContextCategory{{ID: "skills", Name: "Skills", Tokens: 700000, Kind: "used"}}}}
+	other := &conversation{ID: "b", Title: "B", Config: claude}
+	ui.chats = []*conversation{chat, other}
+	ui.openLocalChat(chat)
+	ui.panel.openTodo()
+	footer := func() string { return drawnText(ui.panel.tabs[ui.panel.active].todoContext) }
+
+	chat.Config = gemini
+	ui.refreshContextUsage()
+	if text := footer(); strings.Contains(text, "Skills") || !strings.Contains(text, "0% used") || !strings.Contains(text, "Free space") {
+		t.Errorf("moved to Gemini: %q", text)
+	}
+	count := func(chat *conversation, used int) {
+		if chat.run == nil {
+			chat.run = &chatRun{turn: &turn{home: ui, chat: chat, cfg: chat.Config}}
+		}
+		chat.run.turn.handle(uiEvent{"usage", used})
+	}
+	count(chat, window/2)
+	if text := footer(); !strings.Contains(text, "50% used") || !strings.Contains(text, "Conversation and tools") {
+		t.Errorf("Gemini counted: %q", text)
+	}
+
+	// The other chat's first turn, whose total came while it was not open.
+	count(other, agent.ModelContextWindow(claude)/4)
+	if text := footer(); !strings.Contains(text, "50% used") {
+		t.Errorf("another chat's count shows in this one: %q", text)
+	}
+	ui.openLocalChat(other)
+	ui.panel.openTodo()
+	if text := footer(); !strings.Contains(text, "25% used") || !strings.Contains(text, "Free space") {
+		t.Errorf("a running chat opened: %q", text)
+	}
+	if ui.contextUsed != agent.ModelContextWindow(claude)/4 {
+		t.Errorf("used %d", ui.contextUsed)
+	}
+}

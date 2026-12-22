@@ -45,7 +45,7 @@ type serverChat struct {
 	Cache    *agent.ContextCache `json:"contextCache,omitempty"`
 	// Compaction is the one interrupted, and the last ones made (#128).
 	Compaction *agent.CompactionState `json:"compaction,omitempty"`
-	// ContextUsage is Claude Code's last count of the window by category.
+	// ContextUsage is the CLI harness's last count of the window.
 	ContextUsage *agent.ContextUsage     `json:"contextUsage,omitempty"`
 	grants       *agent.PermissionGrants // what request_permissions granted, until the server stops
 	review       *agent.ReviewSession    // the Auto mode reviewer's conversation, until the server stops
@@ -766,9 +766,11 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		meta.Todo = append(meta.Todo, item)
 	}
 	meta.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
-	meta.Used = agent.HistoryEstimate(chat.History) + agent.ContextOverhead(chat.Config)
-	if chat.Config.Provider == "claudecode" && chat.ContextUsage != nil {
-		meta.Used = chat.ContextUsage.Used // Claude Code keeps its own history
+	usage := agent.ChatContextUsage(chat.Config, chat.History, chat.ContextUsage, server.classic)
+	if agent.CLIHarness(chat.Config.Provider) && usage != nil {
+		meta.Used = usage.Used // a CLI harness keeps its own history
+	} else {
+		meta.Used = agent.HistoryEstimate(chat.History) + agent.ContextOverhead(chat.Config)
 	}
 	if chat.run != nil {
 		meta.Label, meta.Mark, meta.Approval, meta.Question = chat.run.label, chat.run.mark, chat.run.approval, chat.run.question
@@ -786,7 +788,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		meta.Subchats = append(meta.Subchats, server.subchatInfoLocked(sub))
 	}
 	meta.ContextStatus = agent.TaskContextText(chat.Config, meta.Used, meta.Window, server.classic, meta.Mark)
-	meta.ContextUsage = agent.ChatContextUsage(chat.Config, chat.History, chat.ContextUsage, server.classic).Summary()
+	meta.ContextUsage = usage.Summary()
 	meta.Spent = server.usage.ChatSpend(server.prices, chat.ID)
 	return meta
 }
@@ -1273,9 +1275,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = server.addLocked(chat, value.(agent.ChatItem))
 	case "usage":
 		run.used = value.(int)
-		if chat.Config.Provider == "claudecode" { // its own count comes when the turn ends
-			chat.ContextUsage = chat.ContextUsage.At(run.used)
-		}
+		chat.ContextUsage = chat.ContextUsage.Counted(chat.Config, run.used)
 	case "context_usage":
 		usage := value.(agent.ContextUsage)
 		chat.ContextUsage = &usage

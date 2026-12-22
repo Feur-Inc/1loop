@@ -63,7 +63,7 @@ type conversation struct {
 	Cache   *agent.ContextCache `json:"contextCache,omitempty"`
 	// Compaction is the one interrupted, and the last ones made (#128).
 	Compaction *agent.CompactionState `json:"compaction,omitempty"`
-	// ContextUsage is Claude Code's last count of the window by category.
+	// ContextUsage is the CLI harness's last count of the window.
 	ContextUsage *agent.ContextUsage     `json:"contextUsage,omitempty"`
 	grants       *agent.PermissionGrants // what request_permissions granted, until 1loop closes
 	review       *agent.ReviewSession    // the Auto mode reviewer's conversation, until 1loop closes

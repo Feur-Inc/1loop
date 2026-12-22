@@ -36,4 +36,17 @@ func TestClaudeContextFollowsTheTurn(t *testing.T) {
 	chat.run = nil
 	server.mu.Unlock()
 	check("the turn is over", 98)
+	// Another harness does not take this count for its own.
+	server.mu.Lock()
+	chat.Config.Provider, chat.Config.Model = "antigravity", "gemini-4-neon"
+	server.mu.Unlock()
+	check("moved to Gemini", 0)
+	server.mu.Lock()
+	chat.run = run
+	server.mu.Unlock()
+	server.emit(chat, run, "usage", 5000)
+	check("Gemini counted", 5000)
+	server.mu.Lock()
+	chat.run = nil
+	server.mu.Unlock()
 }

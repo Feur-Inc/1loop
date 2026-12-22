@@ -115,6 +115,7 @@ type run struct {
 	done    chan struct{}
 	gen     uint64
 	why     string // "" for the user's; else "routine …", "summary"
+	asked   bool   // a run of its own the user started with a button
 	routine string
 	record  string // the memory record of the exchange
 	stream  string // the message being written
@@ -131,6 +132,7 @@ type queued struct {
 	text    string // for the model
 	message string // the user's message, when it is one
 	why     string
+	asked   bool // the user pressed its button
 	routine string
 	link    string
 }
@@ -599,7 +601,7 @@ func (e *Engine) next() {
 	q := e.queue[0]
 	e.queue = e.queue[1:]
 	ctx, cancel := context.WithCancel(e.ctx)
-	r := &run{cancel: cancel, done: make(chan struct{}), gen: e.generation, why: q.why, routine: q.routine, link: q.link}
+	r := &run{cancel: cancel, done: make(chan struct{}), gen: e.generation, why: q.why, asked: q.asked, routine: q.routine, link: q.link}
 	e.run = r
 	e.wait.Add(1)
 	e.mu.Unlock()

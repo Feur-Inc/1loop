@@ -1202,8 +1202,12 @@ func (s *linkScript) wake(text string) {
 	if do == "" {
 		do = "Tell the user what matters in it."
 	}
-	e.enqueue(queued{why: "the AutoLink " + s.link.Name + " saw something", link: s.link.ID,
-		text: fmt.Sprintf("[Your AutoLink %q woke you. What the user wants done then: %s]\nWhat it saw:\n%s", s.link.Name, do, untrusted("AutoLink's output", text))}, false)
+	asked, by := s.why == "you", ""
+	if asked {
+		by = " The user pressed the button that runs it now, and waits for the result."
+	}
+	e.enqueue(queued{why: "the AutoLink " + s.link.Name + " saw something", asked: asked, link: s.link.ID,
+		text: fmt.Sprintf("[Your AutoLink %q woke you.%s What the user wants done then: %s]\nWhat it saw:\n%s", s.link.Name, by, do, untrusted("AutoLink's output", text))}, false)
 }
 
 func (s *linkScript) github(ctx context.Context, method, path string, body json.RawMessage) (any, error) {

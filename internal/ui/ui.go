@@ -456,6 +456,7 @@ type tapRow struct {
 	pressAnim *fyne.Animation // its fade
 	sink      float32         // how far the row is pressed in, while the button is down
 	sinkAnim  *fyne.Animation
+	steady    bool    // its icon does not spring under the pointer (iconSprings)
 	pop       float32 // how much bigger a springing icon is drawn (iconSprings)
 	popAnim   *fyne.Animation
 }
@@ -871,7 +872,7 @@ func springCurve(t float32) float32 {
 // down as the pointer goes.
 func (row *tapRow) spring(in bool) {
 	amount, ok := iconSprings[row.icon]
-	if !ok {
+	if !ok || row.steady {
 		return
 	}
 	stopMotion(&row.popAnim)

@@ -662,6 +662,7 @@ func (ui *desktopUI) foldProject(project string, folded bool) {
 func (ui *desktopUI) sideActions() fyne.CanvasObject {
 	// They act on the pane with the focus, in a split window (panes.go).
 	ui.newChat = newRow("New chat", iconPlus, styleNav, func() { ui.focused().startNew() })
+	ui.newChat.steady = true // as Search and Add project below it
 	ui.newChat.trailing = ui.shortcutLabel(registry.ShortcutNewChat)
 	ui.searchRow = newRow("Search", iconSearch, styleNav, func() { ui.focused().search() })
 	ui.searchRow.trailing = ui.shortcutLabel(registry.ShortcutSearch)

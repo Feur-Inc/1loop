@@ -401,6 +401,10 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 	}
 	server.mu.Unlock()
 	results := make([]agent.AccountLimits, len(connections))
+	// The read goes on when the client leaves (the menu closed early): the
+	// next look at the limits has its numbers.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 35*time.Second)
+	defer cancel()
 	var wait sync.WaitGroup
 	for index, connection := range connections {
 		if !connection.Enabled {
@@ -417,7 +421,7 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			value, err := server.backend.ConnectionLimits(r.Context(), connection, keys[connection.ID])
+			value, err := server.backend.ConnectionLimits(ctx, connection, keys[connection.ID])
 			if err != nil {
 				value = agent.LimitsAfterError(cached[connection.ID], err) // last good numbers, and why they are old
 			} else {

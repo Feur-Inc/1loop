@@ -87,7 +87,7 @@ func (remote *remoteDesktop) modelMenu() {
 		for _, account := range accounts {
 			if account.ID == shown {
 				conn := agent.Connection{ID: account.ID, Name: account.Name, Provider: account.Provider}
-				strip.Objects = []fyne.CanvasObject{modelLimitsStrip(conn, remote.limits.of(account.ID), account.Problem)}
+				strip.Objects = []fyne.CanvasObject{modelLimitsStrip(conn, remote.limits.of(account.ID), account.Problem, false)}
 			}
 		}
 		strip.Refresh()

@@ -1122,6 +1122,7 @@ type sheet struct {
 	afterClose func()                    // runs once the sheet is gone (menu actions)
 	onKey      func(*fyne.KeyEvent) bool // optional: content-specific keys, true when handled
 	onRune     func(rune)                // optional: typed characters (the questions' number keys)
+	onShortcut func(fyne.Shortcut) bool  // optional: a shortcut of its own, true when handled
 	canvas     fyne.Canvas
 	progress   float32
 	anim       *fyne.Animation
@@ -1328,6 +1329,17 @@ func (dialog *sheet) FocusLost()   {}
 func (dialog *sheet) TypedRune(r rune) {
 	if dialog.onRune != nil {
 		dialog.onRune(r)
+	}
+}
+
+// TypedShortcut leaves the window's shortcuts to the window: it only gets
+// them when what has the focus takes none.
+func (dialog *sheet) TypedShortcut(s fyne.Shortcut) {
+	if dialog.onShortcut != nil && dialog.onShortcut(s) {
+		return
+	}
+	if window, ok := dialog.canvas.(fyne.Shortcutable); ok {
+		window.TypedShortcut(s)
 	}
 }
 

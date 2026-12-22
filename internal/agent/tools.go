@@ -578,8 +578,10 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 		if problem != nil {
 			return "", "", problem
 		}
-		if review && !backend.confirm(ctx, emit, title, preview) {
-			return "", "", fmt.Errorf("Command denied")
+		if review {
+			if answer := backend.confirmAnswer(ctx, emit, title, preview, nil); !answer.Allow {
+				return "", "", answer.denial("Command")
+			}
 		}
 		begin()
 		if args.Detach != nil && *args.Detach {

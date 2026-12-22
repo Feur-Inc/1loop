@@ -4,6 +4,12 @@ package ui
 
 import (
 	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/test"
 
 	"1loop/internal/agent"
 )
@@ -44,5 +50,34 @@ func TestReviewAnswer(t *testing.T) {
 	}
 	if answer := reviewAnswer(files, ""); answer.Allow || answer.Denied != nil {
 		t.Errorf("all refused: %+v", answer)
+	}
+}
+
+// Keys typed as a review opens belong to the message being written: they
+// reach the prompt, and neither approve nor deny.
+func TestReviewLeavesTypingToThePrompt(t *testing.T) {
+	test.NewTempApp(t)
+	var answers []agent.ApprovalAnswer
+	ui := &desktopUI{}
+	ui.prompt = newChatEntry()
+	window := test.NewTempWindow(t, ui.prompt)
+	view := newReviewView(ui, window, "Run command?", "/project\n\n$ make", nil, func(answer agent.ApprovalAnswer) { answers = append(answers, answer) })
+	window.SetContent(container.NewVBox(ui.prompt, view.view))
+	window.Canvas().Focus(view.keys)
+
+	enter := &desktop.CustomShortcut{KeyName: fyne.KeyReturn, Modifier: fyne.KeyModifierControl}
+	view.keys.TypedShortcut(enter)
+	view.keys.TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
+	if len(answers) != 0 {
+		t.Fatalf("answered as it opened: %+v", answers)
+	}
+	view.keys.TypedRune('h')
+	if window.Canvas().Focused() != ui.prompt || ui.prompt.Text != "h" {
+		t.Fatalf("the prompt has %q, focused %T", ui.prompt.Text, window.Canvas().Focused())
+	}
+	view.opened = time.Now().Add(-time.Second)
+	view.keys.TypedShortcut(enter)
+	if len(answers) != 1 || !answers[0].Allow {
+		t.Fatalf("Ctrl+Enter, once it is read: %+v", answers)
 	}
 }

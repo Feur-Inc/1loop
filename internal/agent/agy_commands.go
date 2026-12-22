@@ -9,6 +9,7 @@ package agent
 // the word to the model. 1loop compacts the conversation itself then.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -184,40 +185,45 @@ func agyCommands(ctx context.Context, dir string) ([]ClaudeCommand, error) {
 	if _, err := conn.call(ctx, "session/new", map[string]any{"cwd": dir, "mcpServers": []map[string]any{}}); err != nil {
 		return nil, err
 	}
-	// They come right after the session; an older agy lists none.
-	wait := time.NewTimer(5 * time.Second)
-	defer wait.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-wait.C:
-			return nil, nil
-		case update := <-conn.updates:
-			var envelope struct {
-				Update struct {
-					SessionUpdate     string `json:"sessionUpdate"`
-					AvailableCommands []struct {
-						Name        string `json:"name"`
-						Description string `json:"description"`
-						Input       *struct {
-							Hint string `json:"hint"`
-						} `json:"input"`
-					} `json:"availableCommands"`
-				} `json:"update"`
-			}
-			if json.Unmarshal(update.Params, &envelope) != nil || envelope.Update.SessionUpdate != "available_commands_update" {
-				continue
-			}
-			commands := []ClaudeCommand{}
-			for _, listed := range envelope.Update.AvailableCommands {
-				command := ClaudeCommand{Name: strings.TrimPrefix(listed.Name, "/"), Description: listed.Description}
-				if listed.Input != nil {
-					command.ArgumentHint = listed.Input.Hint
-				}
-				commands = append(commands, command)
-			}
-			return commands, nil
-		}
+	select { // they come right after the session; an older agy lists none
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(5 * time.Second):
+		return nil, nil
+	case commands := <-conn.commands:
+		return commands, nil
 	}
+}
+
+// agyListedCommands reads the commands out of the notification that lists
+// them.
+func agyListedCommands(message acpMessage) ([]ClaudeCommand, bool) {
+	const kind = "available_commands_update"
+	if !bytes.Contains(message.Params, []byte(kind)) {
+		return nil, false
+	}
+	var envelope struct {
+		Update struct {
+			SessionUpdate     string `json:"sessionUpdate"`
+			AvailableCommands []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Input       *struct {
+					Hint string `json:"hint"`
+				} `json:"input"`
+			} `json:"availableCommands"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(message.Params, &envelope) != nil || envelope.Update.SessionUpdate != kind {
+		return nil, false
+	}
+	commands := []ClaudeCommand{}
+	for _, listed := range envelope.Update.AvailableCommands {
+		command := ClaudeCommand{Name: strings.TrimPrefix(listed.Name, "/"), Description: listed.Description}
+		if listed.Input != nil {
+			command.ArgumentHint = listed.Input.Hint
+		}
+		commands = append(commands, command)
+	}
+	return commands, true
 }

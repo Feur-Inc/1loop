@@ -75,6 +75,7 @@ type acpConn struct {
 	readDone  chan struct{}
 	readErr   error
 	procDone  chan struct{}
+	commands  chan []ClaudeCommand // the session's commands, as agy lists them
 }
 
 func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
@@ -95,6 +96,7 @@ func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
 		quit:     make(chan struct{}),
 		readDone: make(chan struct{}),
 		procDone: make(chan struct{}),
+		commands: make(chan []ClaudeCommand, 1),
 	}
 	cmd.Stderr = &conn.stderr
 	cmd.Cancel = func() error {
@@ -133,6 +135,12 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		if json.Unmarshal(raw, &msg) != nil {
 			platform.Devf("agy", "acp unreadable line: %s", platform.DevText(string(raw), 160))
 			continue
+		}
+		if listed, ok := agyListedCommands(msg); ok {
+			select {
+			case c.commands <- listed:
+			default: // nobody reads them in a turn
+			}
 		}
 		switch {
 		case msg.Method != "" && len(msg.ID) > 0:

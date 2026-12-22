@@ -9,7 +9,7 @@ saved state, processes), on Linux and on Windows.
 
 Each check is PASS, FAIL or SKIP; the exit code is 1 when one failed. The
 captures and results.json are in --out. See README.md beside this file."""
-import argparse, io, json, pathlib, random, re, sys, time, traceback
+import argparse, contextlib, io, json, pathlib, random, re, sqlite3, sys, tempfile, time, traceback
 from PIL import Image, ImageChops, ImageStat
 
 import linux, windows
@@ -82,10 +82,38 @@ class Test:
         return self.done(name, answer, timeout)
 
     def state(self):
+        """The saved settings and chats: 1loop.db's, or state.json's before it."""
         for _ in range(5):
-            try: return json.loads(self.m.read("cfg/1loop/state.json") or b"{}")
-            except ValueError: time.sleep(.2)  # being written
+            try:
+                with self.database() as db:
+                    if not db: return json.loads(self.m.read("cfg/1loop/state.json") or b"{}")
+                    saved = {name: json.loads(value) for name, value in db.execute("SELECT name, value FROM documents WHERE document = 'settings'")}
+                    chats = {row: {"id": chat, "items": []} for row, chat in db.execute("SELECT id, chat FROM chats")}
+                    for row, value in db.execute("SELECT chat, value FROM chat_rows WHERE list = 'items' ORDER BY chat, position"): chats[row]["items"].append(json.loads(value))
+                    return {**saved, "chats": list(chats.values())}
+            except (ValueError, KeyError, sqlite3.Error): time.sleep(.2)  # being written
         return {}
+
+    def set(self, name, value):
+        """Changes a saved setting while 1loop is closed."""
+        with self.database() as db:
+            if db:
+                db.execute("INSERT OR REPLACE INTO documents VALUES ('settings', ?, ?)", (name, json.dumps(value))); db.commit()
+                db.execute("PRAGMA journal_mode = DELETE")  # all of it in the one file sent back
+                data = pathlib.Path(db.execute("PRAGMA database_list").fetchone()[2]).read_bytes()
+        if db: self.m.write("cfg/1loop/1loop.db", data)
+        else: self.m.write("cfg/1loop/state.json", json.dumps({**self.state(), name: value}).encode())
+
+    @contextlib.contextmanager
+    def database(self):
+        """A copy of 1loop's database, with what is only in its journal yet; None before there is one."""
+        with tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder, "1loop.db")
+            for end in ("-wal", ""):
+                data = self.m.read("cfg/1loop/1loop.db" + end)
+                if data: pathlib.Path(f"{file}{end}").write_bytes(data)
+            if not file.exists(): yield None; return
+            with contextlib.closing(sqlite3.connect(file)) as db: yield db
 
 
 # ---- the checks, in order: they share one running 1loop -----------------
@@ -238,7 +266,7 @@ def once(t):
 @check
 def approvals(t):
     """In Ask mode nothing is written before the user approves, and a refusal writes nothing."""
-    quit(t); state = t.state(); state["approvalMode"] = "approval"; t.m.write("cfg/1loop/state.json", json.dumps(state).encode()); start(t)
+    quit(t); t.set("approvalMode", "approval"); start(t)
     t.send("approve", [("edit_file", {"path": "asked.txt", "old_text": "", "new_text": "yes\n"}), "finished approve"]); time.sleep(3); t.shot("approval")
     ensure(t.m.read("proj/asked.txt") is None, "written before the approval")
     t.m.key("Ctrl+Enter"); t.done("approve", "finished approve"); ensure(t.m.read("proj/asked.txt") == b"yes\n", "approved, but not written")

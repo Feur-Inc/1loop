@@ -390,8 +390,8 @@ func compactHistory(ctx context.Context, cfg Config, messages []Message, usage i
 // the prompt): any real reduction is then accepted, rather than leaving the
 // context to overflow.
 func compactHistoryTo(ctx context.Context, cfg Config, messages []Message, usage int, focus string, force, relaxed bool, level int, reason string, emit emitter) ([]Message, int, bool) {
-	if CLIHarness(cfg.Provider) {
-		return nil, 0, false
+	if CLIHarness(cfg.Provider) && !(cfg.Provider == "antigravity" && reason == manualCompaction) {
+		return nil, 0, false // it compacts its own session (/compact in Antigravity: agy_commands.go)
 	}
 	if !force && !contextAt(cfg, usage, .4) {
 		return nil, 0, false
@@ -464,7 +464,13 @@ func compactHistoryTo(ctx context.Context, cfg Config, messages []Message, usage
 	}
 	if len(kept) == 0 {
 		summaryBudget := min(3072, max(256, available-recentBudget-64))
-		digest, err := summarizeConversation(ctx, cfg, head, focus, summaryBudget, emit)
+		var digest string
+		var err error
+		if cfg.Provider == "antigravity" {
+			digest, err = agySummary(ctx, cfg, head, compactionPrompt(focus, summaryBudget))
+		} else {
+			digest, err = summarizeConversation(ctx, cfg, head, focus, summaryBudget, emit)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return interrupted("stopped")

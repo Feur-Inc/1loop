@@ -19,7 +19,7 @@ func TestCommandOptions(t *testing.T) {
 		{Name: "logout"},
 		{Name: "my-command", ArgumentHint: "[file]"},
 	}}
-	options := commandOptions(info)
+	options := commandOptions("claudecode", info)
 	seen := map[string]commandOption{}
 	for _, option := range options {
 		if _, twice := seen[option.name]; twice {
@@ -59,7 +59,7 @@ func TestCommandMenuShowsAgainAfterADismissal(t *testing.T) {
 	ui, _ := perfWindow(t, 4)
 	ui.backend = &agent.App{}
 	ui.cfg.Provider = "claudecode"
-	ui.commandsErr = errors.New("not in this test") // no Claude Code is started
+	ui.commandsOf, ui.commandsErr = "claudecode", errors.New("not in this test") // no Claude Code is started
 	type_ := func(text string) {
 		ui.prompt.SetText(text)
 		ui.prompt.OnChanged(text)
@@ -78,5 +78,43 @@ func TestCommandMenuShowsAgainAfterADismissal(t *testing.T) {
 	type_("/")
 	if !shown() {
 		t.Fatal("/ after Escape at / and an empty composer shows no command menu")
+	}
+}
+
+// An Antigravity chat offers 1loop's commands and those agy lists, but no
+// sign-in, which agy only has in a terminal.
+func TestCommandOptionsAntigravity(t *testing.T) {
+	seen := map[string]bool{}
+	for _, option := range commandOptions("antigravity", agent.ClaudeInfo{Commands: []agent.ClaudeCommand{{Name: "plan"}, {Name: "usage"}, {Name: "goal"}}}) {
+		if seen[option.name] {
+			t.Errorf("/%s listed twice", option.name)
+		}
+		seen[option.name] = true
+	}
+	for _, name := range []string{"compact", "model", "status", "clear", "goal", "plan", "usage"} {
+		if !seen[name] {
+			t.Errorf("/%s is missing", name)
+		}
+	}
+	if seen["login"] {
+		t.Error("/login is offered but cannot work with Antigravity")
+	}
+}
+
+func TestSlashCommandsInAntigravityChat(t *testing.T) {
+	ui, _ := perfWindow(t, 4)
+	ui.backend = &agent.App{}
+	ui.cfg.Provider = "antigravity"
+	if !ui.commandsHere() {
+		t.Fatal("no slash commands in an Antigravity chat")
+	}
+	if len(ui.current.History) == 0 {
+		ui.current.History = []agent.Message{{Role: "user", Content: "hello"}}
+	}
+	if ui.slashCommand("compact", "") {
+		t.Error("/compact is not left to the turn")
+	}
+	if !ui.slashCommand("login", "") {
+		t.Error("/login goes to the model")
 	}
 }

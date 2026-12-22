@@ -277,11 +277,24 @@ func (c *acpConn) reply(id json.RawMessage, result any) {
 	_ = c.writeJSON(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+// acpPromptText puts what 1loop adds to a turn before the prompt, or after a
+// slash command: agy runs one only when it comes first.
+func acpPromptText(messageValue Message, preface string) string {
+	preface = quoteAgyCommands(preface)
+	if name, _ := agyCommand(messageValue); name == "" || preface == "" {
+		return preface + messageValue.Content
+	}
+	if agyAlone(messageValue) {
+		return strings.TrimSpace(messageValue.Content)
+	}
+	return strings.TrimSpace(messageValue.Content) + "\n\n" + strings.TrimSpace(preface)
+}
+
 // acpPromptBlocks converts a 1loop Message into ACP content blocks, using
 // native base64 image blocks when images are attached.
 func acpPromptBlocks(messageValue Message, preface string) []map[string]any {
 	var blocks []map[string]any
-	text := preface + messageValue.Content
+	text := acpPromptText(messageValue, preface)
 	if text == "" && len(messageValue.Images) == 0 {
 		text = " "
 	}
@@ -782,7 +795,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		if sessResp.SessionID != session {
 			session = sessResp.SessionID
-			emit("session", agySessionPrefix+session)
+			if !agyAlone(prompt) { // a new session that knows nothing of the chat is not kept
+				emit("session", agySessionPrefix+session)
+			}
 		}
 	} else {
 		emit("activity", Activity{State: "wait"})
@@ -865,7 +880,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	answered := false
 	defer func() {
 		emit("history", append([]Message(nil), messages...))
-		if answered && ctx.Err() == nil {
+		if answered && ctx.Err() == nil && !agyAlone(prompt) { // it does not take the context 1loop adds
 			emit("session_synced", nil)
 		}
 	}()
@@ -1281,7 +1296,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	if !answered && ctx.Err() == nil {
 		return fmt.Errorf("Antigravity stopped without answering")
 	}
-	if ctx.Err() == nil && answered && keep && session != "" {
+	if ctx.Err() == nil && answered && keep && session != "" && (resumed || !agyAlone(prompt)) {
 		parked = &agyParkedProcess{
 			key:                  processKey,
 			session:              session,

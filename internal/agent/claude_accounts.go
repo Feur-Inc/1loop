@@ -269,6 +269,10 @@ func (cfg *Config) SyncClaudeSession(n int) {
 	}
 }
 
+// ResetSession forgets the active session, not those of other logins: the
+// next turn opens a new one.
+func (cfg *Config) ResetSession() { cfg.Session, cfg.SessionMark = "", 0 }
+
 // InheritSession takes the chat's Claude Code sessions from another
 // configuration of the same chat.
 func (cfg *Config) InheritSession(from Config) {

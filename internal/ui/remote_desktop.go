@@ -277,6 +277,7 @@ type remoteDesktop struct {
 	approvalMode     string
 	autoMode         bool
 	namingModel      *agent.NamingModel       // the server's chat naming model
+	autoResume       *agent.AutoResume        // what a rate limit does on it, nil until it is first saved
 	chatGPTSignIn    bool                     // it signs a ChatGPT account in with this computer's browser (remote_chatgpt.go)
 	convs            map[string]*conversation // the server's chats as this window shows them
 	fileAttachments  []agent.FileAttachment

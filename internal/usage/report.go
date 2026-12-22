@@ -103,6 +103,8 @@ type Report struct {
 	// Limits are the subscriptions' usage windows and their pace (limits.go),
 	// whatever the period: they are about now.
 	Limits []Limit `json:"limits,omitempty"`
+	// AllLimits are those of every account added together, with several.
+	AllLimits []AllLimit `json:"allLimits,omitempty"`
 }
 
 // Names gives what the ledger keeps by id a name: a chat's title, a

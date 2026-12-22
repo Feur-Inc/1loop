@@ -70,16 +70,18 @@ data class UsageLimit(
     val advice: String, val budget: String, val resetText: String, val days: List<UsageLimitDay>,
 ) {
     companion object {
-        private fun time(text: String?): Long? =
+        internal fun time(text: String?): Long? =
             if (text.isNullOrEmpty()) null else runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
 
+        internal fun points(points: org.json.JSONArray?): List<Pair<Long, Double>> =
+            (0 until (points?.length() ?: 0)).mapNotNull { i -> points!!.getJSONObject(i).let { p -> time(p.optString("t"))?.let { it to p.optDouble("left", 0.0) } } }
+
         fun from(o: JSONObject): UsageLimit {
-            val points = o.optJSONArray("points")
             return UsageLimit(
                 o.optString("connection"), o.optString("name"), o.optString("window"), o.optDouble("hours", 0.0),
                 time(o.optString("start")) ?: 0, time(o.optString("reset")) ?: 0, time(o.optString("checked")) ?: 0,
                 o.optDouble("left", 0.0), o.optDouble("even", 0.0), o.optDouble("leftAtReset", 0.0), time(o.optString("emptyAt")),
-                (0 until (points?.length() ?: 0)).mapNotNull { i -> points!!.getJSONObject(i).let { p -> time(p.optString("t"))?.let { it to p.optDouble("left", 0.0) } } },
+                points(o.optJSONArray("points")),
                 o.optString("title"), o.optString("status"), o.optString("statusText"), o.optString("advice"), o.optString("budget"), o.optString("resetText"),
                 o.optJSONArray("days").let { a ->
                     (0 until (a?.length() ?: 0)).map { i ->
@@ -91,6 +93,32 @@ data class UsageLimit(
     }
 }
 
+/** Every account's windows of one length added together, on 100% for each account (usage.AllLimit). */
+data class UsageAllLimit(
+    val limit: UsageLimit, // its words and bounds, as one account's
+    val total: Double, val nextName: String, val recorded: List<Pair<Long, Double>>, val forecast: List<Pair<Long, Double>>,
+    val evenPace: List<Pair<Long, Double>>, val accounts: List<UsageAllAccount>,
+) {
+    companion object {
+        fun from(o: JSONObject): UsageAllLimit {
+            val base = UsageLimit.from(o)
+            val now = UsageLimit.time(o.optString("now")) ?: 0
+            return UsageAllLimit(
+                base.copy(reset = UsageLimit.time(o.optString("end")) ?: 0, checked = now),
+                o.optDouble("total", 100.0), o.optString("nextName"),
+                UsageLimit.points(o.optJSONArray("recorded")), UsageLimit.points(o.optJSONArray("forecast")), UsageLimit.points(o.optJSONArray("evenPace")),
+                o.optJSONArray("accounts").let { a ->
+                    (0 until (a?.length() ?: 0)).map { i ->
+                        a!!.getJSONObject(i).let { UsageAllAccount(it.optString("name"), it.optDouble("left", 0.0), it.optDouble("even", 0.0), it.optString("status"), it.optString("resetText")) }
+                    }
+                },
+            )
+        }
+    }
+}
+
+data class UsageAllAccount(val name: String, val left: Double, val even: Double, val status: String, val resetText: String)
+
 /** One calendar day of a window: used, an even share, and the most to use for it to last (usage.LimitDay). */
 data class UsageLimitDay(val label: String, val used: Double, val even: Double, val plan: Double, val today: Boolean, val ahead: Boolean)
 
@@ -98,7 +126,7 @@ data class UsageReport(
     val period: String, val offset: Int, val group: String, val label: String, val from: String, val to: String,
     val totals: UsageTotals, val rows: List<UsageRow>, val days: List<Pair<String, Double>>, val dayTokens: List<Long>,
     val compareLabel: String?, val compare: UsageTotals?, val paceSpent: Double, val paceProjected: Double, val paceDay: Int, val paceDays: Int,
-    val pricesAsOf: String, val limits: List<UsageLimit>,
+    val pricesAsOf: String, val limits: List<UsageLimit>, val allLimits: List<UsageAllLimit>,
 ) {
     companion object {
         fun from(o: JSONObject): UsageReport {
@@ -118,6 +146,7 @@ data class UsageReport(
                 pace?.optDouble("spent", 0.0) ?: 0.0, pace?.optDouble("projected", 0.0) ?: 0.0, pace?.optInt("day") ?: 0, pace?.optInt("days") ?: 0,
                 o.optString("pricesAsOf"),
                 o.optJSONArray("limits").let { a -> (0 until (a?.length() ?: 0)).map { i -> UsageLimit.from(a!!.getJSONObject(i)) } },
+                o.optJSONArray("allLimits").let { a -> (0 until (a?.length() ?: 0)).map { i -> UsageAllLimit.from(a!!.getJSONObject(i)) } },
             )
         }
     }
@@ -337,6 +366,8 @@ fun UsageScreen(app: RemoteApp, onBack: () -> Unit) {
             val limits = report?.limits.orEmpty()
             if (chat == null && limits.isNotEmpty()) {
                 val accounts = limits.groupBy { it.connection }
+                val all = report?.allLimits.orEmpty() // none from a computer too old to add them
+                val together = all.isNotEmpty() && (account.isEmpty() || account == ALL_ACCOUNTS)
                 val shownAccount = account.takeIf { it in accounts } ?: accounts.keys.first()
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -346,10 +377,12 @@ fun UsageScreen(app: RemoteApp, onBack: () -> Unit) {
                 }
                 if (accounts.size > 1) item {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((id, windows) in accounts) Chip(windows.first().name.ifEmpty { "Subscription" }, id == shownAccount) { account = id }
+                        if (all.isNotEmpty()) Chip("All", together) { account = ALL_ACCOUNTS }
+                        for ((id, windows) in accounts) Chip(windows.first().name.ifEmpty { "Subscription" }, !together && id == shownAccount) { account = id }
                     }
                 }
-                item(key = "limits/$shownAccount") { LimitsCard(accounts.getValue(shownAccount)) }
+                if (together) item(key = "limits/all") { AllLimitsCard(all) }
+                else item(key = "limits/$shownAccount") { LimitsCard(accounts.getValue(shownAccount)) }
             }
             if (chat == null) item { Text("Spend", style = Type.title.copy(fontSize = 15.sp), modifier = Modifier.padding(top = if (limits.isEmpty()) 0.dp else 8.dp)) }
             if (chat == null) item {
@@ -812,6 +845,45 @@ private fun LimitsCard(windows: List<UsageLimit>) {
     }
 }
 
+/** The tab of every account's limits added together. */
+private const val ALL_ACCOUNTS = "all"
+
+/** Every account's windows added, one chart per length, then each account's part (the desktop's allLimitsCard). */
+@Composable
+private fun AllLimitsCard(all: List<UsageAllLimit>) {
+    UsageCard {
+        Text("All accounts", style = Type.body.copy(fontWeight = FontWeight.SemiBold))
+        all.forEachIndexed { i, one ->
+            val limit = one.limit
+            if (i > 0) Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(Palette.borderSoft))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(limit.title, style = Type.body, modifier = Modifier.weight(1f))
+                    StatusPill(limit)
+                }
+                if (limit.hours >= 24) {
+                    val reset = limit.resetText.split(" · ")
+                    Tiles(listOf(
+                        { m -> StatTile("Left", percent(limit.left), "of " + percent(one.total), if (limit.status == "out") Palette.danger else Palette.text, m) },
+                        { m -> StatTile("Even pace", percent(limit.even), "where an even pace would be", modifier = m) },
+                        { m -> StatTile("To last until the resets", limit.budget, "at most", modifier = m) },
+                        { m -> StatTile("Next reset", reset.first(), one.nextName + (reset.getOrNull(1)?.let { " · $it" } ?: ""), modifier = m) },
+                    ))
+                    PaceChart(limit, one)
+                } else LeftBar(limit.left / one.total * 100, limit.even / one.total * 100, statusInk(limit.status), Modifier.fillMaxWidth())
+                Text(limit.advice, style = Type.small.copy(color = Palette.textSoft))
+                for (part in one.accounts) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row {
+                        Text(part.name, style = Type.small.copy(color = Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(percent(part.left) + " left · " + part.resetText, style = Type.caption.copy(color = Palette.muted))
+                    }
+                    LeftBar(part.left, part.even, statusInk(part.status), Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun LimitPace(limit: UsageLimit) {
     var byDay by rememberSaveable(limit.connection + "/" + limit.window) { mutableStateOf(false) }
@@ -854,9 +926,9 @@ private fun LimitLine(limit: UsageLimit) {
     }
 }
 
-/** The window from its start to its reset, on 0–100%: the readings, where the pace leads, and the even pace (the desktop's paceChart). */
+/** The window from its start to its reset, on 0–100%: the readings, where the pace leads, and the even pace (the desktop's paceChart); [all] draws every account's instead, on 100% for each. */
 @Composable
-private fun PaceChart(limit: UsageLimit) {
+private fun PaceChart(limit: UsageLimit, all: UsageAllLimit? = null) {
     val ink = statusInk(limit.status)
     val grid = Palette.borderSoft
     val faint = Palette.faint
@@ -866,11 +938,12 @@ private fun PaceChart(limit: UsageLimit) {
     val small = Type.caption.copy(color = faint, fontSize = 10.sp)
     val nowStyle = Type.caption.copy(color = Palette.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
     val now = remember(limit) { System.currentTimeMillis() }
+    val scale = all?.total ?: 100.0
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             LegendKey("Recorded", ink, false)
             LegendKey("Forecast", ink, true)
-            LegendKey("To last", planInk, true)
+            if (all == null) LegendKey("To last", planInk, true)
             LegendKey("Even pace", faint, true)
         }
         Canvas(Modifier.fillMaxWidth().height(180.dp)) {
@@ -881,16 +954,16 @@ private fun PaceChart(limit: UsageLimit) {
             val plotH = size.height - top - bottom
             val total = (limit.reset - limit.start).toFloat().coerceAtLeast(1f)
             fun x(at: Long) = axis + plotW * ((at - limit.start) / total).coerceIn(0f, 1f)
-            fun y(left: Double) = top + plotH * (1f - (left / 100).toFloat().coerceIn(0f, 1f))
+            fun y(left: Double) = top + plotH * (1f - (left / scale).toFloat().coerceIn(0f, 1f))
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
-            for (value in listOf(100.0, 75.0, 50.0, 25.0, 0.0)) {
+            for (value in listOf(1.0, 0.75, 0.5, 0.25, 0.0).map { it * scale }) {
                 drawLine(grid, Offset(axis, y(value)), Offset(axis + plotW, y(value)), 1.dp.toPx())
                 val label = measurer.measure(percent(value), small)
                 drawText(label, topLeft = Offset(axis - 6.dp.toPx() - label.size.width, y(value) - label.size.height / 2f))
             }
             // A day's name at each midnight inside the window, at most eight.
             val zone = java.time.ZoneId.systemDefault()
-            val step = maxOf(1L, kotlin.math.ceil(limit.hours / 24 / 8).toLong())
+            val step = maxOf(1L, kotlin.math.ceil((limit.reset - limit.start) / 86_400_000.0 / 8).toLong())
             var midnight = java.time.Instant.ofEpochMilli(limit.start).atZone(zone).toLocalDate().plusDays(1)
             while (true) {
                 val at = midnight.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -899,12 +972,21 @@ private fun PaceChart(limit: UsageLimit) {
                 drawText(label, topLeft = Offset(x(at) - label.size.width / 2f, top + plotH + 4.dp.toPx()))
                 midnight = midnight.plusDays(step)
             }
-            drawLine(faint, Offset(x(limit.start), y(100.0)), Offset(x(limit.reset), y(0.0)), 1.5.dp.toPx(), pathEffect = dash)
+            fun line(points: List<Pair<Long, Double>>, ink: Color, width: Float, dashed: Boolean) = points.zipWithNext().forEach { (a, b) ->
+                drawLine(ink, Offset(x(a.first), y(a.second)), Offset(x(b.first), y(b.second)), width, pathEffect = if (dashed) dash else null, cap = if (dashed) androidx.compose.ui.graphics.StrokeCap.Butt else androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            if (all != null) {
+                line(all.evenPace, faint, 1.5.dp.toPx(), true)
+                line(all.forecast, ink, 2.dp.toPx(), true)
+                line(all.recorded, ink, 2.5.dp.toPx(), false)
+            } else drawLine(faint, Offset(x(limit.start), y(100.0)), Offset(x(limit.reset), y(0.0)), 1.5.dp.toPx(), pathEffect = dash)
             limit.points.zipWithNext().forEach { (a, b) -> drawLine(ink, Offset(x(a.first), y(a.second)), Offset(x(b.first), y(b.second)), 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round) }
             val from = Offset(x(limit.checked), y(limit.left))
-            val end = limit.emptyAt?.let { Offset(x(it), y(0.0)) } ?: Offset(x(limit.reset), y(limit.leftAtReset))
-            drawLine(ink, from, end, 2.dp.toPx(), pathEffect = dash)
-            drawLine(planInk, from, Offset(x(limit.reset), y(0.0)), 1.5.dp.toPx(), pathEffect = dash) // the even pace from now that lasts exactly
+            if (all == null) {
+                val end = limit.emptyAt?.let { Offset(x(it), y(0.0)) } ?: Offset(x(limit.reset), y(limit.leftAtReset))
+                drawLine(ink, from, end, 2.dp.toPx(), pathEffect = dash)
+                drawLine(planInk, from, Offset(x(limit.reset), y(0.0)), 1.5.dp.toPx(), pathEffect = dash) // the even pace from now that lasts exactly
+            }
             val nowX = x(now)
             drawLine(nowInk, Offset(nowX, top - 2.dp.toPx()), Offset(nowX, top + plotH), 1.dp.toPx())
             val nowLabel = measurer.measure("Now", nowStyle)

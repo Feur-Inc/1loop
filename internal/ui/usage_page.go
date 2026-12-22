@@ -61,8 +61,9 @@ func (ui *desktopUI) usageSource() usageSource {
 type localUsage struct{ ui *desktopUI }
 
 func (local localUsage) report(_ context.Context, query usage.Query) (usage.Report, error) {
-	report := usage.Build(local.ui.usage, local.ui.prices, local.ui.usageNames, query, time.Now())
-	report.HideLimits(local.ui.accountDisabled)
+	now := time.Now()
+	report := usage.Build(local.ui.usage, local.ui.prices, local.ui.usageNames, query, now)
+	report.HideLimits(local.ui.accountDisabled, now)
 	return report, nil
 }
 
@@ -253,7 +254,7 @@ func (page *usagePage) show(report usage.Report) {
 		page.ui.usageAccount = connection
 		page.show(report)
 	}
-	if limits := limitsSection(report.Limits, page.ui.usageAccount, choose); limits != nil {
+	if limits := limitsSection(report.Limits, report.AllLimits, page.ui.usageAccount, choose); limits != nil {
 		page.body.Add(limits)
 	}
 	page.body.Objects = append(page.body.Objects,

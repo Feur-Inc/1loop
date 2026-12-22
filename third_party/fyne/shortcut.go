@@ -24,6 +24,13 @@ func (sh *ShortcutHandler) AddShortcut(shortcut Shortcut, handler func(shortcut 
 	sh.entry.Store(shortcut.ShortcutName(), handler)
 }
 
+// HasShortcut says whether a handler is registered for the shortcut.
+// Added by 1loop.
+func (sh *ShortcutHandler) HasShortcut(shortcut Shortcut) bool {
+	_, ok := sh.entry.Load(shortcut.ShortcutName())
+	return ok
+}
+
 // RemoveShortcut removes a registered shortcut
 func (sh *ShortcutHandler) RemoveShortcut(shortcut Shortcut) {
 	sh.entry.Delete(shortcut.ShortcutName())

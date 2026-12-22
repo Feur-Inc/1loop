@@ -10,6 +10,9 @@ import (
 func (w *window) setDarkMode() {
 }
 
+// shiftedChar: charMods hears it instead (1loop).
+func shiftedChar(int) rune { return 0 }
+
 func (w *window) computeCanvasSize(width, height int) fyne.Size {
 	return fyne.NewSize(scale.ToFyneCoordinate(w.canvas, width), scale.ToFyneCoordinate(w.canvas, height))
 }

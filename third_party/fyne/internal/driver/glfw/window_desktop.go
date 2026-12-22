@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -107,6 +108,7 @@ type window struct {
 	onClosed           func()
 	onCloseIntercepted func()
 
+	shiftedKey              fyne.KeyName // 1loop: the last key pressed (shiftedShortcut)
 	menuTogglePending       fyne.KeyName
 	menuDeactivationPending fyne.KeyName
 
@@ -731,6 +733,39 @@ func (w *window) keyPressed(_ *glfw.Window, key glfw.Key, scancode int, action g
 	keyASCII := convertASCII(key)
 
 	w.processKeyPressed(keyName, keyASCII, scancode, keyAction, keyDesktopModifier)
+
+	// 1loop: see shiftedShortcut. Elsewhere charMods, which follows, tells
+	// the character; Windows sends none while Ctrl is held.
+	w.shiftedKey = keyName
+	if keyAction != release {
+		if char := shiftedChar(scancode); char != 0 {
+			w.shiftedShortcut(char, keyDesktopModifier)
+		}
+	}
+}
+
+// charMods hears the character of a key with its modifiers (1loop).
+func (w *window) charMods(_ *glfw.Window, char rune, mods glfw.ModifierKey) {
+	if runtime.GOOS != "windows" {
+		w.shiftedShortcut(char, desktopModifier(mods))
+	}
+}
+
+// shiftedShortcut runs the shortcut of a character the keyboard layout gives
+// with Shift (1loop). On a French keyboard "." is Shift+";": Ctrl+"." comes
+// as Ctrl+Shift+";", which no shortcut has. A shortcut the window has for the
+// keys as they came keeps them.
+func (w *window) shiftedShortcut(char rune, modifier fyne.KeyModifier) {
+	others := modifier &^ fyne.KeyModifierShift
+	if modifier&fyne.KeyModifierShift == 0 || others == 0 ||
+		!unicode.IsPrint(char) || unicode.IsLetter(char) || unicode.IsSpace(char) {
+		return
+	}
+	pressed := &desktop.CustomShortcut{KeyName: w.shiftedKey, Modifier: modifier}
+	meant := &desktop.CustomShortcut{KeyName: fyne.KeyName(string(char)), Modifier: others}
+	if !w.canvas.HasShortcut(pressed) && w.canvas.HasShortcut(meant) {
+		w.triggersShortcut(meant.KeyName, fyne.KeyUnknown, others)
+	}
 }
 
 func desktopModifier(mods glfw.ModifierKey) fyne.KeyModifier {
@@ -897,6 +932,7 @@ func (w *window) create() {
 	win.SetScrollCallback(w.mouseScrolled)
 	win.SetKeyCallback(w.keyPressed)
 	win.SetCharCallback(w.charInput)
+	win.SetCharModsCallback(w.charMods) // 1loop: shiftedShortcut
 	win.SetFocusCallback(w.focused)
 	win.SetIconifyCallback(w.iconify) // 1loop: InFront
 

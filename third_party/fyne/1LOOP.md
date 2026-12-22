@@ -62,6 +62,12 @@ shows every change.
   (processKeyPressed, #577): `desktop.OnKeyDown` hears every key pressed in
   a window before the focused object, and can keep it from it: Escape
   cancels a drag whatever has the focus.
+- `internal/driver/glfw/window_desktop.go` (shiftedShortcut),
+  `window_windows.go` (shiftedChar), `shortcut.go` and
+  `internal/driver/common/canvas.go` (HasShortcut): a shortcut on a sign
+  the keyboard layout gives with Shift runs with the keys that type it:
+  Ctrl+"." is Ctrl+Shift+";" on a French keyboard. Fyne names a key by its
+  character without Shift.
 - `internal/driver/glfw/window.go` (Resize), `window_desktop.go`,
   `window_wasm.go`: a window is never sized larger than the work area of
   its screen (glfw's work area, the screen less its panels), or than nine

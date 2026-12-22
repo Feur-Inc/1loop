@@ -3,6 +3,7 @@ package glfw
 import (
 	"runtime"
 	"syscall"
+	"unicode"
 	"unsafe"
 
 	"fyne.io/fyne/v2"
@@ -32,6 +33,35 @@ func (w *window) setDarkMode() {
 			fyne.LogError("Failed to set dark mode", err)
 		}
 	}
+}
+
+var (
+	mapVirtualKey = user32.NewProc("MapVirtualKeyW")
+	vkKeyScan     = user32.NewProc("VkKeyScanW")
+)
+
+// shiftedChar is the ASCII digit or sign a key gives with Shift on the
+// user's keyboard layout, or 0 (1loop). It asks which key gives each one:
+// ToUnicode, which answers directly, disturbs the dead keys being typed.
+func shiftedChar(scancode int) rune {
+	const scancodeToKey, shiftOnly = 3, 1 // MAPVK_VSC_TO_VK_EX, VkKeyScan's shift state
+	if scancode&0x100 != 0 {
+		scancode = scancode&0xff | 0xe000 // GLFW's extended keys
+	}
+	key, _, _ := mapVirtualKey.Call(uintptr(scancode), scancodeToKey)
+	if key == 0 {
+		return 0
+	}
+	for char := '!'; char <= '~'; char++ {
+		if unicode.IsLetter(char) {
+			continue
+		}
+		scan, _, _ := vkKeyScan.Call(uintptr(char))
+		if scan&0xffff == shiftOnly<<8|key&0xff {
+			return char
+		}
+	}
+	return 0
 }
 
 func isDark() bool {

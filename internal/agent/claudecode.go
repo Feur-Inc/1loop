@@ -1358,7 +1358,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				messages = append(messages, Message{Role: "assistant", ToolCalls: []ToolCall{call}},
 					Message{Role: "tool", ToolCallID: b.ToolUseID, Content: inputToolOutput(cfg, p.outcome), Images: p.outcome.Images})
 				messages = slimHistoryImages(messages, 4)
-				emit("tool_result", p.outcome)
+				status.toolDone(p.outcome)
 				start() // the next ones in Claude Code's queue, if any
 			}
 			// The result shows Claude Code the text written, not that it is

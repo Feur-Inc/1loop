@@ -27,6 +27,7 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/platform"
 )
 
 // Chat is a conversation as it travels between engines.
@@ -248,7 +249,9 @@ func ScanFiles(root string) (map[string]FileState, error) {
 		return nil
 	}
 	if info, err := os.Stat(filepath.Join(root, ".git")); err == nil && info.IsDir() {
-		out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+		list := exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+		platform.HideConsole(list)
+		out, err := list.Output()
 		if err == nil {
 			for _, name := range strings.Split(string(out), "\x00") {
 				if err := add(name); err != nil {

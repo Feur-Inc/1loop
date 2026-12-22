@@ -23,6 +23,9 @@ func PrepareProcess(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 func PrepareComputerProcess(command *exec.Cmd) { PrepareProcess(command) }
+
+// HideConsole matters on Windows only.
+func HideConsole(*exec.Cmd) {}
 func KillProcessTree(command *exec.Cmd) error {
 	return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 }

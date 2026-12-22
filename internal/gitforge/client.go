@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"1loop/internal/platform"
 )
 
 // Repo is a normalized repository summary across all supported Git servers.
@@ -844,6 +846,7 @@ func (s Server) gitConfigEnv(target string) []string {
 
 func (s Server) gitRun(ctx context.Context, dir, target string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	platform.HideConsole(cmd)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.Env = append(cmd.Env, s.gitConfigEnv(target)...)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 
@@ -219,6 +220,11 @@ func TestServerChatPlaceholderUntilItsItems(t *testing.T) {
 	remote.openChat("c2")
 	if !ui.chatWaitView.Visible() || len(ui.transcript.Objects) != 0 {
 		t.Fatalf("opening a chat not read yet: placeholder %v, %d rows shown", ui.chatWaitView.Visible(), len(ui.transcript.Objects))
+	}
+	for _, object := range ui.chatWaitView.Objects { // it hid the theme's background (#790)
+		if _, painted := object.(*canvas.Rectangle); painted {
+			t.Fatal("the placeholder paints over the theme's background")
+		}
 	}
 	remote.chatCache("c2").reading = true
 	remote.applyRead("c2", remoteChatRead{changed: true, seq: 2, items: []remoteapi.Item{{ID: "u2", Kind: "user", Text: "the second"}}, meta: remoteapi.Meta{Chat: "c2"}})

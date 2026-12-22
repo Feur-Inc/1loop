@@ -114,17 +114,22 @@ func (panel *toolPanel) browserTabAttached(chat *conversation, info browser.Info
 				return
 			}
 			state := panel.stateOf(view.chat)
-			tabs := state.tabs
+			tabs, active := state.tabs, state.active
 			if view.chat == panel.owner {
-				tabs = panel.tabs
+				tabs, active = panel.tabs, panel.active
 			}
+			// It comes in front only of the page that opened it: a click of the
+			// model behind another tab must not take the user off that tab.
+			front := active >= 0 && active < len(tabs) && tabs[active].browser == page
 			tab := panel.browserTabAttached(view.chat, browser.Info{URL: url, Adaptive: true}, tabs, id)
 			tabs = append(tabs, tab)
-			state.tabs, state.active, state.open = tabs, len(tabs)-1, true
+			if front {
+				active = len(tabs) - 1
+			}
+			state.tabs, state.active = tabs, active
 			if view.chat == panel.owner {
-				panel.tabs, panel.active = tabs, len(tabs)-1
+				panel.tabs, panel.active = tabs, active
 				panel.render()
-				panel.unfold()
 			}
 			panel.ui.save()
 		})

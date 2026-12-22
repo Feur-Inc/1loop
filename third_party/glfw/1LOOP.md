@@ -53,6 +53,12 @@ untouched upstream copy, so `git diff` against it shows every change.
   `glfwSetWaylandPrimarySelection` offers text as the primary selection
   (what a middle click pastes), with the serial of the last input. The
   offers of other programs are only released: nothing reads them.
+- `glfw/src/x11_window.c`, `include/GLFW/glfw3native.h`,
+  `native_linbsd_x11.go`: an X error while answering another program that
+  asks for the clipboard is ignored. When that program had stopped waiting
+  and destroyed its window, Xlib ended 1loop's process (`BadWindow`). The new
+  native function `glfwOwnsX11Clipboard` tells whether GLFW holds the
+  clipboard.
 - `glfw_tree_rebuild.go`: `upstreamTreeSHA` is the git tree of `glfw/` after
   the changes above, so that a build cache made before it compiles the C
   sources again (Go does not hash them).

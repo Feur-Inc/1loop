@@ -27,6 +27,7 @@ type BackgroundTaskInfo struct {
 	Command  string    `json:"command"`
 	Running  bool      `json:"running"`
 	Stopped  bool      `json:"stopped,omitempty"` // ended by Stop
+	ByModel  bool      `json:"byModel,omitempty"` // the model asked for it
 	ExitCode int       `json:"exitCode"`
 	Started  time.Time `json:"started"`
 	Ended    time.Time `json:"ended,omitempty"`
@@ -215,7 +216,9 @@ func (tasks *BackgroundTasks) find(id string) *backgroundTask {
 }
 
 // Stop ends a running task and everything it started.
-func (tasks *BackgroundTasks) Stop(id string) bool {
+func (tasks *BackgroundTasks) Stop(id string) bool { return tasks.stop(id, false) }
+
+func (tasks *BackgroundTasks) stop(id string, byModel bool) bool {
 	if tasks == nil {
 		return false
 	}
@@ -223,7 +226,7 @@ func (tasks *BackgroundTasks) Stop(id string) bool {
 	task := tasks.find(id)
 	running := task != nil && task.info.Running
 	if running {
-		task.info.Stopped = true
+		task.info.Stopped, task.info.ByModel = true, byModel
 	}
 	tasks.mu.Unlock()
 	if running {
@@ -254,6 +257,9 @@ func WakeMessage(info BackgroundTaskInfo, output string) Message {
 	ended := fmt.Sprintf("exited with code %d", info.ExitCode)
 	if info.Stopped {
 		ended = "was stopped by the user"
+		if info.ByModel {
+			ended = "was stopped, as you asked,"
+		}
 	}
 	return Message{Role: "user", Internal: true, Content: fmt.Sprintf("[Background task %s %s after %s]\n$ %s\n%s",
 		info.ID, ended, info.Ended.Sub(info.Started).Round(time.Second), info.Command, strings.TrimSpace(output))}
@@ -377,7 +383,7 @@ func backgroundTool(ctx context.Context, tasks *BackgroundTasks, arguments strin
 		}
 		return read(), nil
 	case "stop":
-		if !tasks.Stop(*args.ID) {
+		if !tasks.stop(*args.ID, true) {
 			return "Task " + *args.ID + " was not running.", nil
 		}
 		return "Stopping task " + *args.ID + ".", nil

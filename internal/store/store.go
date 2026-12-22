@@ -72,6 +72,10 @@ type DB struct {
 
 // Open opens the database at path, or makes it.
 func Open(path string) (*DB, error) {
+	path, err := filepath.Abs(path) // SQLite is given a URL below, which starts from the root
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}

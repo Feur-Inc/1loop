@@ -416,6 +416,9 @@ GLFWAPI void glfwSetX11SelectionString(const char* string);
  *  @ingroup native
  */
 GLFWAPI const char* glfwGetX11SelectionString(void);
+/* 1loop: whether the device that last scrolled is a touchpad: X11 reports
+ * its scroll as a mouse wheel's. */
+GLFWAPI int glfwX11ScrollIsTouchpad(void);
 #endif
 
 #if defined(GLFW_EXPOSE_NATIVE_GLX)
@@ -478,6 +481,9 @@ GLFWAPI int glfwReceiveWaylandClipboard(const char* mimeType, int fd);
 /* 1loop: offers text as the primary selection (a middle click pastes it);
  * GLFW_FALSE when the compositor has none. */
 GLFWAPI int glfwSetWaylandPrimarySelection(const char* string);
+/* 1loop: during the scroll callback, the notches of a mouse wheel it stands
+ * for; GLFW_FALSE for a touchpad. */
+GLFWAPI int glfwGetWaylandScrollNotches(double* x, double* y);
 
 /*! @brief Returns the `struct wl_output*` of the specified monitor.
  *

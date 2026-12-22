@@ -75,9 +75,9 @@ func TestSideScrollKeepsTheSidewaysMotionItCanMake(t *testing.T) {
 	}
 }
 
-// Without the display saying when fingers lift (X11, Windows, macOS), each
-// wheel notch moves the content by its distance as it arrives, so the
-// content's speed is the spin's, and nothing moves after the last notch.
+// Where the display does not tell a wheel from a touchpad (macOS, the
+// browser), each event moves the content by its distance as it arrives, and
+// nothing moves after the last one.
 func TestWheelFollowsTheSpinAndStopsWithIt(t *testing.T) {
 	if _, told := scrollFinger(); told {
 		t.Skip("this display reports touchpad gestures")
@@ -118,5 +118,25 @@ func TestWheelStopsAtAnEdge(t *testing.T) {
 	settle()
 	if outer.Offset.Y != 100 {
 		t.Fatalf("turning back down reached %v, want 100", outer.Offset.Y)
+	}
+}
+
+// A mouse wheel's notch keeps what it is on its way to the scroll that takes
+// it: the conversation moves by a browser's notch, over a code block too, and
+// a touchpad's step by its own distance.
+func TestWheelNotchReachesTheConversation(t *testing.T) {
+	notch := &fyne.ScrollEvent{Scrolled: fyne.Delta{DY: -25}, Notches: fyne.Delta{DY: -1}}
+	moved := func(event *fyne.ScrollEvent, over func(*kineticScroll, *sideScroll) fyne.Scrollable) float32 {
+		outer, side := scrollFixture(t, true)
+		over(outer, side).Scrolled(event)
+		return outer.Offset.Y - 1000
+	}
+	direct := func(outer *kineticScroll, _ *sideScroll) fyne.Scrollable { return outer }
+	code := func(_ *kineticScroll, side *sideScroll) fyne.Scrollable { return side }
+	if over, inside := moved(notch, direct), moved(notch, code); over < 100 || over != inside {
+		t.Errorf("a notch moved the conversation by %v, and by %v over code", over, inside)
+	}
+	if got := moved(&fyne.ScrollEvent{Scrolled: fyne.Delta{DY: -25}}, code); got != 25 {
+		t.Errorf("a touchpad step of 25 moved the conversation by %v", got)
 	}
 }

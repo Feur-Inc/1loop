@@ -392,6 +392,8 @@ type Scroll struct {
 	//
 	// Since: 2.0
 	OnScrolled func(fyne.Position) `json:"-"`
+
+	wheel *wheelMotion // 1loop: what a mouse wheel set going (scroller_wheel.go)
 }
 
 // CreateRenderer is a private method to Fyne which links this widget to its renderer
@@ -503,7 +505,12 @@ func (s *Scroll) refreshWithoutOffsetUpdate() {
 
 // Scrolled is called when an input device triggers a scroll event
 func (s *Scroll) Scrolled(ev *fyne.ScrollEvent) {
-	if s.Direction != ScrollNone {
+	switch {
+	case s.Direction == ScrollNone:
+	case ev.Notches != fyne.Delta{}: // 1loop
+		s.turnWheel(ev.Notches)
+	default:
+		s.StopWheel()
 		s.scrollBy(ev.Scrolled.DX, ev.Scrolled.DY)
 	}
 }

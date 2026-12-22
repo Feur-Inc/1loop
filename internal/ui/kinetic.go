@@ -31,15 +31,14 @@ import (
 //
 // A mouse wheel does not throw the content: only gestures from a touchpad
 // glide, and only where the display tells the two apart (Wayland).
-// Elsewhere a wheel notch and a touchpad step reach 1loop as the same event:
-// guessing a release from a silence made a quickly spun wheel slide on for
-// screens (X11, Windows), and macOS already sends a touchpad's inertia.
+// Elsewhere a release would be guessed from a silence, which made a quickly
+// spun wheel slide on for screens (X11, Windows), and macOS already sends a
+// touchpad's inertia.
 //
-// A wheel moves the content by each notch's distance as the notch arrives,
-// like a native wheel: the content goes as fast as the wheel spins and
-// stops with it. Easing each notch over the next frames (70 ms) left a
-// quick flick with half its distance still to travel when the wheel
-// stopped, trailing on for a third of a second.
+// A wheel's notch (ScrollEvent.Notches) moves the content as in a browser:
+// Fyne's scroll does it, in every scroll alike (scroller_wheel.go). Its
+// motion has a fixed length, so the content rests 180 ms after the last
+// notch however fast the wheel was spun.
 const (
 	kineticWindow   = 100 * time.Millisecond // the speed is measured over this much of the gesture's end
 	kineticStale    = 60 * time.Millisecond  // fingers that rested this long before leaving throw nothing
@@ -84,8 +83,8 @@ func (scroll *kineticScroll) Scrolled(ev *fyne.ScrollEvent) {
 	}
 	kineticActive = scroll
 	scroll.gliding = false // fingers on the pad again: the content follows them, nothing else
-	if finger, told := scrollFinger(); !told || !finger {
-		// A wheel, or no telling: the content moves by the notch, now.
+	if finger, told := scrollFinger(); ev.Notches != (fyne.Delta{}) || !told || !finger {
+		// A wheel, or no telling: the content moves by the event alone.
 		scroll.samples = scroll.samples[:0]
 		scroll.Scroll.Scrolled(ev)
 		return
@@ -163,6 +162,7 @@ func clampSpeed(v float64) float64 {
 func (scroll *kineticScroll) rest() {
 	scroll.gliding = false
 	scroll.vx, scroll.vy = 0, 0
+	scroll.StopWheel()
 }
 
 // glide moves the content for one frame of dt seconds. The speed decays
@@ -204,21 +204,23 @@ func newSideScroll(content fyne.CanvasObject) *sideScroll {
 }
 
 func (scroll *sideScroll) Scrolled(ev *fyne.ScrollEvent) {
-	dx, dy := ev.Scrolled.DX, ev.Scrolled.DY
-	var mine fyne.Delta // what the block itself can move
-	if scroll.canScroll(dx) {
-		mine.DX, dx = dx, 0
+	mine, rest := *ev, *ev // what the block itself can move, and what it leaves
+	mine.Scrolled, mine.Notches = fyne.Delta{}, fyne.Delta{}
+	if scroll.canScroll(ev.Scrolled.DX) {
+		mine.Scrolled.DX, rest.Scrolled.DX = ev.Scrolled.DX, 0
+		mine.Notches.DX, rest.Notches.DX = ev.Notches.DX, 0
 	}
-	if scroll.canScrollY(dy) {
-		mine.DY, dy = dy, 0
+	if scroll.canScrollY(ev.Scrolled.DY) {
+		mine.Scrolled.DY, rest.Scrolled.DY = ev.Scrolled.DY, 0
+		mine.Notches.DY, rest.Notches.DY = ev.Notches.DY, 0
 	}
-	if mine != (fyne.Delta{}) {
+	if mine.Scrolled != (fyne.Delta{}) {
 		if kineticActive != nil {
 			kineticActive.rest()
 		}
-		scroll.Scroll.Scrolled(&fyne.ScrollEvent{PointEvent: ev.PointEvent, Scrolled: mine})
+		scroll.Scroll.Scrolled(&mine)
 	}
-	if dx == 0 && dy == 0 {
+	if rest.Scrolled == (fyne.Delta{}) {
 		return
 	}
 	if scroll.outer == nil {
@@ -227,7 +229,7 @@ func (scroll *sideScroll) Scrolled(ev *fyne.ScrollEvent) {
 		}
 	}
 	if scroll.outer != nil {
-		scroll.outer.Scrolled(&fyne.ScrollEvent{PointEvent: ev.PointEvent, Scrolled: fyne.Delta{DX: dx, DY: dy}})
+		scroll.outer.Scrolled(&rest)
 	}
 }
 

@@ -619,7 +619,7 @@ func (w *window) waitForDoubleTapEnded(co fyne.CanvasObject, ev *fyne.PointEvent
 	w.mouseLastClick = nil
 }
 
-func (w *window) processMouseScrolled(xoff float64, yoff float64) {
+func (w *window) processMouseScrolled(xoff float64, yoff float64, notches fyne.Delta) {
 	mousePos := w.mousePos
 	co, pos, _ := w.findObjectAtPositionMatching(w.canvas, mousePos, func(object fyne.CanvasObject) bool {
 		_, ok := object.(fyne.Scrollable)
@@ -634,7 +634,7 @@ func (w *window) processMouseScrolled(xoff float64, yoff float64) {
 			yoff *= scrollAccelerateRate
 		}
 
-		ev := &fyne.ScrollEvent{}
+		ev := &fyne.ScrollEvent{Notches: notches}
 		ev.Scrolled = fyne.NewDelta(float32(xoff)*scrollSpeed, float32(yoff)*scrollSpeed)
 		ev.Position = pos
 		ev.AbsolutePosition = mousePos

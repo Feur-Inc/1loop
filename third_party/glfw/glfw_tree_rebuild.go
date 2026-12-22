@@ -7,4 +7,4 @@ package glfw
 // generate` on this package. This exists to invalidate the build cache (see
 // https://github.com/go-gl/glfw/issues/269), which is unaffected by C source
 // inputs.
-const upstreamTreeSHA = "bb472c6bb7ebf3890e804a4e7c8143bc6220ef72"
+const upstreamTreeSHA = "3f17207eb129a8eb3652339b1d6ff9a8ff7f9f44"

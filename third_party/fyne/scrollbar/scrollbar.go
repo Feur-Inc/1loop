@@ -31,6 +31,13 @@ const (
 	Edge = 4
 )
 
+// WheelGlides, when set, says whether the content glides over a notch of a
+// mouse wheel or jumps to its end.
+var WheelGlides func() bool
+
+// Glides is WheelGlides, or true when it is not set.
+func Glides() bool { return WheelGlides == nil || WheelGlides() }
+
 // ColorNameHover is the thumb's colour under the pointer or while dragged.
 // A theme without it gets theme.ColorNameScrollBar.
 const ColorNameHover fyne.ThemeColorName = "scrollBarHover"

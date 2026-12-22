@@ -39,6 +39,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	fyneDriver "fyne.io/fyne/v2/driver"
+	"fyne.io/fyne/v2/scrollbar"
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/platform"
@@ -85,6 +86,7 @@ func (ui *desktopUI) startFrames() {
 	fyneDriver.TurnHook = hook.turn
 	// With Animations off the caret stays solid instead of blinking.
 	widget.CaretBlinks = motionOn
+	scrollbar.WheelGlides = motionOn // nor does the content glide over a wheel's notch
 	ui.frames = hook
 }
 

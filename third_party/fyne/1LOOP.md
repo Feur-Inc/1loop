@@ -198,3 +198,15 @@ shows every change.
   rasterizer cut its buffer at width × height: "slice bounds out of range
   [:-3102]" when a test captured a window then (1loop's tests, the CPU
   painter only; the GL painter draws them with shaders).
+- `event.go`, `internal/driver/glfw/wheel_*.go` (new), `window.go`,
+  `window_desktop.go`, `window_wasm.go`: `ScrollEvent.Notches` tells how far
+  a mouse wheel turned, zero for a touchpad. Wayland says which it is, X11
+  through GLFW's `X11ScrollIsTouchpad`; on Windows a wheel turns by whole
+  notches and a touchpad by parts of one.
+- `internal/widget/scroller_wheel.go` (new), `scroller.go`,
+  `scrollbar/scrollbar.go`: every scroll moves by a wheel's notch as
+  Chromium does, 120 px on Linux and 100 on Windows over 180 ms, a notch
+  that comes meanwhile adding its distance; it was 25 px at once.
+  `scrollbar.WheelGlides` turns the motion off (1loop's Animations setting),
+  `Scroll.StopWheel` ends it. `container/scroll_wheel_1loop_test.go` checks
+  it.

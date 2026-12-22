@@ -84,9 +84,10 @@ static void registryHandleGlobal(void* userData,
     {
         if (!_glfw.wl.seat)
         {
+            // 1loop: up to version 8, for the wheel's notches
             _glfw.wl.seat =
                 wl_registry_bind(registry, name, &wl_seat_interface,
-                                 _glfw_min(4, version));
+                                 _glfw_min(_GLFW_WAYLAND_SEAT_VERSION, version));
             _glfwAddSeatListenerWayland(_glfw.wl.seat);
         }
     }

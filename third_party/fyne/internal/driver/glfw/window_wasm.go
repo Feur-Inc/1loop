@@ -241,7 +241,7 @@ func (w *window) mouseScrolled(viewport *glfw.Window, xoff, yoff float64) {
 			xoff, yoff = yoff, xoff
 		}
 
-		w.processMouseScrolled(xoff, yoff)
+		w.processMouseScrolled(xoff, yoff, wheelNotches(xoff, yoff))
 	})
 }
 

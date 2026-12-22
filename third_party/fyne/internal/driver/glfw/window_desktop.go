@@ -498,13 +498,15 @@ func (w *window) mouseClicked(_ *glfw.Window, btn glfw.MouseButton, action glfw.
 
 func (w *window) mouseScrolled(viewport *glfw.Window, xoff float64, yoff float64) {
 	inputAt = time.Now() // the loop speeds up (loop.go)
+	turned := wheelNotches(xoff, yoff)
 	if runtime.GOOS != "darwin" && xoff == 0 &&
 		(viewport.GetKey(glfw.KeyLeftShift) == glfw.Press ||
 			viewport.GetKey(glfw.KeyRightShift) == glfw.Press) {
 		xoff, yoff = yoff, xoff
+		turned.DX, turned.DY = turned.DY, turned.DX
 	}
 
-	w.processMouseScrolled(xoff, yoff)
+	w.processMouseScrolled(xoff, yoff, turned)
 }
 
 func convertMouseButton(btn glfw.MouseButton, mods glfw.ModifierKey) (desktop.MouseButton, fyne.KeyModifier) {

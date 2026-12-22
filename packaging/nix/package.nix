@@ -73,7 +73,7 @@ buildGoModule {
   # with go.sum. CI commits a new one to a pull request when it does
   # (.github/workflows/nix-hash.yml).
   proxyVendor = true;
-  vendorHash = "sha256-t+7Z1f+ErXB1N6pQ5tOZJ7eQ78oPShgpIllnn64E4tE=";
+  vendorHash = "sha256-l4vaLGIq4AJ2RbZNHlDP6Te/sGPYCYcD2FA87VPP5SU=";
 
   nativeBuildInputs = [
     pkg-config

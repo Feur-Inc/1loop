@@ -165,13 +165,13 @@ fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
     val model = app.chatModel
     // The account whose models show: the chosen model's, until another is tapped.
     var picked by remember { mutableStateOf<String?>(null) }
-    val shown = picked ?: model?.account ?: app.accounts.firstOrNull()?.id.orEmpty()
+    val shown = picked ?: model?.account ?: app.usableAccounts.firstOrNull()?.id.orEmpty()
     GlassBackdrop()
     ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             if (app.accounts.isNotEmpty()) {
                 SheetCaption("Account")
-                for (account in app.accounts) {
+                for (account in app.usableAccounts) {
                     AccountRow(account, app.limits[account.id], account.id == shown) {
                         picked = account.id
                         // Like the desktop: the same model in that account, or its first one.

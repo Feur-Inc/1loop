@@ -40,12 +40,16 @@ func (ui *desktopUI) modelMenu() {
 	}
 	var accounts []agent.Connection
 	catalog := map[string][]string{}
+	project := ui.projectKeyOf(ui.cfg)
 	for _, label := range ui.model.Options {
 		choice := ui.choices[label]
+		if !choice.Connection.UsedIn(project) {
+			continue
+		}
 		catalog[choice.Connection.ID] = append(catalog[choice.Connection.ID], label)
 	}
 	for _, account := range ui.connectionsList {
-		if account.Enabled {
+		if account.Enabled && account.UsedIn(project) {
 			accounts = append(accounts, account)
 		}
 	}

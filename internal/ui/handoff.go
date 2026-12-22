@@ -32,7 +32,7 @@ func (ui *desktopUI) previousChoice(chat *conversation) (agent.ModelChoice, bool
 	if ran == nil {
 		return agent.ModelChoice{}, false
 	}
-	for _, choice := range ui.choices {
+	for _, choice := range ui.choicesFor(chat.Config) {
 		if choice.Connection.ID == ran.ConnectionID && (ran.Model == "" || choice.ID == ran.Model) {
 			return choice, true
 		}
@@ -98,13 +98,14 @@ func (ui *desktopUI) askHandoff(chat *conversation, proceed func()) {
 	previous := ui.previousConfig(chat)
 	next := ui.runConfig(chat)
 	plan := agent.PlanHandoff(previous, next, chat.History, chat.Items, ui.previousName(chat), ui.modelName(next))
-	labels := make([]string, 0, len(ui.choices))
-	for label := range ui.choices {
+	choices := ui.choicesFor(chat.Config)
+	labels := make([]string, 0, len(choices))
+	for label := range choices {
 		labels = append(labels, label)
 	}
 	sort.Strings(labels)
 	for _, label := range labels {
-		choice := ui.choices[label]
+		choice := choices[label]
 		if choice.IsDefaultPreset() {
 			continue
 		}

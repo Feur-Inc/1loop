@@ -58,6 +58,11 @@ func (ui *desktopUI) keepProjectModel(target projectTarget, project string, mode
 // without one gets back the model the user chose last: a default never
 // becomes the next project's.
 func (ui *desktopUI) useProjectModel() {
+	ui.applyProjectModel()
+	ui.leaveLimitedModel()
+}
+
+func (ui *desktopUI) applyProjectModel() {
 	if ui.server != nil || ui.cfg.InScratch() || ui.cfg.Workspace == "" {
 		return // a server's new chats take theirs there
 	}
@@ -171,7 +176,7 @@ func (ui *desktopUI) editProjectModel(target projectTarget, project string) {
 	title := "Default model · " + targetProjectName(target, project)
 	if target.kind != targetServer {
 		current, _ := ui.projectModelOf(target, project)
-		ui.projectModelEditor(title, localModelOptions(ui.choices), current, func(model remoteapi.ProjectModel) {
+		ui.projectModelEditor(title, localModelOptions(agent.ChoicesIn(ui.choices, projectEnvKey(target, project))), current, func(model remoteapi.ProjectModel) {
 			ui.keepProjectModel(target, project, model)
 		})
 		return

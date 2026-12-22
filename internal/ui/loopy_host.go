@@ -238,7 +238,7 @@ func (host loopyDesktop) config(settings loopy.Settings, workspace string) (agen
 func (host loopyDesktop) Models() (out []loopy.Model) {
 	host.on(func() {
 		for label, choice := range host.ui.choices {
-			if choice.Connection.Enabled {
+			if choice.Connection.Enabled && len(choice.Connection.Projects) == 0 { // Loopy works outside the projects
 				out = append(out, loopy.Model{Connection: choice.Connection.ID, ID: choice.ID, Label: label, Efforts: choice.Efforts})
 			}
 		}

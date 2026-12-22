@@ -53,7 +53,7 @@ func (server *headlessServer) namingChoiceLocked() (agent.ModelChoice, bool) {
 // when it comes, unless the chat was renamed or deleted meanwhile.
 func (server *headlessServer) nameNewChatLocked(chat *serverChat, prompt agent.Message) {
 	choice, ok := server.namingChoiceLocked()
-	if !ok || prompt.From != nil || prompt.Internal || agent.NamingPrompt(prompt).Content == "" {
+	if !ok || !choice.Connection.UsedIn(server.projectOfLocked(chat.Config)) || prompt.From != nil || prompt.Internal || agent.NamingPrompt(prompt).Content == "" {
 		return
 	}
 	cfg := agent.ResumeConfig(chat.Config, choice, server.keys[choice.Connection.ID], "")

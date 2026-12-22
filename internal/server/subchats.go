@@ -199,13 +199,13 @@ func (server *headlessServer) subchatAccess(chat *serverChat) *agent.SubchatAcce
 	access.Model = func(_ context.Context, name string) (string, error) {
 		server.mu.Lock()
 		defer server.mu.Unlock()
-		found, err := agent.ChooseSubchatModel(server.choices, name, chat.Config)
+		found, err := agent.ChooseSubchatModel(server.choicesForLocked(chat.Config), name, chat.Config)
 		return found.Display(), err
 	}
 	access.Effort = func(_ context.Context, model, effort string) (string, error) {
 		server.mu.Lock()
 		defer server.mu.Unlock()
-		return agent.ResolveSubchatEffort(server.choices, model, effort, chat.Config)
+		return agent.ResolveSubchatEffort(server.choicesForLocked(chat.Config), model, effort, chat.Config)
 	}
 	return access
 }
@@ -220,14 +220,14 @@ func (server *headlessServer) startSubchat(ctx context.Context, parent *serverCh
 	}
 	var choice *agent.ModelChoice
 	if request.Model != "" {
-		found, err := agent.ChooseSubchatModel(server.choices, request.Model, parent.Config)
+		found, err := agent.ChooseSubchatModel(server.choicesForLocked(parent.Config), request.Model, parent.Config)
 		if err != nil {
 			server.mu.Unlock()
 			return agent.SubchatInfo{}, err
 		}
 		choice = &found
 	}
-	effort, err := agent.ResolveSubchatEffort(server.choices, request.Model, request.Effort, parent.Config)
+	effort, err := agent.ResolveSubchatEffort(server.choicesForLocked(parent.Config), request.Model, request.Effort, parent.Config)
 	if err != nil {
 		server.mu.Unlock()
 		return agent.SubchatInfo{}, err

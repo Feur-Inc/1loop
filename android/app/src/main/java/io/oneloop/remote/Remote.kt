@@ -264,7 +264,8 @@ fun modelFamilies(options: List<ModelOption>): List<Pair<String, List<ModelOptio
 }
 
 /** A connection of the model picker; problem says why its models are missing. */
-data class Account(val id: String, val name: String, val provider: String, val kind: String, val problem: String, val defaultModels: Map<String, String> = emptyMap())
+data class Account(val id: String, val name: String, val provider: String, val kind: String, val problem: String, val defaultModels: Map<String, String> = emptyMap(),
+    val projects: List<String> = emptyList()) // the only projects it is used in, none for everywhere
 
 /** How much of a usage window is left, in percent; reset in Unix milliseconds (0: unknown). */
 data class LimitWindow(val label: String, val left: Float, val reset: Long)
@@ -1295,7 +1296,8 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             accountArray!!.getJSONObject(i).let {
                 val defaults = it.optJSONObject("defaultModels")
                 Account(it.optString("id"), it.optString("name"), it.optString("provider"), it.optString("kind"), it.optString("problem"),
-                    defaults?.keys()?.asSequence()?.associateWith { level -> defaults.optString(level) } ?: emptyMap())
+                    defaults?.keys()?.asSequence()?.associateWith { level -> defaults.optString(level) } ?: emptyMap(),
+                    strings(it.optJSONArray("projects")))
             }
         })
         defaultPresets = settings.optBoolean("defaultPresets")
@@ -1306,6 +1308,12 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         revokeAdbInApprovalMode()
         autoMode = settings.optBoolean("autoMode")
         modelsLoading = settings.optBoolean("loading")
+    }
+
+    /** The accounts offered where the chat on screen works: one may be limited to other projects. */
+    val usableAccounts: List<Account> get() {
+        val folder = chats.firstOrNull { it.id == current }?.workspace ?: selectedProject ?: workspace
+        return accounts.filter { it.projects.isEmpty() || (worktrees[folder] ?: folder) in it.projects }
     }
 
     /** The model of the chat on screen (or of a new chat), with its effort. */

@@ -215,6 +215,7 @@ type Account struct {
 	Provider      string            `json:"provider"`
 	Kind          string            `json:"kind"` // the provider's name, "ChatGPT account"
 	Problem       string            `json:"problem,omitempty"`
+	Projects      []string          `json:"projects,omitempty"` // the only projects it is used in, none for everywhere
 }
 
 // Limits is how much of an account's usage windows is left.

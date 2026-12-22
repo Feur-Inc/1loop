@@ -95,6 +95,9 @@ func (server *headlessServer) saveConnection(w http.ResponseWriter, r *http.Requ
 		Connection agent.Connection `json:"connection"`
 		APIKey     *string          `json:"apiKey"`
 		Remove     bool             `json:"remove"`
+		// The projects it is limited to, an empty list for none; a client
+		// that does not know them leaves them out, and they stay.
+		Projects *[]string `json:"projects"`
 	}
 	if core.ReadJSON(r, &args) != nil {
 		core.Fail(w, 400, "Invalid connection")
@@ -133,6 +136,7 @@ func (server *headlessServer) saveConnection(w http.ResponseWriter, r *http.Requ
 			}
 		} else {
 			connection.AuthProfile = existing.AuthProfile
+			connection.Projects = existing.Projects
 			connection.ClaudeLogin = existing.ClaudeLogin
 			if connection.Provider != existing.Provider {
 				connection.ClaudeLogin = ""
@@ -141,6 +145,9 @@ func (server *headlessServer) saveConnection(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
+	}
+	if args.Projects != nil {
+		connection.Projects = *args.Projects
 	}
 	// Save a candidate first, so a storage failure leaves the active settings intact.
 	previous := server.connections

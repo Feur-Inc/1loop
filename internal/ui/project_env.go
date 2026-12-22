@@ -83,6 +83,14 @@ func (ui *desktopUI) moveProjectEnv(path, destination string) {
 			ui.projectModels[prefix+remoteapi.MovedProject(path, destination, project)] = model
 		}
 	}
+	if destination != "" { // and the connections limited to them (connection_projects.go)
+		agent.MoveProjects(ui.connectionsList, ui.choices, func(key string) string {
+			if project, ok := strings.CutPrefix(key, prefix); ok {
+				return prefix + remoteapi.MovedProject(path, destination, project)
+			}
+			return key
+		})
+	}
 }
 
 // runEnv is the variables of the project a chat of this computer or of an

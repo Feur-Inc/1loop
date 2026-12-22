@@ -115,7 +115,7 @@ func (ui *desktopUI) subchatAccess(chat *conversation) *agent.SubchatAccess {
 	access.Model = func(ctx context.Context, name string) (display string, err error) {
 		ui.onUI(ctx, func() {
 			var found agent.ModelChoice
-			if found, err = agent.ChooseSubchatModel(ui.choices, name, chat.Config); err == nil {
+			if found, err = agent.ChooseSubchatModel(ui.choicesFor(chat.Config), name, chat.Config); err == nil {
 				display = found.Display()
 			}
 		})
@@ -123,7 +123,7 @@ func (ui *desktopUI) subchatAccess(chat *conversation) *agent.SubchatAccess {
 	}
 	access.Effort = func(ctx context.Context, model, effort string) (resolved string, err error) {
 		ui.onUI(ctx, func() {
-			resolved, err = agent.ResolveSubchatEffort(ui.choices, model, effort, chat.Config)
+			resolved, err = agent.ResolveSubchatEffort(ui.choicesFor(chat.Config), model, effort, chat.Config)
 		})
 		return resolved, err
 	}
@@ -144,14 +144,14 @@ func (ui *desktopUI) startSubchat(ctx context.Context, parent *conversation, req
 		}
 		var choice *agent.ModelChoice
 		if request.Model != "" {
-			found, problem := agent.ChooseSubchatModel(ui.choices, request.Model, parent.Config)
+			found, problem := agent.ChooseSubchatModel(ui.choicesFor(parent.Config), request.Model, parent.Config)
 			if problem != nil {
 				err = problem
 				return
 			}
 			choice = &found
 		}
-		effort, problem := agent.ResolveSubchatEffort(ui.choices, request.Model, request.Effort, parent.Config)
+		effort, problem := agent.ResolveSubchatEffort(ui.choicesFor(parent.Config), request.Model, request.Effort, parent.Config)
 		if problem != nil {
 			err = problem
 			return

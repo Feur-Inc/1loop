@@ -211,7 +211,7 @@ func (host loopyHost) Models() []loopy.Model {
 func loopyModels(choices map[string]agent.ModelChoice, connections []agent.Connection) []loopy.Model {
 	enabled := map[string]bool{}
 	for _, connection := range connections {
-		enabled[connection.ID] = connection.Enabled
+		enabled[connection.ID] = connection.Enabled && len(connection.Projects) == 0 // Loopy works outside the projects
 	}
 	out := []loopy.Model{}
 	for label, choice := range choices {

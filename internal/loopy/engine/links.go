@@ -401,7 +401,7 @@ func (e *Engine) linkCard(r *run, id string, link loopy.AutoLink, more []string)
 		add("When it finds something", []string{link.Do})
 	}
 	if r != nil {
-		r.said = true
+		r.said.Store(true)
 	}
 	message := e.add(loopy.Message{From: "loopy", Card: &card})
 	e.notify("An AutoLink to allow", link.Name, &message, false)

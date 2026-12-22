@@ -528,7 +528,7 @@ func (panel *toolPanel) render() {
 			}
 		}
 	} else {
-		panel.page.Objects = []fyne.CanvasObject{padded(28, 20, 20, 20, container.NewVBox(textLine("Side panel", 18, colText), note("Open a browser, terminal or Git changes with the + button, or click a tool call in the conversation.")))}
+		panel.page.Objects = []fyne.CanvasObject{padded(28, 20, 20, 20, container.NewVBox(textLine("Side panel", 18, colText), plainFlow("Open a browser, terminal or Git changes with the + button, or click a tool call in the conversation.", 14, colMuted)))}
 	}
 	panel.page.Refresh()
 	panel.body.Refresh()

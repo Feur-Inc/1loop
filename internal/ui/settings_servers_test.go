@@ -85,6 +85,26 @@ func shownPage(view *settingsView) []string {
 	return texts(view.column)
 }
 
+// settledPage is shownPage without what the page reads on its own time: the
+// store's answer (GitHub's, or its error), and a page still "Loading…".
+func settledPage(t *testing.T, view *settingsView) []string {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		test.Drain() // what the page read shows from here
+		shown := shownPage(view)
+		if at := slices.Index(shown, "Most stars"); at >= 0 {
+			return shown[:at+1] // the store's results come under its filters
+		}
+		if !slices.Contains(shown, "Loading…") {
+			return shown
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the page is still loading: %q", shown)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // No page of this computer's settings changes with the project open: a
 // server's project shows them as a local one does (#639).
 func TestLocalSettingsIgnoreTheOpenProject(t *testing.T) {
@@ -97,7 +117,7 @@ func TestLocalSettingsIgnoreTheOpenProject(t *testing.T) {
 	ui.settings()
 	for _, page := range pages {
 		ui.prefs.showNow(page)
-		shown[page] = shownPage(ui.prefs)
+		shown[page] = settledPage(t, ui.prefs)
 	}
 	ui.prefs.closeNow()
 
@@ -111,7 +131,7 @@ func TestLocalSettingsIgnoreTheOpenProject(t *testing.T) {
 	ui.settings()
 	for _, page := range pages {
 		ui.prefs.showNow(page)
-		if got := shownPage(ui.prefs); !slices.Equal(got, shown[page]) {
+		if got := settledPage(t, ui.prefs); !slices.Equal(got, shown[page]) {
 			t.Errorf("%s with a server's project open:\n%q\nwith this computer's:\n%q", page, got, shown[page])
 		}
 		if ui.prefs.server != "" {

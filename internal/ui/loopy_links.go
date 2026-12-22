@@ -85,7 +85,7 @@ func (ui *desktopUI) loopyLinkRows(mode *loopyMode, draw func()) []fyne.CanvasOb
 		}
 	}
 	about := plainFlow("Scripts Loopy makes for itself, to reach a service or do a job in one step instead of driving the browser each time. You allow each one, with what it may reach and use. Ask Loopy for one: \"make an AutoLink that reads my grades\".", 13, colMuted)
-	out := []fyne.CanvasObject{padded(10, 4, 0, 0, about)}
+	out := []fyne.CanvasObject{padded(0, 10, 2, 0, about)}
 	if len(mode.view.Links) == 0 {
 		return append(out, card(padded(16, 16, 16, 16, note("No AutoLink yet."))))
 	}
@@ -447,7 +447,7 @@ func (mode *loopyMode) stayOpen() {
 // loopyVaultRows is the Vault tab.
 func (ui *desktopUI) loopyVaultRows(mode *loopyMode) []fyne.CanvasObject {
 	about := plainFlow("A password manager of your own, where Loopy lives. Loopy knows an entry is there, never its value: 1loop types it in the page, or hands it to an AutoLink you allowed.", 13, colMuted)
-	out := []fyne.CanvasObject{padded(10, 4, 0, 0, about)}
+	out := []fyne.CanvasObject{padded(0, 10, 2, 0, about)}
 	mark := func(rows ...fyne.CanvasObject) fyne.CanvasObject { return ui.prefs.mark("loopy.vault", card(rows...)) }
 	switch mode.view.VaultState {
 	case "none":

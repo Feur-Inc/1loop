@@ -15,9 +15,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
@@ -160,7 +163,7 @@ func Fetch(ctx context.Context) (Manifest, error) {
 	req.Header.Set("Cache-Control", "no-cache")
 	response, err := client.Do(req)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("Cannot reach the release page: %w", err)
+		return Manifest{}, unreachable(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -171,6 +174,22 @@ func Fetch(ctx context.Context) (Manifest, error) {
 		return Manifest{}, err
 	}
 	return Verify(data, publicKey)
+}
+
+// unreachable says why the release page could not be read, without the
+// request's address and the resolver's own words.
+func unreachable(err error) error {
+	var lookup *net.DNSError
+	var dial *net.OpError
+	var slow net.Error
+	if errors.As(err, &lookup) || errors.As(err, &dial) || errors.As(err, &slow) && slow.Timeout() {
+		return errors.New("Cannot reach the release page. Check your internet connection.")
+	}
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	return fmt.Errorf("Cannot reach the release page: %w", err)
 }
 
 // Verify checks a published manifest against a public key and decodes it.

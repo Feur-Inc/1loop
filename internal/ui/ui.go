@@ -132,6 +132,9 @@ func (themeSpec loopTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) 
 	case scrollbar.ColorNameHover:
 		return withAlpha(colMuted, 0.85)
 	case theme.ColorNameShadow:
+		if !themeTokens.Dark {
+			return color.NRGBA{A: 0x10} // on white the dark theme's shade reads as a grey bar
+		}
 		return color.NRGBA{A: 0x30} // scroll edge fades; dialog dims are drawn by our sheets
 	}
 	variant := theme.VariantDark
@@ -272,6 +275,7 @@ func surface(content fyne.CanvasObject, fill, stroke color.Color, radius, pad fl
 }
 
 func fitText(text string, size float32, style fyne.TextStyle, width float32) string {
+	text = lineBreaks.Replace(text) // one line: a break would show as an unknown character
 	if width <= 0 || (len(text) <= 600 && textSize(text, size, style).Width <= width) {
 		return text
 	}
@@ -290,6 +294,8 @@ func fitText(text string, size float32, style fyne.TextStyle, width float32) str
 	}
 	return string(runes[:low]) + "…"
 }
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ")
 
 // ---------------------------------------------------------------------------
 // Thin line icons (UI glyphs, not brand artwork). currentColor is replaced by
@@ -447,6 +453,7 @@ type tapRow struct {
 	truncate  bool          // fills its column: truncates instead of forcing it wider
 	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
 	clipped   bool          // the text was cut short at the last layout
+	bare      bool          // its icon only: no room for its text (composerSettingsLayout)
 	covered   bool          // its ⋯ is shown over the trailing text (withMore)
 	hover     float32
 	alpha     float32 // whole-row opacity, used by menu fades
@@ -696,6 +703,17 @@ func (renderer *tapRowRenderer) metrics() (padX, padY, iconSize, gap float32) {
 }
 
 func (renderer *tapRowRenderer) MinSize() fyne.Size {
+	return renderer.measure(renderer.row.truncate, renderer.row.bare)
+}
+
+// widthWith is the row's width with its whole text, or as its icon only,
+// whatever it shows now. Not MinSize with the fields changed: Fyne remembers
+// a widget's MinSize for the whole layout pass.
+func (row *tapRow) widthWith(text bool) float32 {
+	return (&tapRowRenderer{row: row}).measure(false, !text).Width
+}
+
+func (renderer *tapRowRenderer) measure(truncate, bare bool) fyne.Size {
 	padX, padY, iconSize, gap := renderer.metrics()
 	textHeight := textSize("Ag", renderer.row.size, fyne.TextStyle{}).Height
 	if renderer.row.style == styleIcon || renderer.row.style == styleWindow {
@@ -712,9 +730,12 @@ func (renderer *tapRowRenderer) MinSize() fyne.Size {
 			width += gap
 		}
 	}
-	if renderer.row.style == styleNav || renderer.row.style == styleField || renderer.row.truncate {
+	if renderer.row.style == styleNav || renderer.row.style == styleField || truncate {
 		// Rows that fill a column truncate instead of forcing it wider.
 		return fyne.NewSize(width+40, height)
+	}
+	if bare {
+		return fyne.NewSize(2*padX+iconSize, height)
 	}
 	width += fyne.Max(textSize(renderer.row.text, renderer.row.size, fyne.TextStyle{}).Width,
 		textSize(renderer.row.detail, 12, fyne.TextStyle{}).Width) + 2
@@ -792,6 +813,9 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 		room -= renderer.markWidth()
 	}
 	renderer.label.Text = fitText(renderer.row.text, renderer.row.size, fyne.TextStyle{}, max(room, 1))
+	if renderer.row.bare {
+		renderer.label.Text = ""
+	}
 	renderer.row.clipped = renderer.label.Text != renderer.row.text
 	textWidth := renderer.label.MinSize().Width
 	textY := (size.Height - renderer.label.MinSize().Height) / 2
@@ -1926,6 +1950,9 @@ func (tipLayout) Layout([]fyne.CanvasObject, fyne.Size) {}
 // tipWidth is the widest a hint's line gets before it wraps.
 const tipWidth = 360
 
+// tipTop is how close to the window's top a hint may sit: under the title bar.
+const tipTop = 46
+
 // wrapTip breaks the plain lines wider than tipWidth at spaces; a line of
 // several colours stays as it is.
 func wrapTip(lines [][]tipRun) [][]tipRun {
@@ -2027,7 +2054,7 @@ func (tooltip *tipLayer) placeAt(at fyne.Position, area fyne.Size, lines [][]tip
 	x := at.X - origin.X + (area.Width-box.Width)/2
 	x = fyne.Max(8, fyne.Min(x, limit.Width-box.Width-8))
 	y := at.Y - origin.Y - box.Height - 8
-	if y < 8 {
+	if y < tipTop { // below: above, it would cover the title bar and its window buttons
 		y = at.Y - origin.Y + area.Height + 8
 	}
 	tooltip.bg.Resize(box)

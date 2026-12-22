@@ -84,3 +84,37 @@ func TestPanelLeavesTheChatItsRoom(t *testing.T) {
 		}
 	}
 }
+
+// Where the card is narrow, the approval mode keeps its icon and the model
+// its name: neither goes out of sight.
+func TestNarrowComposerKeepsTheModel(t *testing.T) {
+	test.NewApp()
+	model := newRow("mock-fast", iconChevron, styleChip, nil)
+	model.iconAfter, model.truncate = true, true
+	approval := newRow("Approval required", iconShield, styleChip, nil)
+	settings := container.New(composerSettingsLayout{model: model, approval: approval}, approval, model)
+	send := canvas.NewRectangle(color.Black)
+	send.SetMinSize(fyne.NewSize(36, 36))
+	hidden := canvas.NewRectangle(color.Black)
+	hidden.Hide()
+	controls := container.New(&composerControlsLayout{}, settings, container.New(composerActionsLayout{}, hidden, hidden, send))
+	for width := float32(760); width >= 150; width -= 3 {
+		controls.Resize(fyne.NewSize(width, 40))
+		if model.Position().X < 0 || model.Size().Width < composerModelLeast-1 {
+			t.Fatalf("at %v, the model is at %v, %v wide", width, model.Position().X, model.Size().Width)
+		}
+		if end := model.Position().X + model.Size().Width; end > settings.Size().Width+0.5 {
+			t.Fatalf("at %v, the model ends at %v of %v", width, end, settings.Size().Width)
+		}
+		if approval.bare != (approval.Size().Width < 60) {
+			t.Fatalf("at %v, the approval mode is %v wide, icon only: %v", width, approval.Size().Width, approval.bare)
+		}
+	}
+	if !approval.bare {
+		t.Fatal("the approval mode keeps its text in the narrowest card")
+	}
+	controls.Resize(fyne.NewSize(760, 40))
+	if approval.bare {
+		t.Fatal("the approval mode does not get its text back")
+	}
+}

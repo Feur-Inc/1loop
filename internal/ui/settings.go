@@ -684,7 +684,7 @@ func (ui *desktopUI) generalSettings() fyne.CanvasObject {
 	}
 	worktrees := view.mark(registry.KeyWorktreeSort, settingRow(order.Title, "", sized(230, sortPicker.row)))
 	page := container.NewVBox(view.pageTitle("General", "", nil), view.intro(registry.General), sectionTitle("Workspace"))
-	page.Add(card(view.mark("general.workspace", settingRow("Project folder", "", change)), worktrees))
+	page.Add(card(view.mark("general.workspace", settingRow("Project folder", underHome(ui.computerConfig().Workspace), change)), worktrees))
 	page.Add(sectionTitle("Appearance"))
 	page.Add(card(ui.appearanceRows(view)...))
 	page.Add(sectionTitle("Window"))
@@ -867,10 +867,10 @@ func (ui *desktopUI) agentSettings() fyne.CanvasObject {
 			entry)),
 			view.mark(registry.KeyMemory, settingRow("Memory",
 				"The agent proposes what it learns; you approve each change.",
-				newToggle(!ui.memoryOff, func(on bool) { ui.setMemory(on) })))),
-		card(view.mark(registry.KeyWrapUp, settingRow("Next-step card",
-			"A recap at the end of each turn, with buttons for your reply.",
-			newToggle(!ui.wrapUpOff, func(on bool) { ui.setWrapUp(on) })))),
+				newToggle(!ui.memoryOff, func(on bool) { ui.setMemory(on) }))),
+			view.mark(registry.KeyWrapUp, settingRow("Next-step card",
+				"A recap at the end of each turn, with buttons for your reply.",
+				newToggle(!ui.wrapUpOff, func(on bool) { ui.setWrapUp(on) })))),
 		sectionTitle("Project memory"),
 		view.mark("agent.project_memory", card(settingRow("Project memory",
 			"Each project's AGENTS.md. Edit it from the project's … menu.", nil))),

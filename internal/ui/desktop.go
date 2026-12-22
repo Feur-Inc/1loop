@@ -1016,6 +1016,15 @@ func (ui *desktopUI) buildPanel() {
 	ui.split = container.New(splitLayout{ui.panel}, ui.chatArea, ui.panel.view, newPanelResizeHandle(ui.panel), ui.panelToggle)
 }
 
+// sidebarShade is the faint shadow the sidebar casts, fainter on the light
+// theme, where it reads as a grey bar.
+func sidebarShade() color.NRGBA {
+	if !themeTokens.Dark {
+		return color.NRGBA{B: 1, A: 0x0e}
+	}
+	return color.NRGBA{B: 1, A: 0x2a}
+}
+
 // panelToggleInset is the right-hand clearance reserved in the chat column so
 // the folded panel toggle never overlaps transcript text, tables or buttons.
 func (ui *desktopUI) panelToggleInset() float32 {
@@ -1055,7 +1064,8 @@ func (ui *desktopUI) buildTitleBar(sidebar fyne.CanvasObject) {
 	ui.mainFill = canvas.NewRectangle(colBackground)
 	main := container.NewStack(ui.mainFill, container.NewBorder(header, nil, nil, nil, container.NewStack(ui.split, ui.prefs.view, ui.curtain.cover)))
 	// No rule between the panes: the sidebar only casts a faint shadow.
-	shade := canvas.NewHorizontalGradient(color.NRGBA{B: 1, A: 0x2a}, color.NRGBA{B: 1}) // shadowInk: kept by a change of theme
+	shade := canvas.NewHorizontalGradient(sidebarShade(), color.NRGBA{B: 1}) // shadowInk: kept by a change of theme
+	onRepaint = append(onRepaint, func() { shade.StartColor = sidebarShade(); shade.Refresh() })
 	ui.pane = &paneLayout{shown: 1, shade: 14, chosen: &ui.sidebarWidth}
 	ui.sideHandle = newSidebarHandle(ui)
 	ui.root = container.New(ui.pane, sidebar, main, shade, ui.sideHandle)
@@ -1155,6 +1165,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 		}
 		ui.approvalMenu()
 	})
+	ui.approvalControl.tips = ui.tips // its text, where only its icon has room
 	ui.updateApprovalControl()
 	ui.attach = newIconButton(iconPlus, overlay(0x0d), color.NRGBA{}, nil)
 	ui.attach.iconPx, ui.attach.padPx = 18, 6
@@ -1181,7 +1192,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	// last: Steer and Stop come and go in the free space between the two,
 	// so nothing else moves when a task starts or ends.
 	ui.model.row.truncate = true // a long model name is cut short rather than pushed out of the card
-	settings := container.New(composerSettingsLayout{model: ui.model.row}, container.NewCenter(ui.approvalControl), ui.model.row)
+	settings := container.New(composerSettingsLayout{model: ui.model.row, approval: ui.approvalControl}, ui.approvalControl, ui.model.row)
 	actions := container.New(composerActionsLayout{}, ui.steer, ui.stop, ui.send)
 	ui.controls = container.New(&composerControlsLayout{}, settings, actions)
 	ui.model.relayout = ui.controls.Refresh

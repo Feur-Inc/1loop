@@ -7,12 +7,13 @@ package ui
 import (
 	"errors"
 	"net/http"
+	"sync/atomic"
 
 	"1loop/internal/browser"
 	"1loop/internal/loopy"
 )
 
-type loopyHome struct{ chat *conversation }
+type loopyHome struct{ chat atomic.Pointer[conversation] }
 
 const loopyChatID = "loopy"
 

@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -34,7 +35,7 @@ type loopyHome struct {
 	mu      sync.Mutex
 	engine  *engine.Engine
 	closed  bool
-	chat    *conversation // hidden: what runConfig and its browser need
+	chat    atomic.Pointer[conversation] // hidden: what runConfig and its browser need; made off the interface's thread
 	events  chan func(*engine.Engine)
 	browser *browser.Engine // its own
 }
@@ -63,7 +64,7 @@ func (ui *desktopUI) loopyEngine() (*engine.Engine, error) {
 	}
 	// What an earlier version kept beside the state goes with it.
 	moveLoopyFile(filepath.Join(filepath.Dir(ui.statePath), "loopy.json"), filepath.Join(ui.loopyDir(), "loopy.json"))
-	home.chat = &conversation{ID: loopyChatID, Title: "Loopy"}
+	home.chat.Store(&conversation{ID: loopyChatID, Title: "Loopy"})
 	woken, err := engine.Open(ui.ctx, ui.loopyDir(), loopyDesktop{ui})
 	if err != nil {
 		return nil, err
@@ -194,7 +195,7 @@ func (host loopyDesktop) Config(settings loopy.Settings, workspace string) (cfg 
 
 func (host loopyDesktop) config(settings loopy.Settings, workspace string) (agent.Config, error) {
 	ui := host.ui
-	chat := ui.loopyHome.chat
+	chat := ui.loopyHome.chat.Load()
 	cfg := ui.cfg
 	if ui.server != nil { // the window works on a server: this computer's own choice
 		cfg = ui.localCfg
@@ -254,7 +255,7 @@ func (host loopyDesktop) Page() (page *browser.Page) {
 
 func (host loopyDesktop) Pages() (out []*browser.Page) {
 	host.on(func() {
-		panel, chat := host.ui.panel, host.ui.loopyHome.chat
+		panel, chat := host.ui.panel, host.ui.loopyHome.chat.Load()
 		if panel == nil || chat == nil {
 			return
 		}
@@ -274,10 +275,10 @@ func (host loopyDesktop) Pages() (out []*browser.Page) {
 
 // loopyPage is the page Loopy works in, on the interface's thread.
 func (ui *desktopUI) loopyPage() *browser.Page {
-	if ui.loopyHome.chat == nil || ui.panel == nil {
+	if ui.loopyHome.chat.Load() == nil || ui.panel == nil {
 		return nil
 	}
-	state := ui.panel.stateOf(ui.loopyHome.chat)
+	state := ui.panel.stateOf(ui.loopyHome.chat.Load())
 	var page *browser.Page
 	for i, tab := range state.tabs {
 		if tab.browser != nil {
@@ -308,7 +309,7 @@ func (ui *desktopUI) loopyBrowser() *browser.Engine {
 // does not bring forward.
 func (host loopyDesktop) OpenPage(info browser.Info) (page *browser.Page, err error) {
 	if !host.on(func() {
-		panel, chat := host.ui.panel, host.ui.loopyHome.chat
+		panel, chat := host.ui.panel, host.ui.loopyHome.chat.Load()
 		if panel == nil || chat == nil {
 			err = errors.New("the window is not ready")
 			return
@@ -349,7 +350,7 @@ func (host loopyDesktop) ClosePages() {
 
 func (host loopyDesktop) closePages(which func(*browser.Page) bool) {
 	host.on(func() {
-		panel, chat := host.ui.panel, host.ui.loopyHome.chat
+		panel, chat := host.ui.panel, host.ui.loopyHome.chat.Load()
 		if panel == nil || chat == nil {
 			return
 		}

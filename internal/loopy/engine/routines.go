@@ -262,10 +262,14 @@ func (e *Engine) clockLoop() {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	polled := time.Time{}
+	awake := time.After(2 * time.Second) // what waited when 1loop closed, once it is up
 	for {
 		select {
 		case <-e.ctx.Done():
 			return
+		case <-awake:
+			e.next()
+			continue
 		case <-ticker.C:
 		}
 		e.tick(e.now())

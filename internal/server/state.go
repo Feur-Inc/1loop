@@ -812,6 +812,7 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 		Failed:   item.Failed,
 		From:     item.From,
 		Until:    item.Until,
+		Flag:     item.Flag,
 		State:    "done",
 	}
 	out.Dismissed = item.Dismissed
@@ -1123,11 +1124,11 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 			run.paused = true
 		} else if err != nil {
 			ended = agent.SubchatFailed
-			text := err.Error()
+			item := agent.FailureItem(err)
 			if ctx.Err() == context.Canceled { // the user's Stop, as on the desktop (#687)
-				ended, text = agent.SubchatStopped, agent.StoppedText
+				ended, item = agent.SubchatStopped, agent.ChatItem{Kind: "error", Text: agent.StoppedText}
 			}
-			server.addLocked(chat, agent.ChatItem{Kind: "error", Text: text})
+			server.addLocked(chat, item)
 		}
 		moved := server.finishMoveLocked(chat, cfg.Move)
 		server.broadcastLocked("replace", map[string]string{"chat": chat.ID})
@@ -1271,6 +1272,17 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})
 	case "wait_note": // a usage limit wait: each client counts it down (agent.LiveNoteText)
 		index = server.addLocked(chat, value.(agent.ChatItem))
+	case "model_flag": // Claude Code went on with another model, and stays on it
+		item := value.(agent.ChatItem)
+		index = server.addLocked(chat, item)
+		if !item.Flag.Local {
+			chat.Config.Model = item.Flag.Fallback
+			if _, choice, ok := agent.FindClaudeModel(server.choices, chat.Config.ConnectionID, item.Flag.Fallback); ok {
+				chat.Config.Model = choice.ID
+			}
+			chat.Config.DefaultPreset = false
+			server.broadcastLocked("meta", server.metaLocked(chat))
+		}
 	case "usage":
 		run.used = value.(int)
 		if chat.Config.Provider == "claudecode" { // its own count comes when the turn ends

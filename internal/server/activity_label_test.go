@@ -72,3 +72,29 @@ func TestServerLineSaysWhatIsAwaited(t *testing.T) {
 		t.Errorf("the line still says %q two seconds later", first)
 	}
 }
+
+// Claude Code went on with another model: the chat says so, and its next
+// turns run with that model.
+func TestFlagSwitchesTheChatModel(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	server, err := newHeadlessServer(t.Context(), t.TempDir(), t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.close()
+	run := &serverRun{calls: map[string]int{}, states: map[int]string{}, index: -1, ended: make(chan struct{})}
+	defer close(run.ended)
+	chat := &serverChat{ID: "c", Title: "t", run: run, Config: agent.Config{Provider: "claudecode", ConnectionID: "claude", Model: "opus"}}
+	flag := &agent.ModelFlag{Model: "claude-opus-5-6", Fallback: "claude-opus-5-5"}
+	local := &agent.ModelFlag{Model: "claude-opus-5-6", Fallback: "claude-opus-5", Local: true}
+	server.emit(chat, run, "model_flag", agent.ChatItem{Kind: "note", Text: flag.Notice(), Flag: flag})
+	server.emit(chat, run, "model_flag", agent.ChatItem{Kind: "note", Text: local.Notice(), Flag: local})
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if chat.Config.Model != "claude-opus-5-5" {
+		t.Errorf("the chat runs with %s", chat.Config.Model)
+	}
+	if item := server.itemLocked(chat, len(chat.Items)-2); item.Flag == nil || *item.Flag != *flag {
+		t.Errorf("the clients get %+v", item)
+	}
+}

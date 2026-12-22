@@ -148,6 +148,7 @@ func sameItem(a, b agent.ChatItem) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Title == b.Title && a.Text == b.Text && a.Tool == b.Tool &&
 		a.Args == b.Args && a.Diff == b.Diff && a.Millis == b.Millis && a.Failed == b.Failed && a.Until == b.Until && a.Dismissed == b.Dismissed &&
 		slices.Equal(a.Images, b.Images) && slices.Equal(a.Files, b.Files) &&
+		(a.Flag == b.Flag || a.Flag != nil && b.Flag != nil && *a.Flag == *b.Flag) &&
 		(a.From == b.From || a.From != nil && b.From != nil && *a.From == *b.From)
 }
 

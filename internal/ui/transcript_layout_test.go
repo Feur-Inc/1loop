@@ -351,8 +351,8 @@ func sameFlow(a, b *flowText) string {
 // sameItem compares every field of a chat item: one added to ChatItem must
 // be compared there too, or a changed item would show as it was.
 func TestSameItemComparesEveryField(t *testing.T) {
-	if n := reflect.TypeOf(agent.ChatItem{}).NumField(); n != 14 {
-		t.Fatalf("agent.ChatItem has %d fields, sameItem (chat_loading.go) compares 14: compare the new ones", n)
+	if n := reflect.TypeOf(agent.ChatItem{}).NumField(); n != 15 {
+		t.Fatalf("agent.ChatItem has %d fields, sameItem (chat_loading.go) compares 15: compare the new ones", n)
 	}
 	item := agent.ChatItem{ID: "a", Kind: "user", Text: "hi", Images: []core.ImagePart{{Mime: "image/png", Data: "x"}},
 		From: &agent.ChatSender{ID: "c", Title: "C"}}

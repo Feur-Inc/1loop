@@ -97,6 +97,9 @@ type Item struct {
 	// Until: a note telling of a usage limit wait, counted down by the
 	// client until then, in Unix ms (agent.LiveNoteText).
 	Until int64 `json:"until,omitempty"`
+	// Flag: a note or an error telling that a model's safeguards flagged the
+	// request (agent/model_flag.go).
+	Flag *agent.ModelFlag `json:"flag,omitempty"`
 	// Dismissed: a wrap_up whose next-step card the user closed without a
 	// reply (#869), drawn no more.
 	Dismissed bool `json:"dismissed,omitempty"`

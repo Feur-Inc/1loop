@@ -417,6 +417,10 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		ui.items.alone(view.box)
 		ui.place(view.box)
 	case "error":
+		if item.Flag != nil {
+			ui.place(ui.flagCard(chat, index))
+			return
+		}
 		ink := colDanger
 		if item.Text == agent.StoppedText { // the user's Stop is not a failure (#687)
 			ink = colMuted
@@ -426,6 +430,10 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		ui.place(container.NewVBox(padded(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
 			container.NewStack(text, newSelectLayer(ui, text))), ui.responseControls(chat, index)))
 	case "note":
+		if item.Flag != nil {
+			ui.place(ui.flagCard(chat, index))
+			return
+		}
 		glyph := iconCompact
 		if strings.HasPrefix(item.Text, "Background task ") { // agent.WakeSummary
 			glyph = iconTaskEnded
@@ -1577,6 +1585,13 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		ui.save()
 	case "wait_note": // a usage limit wait, counted down where it is shown
 		ui.addItem(currentTurn.chat, uiEventValue.data.(agent.ChatItem))
+		ui.save()
+	case "model_flag": // Claude Code went on with another model, and stays on it
+		item := uiEventValue.data.(agent.ChatItem)
+		ui.addItem(currentTurn.chat, item)
+		if !item.Flag.Local {
+			ui.setChatModel(currentTurn.chat, item.Flag.Fallback)
+		}
 		ui.save()
 	case "todo":
 		ui.todoUpdated(currentTurn.chat)

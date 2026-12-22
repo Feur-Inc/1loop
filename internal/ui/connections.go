@@ -180,6 +180,9 @@ func (ui *desktopUI) showChatModel() {
 func (ui *desktopUI) displayMissingChatModel(model string) {
 	ui.model.Selected = ""
 	display := model
+	if ui.cfg.Provider == "claudecode" { // a model Claude Code switched to, out of its list (model_flag.go)
+		display = agent.ModelName(model)
+	}
 	if runes := []rune(display); len(runes) > 32 {
 		display = string(runes[:32]) + "…"
 	}

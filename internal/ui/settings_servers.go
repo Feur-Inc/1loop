@@ -263,7 +263,7 @@ func (view *settingsView) dial(entry *settingsServer) {
 	ctx, cancel := context.WithCancel(ui.ctx)
 	remote := &remoteDesktop{parent: ui, client: client, ctx: ctx, cancel: cancel, window: ui.window,
 		status: serverNote{view, address}, wake: make(chan struct{}, 1), name: serverName(address),
-		convs: map[string]*conversation{}, openCommands: map[string]bool{}}
+		convs: map[string]*conversation{}, openTasks: map[string]bool{}, taskOutputs: map[string]string{}}
 	entry.remote = remote
 	go func() {
 		attempt, done := context.WithTimeout(ctx, 10*time.Second)

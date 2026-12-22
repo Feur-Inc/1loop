@@ -187,6 +187,7 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["GET /api/mentions"] = server.mentions
 	routes["POST /api/chats/{id}/delete"] = server.deleteChat
 	routes["POST /api/chats/{id}/rename"] = server.renameChat
+	routes["GET /api/chats/{id}/tasks/{task}"] = server.taskOutput
 	routes["POST /api/chats/{id}/tasks/{task}/stop"] = server.stopTask
 	routes["POST /api/browser/clear"] = server.clearBrowser
 	for path, handler := range extensions.Handlers(func() {
@@ -659,7 +660,7 @@ func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 	remoteMetaValue.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
 	remoteMetaValue.ContextUsage = ui.contextUsage(chat).Summary()
 	remoteMetaValue.Spent = ui.usage.ChatSpend(ui.prices, chat.ID)
-	remoteMetaValue.Tasks = append([]agent.BackgroundTaskInfo{}, chat.tasks.Snapshot()...)
+	remoteMetaValue.Tasks = append([]agent.BackgroundTaskInfo{}, chat.tasks.Shown()...)
 	if parent := ui.parentOf(chat); parent != nil {
 		remoteMetaValue.Parent, remoteMetaValue.ParentTitle = parent.ID, parent.Title
 	}
@@ -851,6 +852,22 @@ func (server *remoteServer) itemImage(writer http.ResponseWriter, req *http.Requ
 }
 
 // stopTask is a background task's own Stop.
+// taskOutput is the end of a background task's output.
+func (server *remoteServer) taskOutput(writer http.ResponseWriter, req *http.Request) {
+	var tasks *agent.BackgroundTasks
+	server.onUI(func() {
+		if chat := server.ui.chatByID(req.PathValue("id")); chat != nil {
+			tasks = chat.tasks
+		}
+	})
+	_, output, found := tasks.Output(req.PathValue("task"), remoteapi.TaskOutputShown)
+	if !found {
+		core.Fail(writer, http.StatusNotFound, "This task is no longer listed")
+		return
+	}
+	core.WriteJSON(writer, http.StatusOK, remoteapi.TaskOutput{Output: output})
+}
+
 func (server *remoteServer) stopTask(writer http.ResponseWriter, req *http.Request) {
 	found := false
 	server.onUI(func() {

@@ -67,6 +67,7 @@ func (cache *transcriptThumbnailCache) getSized(part core.ImagePart) (image.Imag
 type userImageView struct {
 	box      *fyne.Container
 	pictures *fyne.Container
+	message  *fyne.Container // the bubble and its controls, in box: an edit takes their place (message_edit.go)
 }
 
 func (ui *desktopUI) setUserImages(view *userImageView, parts []core.ImagePart) {

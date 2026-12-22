@@ -4,12 +4,10 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
-	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
 )
@@ -77,35 +75,6 @@ func (ui *desktopUI) startVersion(chat *conversation, index int, messageValue ag
 	ui.startWithID(messageValue, id)
 	ui.remote.replaceChat(chat)
 	return true
-}
-
-func (ui *desktopUI) editMessage(chat *conversation, index int) {
-	if chat.server == nil && !ui.versionReady(chat) {
-		return
-	}
-	item := chat.Items[index]
-	entry := widget.NewMultiLineEntry()
-	entry.Wrapping = fyne.TextWrapWord
-	entry.SetMinRowsVisible(5)
-	entry.SetText(item.Text)
-	var dialog *sheet
-	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
-	send := newRow("Save & send", nil, stylePrimary, func() {
-		text := strings.TrimSpace(entry.Text)
-		if text == "" && len(item.Images) == 0 && len(item.Files) == 0 {
-			return
-		}
-		if chat.server != nil {
-			chat.server.action("/api/chats/"+chat.serverID+"/message", map[string]any{"index": index, "action": "edit", "text": text})
-			dialog.Hide()
-			return
-		}
-		if ui.startVersion(chat, index, agent.PromptMessage(text, item.Images, item.Files), false) {
-			dialog.Hide()
-		}
-	})
-	dialog = ui.modal("Edit message", container.NewVBox(entry, note("A new version starts here. Earlier ones stay, see the arrows.")), 600, nil, cancel, send)
-	ui.window.Canvas().Focus(entry)
 }
 
 func (ui *desktopUI) retryMessage(chat *conversation, index int) {

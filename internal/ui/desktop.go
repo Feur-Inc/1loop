@@ -190,7 +190,8 @@ type desktopUI struct {
 	fileAttachments []fileAttachment
 	parked          map[string]parkedAttachments // other drafts' attachments, by draft key (#409)
 	filesAttaching  int
-	editing         *queueEdit // a queued message being edited in the prompt
+	editing         *queueEdit   // a queued message being edited in the prompt
+	messageEdit     *messageEdit // a message of the conversation being edited where it stands (message_edit.go)
 	editBar         *fyne.Container
 	queueTray       *fyne.Container
 	questionSlot    *fyne.Container // the open chat's questions, above the composer (questions.go)

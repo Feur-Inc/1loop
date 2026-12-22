@@ -155,7 +155,7 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 	}
 	// What the reviewer has not seen of the chat yet; all of it after a
 	// compaction, or when its own history grew too long.
-	excerpt, fresh := session.update(chat)
+	excerpt, fresh := session.unseen(chat)
 	if fresh {
 		session.messages = []Message{{Role: "system", Content: autoReviewInstructions()}}
 	}
@@ -194,6 +194,7 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 				continue
 			}
 			session.messages = messages
+			session.reviewed(chat)
 			return allow, reason, err
 		}
 		for _, call := range answer.ToolCalls {
@@ -206,10 +207,20 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 	}
 }
 
-// update returns the chat's new part as text for the reviewer, and whether
+// reviewed notes that the reviewer has read the chat so far. Only an answer
+// says so: after a review that failed, the next one is shown the same part
+// again, with what the user allowed and forbade in it.
+func (session *ReviewSession) reviewed(chat []Message) {
+	session.seen, session.first = len(chat), ""
+	if len(chat) > 0 {
+		session.first = chat[0].Content
+	}
+}
+
+// unseen returns the chat's new part as text for the reviewer, and whether
 // the reviewer starts over (first review, a compacted chat, or a review
 // history over about 50,000 tokens).
-func (session *ReviewSession) update(chat []Message) (string, bool) {
+func (session *ReviewSession) unseen(chat []Message) (string, bool) {
 	first := ""
 	if len(chat) > 0 {
 		first = chat[0].Content
@@ -219,7 +230,6 @@ func (session *ReviewSession) update(chat []Message) (string, bool) {
 	if fresh {
 		from = 0
 	}
-	session.seen, session.first = len(chat), first
 	return reviewExcerpt(chat[from:]), fresh
 }
 
@@ -294,21 +304,40 @@ func actionSummary(title, preview string) string {
 }
 
 // obviouslySafe tells the edits that need no review: inside the workspace
-// (relative paths: confined to it), except in .git and AGENTS.md. Shell commands are
-// sorted before they reach the review (shellApproval).
+// (relative paths: confined to it), except what a tool obeys without being
+// asked (obeyed). Shell commands are sorted before they reach the review
+// (shellApproval).
 func obviouslySafe(root, title, preview string) bool {
 	if !strings.HasPrefix(title, "Apply changes to ") {
 		return false
 	}
 	for _, path := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(title, "Apply changes to "), "?"), ", ") {
 		// An absolute path is outside the workspace, in a granted folder.
-		// AGENTS.md is every agent's instructions, read in every chat: what
-		// is written there is reviewed, so an injection cannot plant itself.
-		if path == ".git" || strings.HasPrefix(path, ".git/") || filepath.IsAbs(path) || strings.HasPrefix(path, "/") || filepath.Base(path) == "AGENTS.md" {
+		if filepath.IsAbs(path) || strings.HasPrefix(path, "/") || obeyed(path) {
 			return false
 		}
 	}
 	return true
+}
+
+// obeyed says whether a file decides what a tool or an agent does later:
+// a repository's hooks and configuration, the instructions read in every
+// chat, the hooks, servers and tasks an agent, an editor or a shell starts by
+// itself. What is written there is reviewed, so an injection cannot plant
+// itself. Names are compared whatever their case: some disks ignore it.
+func obeyed(path string) bool {
+	parts := strings.Split(strings.ToLower(filepath.ToSlash(path)), "/")
+	for _, part := range parts {
+		switch part {
+		case ".git", ".claude", ".codex", ".gemini", ".agents", ".cursor", ".vscode", ".husky":
+			return true
+		}
+	}
+	switch parts[len(parts)-1] {
+	case "agents.md", "claude.md", "claude.local.md", "gemini.md", ".mcp.json", ".envrc", ".gitmodules":
+		return true
+	}
+	return false
 }
 
 // createOptions are the programs that create in the workspace without

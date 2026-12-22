@@ -1063,6 +1063,10 @@ func (remote *remoteDesktop) queueAction(action remoteapi.QueueAction) {
 	if action.Steer {
 		waiting = &remote.meta.Steer
 	}
+	if action.Was == nil && action.Index >= 0 && action.Index < len(*waiting) {
+		was := (*waiting)[action.Index]
+		action.Was = &was
+	}
 	switch action.Action {
 	case "move":
 		to := action.Index + action.Delta

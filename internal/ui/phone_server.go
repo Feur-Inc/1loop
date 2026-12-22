@@ -1142,6 +1142,14 @@ func (server *remoteServer) editQueue(writer http.ResponseWriter, req *http.Requ
 			return
 		}
 		waiting := lane(chat, args.Steer)
+		texts := make([]string, len(*waiting))
+		for i, message := range *waiting {
+			texts[i] = message.Typed()
+		}
+		if !args.Locate(texts) {
+			status, problem = http.StatusConflict, "This message is no longer waiting"
+			return
+		}
 		switch args.Action {
 		case "move":
 			to := args.Index + args.Delta

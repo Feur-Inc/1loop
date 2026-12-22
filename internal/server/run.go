@@ -181,7 +181,9 @@ func Main() {
 		if !ok {
 			log.Fatal("API key environment variable is not set")
 		}
-		server.keys[server.cfg.ConnectionID] = value
+		id := server.cfg.ConnectionID
+		server.envKey = environmentKey{connection: id, value: value, saved: server.keys[id]}
+		server.keys[id] = value
 	}
 	certificate, err := remoteapi.Certificate(*dir, *cert, *key)
 	if err != nil {

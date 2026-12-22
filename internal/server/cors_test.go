@@ -37,6 +37,10 @@ func TestCrossOriginAPI(t *testing.T) {
 		t.Fatalf("preflight: %d %v", recorder.Code, recorder.Header())
 	}
 
+	if !strings.Contains(recorder.Header().Get("Access-Control-Allow-Headers"), "If-None-Match") || !strings.Contains(recorder.Header().Get("Access-Control-Expose-Headers"), "ETag") {
+		t.Fatalf("the page cannot ask only for what changed: %v", recorder.Header())
+	}
+
 	pair := httptest.NewRequest("POST", "https://box.lan:47101/api/pair", bytes.NewReader([]byte(`{"device":"1loop web"}`)))
 	pair.Header.Set("Origin", page)
 	recorder = httptest.NewRecorder()

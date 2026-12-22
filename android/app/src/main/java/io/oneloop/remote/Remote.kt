@@ -1317,7 +1317,13 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     /** The model of the chat on screen (or of a new chat), with its effort. */
-    val chatModel: ModelOption? get() = models.firstOrNull { it.label == (meta?.model?.takeIf { current != null } ?: defaultModel) }
+    val chatModel: ModelOption? get() {
+        val chosen = models.firstOrNull { it.label == (meta?.model?.takeIf { current != null } ?: defaultModel) }
+        if (current != null || accounts.none { it.id == chosen?.account }) return chosen
+        // A new chat leaves an account limited to other projects for the first model offered, as the server does.
+        val usable = usableAccounts.map { it.id }
+        return chosen?.takeIf { it.account in usable } ?: models.firstOrNull { it.account in usable } ?: chosen
+    }
     val chatEffort: String get() = meta?.effort?.takeIf { current != null } ?: defaultEffort
     val chatTier: String get() = meta?.tier?.takeIf { current != null } ?: defaultTier
 

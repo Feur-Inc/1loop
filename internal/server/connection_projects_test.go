@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"1loop/internal/agent"
+	"1loop/internal/remoteapi"
 )
 
 // A connection limited to a project is used there only: by new chats, the
@@ -104,5 +105,29 @@ func TestServerConnectionLimitedToAProject(t *testing.T) {
 	}
 	if code, _ := call("POST", "/api/connections", map[string]any{"connection": job, "projects": []string{}}, true); code != 200 || limits() != nil && len(limits()) > 0 {
 		t.Errorf("the limit is not lifted: %d %q", code, limits())
+	}
+}
+
+// With several accounts left, a new chat takes the first model the clients
+// list: the one the phone shows before it starts.
+func TestLimitedModelGivesWayToTheFirstListed(t *testing.T) {
+	server, _ := pairedServer(t)
+	job := agent.Connection{ID: "job", Name: "Job", Provider: "vllm", Enabled: true, AllModels: true, Projects: []string{"/work"}}
+	a := agent.Connection{ID: "a", Name: "A", Provider: "vllm", Enabled: true, AllModels: true}
+	b := agent.Connection{ID: "b", Name: "B", Provider: "vllm", Enabled: true, AllModels: true}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.connections = []agent.Connection{b, job, a}
+	server.choices = map[string]agent.ModelChoice{"big · Job": {Connection: job, ID: "big"}, "claude-opus-5-6 · B": {Connection: b, ID: "claude-opus-5-6"}, "zeta · A": {Connection: a, ID: "zeta"}}
+	cfg := server.leaveLimitedModelLocked(agent.Config{Provider: "vllm", ConnectionID: "job", Model: "big", Workspace: "/other"})
+	listed := ""
+	for _, model := range server.settingsLocked()["models"].([]remoteapi.Model) {
+		if model.Account != "job" {
+			listed = model.ID
+			break
+		}
+	}
+	if cfg.Model != listed || cfg.Model != "zeta" || cfg.Workspace != "/other" {
+		t.Errorf("the chat starts on %q in %q, the list begins with %q", cfg.Model, cfg.Workspace, listed)
 	}
 }

@@ -654,15 +654,7 @@ func (server *headlessServer) settingsLocked() map[string]any {
 		}
 		models = append(models, model)
 	}
-	slices.SortFunc(models, func(left, right remoteapi.Model) int {
-		if left.Account != right.Account {
-			return strings.Compare(left.Account, right.Account)
-		}
-		if order := agent.CompareModels(server.choices[left.Label], server.choices[right.Label]); order != 0 {
-			return order
-		}
-		return strings.Compare(left.Label, right.Label)
-	})
+	slices.SortFunc(models, func(left, right remoteapi.Model) int { return server.compareListedLocked(left.Label, right.Label) })
 	accounts := []remoteapi.Account{}
 	for _, connection := range server.connections {
 		if connection.Enabled {

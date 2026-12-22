@@ -15,6 +15,7 @@ import (
 )
 
 // searchFiles keeps rg's no-match exit separate from operational failures.
+// On this computer it does without rg when it is not installed.
 func searchFiles(ctx context.Context, root, raw string) (string, error) {
 	var args struct {
 		Path, Pattern string
@@ -45,7 +46,9 @@ func searchFiles(ctx context.Context, root, raw string) (string, error) {
 	capture := &commandCapture{}
 	argv := []string{"--no-config", "--line-number", "--no-heading", "--color", "never", "--max-count", "100", "--max-filesize", "1M", "-e", args.Pattern, "--", target}
 	code := -1
-	if machine == nil {
+	if _, missing := exec.LookPath("rg"); machine == nil && missing != nil {
+		code, err = searchNatively(ctx, args.Pattern, target, &capture.stdout, &capture.stderr)
+	} else if machine == nil {
 		cmd := exec.CommandContext(ctx, "rg", argv...)
 		platform.WorkspaceCommand(cmd, root, platform.WorkspaceYOLO(ctx))
 		platform.PrepareProcess(cmd)

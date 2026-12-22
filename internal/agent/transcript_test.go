@@ -18,6 +18,7 @@ func TestDescribeApplyPatch(t *testing.T) {
 		verb, target string
 	}{
 		{ChatItem{Tool: "apply_patch", Args: patch("*** Begin Patch\n*** Update File: main.go\n@@\n-a\n+b\n*** End Patch")}, false, "Edited", "main.go"},
+		{ChatItem{Tool: "apply_patch", Args: patch("*** Begin Patch\n*** Update File: main.go\n@@\n-a\n+b\n*** Update File: main.go\n@@\n-c\n+d\n*** End Patch")}, false, "Edited", "main.go"},
 		{ChatItem{Tool: "apply_patch", Args: patch("*** Begin Patch\n*** Add File: a.go\n+x\n*** Delete File: b.go\n*** Update File: c.go\n@@\n-a\n+b\n*** End Patch")}, true, "Editing", "a.go and 2 more"},
 		// Arguments that are not a patch: the path comes from the recorded diff.
 		{ChatItem{Tool: "apply_patch", Args: `{}`, Diff: "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b"}, false, "Edited", "x.go"},

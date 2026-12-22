@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestAdminSocketPairs(t *testing.T) {
 	}
 	t.Cleanup(closeAdmin)
 	info, err := os.Stat(filepath.Join(dir, adminSocketName))
-	if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
+	if err != nil || info.Mode()&os.ModeSocket == 0 || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("admin socket: %v %v", info, err)
 	}
 	if _, err := server.listenAdmin(dir); err == nil {

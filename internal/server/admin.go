@@ -52,7 +52,7 @@ func defaultDataDir() (string, error) {
 // adminSocketPath is where the admin socket of the server with data
 // directory dir is. A Unix socket's path has at most 104 to 108 bytes: with
 // a long data directory it goes to a private folder of this user's
-// ($XDG_RUNTIME_DIR, or one 1loop makes in the temporary folder), under a
+// ($XDG_RUNTIME_DIR, or one 1loop makes in socketBase), under a
 // name made from the data directory, which both sides work out alike (#514).
 func adminSocketPath(dir string) (string, error) {
 	path := filepath.Join(dir, adminSocketName)
@@ -67,7 +67,11 @@ func adminSocketPath(dir string) (string, error) {
 	name := "1loop-server-" + hex.EncodeToString(sum[:6]) + ".sock"
 	private := os.Getenv("XDG_RUNTIME_DIR")
 	if private == "" {
-		private = filepath.Join(os.TempDir(), fmt.Sprintf("1loop-server-%d", os.Getuid()))
+		base, err := socketBase()
+		if err != nil {
+			return "", err
+		}
+		private = filepath.Join(base, fmt.Sprintf("1loop-server-%d", os.Getuid()))
 		if err := os.Mkdir(private, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
@@ -76,7 +80,7 @@ func adminSocketPath(dir string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !info.IsDir() || info.Mode().Perm() != 0700 || !ownedByMe(info) {
+		if !info.IsDir() || !privateFolder(info) {
 			return "", fmt.Errorf("%s is not a private folder of this user", private)
 		}
 	}

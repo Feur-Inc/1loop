@@ -124,10 +124,6 @@ type selTap struct {
 // selPoint is a position in the text: before rune offset of piece index.
 type selPoint struct{ index, offset int }
 
-func (point selPoint) before(selPointValue selPoint) bool {
-	return point.index < selPointValue.index || (point.index == selPointValue.index && point.offset < selPointValue.offset)
-}
-
 type selectLayer struct {
 	widget.BaseWidget
 	ui     *desktopUI

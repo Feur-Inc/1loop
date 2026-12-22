@@ -12,7 +12,7 @@
 # build machine, without emulation. BuildKit sets BUILDPLATFORM; the default
 # is for Docker's legacy builder, which does not.
 ARG BUILDPLATFORM=linux/amd64
-FROM --platform=$BUILDPLATFORM golang:1.25-trixie AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 # Only build inputs, as for the Flatpak: no local tokens, keys or caches.
@@ -41,7 +41,7 @@ RUN mkdir -p /out/web \
 # SHA-256 is the release manifest's. Also on the build machine: it is only a
 # download. Bump the version here, or with --build-arg CLAUDE_CODE_VERSION=…;
 # downloads.claude.ai/claude-code-releases/stable names the newest stable.
-FROM --platform=$BUILDPLATFORM golang:1.25-trixie AS claude
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS claude
 ARG TARGETARCH
 ARG CLAUDE_CODE_VERSION=2.1.311
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

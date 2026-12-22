@@ -378,8 +378,6 @@ func (e *Engine) message(id string) (loopy.Message, bool) {
 	return loopy.Message{}, false
 }
 
-func (e *Engine) drop(id string) { e.dropFor(nil, id) }
-
 func (e *Engine) dropFor(r *run, id string) {
 	if !e.withStoreFor(r, func() {
 		e.store.Messages = slices.DeleteFunc(e.store.Messages, func(m loopy.Message) bool { return m.ID == id })

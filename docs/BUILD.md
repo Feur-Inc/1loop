@@ -22,7 +22,7 @@ Update checks only read the `0.4.0`.
 
 ## Development
 
-Requirements: Go 1.25+, a C compiler, and the OpenGL, EGL, X11 and Wayland
+Requirements: Go 1.26+, a C compiler, and the OpenGL, EGL, X11 and Wayland
 development libraries (`libgl-dev`, `libegl-dev`, `xorg-dev`,
 `libwayland-dev`, `libxkbcommon-dev`) for the desktop.
 

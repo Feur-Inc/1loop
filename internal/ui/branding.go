@@ -313,9 +313,6 @@ func brandRingArt() image.Image {
 	return brandRingImage
 }
 
-// brandRing is the ring in the accent and the theme's ink, full size.
-func brandRing() image.Image { return currentArtInk().draw(brandRingArt()) }
-
 // scaleTo resamples once with a high quality filter; Fyne then uploads the
 // pixels as they are instead of resampling the full-size art every frame.
 func scaleTo(src image.Image, w, h int) image.Image {

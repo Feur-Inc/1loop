@@ -58,10 +58,6 @@ type fileBrowser struct {
 	from, to int // a citation's lines: marked, and in view, in the next file shown
 }
 
-func newFileBrowser(ctx context.Context, window fyne.Window, source fileSource, actions []fileAction, pick func(func([]string))) fyne.CanvasObject {
-	return buildFileBrowser(ctx, window, source, actions, pick).content
-}
-
 func buildFileBrowser(ctx context.Context, window fyne.Window, source fileSource, actions []fileAction, pick func(func([]string))) *fileBrowser {
 	browser := &fileBrowser{ctx: ctx, window: window, source: source, actions: actions, pick: pick, content: container.NewStack(), status: widget.NewLabel("")}
 	browser.status.Wrapping = fyne.TextWrapWord

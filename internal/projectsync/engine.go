@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"1loop/internal/core"
+	"1loop/internal/store"
 )
 
 // Engine is one side of a copy: this process, or a paired engine reached
@@ -433,11 +434,15 @@ func Copy(ctx context.Context, from Engine, fromProject string, to Engine, toPro
 	return report, nil
 }
 
-// BaseStore keeps the bases in a file, keyed by the pair of projects
-// whichever way the copy goes.
-type BaseStore struct{ Path string }
+// BaseStore keeps the bases in the database, keyed by the pair of projects
+// whichever way the copy goes. Path is the file where an earlier version
+// kept them.
+type BaseStore struct {
+	DB   *store.DB
+	Path string
+}
 
-var baseFileMu sync.Mutex
+var basesMu sync.Mutex
 
 func pairKey(a, aWorkspace, b, bWorkspace string) string {
 	pair := []string{a + "|" + aWorkspace, b + "|" + bWorkspace}
@@ -445,27 +450,31 @@ func pairKey(a, aWorkspace, b, bWorkspace string) string {
 	return pair[0] + "||" + pair[1]
 }
 
-func (store *BaseStore) read() map[string]Base {
+func (bases *BaseStore) read() (map[string]Base, error) {
 	all := map[string]Base{}
-	if data, err := os.ReadFile(store.Path); err == nil {
-		json.Unmarshal(data, &all)
+	data, err := bases.DB.Adopt("sync-bases", bases.Path)
+	if err == nil && data != nil {
+		err = json.Unmarshal(data, &all)
 	}
-	return all
+	return all, err
 }
 
-func (store *BaseStore) Get(a, aWorkspace, b, bWorkspace string) Base {
-	baseFileMu.Lock()
-	defer baseFileMu.Unlock()
-	return store.read()[pairKey(a, aWorkspace, b, bWorkspace)]
+func (bases *BaseStore) Get(a, aWorkspace, b, bWorkspace string) Base {
+	basesMu.Lock()
+	defer basesMu.Unlock()
+	all, _ := bases.read()
+	return all[pairKey(a, aWorkspace, b, bWorkspace)]
 }
 
-func (store *BaseStore) Put(a, aWorkspace, b, bWorkspace string, base Base) error {
-	baseFileMu.Lock()
-	defer baseFileMu.Unlock()
-	all := store.read()
+func (bases *BaseStore) Put(a, aWorkspace, b, bWorkspace string, base Base) error {
+	basesMu.Lock()
+	defer basesMu.Unlock()
+	all, err := bases.read()
+	if err != nil {
+		return err
+	}
 	all[pairKey(a, aWorkspace, b, bWorkspace)] = base
-	data, _ := json.Marshal(all)
-	return core.WriteFileSafely(store.Path, 0600, false, data)
+	return bases.DB.SetDocument("sync-bases", all)
 }
 
 // Summary says in a line what a plan does, or did.

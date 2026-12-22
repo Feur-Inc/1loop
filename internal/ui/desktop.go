@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
-	"io"
 	"maps"
 	"net"
 	"os"
@@ -51,6 +49,7 @@ import (
 	"1loop/internal/remoteapi"
 	registry "1loop/internal/settings"
 	"1loop/internal/sshmachine"
+	"1loop/internal/store"
 	"1loop/internal/usage"
 )
 
@@ -333,14 +332,16 @@ type desktopApp struct {
 	backdrop         *backdrop                      // a theme's shader behind the window (#464)
 	repos            map[string]*repoState          // repositories read, by target and project
 	repoWindow       *repoWindow                    // the open Repository window
-	statePath        string
+	statePath        string                         // state.json, where earlier versions kept the state (state_store.go)
+	db               *store.DB                      // the chats and settings, opened by the first read or save
+	stateMoved       bool                           // state.json is put aside (under saveLock)
 	saveTimer        *time.Timer
 	saveLock         sync.Mutex // one write at a time, the newest state last
 	saveCount        int        // states handed to persist
 	saveDone         int        // the newest one written (under saveLock)
 	saveError        string
 	stateProblem     string // why the saved state could not be read, said once the window is up
-	stateBlocked     bool   // the unreadable state could not be put aside: never write over it
+	stateBlocked     bool   // the state could not be read nor put aside: never write over it
 	ctx              context.Context
 	shutdown         context.CancelFunc
 	plan             agent.PlanUsage          // Claude Code connection: the subscription windows in use
@@ -427,15 +428,8 @@ func runDesktop(backend *agent.App, root, asked string) {
 	}
 	// The saved state is read and decoded while the window is created: the
 	// window (the display, OpenGL) does not need it and takes longer.
-	type stateRead struct {
-		state savedState
-		err   error
-	}
-	saved := make(chan stateRead, 1)
-	go func() {
-		state, err := readSavedState(statePath(root))
-		saved <- stateRead{state, err}
-	}()
+	saved := make(chan savedRead, 1)
+	go func() { saved <- readSaved(statePath(root)) }()
 	// The index of the system's fonts, which the first text measured waits
 	// for (~100 ms on a desktop with many fonts), is read meanwhile too (#475).
 	if fynedriver.PreloadFonts != nil {
@@ -477,12 +471,12 @@ func runDesktop(backend *agent.App, root, asked string) {
 		ui.window = a.NewWindow("1loop")
 	}
 	benchMark("window created")
-	ui.usage, ui.prices = openUsage(ui.statePath)
-	benchMark("usage opened")
 	read := <-saved
 	benchMark("state read")
-	ui.loadFrom(read.state, read.err)
+	ui.loadFrom(read)
 	benchMark("state loaded")
+	ui.openUsage()
+	benchMark("usage opened")
 	ui.followTheme()
 	ui.initializeConnections()
 	ui.window.SetPadded(false)
@@ -641,8 +635,9 @@ func benchContentDrawn() {
 }
 
 // statePath keeps conversations and settings in the user's config folder
-// (~/.config/1loop), never inside the project. A state file left by earlier
-// versions in <workspace>/.1loop is moved there once.
+// (~/.config/1loop), never inside the project: now in a database beside this
+// file (state_store.go). A state file left by earlier versions in
+// <workspace>/.1loop is moved there once.
 func statePath(root string) string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -736,6 +731,7 @@ func (ui *desktopUI) release() {
 	ui.workMark.stop()
 	ui.presence.Close()
 	ui.persist(true)
+	ui.db.Close()
 	ui.browser.WaitClosed() // Chrome writes its profile as it closes
 	crash.Clean()           // a clean quit or restart: nothing to report next time
 }
@@ -1090,7 +1086,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	ui.prompt.oversize = ui.attachText
 	ui.prompt.switched = ui.switchAttachments
 	if ui.drafts == nil { // one set for every window (windows.go)
-		ui.drafts = loadPromptDrafts(filepath.Join(filepath.Dir(ui.statePath), "drafts.json"))
+		ui.drafts = loadPromptDrafts(ui.db, filepath.Dir(ui.statePath))
 	}
 	ui.prompt.bindDrafts(ui.drafts)
 	ui.prompt.resized = func() {
@@ -2462,7 +2458,7 @@ type savedState struct {
 	RemoteEnabled    *bool                    `json:"remoteEnabled,omitempty"`
 	Devices          []remoteapi.PairedDevice `json:"devices,omitempty"`
 	Config           agent.Config             `json:"config"`
-	Chats            []*conversation          `json:"chats"`
+	Chats            []*conversation          `json:"chats,omitempty"`
 	Projects         []string                 `json:"projects"`
 	Connections      []agent.Connection       `json:"connections"`
 	UserInstructions string                   `json:"userInstructions"`
@@ -2528,34 +2524,12 @@ func (ui *desktopUI) save() {
 
 func (ui *desktopUI) saveNow() { ui.persist(false) }
 
-// writeChats writes the state: head before the chats, the chats as a JSON
-// list, message by message (agent.WriteChatJSON), and the rest of the head.
-// written counts the bytes. It is what json.Marshal makes of the whole,
-// which a chat of 200 MB took a gigabyte to encode, at every save.
-func writeChats(w io.Writer, written *int64, before []byte, chats []*conversation, after []byte, blobs *core.BlobPass) error {
-	writer := core.NewJSONWriter(w)
-	writer.SetBlobs(blobs)
-	writer.Raw(before)
-	writer.Raw([]byte(`"chats":[`))
-	for i, chat := range chats {
-		if i > 0 {
-			writer.Raw([]byte{','})
-		}
-		copied := *chat
-		copied.Versions = agent.CompactVersions(chat.Versions, chat.History, chat.Items)
-		agent.WriteChatJSON(writer, &copied, &copied.History, &copied.Items, &copied.Versions)
-	}
-	writer.Raw([]byte{']'})
-	writer.Raw(after)
-	*written += writer.Written
-	return writer.Err()
-}
-
-// persist writes the state file. The conversations are nearly all of it
-// (megabytes once they hold tool outputs and images), so they are encoded
-// and written beside the interface, from copies taken here: a save used to
-// freeze the window for as long as it took. wait is for closing, when the
-// file must be on disk before the process ends.
+// persist writes what changed since the last save. The conversations are
+// nearly all of the state (megabytes once they hold tool outputs and
+// images), so they are compared and written beside the interface, from
+// copies taken here: a save used to freeze the window for as long as it
+// took. wait is for closing, when they must be on disk before the process
+// ends.
 func (ui *desktopUI) persist(wait bool) {
 	ui = ui.mainView() // its settings are the ones kept; the other windows are listed
 	started := time.Now()
@@ -2635,7 +2609,7 @@ func (ui *desktopUI) persist(wait bool) {
 			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
 	}
 	ui.saveCount++
-	count, path := ui.saveCount, ui.statePath
+	count := ui.saveCount
 	snapshot := time.Since(started) // what the interface's thread spent on this save
 	write := func() {
 		ui.saveLock.Lock()
@@ -2644,26 +2618,11 @@ func (ui *desktopUI) persist(wait bool) {
 			return // a newer state is already on disk
 		}
 		ui.saveDone = count
-		// The chats go into the place the head keeps for them, encoded and
-		// written message by message: the whole list encoded at once, or one
-		// long chat, was a buffer the size of the file (200 MB with many
-		// pictures), grown by doubling, at every save (#476).
-		var written int64
-		before, after, found := bytes.Cut(head, []byte(`"chats":null`))
-		if err == nil && !found {
-			err = errors.New("the state has no place for the chats")
-		}
 		if err == nil {
-			blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")).BeginPass()
-			err = core.WriteFileStreamed(path, 0600, true, func(w io.Writer) error {
-				return writeChats(w, &written, before, chats, after, blobs)
-			})
-			if err == nil {
-				blobs.Prune()
-			}
+			err = ui.writeState(head, chats)
 		}
-		platform.Devf("app", "state saved: %d chats, %d KiB, %s in all, %s of it on the interface's thread (error: %v)",
-			len(chats), written>>10, time.Since(started).Round(time.Millisecond), snapshot.Round(10*time.Microsecond), err)
+		platform.Devf("app", "state saved: %d chats, %s in all, %s of it on the interface's thread (error: %v)",
+			len(chats), time.Since(started).Round(time.Millisecond), snapshot.Round(10*time.Microsecond), err)
 		report := func() {
 			if err != nil && err.Error() != ui.saveError && ui.ctx.Err() == nil {
 				ui.notice("Unable to save", err.Error()) // once per distinct problem
@@ -2686,14 +2645,9 @@ func (ui *desktopUI) persist(wait bool) {
 	}
 }
 
-func (ui *desktopUI) load() {
-	state, err := readSavedState(ui.statePath)
-	ui.loadFrom(state, err)
-}
+func (ui *desktopUI) load() { ui.loadFrom(readSaved(ui.statePath)) }
 
-// readSavedState reads and decodes the saved state, the long part of loading
-// it (a large state takes a few hundred milliseconds): it touches nothing
-// else, so it can run while the window is being created.
+// readSavedState reads and decodes the state.json of an earlier version.
 func readSavedState(path string) (state savedState, err error) {
 	if state, err = streamSavedState(path); err == nil || os.IsNotExist(err) {
 		return state, err
@@ -2746,28 +2700,34 @@ func streamSavedState(path string) (state savedState, err error) {
 	return state, err
 }
 
-// loadFrom sets 1loop up from the saved state readSavedState read.
-func (ui *desktopUI) loadFrom(state savedState, err error) {
+// loadFrom sets 1loop up from the saved state readSaved read.
+func (ui *desktopUI) loadFrom(read savedRead) {
 	ui.remoteEnabled = true // the remote is on until the user turns it off
 	defer ui.remoteDefaults()
-	if os.IsNotExist(err) {
+	ui.db = read.db
+	if isNotExist(read.err) {
 		return // a first launch, or the user removed it to start afresh
+	}
+	state, err := read.state, read.err
+	if err != nil && !read.fromFile {
+		ui.databaseProblem(read)
+		return
 	}
 	if err != nil {
 		aside := ui.setStateAside(err)
 		if ui.stateBlocked {
 			return
 		}
-		// The save before the last one, kept beside it (core.WriteFileSafely),
-		// written back at once: until the next save, nothing else holds it.
-		backup, readErr := os.ReadFile(ui.statePath + ".bak")
-		state = savedState{}
-		if readErr != nil || json.Unmarshal(backup, &state) != nil || core.WriteFileSafely(ui.statePath, 0600, false, backup) != nil {
-			state = savedState{}
-			ui.stateProblem = fmt.Sprintf("1loop could not read its saved chats and settings (%v). The file was kept as %s and 1loop starts empty.", err, aside)
+		// The save before the last one, which earlier versions kept beside it.
+		state, err = readSavedState(ui.statePath + ".bak")
+		if err != nil {
+			ui.stateProblem = fmt.Sprintf("1loop could not read its saved chats and settings (%v). The file was kept as %s and 1loop starts empty.", read.err, aside)
 			return
 		}
-		ui.stateProblem = fmt.Sprintf("1loop could not read its saved chats and settings (%v). The file was kept as %s, and the save before it was restored: the latest changes may be missing.", err, aside)
+		ui.stateProblem = fmt.Sprintf("1loop could not read its saved chats and settings (%v). The file was kept as %s, and the save before it was restored: the latest changes may be missing.", read.err, aside)
+	}
+	if read.fromFile {
+		defer ui.save() // into the database
 	}
 	if state.RemoteEnabled != nil {
 		ui.remoteEnabled = *state.RemoteEnabled

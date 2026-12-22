@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"1loop/internal/core"
+	"1loop/internal/store"
 )
 
 // Price is what a model costs, in US dollars per million tokens.
@@ -139,7 +140,7 @@ func Billing(provider string) string {
 // the user's own prices over them, kept beside the ledger.
 type Prices struct {
 	mu        sync.Mutex
-	path      string
+	db        *store.DB // nil: in memory only
 	overrides map[string]Price
 	// catalog are the prices a provider lists with its models (OpenRouter,
 	// a compatible API that says them), by model id exactly as called:
@@ -158,15 +159,31 @@ type Prices struct {
 	syncing          bool
 }
 
-// OpenPrices reads the user's prices and cached price catalogs at path.
+// OpenPrices reads the user's prices and cached price catalogs an earlier
+// version kept at path; what changes stays in memory.
 func OpenPrices(path string) *Prices {
+	data, _ := os.ReadFile(path)
+	return newPrices(data)
+}
+
+// OpenPricesIn reads those kept in db, after moving there what an earlier
+// version kept in the folder dir.
+func OpenPricesIn(db *store.DB, dir string) (*Prices, error) {
+	data, err := db.Adopt(pricesDocument, filepath.Join(dir, "usage-prices.json"))
+	prices := newPrices(data)
+	prices.db = db
+	return prices, err
+}
+
+const pricesDocument = "usage-prices"
+
+func newPrices(data []byte) *Prices {
 	prices := &Prices{
-		path:      path,
 		overrides: map[string]Price{},
 		catalog:   map[string]Price{},
 		directory: map[string]Price{},
 	}
-	if data, err := os.ReadFile(path); err == nil {
+	if len(data) > 0 {
 		var saved struct {
 			Overrides     map[string]Price `json:"overrides"`
 			Catalog       map[string]Price `json:"catalog"`
@@ -371,13 +388,10 @@ func (prices *Prices) save() error {
 	if prices.directoryETag != "" {
 		payload["directoryETag"] = prices.directoryETag
 	}
-	data, _ := json.MarshalIndent(payload, "", "  ")
-	path := prices.path
+	data, _ := json.Marshal(payload)
+	db := prices.db
 	prices.mu.Unlock()
-	if path == "" {
-		return nil
-	}
-	return core.WriteFileSafely(path, 0600, false, data)
+	return db.SetDocument(pricesDocument, json.RawMessage(data))
 }
 
 // Cost prices a call: what its provider reported; else the user's price,

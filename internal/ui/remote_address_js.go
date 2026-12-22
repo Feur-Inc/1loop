@@ -49,7 +49,7 @@ func loadStored(key string, value any) {
 	}
 }
 
-func store(key string, value any) error {
+func storeLocal(key string, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -66,7 +66,7 @@ func loadWebProjects() map[string][]string {
 	return projects
 }
 
-func saveWebProjects(projects map[string][]string) { store(webProjectsKey, projects) }
+func saveWebProjects(projects map[string][]string) { storeLocal(webProjectsKey, projects) }
 
 func loadWebLoopyAt() string {
 	var at string
@@ -74,4 +74,4 @@ func loadWebLoopyAt() string {
 	return at
 }
 
-func saveWebLoopyAt(at string) { store(webLoopyAtKey, at) }
+func saveWebLoopyAt(at string) { storeLocal(webLoopyAtKey, at) }

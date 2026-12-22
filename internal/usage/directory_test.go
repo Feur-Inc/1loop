@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -57,7 +56,7 @@ func TestDirectorySyncPricesPastHistoryAndPersists(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	ledger := Open(filepath.Join(dir, "usage.jsonl"))
+	ledger := Open("")
 	now := time.Now().UTC()
 	// Past history recorded BEFORE prices were synced: separated in/out/cr/cw tokens.
 	ledger.Add(Record{
@@ -79,8 +78,7 @@ func TestDirectorySyncPricesPastHistoryAndPersists(t *testing.T) {
 		Tokens:   Tokens{Input: 1_000_000},
 	})
 
-	pricesPath := filepath.Join(dir, "usage-prices.json")
-	prices := OpenPrices(pricesPath)
+	prices, _ := OpenPricesIn(openStore(t, dir), dir)
 	prices.directoryURL = srv.URL
 
 	// Before sync, the brand-new model gemini-5-nova has no shipped price.
@@ -117,7 +115,7 @@ func TestDirectorySyncPricesPastHistoryAndPersists(t *testing.T) {
 	}
 
 	// Cached directory persists across reopen and works offline.
-	reopened := OpenPrices(pricesPath)
+	reopened, _ := OpenPricesIn(openStore(t, dir), dir)
 	reopened.directoryURL = srv.URL
 	if p, ok := reopened.For("gemini-5-nova"); !ok || !near(p.Input, 6) {
 		t.Fatalf("reopened gemini-5-nova = %+v %v, want input 6", p, ok)

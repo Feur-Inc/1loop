@@ -262,6 +262,8 @@ type desktopUI struct {
 	split         *fyne.Container
 	panelToggle   *tapRow
 	tips          *tipLayer
+	moreRow       *tapRow // the sidebar row whose ⋯ shows, and what hides it (withMore)
+	hideMore      func()
 	refHover      string // the issue or pull request link under the pointer
 
 	// Window and sidebar

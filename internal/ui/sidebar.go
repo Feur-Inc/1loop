@@ -211,10 +211,21 @@ func (ui *desktopUI) withMore(row *tapRow, open func(anchor fyne.CanvasObject) *
 	more.Hide()
 	// The ⋯ sits over the row's trailing text (a project's branch): that text
 	// hides while the ⋯ shows, also when the pointer has left the row for it.
-	showMore := func(on bool) {
+	var showMore func(on bool)
+	hideNow := func() { showMore(false) }
+	showMore = func(on bool) {
 		if on {
+			// One ⋯ at a time: the row the pointer has just left gives its own
+			// up now, not at the end of its grace period.
+			if ui.moreRow != row && ui.hideMore != nil {
+				ui.hideMore()
+			}
+			ui.moreRow, ui.hideMore = row, hideNow
 			more.Show()
 		} else {
+			if ui.moreRow == row {
+				ui.moreRow, ui.hideMore = nil, nil
+			}
 			more.Hide()
 		}
 		if row.covered != on {

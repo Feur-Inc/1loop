@@ -253,14 +253,14 @@ func (page *usagePage) show(report usage.Report) {
 		page.ui.usageAccount = connection
 		page.show(report)
 	}
-	if limits := limitsSection(report.Limits, page.ui.usageAccount, choose); limits != nil {
+	if limits := limitsSection(report.Limits, page.ui.usageAccount, page.ui.tips, choose); limits != nil {
 		page.body.Add(limits)
 	}
 	page.body.Objects = append(page.body.Objects,
 		sectionTitle("Spend"),
 		page.periodBar(report),
 		usageSummary(report),
-		usageChart(report),
+		usageChart(report, page.ui.tips),
 		page.groupBar(report.Group),
 		page.rows(report),
 		padded(10, 24, 2, 2, note(fmt.Sprintf("Prices as of %s: the provider's, else yours, else the list.", report.AsOf))),
@@ -543,7 +543,7 @@ func shareRow(title, detail string, part float64, control fyne.CanvasObject) fyn
 // usageChart is the 30 days up to the period's end, the period's own days
 // in the accent, on a scale with its peak and its middle marked, a date
 // under every seventh day.
-func usageChart(report usage.Report) fyne.CanvasObject {
+func usageChart(report usage.Report, tips *tipLayer) fyne.CanvasObject {
 	byTokens := true
 	for _, day := range report.Days {
 		if day.Cost > 0 {
@@ -570,7 +570,7 @@ func usageChart(report usage.Report) fyne.CanvasObject {
 			active++
 		}
 	}
-	chart := &dayChart{}
+	chart := &dayChart{chartHover: chartHover{tips: tips}}
 	for _, day := range report.Days {
 		date, _ := time.ParseInLocation("2006-01-02", day.Date, time.Local)
 		lit := report.Period == "all" || !date.Before(report.From) && date.Before(report.To)
@@ -578,7 +578,7 @@ func usageChart(report usage.Report) fyne.CanvasObject {
 		if highest > 0 {
 			share = value(day) / highest
 		}
-		chart.days = append(chart.days, chartDay{date: date, share: share, lit: lit})
+		chart.days = append(chart.days, chartDay{date: date, share: share, lit: lit, values: day})
 	}
 	if highest > 0 {
 		chart.top, chart.middle = scale(highest), scale(highest/2)
@@ -613,22 +613,40 @@ type chartDay struct {
 	date  time.Time
 	share float64
 	lit   bool
+	// values are what the day's hint tells (chart_hover.go).
+	values usage.Day
 }
 
 // dayChart is the bars with their scale: lines at the peak, the middle and
 // zero, their values on the left, dates below.
 type dayChart struct {
 	widget.BaseWidget
+	chartHover
 	days        []chartDay
 	top, middle string
 }
 
 func newDayChart(chart *dayChart) *dayChart {
+	chart.find = chart.dayAt
 	chart.ExtendBaseWidget(chart)
 	return chart
 }
 
+// dayAt is the day whose column is at a position, with its hint over the bar.
+func (chart *dayChart) dayAt(at fyne.Position) (int, fyne.Position, [][]tipRun) {
+	size := chart.Size()
+	slot := (size.Width - dayAxis) / float32(max(1, len(chart.days)))
+	i := int((at.X - dayAxis) / slot)
+	if at.X < dayAxis || i >= len(chart.days) {
+		return 0, fyne.Position{}, nil
+	}
+	day := chart.days[i]
+	top := dayTop + (size.Height-dayBottom-dayTop)*float32(1-day.share)
+	return i, fyne.NewPos(dayAxis+(float32(i)+.5)*slot, top), dayHint(day.date, day.values)
+}
+
 const (
+	dayTop    = 10 // the peak's value stands clear of the line above
 	dayAxis   = 52
 	dayBottom = 20
 	dayHeight = 130
@@ -679,7 +697,7 @@ func (chart *dayChart) CreateRenderer() fyne.WidgetRenderer {
 func (r *dayChartRenderer) MinSize() fyne.Size { return fyne.NewSize(240, dayHeight+dayBottom) }
 
 func (r *dayChartRenderer) Layout(size fyne.Size) {
-	const top = 10 // the peak's value stands clear of the line above
+	const top = dayTop
 	plot := fyne.NewSize(size.Width-dayAxis, size.Height-dayBottom-top)
 	for i, line := range r.grid {
 		y := top + plot.Height*float32(i)/2

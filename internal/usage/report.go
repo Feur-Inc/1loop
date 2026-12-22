@@ -72,6 +72,16 @@ type Day struct {
 	Date   string  `json:"date"` // 2006-01-02
 	Cost   float64 `json:"cost"`
 	Tokens int     `json:"tokens"`
+	Calls  int     `json:"calls,omitempty"`
+	// Providers are the connections used that day, the most expensive first.
+	Providers []DayProvider `json:"providers,omitempty"`
+}
+
+// DayProvider is a connection's part of a day.
+type DayProvider struct {
+	Label  string  `json:"label"`
+	Cost   float64 `json:"cost"`
+	Tokens int     `json:"tokens"`
 }
 
 // Pace is the month so far and where it is heading.
@@ -240,7 +250,7 @@ func Build(ledger *Ledger, prices *Prices, names Names, query Query, now time.Ti
 		}
 		return a.Key < b.Key
 	})
-	report.Days = days(ledger, prices, keep, to, now)
+	report.Days = days(ledger, prices, names, keep, to, now)
 	if query.Period == "month" {
 		report.Pace = pace(report.Totals.Cost, from, to, now)
 	}
@@ -379,13 +389,14 @@ func projectName(folder string) string {
 }
 
 // days is the chart: the 30 days up to the period's end (or today).
-func days(ledger *Ledger, prices *Prices, keep func(Record) bool, to, now time.Time) []Day {
+func days(ledger *Ledger, prices *Prices, names Names, keep func(Record) bool, to, now time.Time) []Day {
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, 1)
 	if !to.IsZero() && to.Before(end) {
 		end = to
 	}
 	start := end.AddDate(0, 0, -30)
 	out := make([]Day, 30)
+	providers := make([]map[string]*DayProvider, len(out))
 	for i := range out {
 		out[i].Date = start.AddDate(0, 0, i).Format("2006-01-02")
 	}
@@ -402,6 +413,32 @@ func days(ledger *Ledger, prices *Prices, keep func(Record) bool, to, now time.T
 		cost, _ := prices.Cost(record)
 		out[i].Cost += cost
 		out[i].Tokens += record.Total()
+		out[i].Calls++
+		key := rowKey("connection", record, names)
+		if providers[i] == nil {
+			providers[i] = map[string]*DayProvider{}
+		}
+		if providers[i][key] == nil {
+			label, _ := rowLabel("connection", record, names, prices, now)
+			providers[i][key] = &DayProvider{Label: label}
+		}
+		providers[i][key].Cost += cost
+		providers[i][key].Tokens += record.Total()
+	}
+	for i := range out {
+		for _, provider := range providers[i] {
+			out[i].Providers = append(out[i].Providers, *provider)
+		}
+		sort.Slice(out[i].Providers, func(a, b int) bool {
+			x, y := out[i].Providers[a], out[i].Providers[b]
+			if x.Cost != y.Cost {
+				return x.Cost > y.Cost
+			}
+			if x.Tokens != y.Tokens {
+				return x.Tokens > y.Tokens
+			}
+			return x.Label < y.Label
+		})
 	}
 	return out
 }

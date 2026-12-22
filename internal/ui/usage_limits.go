@@ -52,7 +52,7 @@ func limitAccounts(limits []usage.Limit) []limitAccount {
 // limitsSection is the windows of one account, with a tab per account when
 // there are several (#415): chosen is the connection shown, the first one
 // when it is not (any more) among them, and choose shows another.
-func limitsSection(limits []usage.Limit, chosen string, choose func(connection string)) fyne.CanvasObject {
+func limitsSection(limits []usage.Limit, chosen string, tips *tipLayer, choose func(connection string)) fyne.CanvasObject {
 	accounts := limitAccounts(limits)
 	if len(accounts) == 0 {
 		return nil
@@ -79,7 +79,7 @@ func limitsSection(limits []usage.Limit, chosen string, choose func(connection s
 	rows := []fyne.CanvasObject{padded(14, 0, 16, 16, title)}
 	for _, limit := range shown.windows {
 		if limit.Hours >= 24 {
-			rows = append(rows, limitPace(limit))
+			rows = append(rows, limitPace(limit, tips))
 		} else {
 			rows = append(rows, limitLine(limit))
 		}
@@ -128,7 +128,7 @@ func percentText(value float64) string { return usage.Percent(value) }
 
 // limitPace is a long window (a day or more): its figures, its chart and
 // what its pace means.
-func limitPace(limit usage.Limit) fyne.CanvasObject {
+func limitPace(limit usage.Limit, tips *tipLayer) fyne.CanvasObject {
 	name := textLine(limit.Title, 14, colText)
 	leftInk := colText
 	if limit.Status == "out" {
@@ -150,6 +150,7 @@ func limitPace(limit usage.Limit) fyne.CanvasObject {
 	)
 	key := limit.Connection + "\x00" + limit.Window
 	curve, days := newPaceChart(limit), newDayBars(limit)
+	curve.tips, days.tips = tips, tips
 	view := container.NewStack(curve, days)
 	var curveChip, daysChip *tapRow
 	show := func(byDay bool) {
@@ -238,12 +239,16 @@ func (r *leftBarRenderer) Objects() []fyne.CanvasObject {
 // and the even pace (dashed, faint), on 0–100% with the days marked.
 type paceChart struct {
 	widget.BaseWidget
+	chartHover
 	limit usage.Limit
 	now   time.Time
+	// plotTop is where the plot starts, under the legend.
+	plotTop float32
 }
 
 func newPaceChart(limit usage.Limit) *paceChart {
 	chart := &paceChart{limit: limit, now: time.Now()}
+	chart.find = chart.readingAt
 	chart.ExtendBaseWidget(chart)
 	return chart
 }
@@ -253,6 +258,28 @@ const (
 	paceBottom = 22 // the days' row
 	paceTop    = 18 // room for "Now"
 )
+
+// readingAt is the reading nearest to a position, in its column.
+func (chart *paceChart) readingAt(at fyne.Position) (int, fyne.Position, [][]tipRun) {
+	const reach = 24
+	total := chart.limit.Reset.Sub(chart.limit.Start)
+	if total <= 0 || chart.plotTop == 0 || at.Y < chart.plotTop {
+		return 0, fyne.Position{}, nil
+	}
+	width, height := chart.Size().Width-paceAxis-8, chart.Size().Height-chart.plotTop-paceBottom
+	found, distance, point := -1, float32(reach), fyne.Position{}
+	for i, reading := range chart.limit.Points {
+		x := paceAxis + width*float32(math.Max(0, math.Min(1, float64(reading.Time.Sub(chart.limit.Start))/float64(total))))
+		if d := float32(math.Abs(float64(x - at.X))); d <= distance {
+			found, distance = i, d
+			point = fyne.NewPos(x, chart.plotTop+height*float32(1-math.Max(0, math.Min(100, reading.Left))/100))
+		}
+	}
+	if found < 0 {
+		return 0, fyne.Position{}, nil
+	}
+	return found, point, readingHint(chart.limit, chart.limit.Points[found], chart.now.Location())
+}
 
 type paceRenderer struct {
 	chart    *paceChart
@@ -343,6 +370,7 @@ func (r *paceRenderer) Layout(size fyne.Size) {
 	r.legend.Move(fyne.NewPos(paceAxis, 0))
 	r.legend.Resize(r.legend.MinSize())
 	top := legendHeight + paceTop
+	r.chart.plotTop = top
 	plot := fyne.NewSize(size.Width-paceAxis-8, size.Height-top-paceBottom)
 	start, total := limit.Start, limit.Reset.Sub(limit.Start)
 	x := func(at time.Time) float32 {
@@ -394,13 +422,30 @@ func (r *paceRenderer) Objects() []fyne.CanvasObject { return r.objects }
 // and a tick at an even pace's share of the day.
 type dayBars struct {
 	widget.BaseWidget
+	chartHover
 	limit usage.Limit
+	// plotTop is where the bars' room starts, under the legend; tops where
+	// each day's value is written, over its bar.
+	plotTop float32
+	tops    []float32
 }
 
 func newDayBars(limit usage.Limit) *dayBars {
 	bars := &dayBars{limit: limit}
+	bars.find = bars.dayAt
 	bars.ExtendBaseWidget(bars)
 	return bars
+}
+
+// dayAt is the day whose column is at a position, its hint over its value.
+func (bars *dayBars) dayAt(at fyne.Position) (int, fyne.Position, [][]tipRun) {
+	days := bars.limit.Days
+	if len(days) == 0 || len(bars.tops) != len(days) || at.X < 0 || at.Y < bars.plotTop {
+		return 0, fyne.Position{}, nil
+	}
+	slot := bars.Size().Width / float32(len(days))
+	i := min(int(at.X/slot), len(days)-1)
+	return i, fyne.NewPos((float32(i)+.5)*slot, bars.tops[i]), limitDayHint(days[i])
 }
 
 type dayBarsRenderer struct {
@@ -467,6 +512,7 @@ func (r *dayBarsRenderer) Layout(size fyne.Size) {
 	}
 	top := r.legend.MinSize().Height + 22
 	plotHeight := size.Height - top - 20
+	r.bars.plotTop, r.bars.tops = top-22, make([]float32, len(days))
 	highest := 1.0
 	for _, day := range days {
 		highest = math.Max(highest, math.Max(day.Even, day.Used+day.Plan))
@@ -488,7 +534,8 @@ func (r *dayBarsRenderer) Layout(size fyne.Size) {
 		evenY := bottom - height(day.Even)
 		r.even[i].Position1, r.even[i].Position2 = fyne.NewPos(x-4, evenY), fyne.NewPos(x+width+4, evenY)
 		r.values[i].Resize(fyne.NewSize(slot, 14))
-		r.values[i].Move(fyne.NewPos(float32(i)*slot, fyne.Min(bottom-used-plan, evenY)-18))
+		r.bars.tops[i] = fyne.Min(bottom-used-plan, evenY) - 18
+		r.values[i].Move(fyne.NewPos(float32(i)*slot, r.bars.tops[i]))
 		r.labels[i].Resize(fyne.NewSize(slot, 14))
 		r.labels[i].Move(fyne.NewPos(float32(i)*slot, bottom+5))
 	}

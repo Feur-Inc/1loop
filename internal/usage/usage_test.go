@@ -269,6 +269,18 @@ func TestBuildCompareChartAndPace(t *testing.T) {
 	if len(week.Days) != 30 || week.Days[29].Date != "2026-11-11" || !near(week.Days[29].Cost, 6.8) || !near(week.Days[22].Cost, 1.25) {
 		t.Errorf("days: last %+v, a week ago %+v", week.Days[29], week.Days[22])
 	}
+	// Each day tells its calls and who served them, the most expensive first.
+	today, calls := week.Days[29], 0
+	day := Build(ledger, prices, nil, Query{Period: "day", Group: "connection"}, now)
+	for _, row := range day.Rows {
+		calls += row.Calls
+	}
+	if today.Calls != calls || len(today.Providers) != len(day.Rows) || today.Providers[0].Label != day.Rows[0].Label || !near(today.Providers[0].Cost, day.Rows[0].Cost) {
+		t.Errorf("today %+v, by connection %+v", today, day.Rows)
+	}
+	if quiet := week.Days[0]; quiet.Calls != 0 || quiet.Providers != nil {
+		t.Errorf("a day without calls %+v", quiet)
+	}
 
 	month := Build(ledger, prices, nil, Query{Period: "month"}, now)
 	// 10.5 days of 30 gone (11 Nov, noon): 6.8 + 1.25 spent.

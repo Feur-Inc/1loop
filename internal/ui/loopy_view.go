@@ -1046,7 +1046,7 @@ func (mode *loopyMode) chooseModel() {
 		}
 		mode.set(settings)
 	}
-	actions := []menuAction{{label: "As in 1loop", detail: "The model chosen for your projects", checked: settings.Model == "", run: func() { set("", "") }}}
+	actions := []menuAction{{label: loopy.As1loop, detail: "The model chosen for your projects", checked: settings.Model == "", run: func() { set("", "") }}}
 	for _, model := range mode.view.Models {
 		actions = append(actions, menuAction{label: model.Label, checked: model.ID == settings.Model && model.Connection == settings.Connection, run: func() { set(model.Connection, model.ID) }})
 	}
@@ -1108,26 +1108,13 @@ func (mode *loopyMode) renderSide() {
 	if mode.loaded {
 		mode.memoryRow.SetTrailing(fmt.Sprint(view.Facts))
 	}
-	name := loopyModelName(view)
+	name := view.ModelLabel()
 	if name == "" {
 		name = "Choose a model"
 	}
 	mode.modelChip.SetText(name)
 	mode.sideList.Refresh()
 	mode.syncBrowser()
-}
-
-// loopyModelName is the name of the model Loopy works with, "" for none.
-func loopyModelName(view loopy.View) string {
-	name := view.Model
-	if view.Settings.Model != "" {
-		for _, model := range view.Models {
-			if model.ID == view.Settings.Model && model.Connection == view.Settings.Connection {
-				name = model.Label
-			}
-		}
-	}
-	return name
 }
 
 // scrollTo brings a message on screen.

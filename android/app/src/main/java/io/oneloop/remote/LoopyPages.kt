@@ -341,7 +341,7 @@ private fun LoopySettingsPage(app: RemoteApp) {
     fun of(connection: String, id: String) = if (settings.optString(id).isEmpty()) "" else "${settings.optString(connection)}\u0000${settings.optString(id)}"
     fun pick(connection: String, id: String, value: String) = loopy.set { it.put(connection, value.substringBefore('\u0000')).put(id, value.substringAfter('\u0000', "")); if (id == "model") it.put("effort", "") }
     Group("Model") {
-        Line("Loopy's model", "Its own model, from the connections of where it lives, or the one chosen for your projects.") { Choose(of("connection", "model"), listOf("" to "As in 1loop") + models) { pick("connection", "model", it) } }
+        Line("Loopy's model", "Its own model, from the connections of where it lives, or the one chosen for your projects.") { Choose(of("connection", "model"), listOf("" to if (settings.optString("model").isEmpty()) loopy.model.ifEmpty { AS_1LOOP } else AS_1LOOP) + models) { pick("connection", "model", it) } }
         val efforts = loopy.models.firstOrNull { it.id == settings.optString("model") && it.connection == settings.optString("connection") }?.efforts.orEmpty()
         if (efforts.isNotEmpty()) Line("Reasoning effort", "") { Choose(settings.optString("effort"), listOf("" to "The model's default") + efforts.map { it to it.replaceFirstChar(Char::uppercase) }) { value -> loopy.set { it.put("effort", value) } } }
         Line("Memory's model", "It reads what you wrote, from time to time, for facts worth keeping. A small model does.") { Choose(of("learnerConnection", "learner"), listOf("" to "The same as Loopy's") + models) { pick("learnerConnection", "learner", it) } }

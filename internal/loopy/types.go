@@ -277,13 +277,35 @@ type View struct {
 	VaultState string   `json:"vaultState,omitempty"`
 	VaultStays bool     `json:"vaultStays,omitempty"`
 	Settings   Settings `json:"settings"`
-	Model      string   `json:"model,omitempty"` // the one it uses now
+	Model      string   `json:"model,omitempty"`     // the one it uses now
+	ModelName  string   `json:"modelName,omitempty"` // as 1loop's model list names it, "" when it is not listed
 	Models     []Model  `json:"models,omitempty"`
 	Facts      int      `json:"facts"`
 	Used       int      `json:"used,omitempty"`
 	Window     int      `json:"window,omitempty"`
 	Browser    bool     `json:"browser,omitempty"` // it has a page open
 	Taken      bool     `json:"taken,omitempty"`   // the user took its browser over
+}
+
+// As1loop is what a view calls Loopy's model when none was chosen for it: it
+// then works with the one chosen in 1loop.
+const As1loop = "Same as 1loop"
+
+// UsedModel is the name of the model Loopy works with, "" for none.
+func (view View) UsedModel() string {
+	if view.ModelName != "" {
+		return view.ModelName
+	}
+	return view.Model // not listed, or an older 1loop's view
+}
+
+// ModelLabel is UsedModel, saying so when Loopy follows 1loop's.
+func (view View) ModelLabel() string {
+	name := view.UsedModel()
+	if name != "" && view.Settings.Model == "" {
+		return As1loop + ": " + name
+	}
+	return name
 }
 
 // Change is what changed since a version.

@@ -366,7 +366,7 @@ func (ui *desktopUI) noteLoopy(at string, change loopy.Change) {
 			if at != ui.loopyServer() {
 				return
 			}
-			ui.loopyModel = loopyModelName(view)
+			ui.loopyModel = view.UsedModel()
 			if change.Version < 0 && ui.loopyDoing.Version < 0 {
 				if view.Running {
 					ui.loopySince = time.Now()

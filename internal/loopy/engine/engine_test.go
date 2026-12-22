@@ -76,6 +76,7 @@ func fakeModel(t *testing.T, reply func(messages []heard) any) agent.Config {
 func quote(s string) string { data, _ := json.Marshal(s); return string(data) }
 
 type fakeHost struct {
+	models  []loopy.Model
 	mu      sync.Mutex
 	cfg     agent.Config
 	backend *agent.App
@@ -101,7 +102,7 @@ func (h *fakeHost) Config(_ loopy.Settings, workspace string) (agent.Config, err
 	cfg.Browser = h.browser
 	return cfg, nil
 }
-func (h *fakeHost) Models() []loopy.Model { return nil }
+func (h *fakeHost) Models() []loopy.Model { return h.models }
 func (h *fakeHost) Page() *browser.Page {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1080,5 +1081,28 @@ func TestReactQuietAndWithReply(t *testing.T) {
 	e.finish(t.Context(), r, agent.ErrEmptyAnswer)
 	if len(e.View().Messages) != 3 {
 		t.Fatalf("empty answer after react added unexpected message: %+v", e.View().Messages)
+	}
+}
+
+// Loopy's model is shown by the name 1loop's list gives it, never the raw
+// ID, and as 1loop's when none was chosen for Loopy (#766).
+func TestViewNamesTheModel(t *testing.T) {
+	e, host := wake(t, t.TempDir(), func([]heard) any { return "ok" })
+	host.cfg.ConnectionID, host.cfg.Model = "claude", "default"
+	host.models = []loopy.Model{{Connection: "other", ID: "default", Label: "Another"}, {Connection: "claude", ID: "default", Label: "Default · Opus 5.5 · Claude Code"}}
+	view := e.View()
+	if got, want := view.ModelLabel(), "Same as 1loop: Default · Opus 5.5 · Claude Code"; got != want {
+		t.Errorf("following 1loop: %q, want %q", got, want)
+	}
+	view.Settings.Connection, view.Settings.Model = "claude", "default"
+	if got, want := view.ModelLabel(), "Default · Opus 5.5 · Claude Code"; got != want {
+		t.Errorf("chosen for Loopy: %q, want %q", got, want)
+	}
+	host.models = nil // not listed: its ID rather than nothing
+	if got, want := e.View().ModelLabel(), "Same as 1loop: default"; got != want {
+		t.Errorf("not listed: %q, want %q", got, want)
+	}
+	if got := (loopy.View{}).ModelLabel(); got != "" {
+		t.Errorf("no model: %q", got)
 	}
 }

@@ -172,7 +172,11 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 		}
 		return strings.ToUpper(value[:1]) + value[1:]
 	}
-	models := []fyne.CanvasObject{view.mark("loopy.model", modelRow("Loopy's model", "Its own model, from the connections of where it lives, or the one chosen for your projects.", "As in 1loop", settings.Connection, settings.Model, func(connection, id string) {
+	as1loop := loopy.As1loop
+	if settings.Model == "" && mode.view.Model != "" {
+		as1loop = mode.view.ModelLabel()
+	}
+	models := []fyne.CanvasObject{view.mark("loopy.model", modelRow("Loopy's model", "Its own model, from the connections of where it lives, or the one chosen for your projects.", as1loop, settings.Connection, settings.Model, func(connection, id string) {
 		change(func(s *loopy.Settings) { s.Connection, s.Model, s.Effort = connection, id, "" })
 	}))}
 	if len(efforts) > 0 {

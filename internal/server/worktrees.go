@@ -30,11 +30,16 @@ func (target gitTarget) Project(path string) (string, error) {
 }
 
 func (target gitTarget) Opened(project, worktree string) {
-	server := target.server
 	// Only a worktree inside the projects folder can be worked in.
-	if _, err := remoteapi.ProjectFolder(server.projectBase(), worktree, false); err != nil {
+	if _, err := remoteapi.ProjectFolder(target.server.projectBase(), worktree, false); err != nil {
 		return
 	}
+	target.server.listWorktree(project, worktree)
+}
+
+// listWorktree keeps whose a worktree is. A subchat's is listed wherever it
+// is, also outside the projects folder: it is removed with the subchat.
+func (server *headlessServer) listWorktree(project, worktree string) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	if server.worktrees[worktree] == project {

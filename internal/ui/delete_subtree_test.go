@@ -53,7 +53,7 @@ func chatIDs(chats []*conversation) []string {
 func TestDeleteChatTakesItsSubtree(t *testing.T) {
 	window, stopped := deleteTreeWindow(t)
 	window.openLocalChat(window.chatByID("a1x"))
-	if got := chatIDs(window.subtreeOf(window.chatByID("root"))); !slices.Equal(got, []string{"a", "b", "a1", "a1x"}) {
+	if got := chatIDs(window.subchatTree().Under(window.chatByID("root"))); !slices.Equal(got, []string{"a", "b", "a1", "a1x"}) {
 		t.Fatalf("subtree %v", got)
 	}
 	gone := window.removeTree(window.chatByID("root"))

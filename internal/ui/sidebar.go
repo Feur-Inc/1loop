@@ -537,7 +537,7 @@ func (ui *desktopUI) deleteChat(chat *conversation) {
 	if chat.Config.Scratch != "" {
 		text = fmt.Sprintf("“%s” and the folder 1loop made for it will be permanently deleted.", chat.Title)
 	}
-	text += agent.SubtreeNote(len(ui.subtreeOf(chat)))
+	text += agent.SubtreeNote(len(ui.subchatTree().Under(chat)))
 	if len(ui.treeWorktrees(chat)) > 0 {
 		ui.confirmDeleteSubchat(chat, text)
 		return
@@ -550,7 +550,7 @@ func (ui *desktopUI) deleteChat(chat *conversation) {
 // removeTree deletes a chat and its subchats at every level, stopping
 // those that run, and returns them all, the chat first.
 func (ui *desktopUI) removeTree(chat *conversation) []*conversation {
-	gone := append([]*conversation{chat}, ui.subtreeOf(chat)...)
+	gone := ui.subchatTree().With(chat)
 	ui.removeChats(gone...)
 	return gone
 }

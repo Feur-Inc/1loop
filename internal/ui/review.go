@@ -265,9 +265,9 @@ func newReviewView(ui *desktopUI, window fyne.Window, title, preview string, fil
 	if len(files) == 0 {
 		verb = "allows"
 	}
-	hint := textLine("Ctrl+Enter "+verb+"  ·  Esc denies", 11.5, colFaint)
+	hint := newFitLabel("Ctrl+Enter "+verb+"  ·  Esc denies", 11.5, colFaint) // cut short in a narrow panel, never under the buttons
 	bottom := padded(8, 12, 14, 14, container.NewVBox(view.reason,
-		padded(6, 0, 0, 0, container.NewBorder(nil, nil, container.NewCenter(hint), container.New(layout.NewCustomPaddedHBoxLayout(8), refuse, view.approve)))))
+		padded(6, 0, 0, 0, container.NewBorder(nil, nil, nil, container.New(layout.NewCustomPaddedHBoxLayout(8), refuse, view.approve), padded(0, 0, 0, 8, hint)))))
 	view.view = container.NewStack(view.keys, container.NewBorder(top, bottom, nil, nil, view.body))
 	view.draw()
 	return view

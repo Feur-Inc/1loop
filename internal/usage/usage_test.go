@@ -337,14 +337,14 @@ func TestChatSpend(t *testing.T) {
 	if cost, ok := own.Cost(local); !ok || !near(cost, 0.5) {
 		t.Errorf("a local model with the user's price: %v %v", cost, ok)
 	}
-	if text := spend.Text(); !strings.Contains(text, "$3.00 API-equivalent") || !strings.Contains(text, "subchats: $1.25") {
+	if text := spend.Text(); text != "Chat total: 2M tokens · $4.25" { // its subchats' with its own, on one short line
 		t.Errorf("text %q", text)
 	}
 	if ledger.ChatSpend(prices, "nobody") != nil {
 		t.Error("a chat with no calls has a spend")
 	}
 	ledger.Add(Record{Provider: "compatible", Model: "mystery", Chat: "m", Tokens: Tokens{Input: 5000}})
-	if text := ledger.ChatSpend(prices, "m").Text(); !strings.Contains(text, "5k tokens, no known price") {
+	if text := ledger.ChatSpend(prices, "m").Text(); text != "Chat total: 5k tokens" {
 		t.Errorf("unpriced text %q", text)
 	}
 }

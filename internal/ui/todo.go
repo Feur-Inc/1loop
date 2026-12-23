@@ -395,27 +395,16 @@ func (panel *toolPanel) refreshTodoStatus(rebuild ...bool) {
 			}
 		}
 	}
-	cfg := panel.ui.cfg
-	state := ""
-	if panel.owner != nil {
-		cfg = panel.owner.Config
-		if panel.owner.run != nil {
-			state = panel.owner.run.turn.mark
-		}
-	}
 	if len(rebuild) > 0 && !rebuild[0] && tab.todoContextText != "" {
 		return
 	}
-	text := agent.TaskContextText(cfg, panel.ui.contextUsed, panel.ui.contextWindow, panel.ui.classicCompaction, state)
-	if panel.owner != nil && panel.owner.run == nil && panel.owner.Compaction.Interrupted() != nil {
-		text += "\nA compaction was interrupted: it goes on with the next message."
-	}
+	text := agent.TaskContextText(panel.ui.contextUsed, panel.ui.contextWindow)
 	usage := panel.ui.contextUsage(panel.owner)
 	if tab.todoUsage == nil {
 		tab.todoUsage = &contextUsageState{}
 	}
-	// The breakdown replaces the first line (Context · % · tokens); the
-	// compaction lines stay under it.
+	// The breakdown replaces the context's line (Context · % · tokens); what
+	// the chat spent is one line under it.
 	spent := ""
 	if panel.owner != nil {
 		spent = panel.ui.usage.ChatSpend(panel.ui.prices, panel.owner.ID).Text()
@@ -429,16 +418,13 @@ func (panel *toolPanel) refreshTodoStatus(rebuild ...bool) {
 		rule := canvas.NewRectangle(colBorderSoft)
 		rule.SetMinSize(fyne.NewSize(0, 1))
 		tab.todoContext.Objects = []fyne.CanvasObject{rule}
-		lines := strings.Split(text, "\n")
 		if usage != nil {
 			tab.todoContext.Objects = append(tab.todoContext.Objects, padded(2, 4, 0, 0, contextUsageView(usage, tab.todoUsage, nil, func() { panel.refreshTodoStatus() })))
-			lines = lines[1:]
-		}
-		for _, line := range lines {
-			tab.todoContext.Objects = append(tab.todoContext.Objects, plainFlow(line, 12, colMuted))
+		} else {
+			tab.todoContext.Objects = append(tab.todoContext.Objects, newFitLabel(text, 12, colMuted))
 		}
 		if spent != "" {
-			tab.todoContext.Objects = append(tab.todoContext.Objects, plainFlow(spent, 12, colMuted))
+			tab.todoContext.Objects = append(tab.todoContext.Objects, newFitLabel(spent, 12, colMuted))
 		}
 		tab.todoContext.Refresh()
 	}

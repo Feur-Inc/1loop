@@ -325,6 +325,7 @@ type desktopApp struct {
 	machineProjects  map[string][]string            // each SSH machine's projects (paths there), by machine ID
 	machines         map[string]*sshmachine.Machine // the machines in use, by ID (ssh_machines.go)
 	worktrees        map[string]string              // this computer's worktrees: folder → project (worktrees.go)
+	newProjects      string                         // the folder new projects are created in, "" beside the last one
 	worktreeSort     string                         // how the sidebar and Repository order worktrees
 	theme            themeChoice                    // dark, light or the system's, and the accent
 	projectThemes    map[string]string              // project → its own theme setting (#464)
@@ -2479,6 +2480,7 @@ type savedState struct {
 	MachineProjects   map[string][]string   `json:"machineProjects,omitempty"`
 	LocalWorkspace    string                `json:"localWorkspace,omitempty"` // while an SSH machine is the target
 	Worktrees         map[string]string     `json:"worktrees,omitempty"`      // folder → project
+	NewProjects       string                `json:"newProjects,omitempty"`    // the folder new projects are created in
 	WorktreeSort      string                `json:"worktreeSort,omitempty"`
 	FoldedProjects    []string              `json:"foldedProjects,omitempty"` // sidebar groups folded
 	CloseQuits        bool                  `json:"closeQuits,omitempty"`
@@ -2597,6 +2599,7 @@ func (ui *desktopUI) persist(wait bool) {
 		ui.machineProjects,
 		ui.localWorkspace,
 		ui.worktrees,
+		ui.newProjects,
 		ui.worktreeSort,
 		slices.Sorted(maps.Keys(ui.foldedProjects)),
 		ui.closeQuits,
@@ -2791,6 +2794,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	}
 	ui.projects = state.Projects
 	ui.sshMachines, ui.machineProjects, ui.localWorkspace = state.SSHMachines, state.MachineProjects, state.LocalWorkspace
+	ui.newProjects = state.NewProjects
 	ui.worktrees, ui.worktreeSort = state.Worktrees, state.WorktreeSort
 	ui.serverProjects = state.ServerProjects
 	ui.projectEnv = state.ProjectEnv

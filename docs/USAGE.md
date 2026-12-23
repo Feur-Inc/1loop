@@ -18,7 +18,9 @@ How to set up 1loop and what it can do. To install it first, see
 ## Getting started
 
 1. **Open a project.** Start 1loop in a folder (`./1loop -workspace ~/my-project`),
-   or add folders later from the sidebar.
+   or add folders later from the sidebar. **Add project** with only a name
+   creates its folder in the one chosen in **Settings → Projects**, else next to
+   your last project.
 2. **Connect a model.** Open **Settings → Models & accounts**:
    - **ChatGPT**: *Continue with ChatGPT*, then sign in in your browser
      (1loop listens on `localhost:1455` during sign-in).

@@ -28,6 +28,7 @@
   {"query": "cookies", "first": "tools.import_cookies", "also": ["tools.browser_data"], "why": "the title first, then the keyword"},
   {"query": "shizuku", "first": "phone.adb", "platform": "phone", "why": "phone only"},
   {"query": "shizuku", "none": true, "platform": "desktop", "why": "not on the desktop"},
+  {"query": "projects folder", "first": "projects.new_folder", "why": "where new projects go"},
   {"query": "xyzzy", "none": true, "why": "nothing"},
   {"query": "   ", "none": true, "why": "blank"},
   {"query": "sudo xyzzy", "none": true, "why": "every word must match"}

@@ -37,6 +37,12 @@
       "intro": "What the agent may do and must follow"
     },
     {
+      "id": "projects",
+      "head": "Agent",
+      "title": "Projects",
+      "intro": "Where new projects go"
+    },
+    {
       "id": "chats",
       "head": "Agent",
       "title": "Chats",
@@ -591,6 +597,28 @@
       ],
       "kind": "action",
       "where": "both"
+    },
+    {
+      "key": "projects.new_folder",
+      "section": "projects",
+      "title": "Folder for new projects",
+      "description": "Where 1loop creates the folder of a new project.",
+      "keywords": [
+        "project folder",
+        "projects folder",
+        "new project",
+        "default",
+        "location",
+        "directory",
+        "path",
+        "workspace",
+        "where",
+        "disk",
+        "drive"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
     },
     {
       "key": "agent.wrap_up",

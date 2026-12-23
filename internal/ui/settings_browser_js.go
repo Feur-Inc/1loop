@@ -16,12 +16,12 @@ import (
 	registry "1loop/internal/settings"
 )
 
-// A computer's look, window and keys have no page: they are not the
-// server's. Devices & servers has the page's servers and the devices paired
+// A computer's look, window, keys and folder for new projects have no page:
+// they are not the server's. Devices & servers has the page's servers and the devices paired
 // with them, without a computer's SSH machines and phone app.
 func settingsSectionShown(title string) bool {
 	switch title {
-	case registry.SectionTitle(registry.Appearance), registry.SectionTitle(registry.Window), registry.SectionTitle(registry.Keyboard):
+	case registry.SectionTitle(registry.Appearance), registry.SectionTitle(registry.Window), registry.SectionTitle(registry.Keyboard), registry.SectionTitle(registry.Projects):
 		return false
 	}
 	return true

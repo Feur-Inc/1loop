@@ -77,6 +77,7 @@ var sectionIcons = map[string]fyne.Resource{
 	registry.Updates:    iconArrowTurn,
 	registry.Models:     iconPlug,
 	registry.Agent:      iconShield,
+	registry.Projects:   iconFolder,
 	registry.Chats:      iconChat,
 	registry.Tools:      iconPuzzle,
 	registry.Remote:     iconGlobe,
@@ -94,6 +95,7 @@ var (
 	pageUpdates    = registry.SectionTitle(registry.Updates)
 	pageModels     = registry.SectionTitle(registry.Models)
 	pageAgent      = registry.SectionTitle(registry.Agent)
+	pageProjects   = registry.SectionTitle(registry.Projects)
 	pageChats      = registry.SectionTitle(registry.Chats)
 	pageTools      = registry.SectionTitle(registry.Tools)
 	pageRemote     = registry.SectionTitle(registry.Remote)
@@ -378,6 +380,8 @@ func (view *settingsView) build(page string) fyne.CanvasObject {
 		return ui.modelSettings()
 	case pageAgent:
 		return ui.agentSettings()
+	case pageProjects:
+		return ui.projectSettings()
 	case pageChats:
 		return ui.chatSettings()
 	case pageTools:

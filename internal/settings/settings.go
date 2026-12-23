@@ -97,6 +97,7 @@ const (
 	Updates    = "updates"
 	Models     = "models"
 	Agent      = "agent"
+	Projects   = "projects"
 	Chats      = "chats"
 	Tools      = "tools"
 	Remote     = "remote"
@@ -119,6 +120,7 @@ var sections = []Section{
 	{Updates, HeadApp, "About & updates", "Version, updates, crash reports"},
 	{Models, HeadAgent, "Models & accounts", "Accounts, keys, usage limits"},
 	{Agent, HeadAgent, "Permissions & instructions", "What the agent may do and must follow"},
+	{Projects, HeadAgent, "Projects", "Where new projects go"},
 	{Chats, HeadAgent, "Chats", "Next step, long chats, names"},
 	{Tools, HeadAgent, "Tools", "Extensions, GitHub, browser"},
 	{Remote, HeadAgent, "Devices & servers", "Phones, servers, other computers"},
@@ -175,6 +177,7 @@ const (
 	KeyWrapUp            = "agent.wrap_up"
 	KeyAutoResume        = "models.auto_resume"
 	KeyNamingModel       = "models.naming_model"
+	KeyNewProjects       = "projects.new_folder"
 	KeyWorktreeSort      = "general.worktree_sort"
 	KeyDiscordPresence   = "general.discord_presence"
 	KeyDiscordDetails    = "general.discord_details"
@@ -266,6 +269,11 @@ var list = []Setting{
 	{Key: "advanced.hooks", Section: Agent, Group: GroupAutomation, Title: "Hooks", Where: OnBoth, Kind: Action,
 		Description: "Your own commands, run before or after the agent's actions.",
 		Keywords:    []string{"hooks", "pretooluse", "posttooluse", "scripts", "commands", "automation"}},
+
+	// Projects.
+	{Key: KeyNewProjects, Section: Projects, Title: "Folder for new projects", Where: OnDesktop, Kind: Action, Protected: true,
+		Description: "Where 1loop creates the folder of a new project.",
+		Keywords:    []string{"project folder", "projects folder", "new project", "default", "location", "directory", "path", "workspace", "where", "disk", "drive"}},
 
 	// Chats.
 	{Key: KeyWrapUp, Section: Chats, Title: "Suggest the next step", Where: OnBoth, Kind: Toggle,

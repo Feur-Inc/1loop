@@ -1994,6 +1994,24 @@ func (tooltip *tipLayer) showAt(at fyne.Position, lines [][]tipRun) {
 	})
 }
 
+// flash says text above a point of the window at once, for a moment: what a
+// click there just did.
+func (tooltip *tipLayer) flash(at fyne.Position, text string) {
+	if tooltip.delay != nil {
+		tooltip.delay.Stop()
+	}
+	tooltip.placeAt(at, fyne.NewSize(1, 14), tipLines(text))
+	var timer *time.Timer
+	timer = time.AfterFunc(1200*time.Millisecond, func() {
+		fyne.Do(func() {
+			if tooltip.delay == timer { // no other hint since
+				tooltip.hide()
+			}
+		})
+	})
+	tooltip.delay = timer
+}
+
 func (tooltip *tipLayer) place(anchor fyne.CanvasObject, text string) {
 	tooltip.placeAt(fyne.CurrentApp().Driver().AbsolutePositionForObject(anchor), anchor.Size(), tipLines(text))
 	tooltip.anchor = anchor

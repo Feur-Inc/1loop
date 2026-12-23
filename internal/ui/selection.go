@@ -153,6 +153,9 @@ type selectLayer struct {
 	// menu, when set, opens on a right click while no text is selected: a
 	// Loopy bubble's reactions (loopy_cards.go).
 	menu func()
+	// page keeps the usual arrow over the text, as over a page that is read:
+	// an issue or a pull request in the side panel.
+	page bool
 }
 
 // selectable lets the text drawn in object be selected and copied, as an
@@ -162,6 +165,17 @@ func (ui *desktopUI) selectable(object fyne.CanvasObject) fyne.CanvasObject {
 		return object
 	}
 	return container.NewStack(object, newSelectLayer(ui, object))
+}
+
+// readable is selectable for a page of the side panel, which keeps the
+// arrow over its text. The layer is told when the page is laid out again.
+func (ui *desktopUI) readable(object fyne.CanvasObject) (fyne.CanvasObject, *selectLayer) {
+	if ui == nil {
+		return object, nil
+	}
+	layer := newSelectLayer(ui, object)
+	layer.page = true
+	return container.NewStack(object, layer), layer
 }
 
 func newSelectLayer(ui *desktopUI, under fyne.CanvasObject) *selectLayer {
@@ -308,6 +322,11 @@ func (selection *selectLayer) collect(object fyne.CanvasObject, origin fyne.Posi
 				piece.clipped, piece.left, piece.right = true, clip[0], clip[1]
 			}
 			selection.pieces = append(selection.pieces, piece)
+		}
+		if table, ok := object.(*markdownTable); ok { // its cells' pictures are clicked too
+			table.eachPicture(func(picture *remoteImage) {
+				selection.taps = append(selection.taps, selTap{picture, origin.Add(picture.Position())})
+			})
 		}
 		return
 	}
@@ -569,6 +588,9 @@ func (selection *selectLayer) Cursor() desktop.Cursor {
 	}
 	if selection.hand {
 		return desktop.PointerCursor
+	}
+	if selection.page {
+		return desktop.DefaultCursor
 	}
 	return desktop.TextCursor
 }

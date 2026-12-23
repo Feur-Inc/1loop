@@ -175,12 +175,10 @@ func (renderer *subchatGuideRenderer) Objects() []fyne.CanvasObject {
 func (renderer *subchatGuideRenderer) Destroy() {}
 
 // subchatBadge is the dot at the right of a subchat's row for its state,
-// nil while it is idle: amber while it works, the waiting mark while it
+// nil while it is idle or works (its row is outlined): the waiting mark while it
 // waits on the user, green once done, red when it failed.
 func subchatBadge(state string) fyne.Resource {
 	switch state {
-	case agent.SubchatWorking:
-		return iconDot // tinted amber, as a chat at work
 	case agent.SubchatWaiting:
 		return iconWaiting
 	case agent.SubchatQueued:

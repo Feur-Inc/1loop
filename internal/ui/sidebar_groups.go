@@ -308,7 +308,7 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 			header.trailing = state.repo.Current // the branch of the project's folder
 		}
 		if folded && groupRunning(chats.chats) {
-			header.badge = iconDot // a hidden chat is at work
+			header.working = true // a hidden chat is at work
 		}
 		if p == "" {
 			ui.addSide("project:"+key, ui.reuseRow("project:"+key, header, nil, nil))
@@ -384,10 +384,12 @@ func (ui *desktopUI) reuseRow(key string, fresh *tapRow, wrap func(fyne.CanvasOb
 		changed := row.text != fresh.text || row.icon != fresh.icon || row.selected != fresh.selected ||
 			row.accent != fresh.accent || row.truncate != fresh.truncate || row.trailing != fresh.trailing ||
 			row.detail != fresh.detail || row.badge != fresh.badge || row.mark != fresh.mark || row.markText != fresh.markText ||
+			row.working != fresh.working ||
 			row.ink != fresh.ink || row.size != fresh.size || row.endInset != fresh.endInset ||
 			kept.inks != currentRowInks()
 		row.text, row.icon, row.selected, row.accent, row.truncate = fresh.text, fresh.icon, fresh.selected, fresh.accent, fresh.truncate
 		row.trailing, row.detail, row.badge, row.mark, row.markText = fresh.trailing, fresh.detail, fresh.badge, fresh.mark, fresh.markText
+		row.working = fresh.working
 		row.ink, row.size, row.endInset, row.tips = fresh.ink, fresh.size, fresh.endInset, fresh.tips
 		row.onTap, row.onMiddle = fresh.onTap, fresh.onMiddle
 		row.onDrag, row.onDrop = fresh.onDrag, fresh.onDrop
@@ -451,7 +453,7 @@ func (ui *desktopUI) addScratchGroup(chats []sideChat) {
 	header.accent = true
 	header.selected = ui.cfg.InScratch() && ui.current == nil
 	if folded && groupRunning(chats) {
-		header.badge = iconDot
+		header.working = true
 	}
 	ui.addSide("project:"+scratchGroup, ui.reuseRow("project:"+scratchGroup, header, nil, func(anchor fyne.CanvasObject) *sheet {
 		return showMenu(ui.window, anchor, []menuAction{{label: "New chat with no folder", icon: iconPlus, run: ui.chooseNoFolder}})
@@ -511,14 +513,12 @@ func (ui *desktopUI) addChatRow(chat sideChat, project string, indent bool, sibl
 	if chat.folder != project && project != "" && !chat.scratch {
 		row.trailing = path.Base(ui.worktreeLabel(chat.folder)) // a worktree's chat: its branch's last part, short
 	}
+	row.working = chat.running
 	if !chat.running {
 		row.detail = chat.status
-	}
-	switch {
-	case chat.running:
-		row.badge = iconDot // the agent works on it in the background
-	case chat.blocked:
-		row.badge = iconWaiting // its wrap-up waits on the user
+		if chat.blocked {
+			row.badge = iconWaiting // its wrap-up waits on the user
+		}
 	}
 	if nested, _ := nestedCount(chat.subchats); nested > 0 {
 		row.mark, row.markText = iconBranch, strconv.Itoa(nested)
@@ -601,8 +601,8 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 
 // addSubchatRows lists subchats under their parent's row as a tree, as
 // Claude Code does: plain text, each level one step further in, a line down
-// the left of the first level that bends into its last subchat, and the
-// state's dot at the right. trunk is what that line does beside rows under
+// the left of the first level that bends into its last subchat, the outline
+// of a chat at work and the other states' dot at the right. trunk is what that line does beside rows under
 // the first level.
 func (ui *desktopUI) addSubchatRows(subs []sideChat, depth int, trunk treeTrunk) {
 	for i, sub := range subs {
@@ -619,6 +619,7 @@ func (ui *desktopUI) addSubchatRows(subs []sideChat, depth int, trunk treeTrunk)
 		subRow.onMiddle = sub.window
 		subRow.size = 13
 		subRow.badge = subchatBadge(sub.subchatState())
+		subRow.working = sub.subchatState() == agent.SubchatWorking
 		// Its own key for reuse, its guide's depth and line in it: a row
 		// moved in the tree is made again with the guide of its new place.
 		ui.addSide(chatKey(sub.target, sub.id), ui.reuseRow(fmt.Sprintf("sub:%s/%d/%d", chatKey(sub.target, sub.id), depth, own), subRow, subchatPlace(depth, own), func(anchor fyne.CanvasObject) *sheet {

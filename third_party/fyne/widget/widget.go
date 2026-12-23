@@ -19,7 +19,14 @@ type BaseWidget struct {
 
 	impl       fyne.Widget
 	themeCache fyne.Theme
+	themeScope any // 1loop: KeepThemeScope
 }
+
+// KeepThemeScope and KeptThemeScope hold the theme override the widget is
+// under while it has no renderer. (1loop: internal/cache/theme.go.)
+func (w *BaseWidget) KeepThemeScope(scope any) { w.themeScope = scope }
+
+func (w *BaseWidget) KeptThemeScope() any { return w.themeScope }
 
 // ExtendBaseWidget is used by an extending widget to make use of BaseWidget functionality.
 func (w *BaseWidget) ExtendBaseWidget(wid fyne.Widget) {

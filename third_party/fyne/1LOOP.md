@@ -178,6 +178,11 @@ shows every change.
   falls back to the scroll's overridden theme, so a `ThemeOverride` hiding
   the bar still holds after renderer recreation. `container/scroll_1loop_test.go`
   and `scrollbar/scrollbar_test.go` check it.
+- `internal/cache/theme.go`, `base.go`, `widget.go`, `widget/widget.go`,
+  `internal/widget/base.go`: a widget keeps the theme
+  override it is under when its renderer expires. Fyne forgot it, and only a
+  new renderer of the `ThemeOverride` gave it again: a chat's scroll hidden
+  alone for a minute (an empty new chat) came back with a second bar.
 - `canvas/image.go` (renderSVG), `canvas/image_svgcache.go` (#475): an
   SVG's rasterised copy is cached per pixel size, not one per name: an
   icon shown at two sizes (a row's 18 px, a chip's 16 px) drew itself

@@ -202,11 +202,16 @@ shows every change.
   `window_desktop.go`, `window_wasm.go`: `ScrollEvent.Notches` tells how far
   a mouse wheel turned, zero for a touchpad. Wayland says which it is, X11
   through GLFW's `X11ScrollIsTouchpad`; on Windows a wheel turns by whole
-  notches and a touchpad by parts of one.
+  notches and a touchpad by parts of one. `ScrollEvent.Pixels` is what a
+  browser moves for a touchpad's event, 4 px a pixel of the fingers on
+  Wayland (Firefox) and 100 a notch on Windows.
+- `driver/frametimes.go`, `loop.go`: `driver.PaceHook` runs before the input
+  is read, so 1loop waits for the screen first and draws fresh input.
 - `internal/widget/scroller_wheel.go` (new), `scroller.go`,
   `scrollbar/scrollbar.go`: every scroll moves by a wheel's notch as
-  Chromium does, 120 px on Linux and 100 on Windows over 180 ms, a notch
-  that comes meanwhile adding its distance; it was 25 px at once.
+  browsers do, 120 px on Linux and 100 on Windows over 200 ms at most,
+  along Firefox's curve, a notch that comes meanwhile adding its distance;
+  it was 25 px at once.
   `scrollbar.WheelGlides` turns the motion off (1loop's Animations setting),
   `Scroll.StopWheel` ends it. `container/scroll_wheel_1loop_test.go` checks
   it.

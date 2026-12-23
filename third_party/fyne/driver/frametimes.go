@@ -16,6 +16,11 @@ var FrameTimes func(sizes, paint, present time.Duration)
 // animation runner busy.)
 var TurnHook func()
 
+// PaceHook, when set, is called at every turn before the input is read. An
+// app that waits for the screen waits there: input read before the wait was
+// up to a frame old when it was drawn. (1loop.)
+var PaceHook func()
+
 // ScreenRate is the fastest refresh rate of the screens, in Hz, once the
 // driver has asked them (0 before). (1loop: its work ring has one position
 // per frame shown, so that it turns without jerks.)

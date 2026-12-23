@@ -38,6 +38,10 @@ func TestScrollWheelNotch(t *testing.T) {
 	if scroll.Offset.Y != step+7 {
 		t.Errorf("a touchpad step moved to %v, want %v", scroll.Offset.Y, step+7)
 	}
+	scroll.Scrolled(&fyne.ScrollEvent{Scrolled: fyne.NewDelta(0, -7), Pixels: fyne.NewDelta(0, -11)})
+	if scroll.Offset.Y != step+18 {
+		t.Errorf("a touchpad step of 11 px moved to %v, want %v", scroll.Offset.Y, step+18)
+	}
 	scroll.Scrolled(&fyne.ScrollEvent{Scrolled: fyne.NewDelta(0, 250), Notches: fyne.NewDelta(0, 10)})
 	if scroll.Offset.Y != 0 {
 		t.Errorf("past the top: at %v", scroll.Offset.Y)

@@ -3,6 +3,7 @@ package widget
 import (
 	"math"
 	"testing"
+	"time"
 )
 
 func TestWheelTravel(t *testing.T) {
@@ -17,7 +18,7 @@ func TestWheelTravel(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		come, before := travel.at(0.25)
 		total += come
-		travel = travel.add(0.25, 120)
+		travel = travel.add(0.25, 120, 1)
 		if _, after := travel.at(0); !near(before, after) {
 			t.Fatalf("the speed went from %v to %v", before, after)
 		}
@@ -34,7 +35,27 @@ func TestWheelTravel(t *testing.T) {
 		t.Errorf("11 notches moved %v", total+come)
 	}
 	// Turned back, what was left does not count.
-	if back := one.add(0.5, -120); back.distance != -120 || back.speed != 0 {
+	if back := one.add(0.5, -120, 1); back.distance != -120 || back.speed != 0 {
 		t.Errorf("turned back: %+v", back)
+	}
+}
+
+// Notches that come fast make a shorter motion, so the content keeps up with
+// the wheel; a slow one, or the first, takes its whole time.
+func TestWheelMotionKeepsUpWithTheWheel(t *testing.T) {
+	motion, now := &wheelMotion{}, time.Now()
+	if got := motion.notch(now); got != wheelTime {
+		t.Errorf("the first notch takes %v", got)
+	}
+	var got time.Duration
+	for i := 0; i < 3; i++ {
+		now = now.Add(25 * time.Millisecond)
+		got = motion.notch(now)
+	}
+	if got != 50*time.Millisecond {
+		t.Errorf("notches 25 ms apart take %v, want 50ms", got)
+	}
+	if got := motion.notch(now.Add(time.Second)); got != wheelTime {
+		t.Errorf("a notch after a pause takes %v", got)
 	}
 }

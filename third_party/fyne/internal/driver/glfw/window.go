@@ -627,6 +627,10 @@ func (w *window) processMouseScrolled(xoff float64, yoff float64, notches fyne.D
 	})
 	switch wid := co.(type) {
 	case fyne.Scrollable:
+		ev := &fyne.ScrollEvent{Notches: notches}
+		if (notches == fyne.Delta{}) { // 1loop: before the acceleration below
+			ev.Pixels = fyne.NewDelta(float32(xoff)*touchpadPixels, float32(yoff)*touchpadPixels)
+		}
 		if math.Abs(xoff) >= scrollAccelerateCutoff {
 			xoff *= scrollAccelerateRate
 		}
@@ -634,7 +638,6 @@ func (w *window) processMouseScrolled(xoff float64, yoff float64, notches fyne.D
 			yoff *= scrollAccelerateRate
 		}
 
-		ev := &fyne.ScrollEvent{Notches: notches}
 		ev.Scrolled = fyne.NewDelta(float32(xoff)*scrollSpeed, float32(yoff)*scrollSpeed)
 		ev.Position = pos
 		ev.AbsolutePosition = mousePos

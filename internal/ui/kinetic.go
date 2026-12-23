@@ -37,15 +37,15 @@ import (
 //
 // A wheel's notch (ScrollEvent.Notches) moves the content as in a browser:
 // Fyne's scroll does it, in every scroll alike (scroller_wheel.go). Its
-// motion has a fixed length, so the content rests 180 ms after the last
-// notch however fast the wheel was spun.
+// motion lasts 200 ms at most, so the content rests with the wheel however
+// fast it was spun.
 const (
 	kineticWindow   = 100 * time.Millisecond // the speed is measured over this much of the gesture's end
 	kineticStale    = 60 * time.Millisecond  // fingers that rested this long before leaving throw nothing
-	kineticDecay    = 0.325                  // seconds for the speed to fall to 1/e
+	kineticDecay    = 0.5                    // seconds for the speed to fall to 1/e, as in Firefox
 	kineticMinStart = 80.0                   // slower than this at release (points per second): no glide
-	kineticMinSpeed = 12.0                   // the glide ends below this
-	kineticMaxSpeed = 7000.0
+	kineticMinSpeed = 10.0                   // the glide ends below this
+	kineticMaxSpeed = 20000.0
 	kineticMaxFrame = 0.05 // a late frame does not jump further than this many seconds
 )
 
@@ -97,7 +97,11 @@ func (scroll *kineticScroll) Scrolled(ev *fyne.ScrollEvent) {
 	if n := len(scroll.samples); n > 0 && now.Sub(scroll.samples[n-1].heard) > 2*kineticWindow {
 		scroll.samples = scroll.samples[:0] // a new gesture
 	}
-	scroll.samples = append(scroll.samples, kineticSample{at, now, float64(ev.Scrolled.DX), float64(ev.Scrolled.DY)})
+	moved := ev.Pixels
+	if moved == (fyne.Delta{}) {
+		moved = ev.Scrolled
+	}
+	scroll.samples = append(scroll.samples, kineticSample{at, now, float64(moved.DX), float64(moved.DY)})
 	for len(scroll.samples) > 1 && at-scroll.samples[0].at > kineticWindow {
 		scroll.samples = scroll.samples[1:]
 	}
@@ -205,14 +209,16 @@ func newSideScroll(content fyne.CanvasObject) *sideScroll {
 
 func (scroll *sideScroll) Scrolled(ev *fyne.ScrollEvent) {
 	mine, rest := *ev, *ev // what the block itself can move, and what it leaves
-	mine.Scrolled, mine.Notches = fyne.Delta{}, fyne.Delta{}
+	mine.Scrolled, mine.Notches, mine.Pixels = fyne.Delta{}, fyne.Delta{}, fyne.Delta{}
 	if scroll.canScroll(ev.Scrolled.DX) {
 		mine.Scrolled.DX, rest.Scrolled.DX = ev.Scrolled.DX, 0
 		mine.Notches.DX, rest.Notches.DX = ev.Notches.DX, 0
+		mine.Pixels.DX, rest.Pixels.DX = ev.Pixels.DX, 0
 	}
 	if scroll.canScrollY(ev.Scrolled.DY) {
 		mine.Scrolled.DY, rest.Scrolled.DY = ev.Scrolled.DY, 0
 		mine.Notches.DY, rest.Notches.DY = ev.Notches.DY, 0
+		mine.Pixels.DY, rest.Pixels.DY = ev.Pixels.DY, 0
 	}
 	if mine.Scrolled != (fyne.Delta{}) {
 		if kineticActive != nil {

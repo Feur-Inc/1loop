@@ -509,6 +509,9 @@ func (s *Scroll) Scrolled(ev *fyne.ScrollEvent) {
 	case s.Direction == ScrollNone:
 	case ev.Notches != fyne.Delta{}: // 1loop
 		s.turnWheel(ev.Notches)
+	case ev.Pixels != fyne.Delta{}: // 1loop
+		s.StopWheel()
+		s.scrollBy(ev.Pixels.DX, ev.Pixels.DY)
 	default:
 		s.StopWheel()
 		s.scrollBy(ev.Scrolled.DX, ev.Scrolled.DY)

@@ -9,6 +9,10 @@ import (
 	"fyne.io/fyne/v2"
 )
 
+// touchpadPixels is what a browser moves for a whole notch, of which a
+// touchpad gives parts.
+const touchpadPixels = float32(100)
+
 // fineScrollAt is when a scroll by a part of a notch was last reported.
 var fineScrollAt time.Time
 

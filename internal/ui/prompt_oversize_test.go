@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 )
 
@@ -62,5 +63,51 @@ func TestTextTooBig(t *testing.T) {
 		if got := textTooBig(text); got != want {
 			t.Errorf("textTooBig(%d bytes) = %v", len(text), got)
 		}
+	}
+}
+
+// Ctrl+Shift+V puts the clipboard's text in the prompt whatever its size,
+// and the draft comes back whole after a visit to another chat.
+func TestPasteAsTextNeverAttaches(t *testing.T) {
+	app := test.NewTempApp(t)
+	entry := newChatEntry()
+	entry.Resize(fyne.NewSize(600, 40))
+	attached := 0
+	entry.oversize = func(string) { attached++ }
+	entry.bindDrafts(loadPromptDrafts(filepath.Join(t.TempDir(), "drafts.json")))
+	entry.switchDraft("chat")
+
+	long := strings.Repeat("a line of a long text\n", 2*promptMaxBytes/22)
+	app.Clipboard().SetContent(long)
+	start := time.Now()
+	entry.TypedShortcut(&desktop.CustomShortcut{KeyName: fyne.KeyV, Modifier: fyne.KeyModifierControl | fyne.KeyModifierShift})
+	t.Logf("%d bytes pasted in %v", len(long), time.Since(start))
+	if entry.Text != long || attached != 0 {
+		t.Fatalf("prompt %d bytes of %d, %d attached", len(entry.Text), len(long), attached)
+	}
+	entry.TypedRune('b')
+	if entry.Text != long+"b" || attached != 0 {
+		t.Fatalf("typing after it: prompt %d bytes, %d attached", len(entry.Text), attached)
+	}
+	entry.switchDraft("other")
+	entry.switchDraft("chat")
+	if entry.Text != long+"b" || attached != 0 {
+		t.Fatalf("back in the chat: prompt %d bytes, %d attached", len(entry.Text), attached)
+	}
+	entry.TypedShortcut(&fyne.ShortcutPaste{Clipboard: app.Clipboard()})
+	if entry.Text != long+"b" || attached != 1 {
+		t.Fatalf("Ctrl+V: prompt %d bytes, %d attached", len(entry.Text), attached)
+	}
+}
+
+// A pasted text's chip opens it in the side panel's Files tab.
+func TestPastedTextOpensInThePanel(t *testing.T) {
+	test.NewTempApp(t)
+	ui := &desktopUI{desktopApp: &desktopApp{}}
+	if _, clickable := ui.fileLabel(fileAttachment{Name: "notes.pdf"}, 180).(*fyne.Container); clickable {
+		t.Error("another file is clickable")
+	}
+	if _, clickable := ui.fileLabel(fileAttachment{Name: pastedTextName}, 180).(*fyne.Container); !clickable {
+		t.Error("a pasted text is not clickable")
 	}
 }

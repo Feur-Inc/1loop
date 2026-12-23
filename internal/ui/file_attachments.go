@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
 
 	"1loop/internal/agent"
 )
@@ -71,13 +73,16 @@ func (ui *desktopUI) attachFiles(paths []string) {
 	ui.copyAttachments(paths, copyAttachment)
 }
 
+// pastedTextName is the file a text too long for the prompt goes in.
+const pastedTextName = "pasted-text.txt"
+
 // attachText attaches a text too long for the prompt as a file (#238).
 func (ui *desktopUI) attachText(text string) {
 	if ui.server != nil {
-		ui.server.attachBytes("pasted-text.txt", []byte(text))
+		ui.server.attachBytes(pastedTextName, []byte(text))
 		return
 	}
-	ui.copyAttachments([]string{"pasted-text.txt"}, func(machine agent.Machine, workspace, name string) (fileAttachment, error) {
+	ui.copyAttachments([]string{pastedTextName}, func(machine agent.Machine, workspace, name string) (fileAttachment, error) {
 		return writeAttachment(machine, workspace, name, strings.NewReader(text))
 	})
 }
@@ -128,3 +133,37 @@ func (ui *desktopUI) attachmentProblem() string {
 	}
 	return ""
 }
+
+// fileLabel is an attached file's name on its chip, at most width wide. A
+// pasted text opens in the side panel on a click.
+func (ui *desktopUI) fileLabel(file fileAttachment, width float32) fyne.CanvasObject {
+	label := textLine(fitText(file.Name, 12.5, fyne.TextStyle{}, width), 12.5, colText)
+	if file.Name != pastedTextName {
+		return label
+	}
+	return container.NewStack(label, newLinkArea(func() { ui.openAttachment(file) }))
+}
+
+// openAttachment shows an attached file in the Files tab.
+func (ui *desktopUI) openAttachment(file fileAttachment) {
+	name := filepath.ToSlash(file.Path)
+	if inside, ok := strings.CutPrefix(name, strings.TrimRight(filepath.ToSlash(file.Workspace), "/")+"/"); ok {
+		name = inside
+	}
+	if ui.server != nil {
+		ui.server.openFileAt(name, 0, 0)
+		return
+	}
+	ui.panel.openFileAt(name, 0, 0)
+}
+
+// linkArea is a tapArea with the pointer of a link.
+type linkArea struct{ tapArea }
+
+func newLinkArea(onTap func()) *linkArea {
+	area := &linkArea{tapArea{onTap: onTap}}
+	area.ExtendBaseWidget(area)
+	return area
+}
+
+func (area *linkArea) Cursor() desktop.Cursor { return desktop.PointerCursor }

@@ -393,7 +393,7 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		view := &userImageView{pictures: newPictureStrip(4)} // 4 inside the bubble's round corners
 		ui.setUserImages(view, item.Images)
 		content := container.NewVBox(view.pictures)
-		if chips := fileChips(item.Files); chips != nil {
+		if chips := ui.fileChips(item.Files); chips != nil {
 			content.Add(chips)
 		}
 		var text *flowText

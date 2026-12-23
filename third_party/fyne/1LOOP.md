@@ -198,3 +198,7 @@ shows every change.
   rasterizer cut its buffer at width × height: "slice bounds out of range
   [:-3102]" when a test captured a window then (1loop's tests, the CPU
   painter only; the GL painter draws them with shaders).
+- `widget/richtext.go` (`textRenderer.Refresh`, `rowLength`): a text is
+  decoded once per refresh, not once per row, which took a time growing with
+  the square of its length: 130 KB pasted in 1loop's prompt froze it for
+  seconds. `TestPasteAsTextNeverAttaches` in 1loop pastes that much.

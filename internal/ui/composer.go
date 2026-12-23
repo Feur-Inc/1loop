@@ -66,6 +66,9 @@ type chatEntry struct {
 	histories             map[string]*promptHistory
 	draftKey, previous    string
 	draftBound, restoring bool
+	// long are the drafts that Ctrl+Shift+V made longer than textTooBig
+	// allows: they stay in the prompt.
+	long map[string]bool
 }
 
 const promptMaxRows = 10
@@ -197,12 +200,16 @@ func (entry *chatEntry) TypedShortcut(s fyne.Shortcut) {
 	if entry.historyShortcut(s) {
 		return
 	}
+	if c, ok := s.(*desktop.CustomShortcut); ok && c.KeyName == fyne.KeyV && c.Modifier == fyne.KeyModifierControl|fyne.KeyModifierShift {
+		entry.pasteAsText(fyne.CurrentApp().Clipboard())
+		return
+	}
 	if paste, ok := s.(*fyne.ShortcutPaste); ok {
 		if entry.paste != nil && entry.paste() {
 			return // an image was staged as an attachment
 		}
 		if entry.oversize != nil && paste.Clipboard != nil {
-			if text := paste.Clipboard.Content(); textTooBig(entry.Text + text) {
+			if text := paste.Clipboard.Content(); textTooBig(text) || !entry.long[entry.draftKey] && textTooBig(entry.Text+text) {
 				entry.oversize(text)
 				return
 			}
@@ -212,6 +219,22 @@ func (entry *chatEntry) TypedShortcut(s fyne.Shortcut) {
 		return
 	}
 	entry.Entry.TypedShortcut(s)
+}
+
+// pasteAsText is Ctrl+Shift+V: the clipboard's text goes in the prompt
+// whatever its size, never in an attachment.
+func (entry *chatEntry) pasteAsText(clipboard fyne.Clipboard) {
+	text := clipboard.Content()
+	if text == "" {
+		return
+	}
+	if textTooBig(entry.Text + text) {
+		if entry.long == nil {
+			entry.long = map[string]bool{}
+		}
+		entry.long[entry.draftKey] = true
+	}
+	entry.Entry.TypedShortcut(&fyne.ShortcutPaste{Clipboard: clipboard})
 }
 
 func (entry *chatEntry) TypedKey(key *fyne.KeyEvent) {
@@ -604,7 +627,7 @@ func (ui *desktopUI) renderAttachments() {
 			}
 		}
 		remove := newRow("", iconClose, styleWindow, removeFile)
-		label := textLine(fitText(file.Name, 12.5, fyne.TextStyle{}, 180), 12.5, colText)
+		label := ui.fileLabel(file, 180)
 		ui.attachRow.Add(surface(container.NewHBox(label, remove), colCode, colBorderSoft, 8, 6))
 	}
 	for i, part := range ui.attachments {

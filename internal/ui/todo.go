@@ -50,8 +50,9 @@ func (panel *toolPanel) openTodo() {
 func (panel *toolPanel) todoTab(chat *conversation) panelTab {
 	view := container.NewVBox()
 	footer := container.NewVBox()
-	return panelTab{kind: "todo", title: "Tasks", icon: iconCheck, todoChat: chat, todoView: view, todoContext: footer,
-		content: container.NewBorder(nil, padded(12, 14, 18, 18, footer), nil, nil, newKineticVScroll(padded(16, 18, 18, 18, view)))}
+	scroll := newKineticVScroll(padded(16, 18, 18, 18, view))
+	return panelTab{kind: "todo", title: "Tasks", icon: iconCheck, todoChat: chat, todoView: view, todoScroll: scroll, todoContext: footer,
+		content: container.NewBorder(nil, padded(12, 14, 18, 18, footer), nil, nil, scroll)}
 }
 
 // todoChanged draws a chat's task list again in its tab, when the panel on
@@ -73,6 +74,7 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 		}
 		tab.todoChat = chat
 		box := tab.todoView
+		settle := tab.todoScroll.keepPlace()
 		tab.todoTimes = map[string]*canvas.Text{}
 		box.Objects = nil
 		for _, mark := range tab.todoMarks {
@@ -95,6 +97,7 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 		panel.addBackgroundTasks(box, chat)
 		panel.addSubchats(box, chat)
 		box.Refresh()
+		settle()
 	}
 	panel.refreshTodoStatus()
 }
@@ -425,6 +428,7 @@ func (panel *toolPanel) refreshTodoStatus(rebuild ...bool) {
 		key += fmt.Sprintf("%v", *usage)
 	}
 	if key != tab.todoContextText {
+		settle := tab.todoScroll.keepPlace()
 		tab.todoContextText = key
 		rule := canvas.NewRectangle(colBorderSoft)
 		rule.SetMinSize(fyne.NewSize(0, 1))
@@ -441,5 +445,9 @@ func (panel *toolPanel) refreshTodoStatus(rebuild ...bool) {
 			tab.todoContext.Objects = append(tab.todoContext.Objects, plainFlow(spent, 12, colMuted))
 		}
 		tab.todoContext.Refresh()
+		if frame, ok := tab.content.(*fyne.Container); ok {
+			relayout(frame) // the list gets the room the context leaves it
+		}
+		settle()
 	}
 }

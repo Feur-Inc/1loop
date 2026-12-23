@@ -184,6 +184,26 @@ func (scroll *kineticScroll) glide(dt float64) {
 	}
 }
 
+// keepPlace is called before a scroll's content changes, and what it returns
+// once it has: the view stays where it was, at the end if it was there, and
+// never past the end of a content that got shorter. Fyne takes the new
+// height only at the next wheel event: until then the view was left where
+// there is nothing.
+func (scroll *kineticScroll) keepPlace() (settle func()) {
+	if scroll == nil || scroll.Size().Height <= 0 { // not laid out yet
+		return func() {}
+	}
+	end := func() float32 { return fyne.Max(0, scroll.Content.MinSize().Height-scroll.Size().Height) }
+	atEnd := scroll.Offset.Y > 0 && scroll.Offset.Y >= end()-1
+	return func() {
+		scroll.Base.Refresh() // the content takes its new height
+		if last := end(); atEnd || scroll.Offset.Y > last {
+			scroll.rest() // a glide would leave from the old place
+			scroll.ScrollToOffset(fyne.NewPos(scroll.Offset.X, last))
+		}
+	}
+}
+
 // sideScroll is container.NewHScroll for a block inside a vertical scroll
 // (code in an answer). Fyne gives every wheel event to the innermost scroll
 // under the pointer, and its horizontal scroll turned a vertical wheel

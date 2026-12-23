@@ -295,6 +295,8 @@ type remoteDesktop struct {
 	hiddenTabs    map[string]bool
 	asked         map[string]bool // kinds the user just asked for: shown when they come
 	todoTasks     *fyne.Container
+	todoScroll    *kineticScroll  // holds todoTasks
+	todoFrame     *fyne.Container // todoScroll, over todoFooter
 	todoFooter    *fyne.Container // the context breakdown and compaction lines
 	todoFooterKey string
 	todoUsage     *contextUsageState
@@ -1351,6 +1353,7 @@ func (remote *remoteDesktop) renderTasks() {
 	signature, _ := json.Marshal([]any{remote.meta.Todo, remote.meta.Tasks, remote.meta.Subchats, remote.meta.Goal})
 	if string(signature) != remote.todoSignature {
 		remote.todoSignature = string(signature)
+		settle := remote.todoScroll.keepPlace()
 		remote.todoTasks.RemoveAll()
 		for _, mark := range remote.todoMarks {
 			mark.stop()
@@ -1393,6 +1396,7 @@ func (remote *remoteDesktop) renderTasks() {
 			remote.todoTasks.Add(container.NewBorder(nil, nil, nil, stop, container.NewVBox(command, textLine(state, 11.5, colMuted))))
 		}
 		remote.addSubchats()
+		settle()
 	}
 	now := time.Now()
 	tickGoalClock(remote.goalClock, remote.meta.Goal.AgentGoal())
@@ -1440,6 +1444,7 @@ func (remote *remoteDesktop) refreshTodoFooter() {
 	if key == remote.todoFooterKey {
 		return
 	}
+	settle := remote.todoScroll.keepPlace()
 	remote.todoFooterKey = key
 	lines := strings.Split(remote.meta.ContextStatus, "\n")
 	remote.todoFooter.Objects = nil
@@ -1468,4 +1473,6 @@ func (remote *remoteDesktop) refreshTodoFooter() {
 		remote.todoFooter.Add(plainFlow(spent, 12, colMuted))
 	}
 	remote.todoFooter.Refresh()
+	relayout(remote.todoFrame) // the list gets the room the context leaves it
+	settle()
 }

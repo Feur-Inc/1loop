@@ -177,7 +177,6 @@ const (
 	KeyWrapUp            = "agent.wrap_up"
 	KeyAutoResume        = "models.auto_resume"
 	KeyNamingModel       = "models.naming_model"
-	KeyNewProjects       = "projects.new_folder"
 	KeyWorktreeSort      = "general.worktree_sort"
 	KeyDiscordPresence   = "general.discord_presence"
 	KeyDiscordDetails    = "general.discord_details"
@@ -271,7 +270,7 @@ var list = []Setting{
 		Keywords:    []string{"hooks", "pretooluse", "posttooluse", "scripts", "commands", "automation"}},
 
 	// Projects.
-	{Key: KeyNewProjects, Section: Projects, Title: "Folder for new projects", Where: OnDesktop, Kind: Action, Protected: true,
+	{Key: "projects.new_folder", Section: Projects, Title: "Folder for new projects", Where: OnDesktop, Kind: Action, Protected: true,
 		Description: "Where 1loop creates the folder of a new project.",
 		Keywords:    []string{"project folder", "projects folder", "new project", "default", "location", "directory", "path", "workspace", "where", "disk", "drive"}},
 

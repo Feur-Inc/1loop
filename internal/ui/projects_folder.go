@@ -16,7 +16,6 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/platform"
-	registry "1loop/internal/settings"
 )
 
 // newProjectsFolder is where Create makes a new folder of this computer: in
@@ -59,7 +58,7 @@ func (ui *desktopUI) projectSettings() fyne.CanvasObject {
 	}
 	buttons.Add(newRow("Change…", nil, styleOutline, ui.chooseNewProjects))
 	return container.NewVBox(view.pageTitle(pageProjects, "", nil),
-		card(view.rowSaying(registry.KeyNewProjects, says, buttons)))
+		card(view.rowSaying("projects.new_folder", says, buttons)))
 }
 
 // chooseNewProjects asks for the folder new projects are created in.

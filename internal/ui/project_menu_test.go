@@ -5,6 +5,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"1loop/internal/gitrepo"
 )
@@ -21,6 +22,7 @@ func TestProjectMenuIsTheSameEverywhere(t *testing.T) {
 		return strings.Join(out, ", ")
 	}
 	const all = "Project memory…, Theme…, Environment variables…, Default model…"
+	const here = "Open folder, "
 	const git = "New worktree…, Repository…, "
 	cases := []struct {
 		name   string
@@ -28,8 +30,8 @@ func TestProjectMenuIsTheSameEverywhere(t *testing.T) {
 		repo   bool
 		want   string
 	}{
-		{"this computer", localTarget, false, all + ", Rename, Remove from 1loop"},
-		{"this computer, Git", localTarget, true, git + all + ", Rename, Remove from 1loop"},
+		{"this computer", localTarget, false, here + all + ", Rename, Remove from 1loop"},
+		{"this computer, Git", localTarget, true, git + here + all + ", Rename, Remove from 1loop"},
 		{"SSH machine", sshTarget("box"), true, all + ", Remove from 1loop"},
 		{"server", serverTarget(server), false, all},
 		{"server, Git", serverTarget(server), true, git + all},
@@ -64,5 +66,28 @@ func TestProjectMenuIsTheSameEverywhere(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Open folder shows the project's own folder.
+func TestOpenProjectFolder(t *testing.T) {
+	saved := revealPath
+	t.Cleanup(func() { revealPath = saved })
+	shown := make(chan string, 1)
+	revealPath = func(path string) error { shown <- path; return nil }
+	project := t.TempDir()
+	ui := &desktopUI{desktopApp: &desktopApp{}}
+	for _, action := range ui.projectActionsOn(targetGroup{target: localTarget}, project) {
+		if action.label == "Open folder" {
+			action.run()
+		}
+	}
+	select {
+	case path := <-shown:
+		if path != project {
+			t.Errorf("showed %s, want %s", path, project)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing was shown")
 	}
 }

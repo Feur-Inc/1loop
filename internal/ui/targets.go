@@ -16,6 +16,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -26,6 +27,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 
 	"1loop/internal/agent"
+	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 )
 
@@ -524,6 +526,7 @@ func (ui *desktopUI) setProjectsOn(target projectTarget, projects []string) {
 //
 //	                        this computer   SSH machine   server
 //	New worktree…, Repository…  a Git repo   —             a Git repo
+//	Open folder                 ✓            —             —
 //	Project memory…             ✓            ✓             ✓
 //	Theme…                      ✓            ✓             ✓
 //	Environment variables…      ✓            ✓             ✓
@@ -538,6 +541,9 @@ func (ui *desktopUI) setProjectsOn(target projectTarget, projects []string) {
 func (ui *desktopUI) projectActionsOn(group targetGroup, project string) []menuAction {
 	target := group.target
 	actions := ui.repositoryActionsOn(group, project)
+	if target.kind == targetLocal && !browserClient {
+		actions = append(actions, menuAction{label: "Open folder", icon: iconFolder, run: func() { ui.openProjectFolder(project) }})
+	}
 	actions = append(actions, ui.projectMemoryAction(target, project), ui.projectThemeAction(project), ui.projectEnvAction(target, project), ui.projectModelAction(target, project))
 	if target.kind == targetLocal {
 		actions = append(actions, menuAction{label: "Rename", icon: iconRename, run: func() { ui.renameProject(project) }})
@@ -546,6 +552,23 @@ func (ui *desktopUI) projectActionsOn(group targetGroup, project string) []menuA
 		actions = append(actions, menuAction{label: "Remove from 1loop", icon: iconTrash, danger: true, run: func() { ui.removeProject(target, project) }})
 	}
 	return actions
+}
+
+// revealPath shows a folder in the system's file manager (replaced in tests).
+var revealPath = platform.RevealPath
+
+// openProjectFolder shows the project's folder in the file manager the
+// system opens folders with.
+func (ui *desktopUI) openProjectFolder(project string) {
+	if info, err := os.Stat(project); err != nil || !info.IsDir() {
+		ui.notice("Open folder", "This folder no longer exists:\n"+project)
+		return
+	}
+	go func() { // Windows may take a moment to answer
+		if err := revealPath(project); err != nil {
+			fyne.Do(func() { ui.notice("Open folder", err.Error()) })
+		}
+	}()
 }
 
 // repositoryActionsOn are a Git project's entries on its target. Where the

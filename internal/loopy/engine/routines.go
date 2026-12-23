@@ -136,10 +136,10 @@ func (e *Engine) SetRoutine(id string, on bool) error {
 		return errors.New("no such routine")
 	}
 	if on && routine.Trigger == "github" && e.host.GitHub(e.ctx) == "" {
-		return errors.New("connect GitHub first (Settings → Tools & extensions)")
+		return errors.New("connect GitHub first (Settings → Tools)")
 	}
 	if mail, _ := e.accounts(); on && routine.Trigger == "mail" && !mail {
-		return errors.New("connect a mail account first (Settings → Loopy → Accounts)")
+		return errors.New("connect a mail account first (Settings → Loopy → Model, day & memory)")
 	}
 	e.changeRoutine(id, func(r *loopy.Routine) {
 		r.On = on

@@ -26,7 +26,7 @@ import java.net.URLEncoder
 
 // Unpairing (#428): forgetting a paired server unpairs this phone there
 // first (its token stops working), and the headless server open now lists
-// the devices paired with it in Settings → Remote, each with Remove. Both
+// the devices paired with it in Settings → Devices & servers, each with Remove. Both
 // ask first. The server's side is internal/server/security.go.
 
 /** A device paired with a headless server, as GET /api/devices lists it; current is this phone. */
@@ -62,7 +62,7 @@ fun ConfirmDialog(title: String, text: String, verb: String, onDismiss: () -> Un
 @Composable
 fun ForgetServerDialog(app: RemoteApp, target: Server, onDismiss: () -> Unit) {
     val text = if (!target.paired) "${target.name} is removed from this phone's list. It can be added again by its address."
-    else if (target.desktop) "${target.name} is forgotten on this phone. To remove this phone on the computer too, use Forget in its Settings → Remote."
+    else if (target.desktop) "${target.name} is forgotten on this phone. To remove this phone on the computer too, use Forget in its Settings → Devices & servers."
     else "This phone is unpaired from ${target.name}: its access stops at once, and using the server again needs a new pairing, approved on a paired device or in the server's console."
     ConfirmDialog("Forget ${target.name}?", text, "Forget", onDismiss) { app.unpair(target) }
 }
@@ -72,7 +72,7 @@ fun unlinkText(target: LinkedTarget) =
     if (target.kind == TargetKind.Phone) "This phone's projects and chats leave the menu. Link it again with Link a target."
     else "${target.name} is forgotten on this phone: link it again to use it."
 
-/** Settings → Remote: the devices paired with the headless server open now, each with Remove. */
+/** Settings → Devices & servers: the devices paired with the headless server open now, each with Remove. */
 @Composable
 fun ServerDevicesSection(app: RemoteApp) {
     val target = app.server?.takeIf { !it.localPhone && !it.desktop } ?: return
@@ -86,8 +86,7 @@ fun ServerDevicesSection(app: RemoteApp) {
         catch (failure: Exception) { problem = failure.message }
     }
     LaunchedEffect(target.key) { reload() }
-    Text("Devices paired with ${target.name}", style = Type.title, modifier = Modifier.padding(top = 8.dp))
-    Text("Every device that can use this server. Removing one unpairs it at once: it must be paired again to come back.", style = Type.small)
+    Text("They can use ${target.name}. Remove one to stop its access.", style = Type.small) // the part's heading is its title
     if (devices == null && problem == null) Text("Loading…", style = Type.small)
     devices?.forEach { device ->
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -95,7 +94,7 @@ fun ServerDevicesSection(app: RemoteApp) {
                 Text(device.name + if (device.current) " · this phone" else "", style = Type.body.copy(fontWeight = FontWeight.Medium))
                 if (device.added.isNotEmpty()) Text("Paired ${device.added}", style = Type.caption)
             }
-            Pill("Remove") { asked = device }
+            Link("Remove") { asked = device }
         }
     }
     problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }

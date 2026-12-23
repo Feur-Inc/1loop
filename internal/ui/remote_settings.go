@@ -5,7 +5,7 @@ package ui
 // A server's settings pages that are neither its connections nor its
 // extensions: its tool permissions, preferences and hooks, and its updates.
 // The desktop shows them under Settings → Servers (settings_servers.go),
-// the browser client as its own General, Agent & approvals and Updates
+// the browser client as its own pages
 // (settings_browser_js.go).
 
 import (
@@ -16,9 +16,11 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
+	registry "1loop/internal/settings"
 	"1loop/internal/update"
 )
 
@@ -32,16 +34,53 @@ func (remote *remoteDesktop) settingsPage(name string) string {
 	return serverPageID(remote.client.address.URL, name)
 }
 
-// agentSettings is the server's Agent page: what its agent may do without
-// asking, its subchat limit, what it is told and its hooks.
+// agentSettings is the server's Permissions & instructions: what its agent
+// may do without asking, what it is told, and its automation.
 func (remote *remoteDesktop) agentSettings(head serverHead) fyne.CanvasObject {
-	page := container.NewVBox(head(nil), sectionTitle("Permissions"), card(remote.permissionRow()), sectionTitle("Subchats"), card(remote.maxSubchatsRow()), sectionTitle("Instructions and memory"))
-	for _, object := range remote.instructionCards(10) {
-		page.Add(object)
-	}
-	page.Add(sectionTitle("Hooks"))
-	page.Add(card(remote.hooksRow()))
-	return page
+	return container.NewVBox(head(nil),
+		card(remote.permissionRow()),
+		sectionTitle(registry.GroupInstructions),
+		remote.instructionCard(10),
+		sectionTitle(registry.GroupAutomation),
+		card(remote.maxSubchatsRow(), remote.hooksRow()))
+}
+
+// chatSettings is the server's Chats: this computer's same rows, but the
+// import, which reads this computer's files.
+func (remote *remoteDesktop) chatSettings(head serverHead) fyne.CanvasObject {
+	wrapUp, summarise := container.NewStack(), container.NewStack()
+	go func() {
+		ctx, cancel := context.WithTimeout(remote.ctx, 15*time.Second)
+		defer cancel()
+		var state struct {
+			Settings struct {
+				WrapUp            *bool
+				DynamicCompaction *bool // nil: a server from before the setting
+			}
+		}
+		err := remote.client.json(ctx, "GET", "/api/state", nil, &state)
+		fyne.Do(func() {
+			fill := func(slot *fyne.Container, on *bool, path string) {
+				switch {
+				case err != nil:
+					slot.Objects = []fyne.CanvasObject{textLine(err.Error(), 12, colMuted)}
+				case on == nil:
+					slot.Objects = []fyne.CanvasObject{textLine("Update the server first", 12, colMuted)}
+				default:
+					slot.Objects = []fyne.CanvasObject{newToggle(*on, func(on bool) {
+						remote.action(path, map[string]bool{"enabled": on})
+					})}
+				}
+				slot.Refresh()
+			}
+			fill(wrapUp, state.Settings.WrapUp, "/api/wrap-up")
+			fill(summarise, state.Settings.DynamicCompaction, "/api/dynamic-compaction")
+		})
+	}()
+	return container.NewVBox(head(nil), card(
+		settingOf(registry.KeyWrapUp, registryText(registry.KeyWrapUp), wrapUp),
+		settingOf(registry.KeyDynamicCompaction, registryText(registry.KeyDynamicCompaction), summarise),
+		remote.namingSetting()))
 }
 
 // maxSubchatsRow edits the server's maximum concurrent subchats (#649).
@@ -98,8 +137,7 @@ func (remote *remoteDesktop) maxSubchatsRow() fyne.CanvasObject {
 			slot.Refresh()
 		})
 	}()
-	return settingRow("Subchats at once",
-		"Extra subchats wait in a queue when this limit is reached or memory is low.",
+	return settingOf("server.max_subchats", registryText("server.max_subchats"),
 		slot)
 }
 
@@ -118,7 +156,7 @@ func (remote *remoteDesktop) permissionRow() fyne.CanvasObject {
 			mode.SetSelected(mode.Options[i])
 		}
 	}
-	mode.onChanged = func(label string) {
+	choose := func(label string) {
 		for i, option := range mode.Options {
 			if label == option {
 				remote.approvalMode = modes[i]
@@ -127,60 +165,33 @@ func (remote *remoteDesktop) permissionRow() fyne.CanvasObject {
 		}
 		ui.updateApprovalControl()
 	}
-	return settingRow("Tool permissions",
-		"Asks before commands and edits on the server. YOLO runs them at once.",
-		sized(230, mode.row))
+	about := plainFlow(permissionText(remote.approvalMode), 12.5, colMuted)
+	mode.onChanged = func(label string) {
+		choose(label)
+		about.setSpans([]span{{text: permissionText(remote.approvalMode)}})
+	}
+	setting, _ := registry.Lookup(registry.KeyApprovalMode)
+	return settingRowTitled(container.New(layout.NewCustomPaddedVBoxLayout(3), plainFlow(setting.Title, 14, colText), about), "", sized(200, mode.row))
 }
 
 // hooksRow edits the server's hooks.
 func (remote *remoteDesktop) hooksRow() fyne.CanvasObject {
-	return settingRow("Hook commands", "",
+	return settingOf("advanced.hooks", registryText("advanced.hooks"),
 		newRow("Edit", nil, styleOutline, remote.editHooks))
 }
 
-// generalSettings is the browser client's General: the server's tool
-// permissions, hooks and installs. The workspace is chosen in the sidebar's
-// projects.
-func (remote *remoteDesktop) generalSettings() fyne.CanvasObject {
-	return container.NewVBox(
-		remote.parent.prefs.pageTitle("General", "", nil),
-		sectionTitle("Permissions"),
-		card(remote.permissionRow()),
-		sectionTitle("Subchats"),
-		card(remote.maxSubchatsRow()),
-		sectionTitle("Hooks"),
-		card(remote.hooksRow()),
-		remote.installRows(false),
-	)
-}
-
-// instructionSettings is the browser client's Agent & approvals: the
-// server's preferences, memory switch and next-step card switch.
-func (remote *remoteDesktop) instructionSettings() fyne.CanvasObject {
-	page := container.NewVBox(remote.parent.prefs.pageTitle("Instructions", "", nil))
-	for _, object := range remote.instructionCards(14) {
-		page.Add(object)
-	}
-	return page
-}
-
-// instructionCards edit the server's preferences, memory switch and
-// next-step card switch, once the server said them.
-func (remote *remoteDesktop) instructionCards(rows int) []fyne.CanvasObject {
+// instructionCard edits the server's instructions and memory switch, once
+// the server said them.
+func (remote *remoteDesktop) instructionCard(rows int) fyne.CanvasObject {
 	entry := widget.NewMultiLineEntry()
 	entry.Wrapping = fyne.TextWrapWord
 	entry.SetMinRowsVisible(rows)
 	entry.SetPlaceHolder("Language, tone, coding conventions, level of detail…")
 	entry.Disable() // until the server's text is in
 	memory := container.NewStack()
-	wrapUp := container.NewStack()
-	cards := []fyne.CanvasObject{
-		card(settingStack("Your preferences",
-			"Added to every chat's system prompt, from the next turn.",
-			entry),
-			settingRow("Memory", "The agent proposes what it learns; you approve each change.", memory)),
-		card(settingRow("Next-step card", "A recap at the end of each turn, with buttons for your reply.", wrapUp)),
-	}
+	setting, _ := registry.Lookup("agent.preferences")
+	rowsCard := card(settingStack(setting.Title, setting.Description, entry),
+		settingOf(registry.KeyMemory, registryText(registry.KeyMemory), memory))
 	go func() {
 		ctx, cancel := context.WithTimeout(remote.ctx, 15*time.Second)
 		defer cancel()
@@ -188,7 +199,6 @@ func (remote *remoteDesktop) instructionCards(rows int) []fyne.CanvasObject {
 			Settings struct {
 				UserPreferences string
 				Memory          bool
-				WrapUp          bool
 			}
 		}
 		err := remote.client.json(ctx, "GET", "/api/state", nil, &state)
@@ -212,13 +222,9 @@ func (remote *remoteDesktop) instructionCards(rows int) []fyne.CanvasObject {
 				remote.action("/api/memory", map[string]bool{"enabled": on})
 			})}
 			memory.Refresh()
-			wrapUp.Objects = []fyne.CanvasObject{newToggle(state.Settings.WrapUp, func(on bool) {
-				remote.action("/api/wrap-up", map[string]bool{"enabled": on})
-			})}
-			wrapUp.Refresh()
 		})
 	}()
-	return cards
+	return rowsCard
 }
 
 // updateSettings is the server's version, and its update. In the browser
@@ -266,9 +272,8 @@ func (remote *remoteDesktop) updateSettings(head serverHead) fyne.CanvasObject {
 	check.onTap()
 	return container.NewVBox(
 		head(nil),
-		card(settingStack("Server updates",
-			"Checks for updates and installs them, checked by signature.",
-			container.NewVBox(status, container.NewHBox(check, install)))),
+		card(settingStack("Version and updates", "",
+			container.NewVBox(padded(-8, -4, -8, 0, status), container.NewHBox(check, install)))),
 		notes.box,
 	)
 }

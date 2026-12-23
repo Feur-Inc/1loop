@@ -36,7 +36,7 @@ func TestEverySettingIsMarked(t *testing.T) {
 		"KeyDiscordPresence": registry.KeyDiscordPresence, "KeyDiscordDetails": registry.KeyDiscordDetails,
 		"KeyTheme": registry.KeyTheme, "KeyAccent": registry.KeyAccent, "KeyShaderFPS": registry.KeyShaderFPS, "KeyAnimations": registry.KeyAnimations, "KeyNotifications": registry.KeyNotifications, "KeyCrashReports": registry.KeyCrashReports}
 	marked := map[string]bool{}
-	for _, match := range regexp.MustCompile(`\.mark\((?:"([^"]+)"|registry\.(\w+))`).FindAllStringSubmatch(source.String(), -1) {
+	for _, match := range regexp.MustCompile(`\.(?:mark|row|rowSaying)\((?:"([^"]+)"|registry\.(\w+))`).FindAllStringSubmatch(source.String(), -1) {
 		if match[1] != "" {
 			marked[match[1]] = true
 		} else {

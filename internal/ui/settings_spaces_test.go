@@ -19,7 +19,7 @@ func TestSettingsOfBothSpaces(t *testing.T) {
 	t.Cleanup(func() { animationsOff = off })
 	ui, _ := deleteTreeWindow(t)
 	view := ui.prefs
-	for _, page := range []string{"General", loopySettingsPage, loopyLinksPage, loopyVaultPage} {
+	for _, page := range []string{pageAppearance, loopySettingsPage, loopyLinksPage, loopyVaultPage} {
 		if view.rows[page] == nil {
 			t.Fatalf("the settings' sidebar has no row for %q", page)
 		}
@@ -29,7 +29,7 @@ func TestSettingsOfBothSpaces(t *testing.T) {
 	if view.loopyShown() || ui.brand.inLoopy || ui.header.text != "Settings · 1loop" {
 		t.Fatalf("1loop's settings: Loopy shown %v, Loopy logo %v, header %q", view.loopyShown(), ui.brand.inLoopy, ui.header.text)
 	}
-	view.show("Updates")
+	view.show(pageUpdates)
 	// The logo's menu, while the settings are open: Loopy's settings, still open.
 	menu := ui.settingsSpaceMenu()
 	menu[1].run()
@@ -46,7 +46,7 @@ func TestSettingsOfBothSpaces(t *testing.T) {
 		t.Errorf("AutoLinks' row: page %q, AutoLink shown %q (want their list)", view.page, ui.loopyLink)
 	}
 	ui.settingsSpaceMenu()[0].run()
-	if view.page != "Updates" || ui.brand.inLoopy {
+	if view.page != pageUpdates || ui.brand.inLoopy {
 		t.Fatalf("back to 1loop's settings: page %q (want the section shown last), Loopy logo %v", view.page, ui.brand.inLoopy)
 	}
 	// A setting of Loopy's AutoLinks opens their page.

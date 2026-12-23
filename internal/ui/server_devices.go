@@ -2,7 +2,7 @@
 
 package ui
 
-// Unpairing (#428): Forget on a paired server, in Settings → Remote,
+// Unpairing (#428): Forget on a paired server, in Settings → Devices & servers,
 // unpairs this device there (its token stops working) before forgetting the
 // server here, and each server's Devices page (Settings → Servers) lists
 // the devices paired with it, each with Remove. Both ask first. The desktop and the browser client share
@@ -100,11 +100,11 @@ func (ui *desktopUI) dropServer(address string) {
 	ui.reshowRemoteFor(address)
 }
 
-// reshowRemoteFor redraws Settings → Remote when it is on screen, and leaves
+// reshowRemoteFor redraws Settings → Devices & servers when it is on screen, and leaves
 // the pages of a server just forgotten for it.
 func (ui *desktopUI) reshowRemoteFor(forgotten string) {
-	if view := ui.prefs; view != nil && (view.at("Remote") || view.open && forgotten != "" && view.server == forgotten) {
-		view.show("Remote")
+	if view := ui.prefs; view != nil && (view.at(pageRemote) || view.open && forgotten != "" && view.server == forgotten) {
+		view.show(pageRemote)
 	}
 }
 

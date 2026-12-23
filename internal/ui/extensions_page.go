@@ -2,7 +2,7 @@
 
 package ui
 
-// Settings → Extensions: a store of skills and plugins found on GitHub
+// Settings → Tools → Extensions: a store of skills and plugins found on GitHub
 // (cards with their picture, stars and description; a page with the README;
 // a confirmation listing what installing writes, may run and risks), what is
 // installed, and the MCP servers 1loop connects to.

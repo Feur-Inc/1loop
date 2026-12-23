@@ -114,13 +114,13 @@ func (ui *desktopUI) configureAutoResume() {
 		ui.remote.settingsChanged()
 		dialog.dismiss()
 	})
-	enabled := card(settingRow("Resume automatically",
-		"At a rate limit, 1loop tries these steps in order.",
+	enabled := card(settingRow("Continue on its own",
+		"At a usage limit, 1loop tries these steps in order.",
 		newToggle(policy.Enabled, func(on bool) { policy.Enabled = on })))
 	heading := container.NewBorder(nil, nil, textLine("Steps", 13.5, colText), hint)
 	body := container.NewVBox(enabled, padded(18, 8, 2, 2, heading), list,
 		padded(10, 0, 0, 0, container.New(layout.NewCustomPaddedHBoxLayout(8), wait, model)), problem)
-	dialog = ui.modal("Automatic resumption", body, 620, nil, cancel, save)
+	dialog = ui.modal("Continue after a usage limit", body, 620, nil, cancel, save)
 }
 
 // resumeStepTitle and resumeStepDetail describe a step on its card.

@@ -45,24 +45,20 @@ func findButton(object fyne.CanvasObject, at fyne.Position, text string) (*tapRo
 	return nil, fyne.Position{}
 }
 
-// The theme files' note and buttons belong to the Theme row and start
-// where its title does; the card's divider follows them, before Accent
-// colour (#508). They were a row of their own against the card's edge.
+// The controls of the user's own themes start where their title does
+// (#508), under Custom themes, with the background's speed after them.
 func TestThemeFileControlsLineUp(t *testing.T) {
 	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
 	ui := sidebarUI(t)
 	ui.window = test.NewWindow(nil)
 	t.Cleanup(ui.window.Close)
 	view := &settingsView{ui: ui, anchors: map[string]*settingAnchor{}}
-	rows := ui.appearanceRows(view)
-	page := card(rows...)
+	_, custom := ui.appearanceRows(view)
+	page := card(custom...)
 	page.Resize(fyne.NewSize(720, page.MinSize().Height))
 
-	if button, _ := findButton(rows[0], fyne.Position{}, "New theme"); button == nil {
-		t.Fatal("New theme is not in the Theme row")
-	}
-	_, title := findFlow(page, fyne.Position{}, "Theme")
-	_, where := findFlow(page, fyne.Position{}, "Themes are read from")
+	_, title := findFlow(page, fyne.Position{}, "Make your own")
+	_, where := findFlow(page, fyne.Position{}, "A theme is a file in")
 	_, button := findButton(page, fyne.Position{}, "New theme")
 	if title.X == 0 || where.X != title.X || button.X != title.X {
 		t.Errorf("title at x %v, note at %v, New theme at %v", title.X, where.X, button.X)

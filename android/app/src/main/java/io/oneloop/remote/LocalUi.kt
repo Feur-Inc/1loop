@@ -217,32 +217,20 @@ fun LocalAdbSection(
     modifier: Modifier = Modifier,
     manualApproval: Boolean = false, // each tap would wait for the user: ADB stays off
 ) {
-    Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)
-            .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.phone, null, tint = if (state.allowed) Palette.text else Palette.muted, modifier = Modifier.size(20.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text("Allow local ADB", style = Type.body.copy(fontWeight = FontWeight.Medium))
-                Text(
-                    when {
-                        state.busy -> "Working…"
-                        !state.allowed && manualApproval -> "Unavailable in Approval mode. Choose Auto or YOLO to let 1loop use this phone."
-                        !state.allowed -> "Off. 1loop cannot use this phone."
-                        state.connected -> "Connected through Shizuku. Phone Use is available."
-                        else -> "Allowed. Waiting for Shizuku."
-                    },
-                    style = Type.caption.copy(color = if (state.allowed && state.connected) Palette.added else Palette.muted),
-                )
-            }
+    Column(modifier.fillMaxWidth()) {
+        SettingLine(detail = when {
+            state.busy -> "Working…"
+            !state.allowed && manualApproval -> "Not available with Approval required. Choose Auto or YOLO first."
+            !state.allowed -> null
+            state.connected -> "On, through Shizuku."
+            else -> "Allowed. Waiting for Shizuku."
+        }) {
             // Turning it on waits for the current work; turning it off never does.
             Toggle(state.allowed, enabled = state.allowed || (!state.busy && !manualApproval), onChange = onAllowedChange)
         }
         Text(
-            "When on, the agent can see this phone's screen, tap, type and run Android shell commands through Shizuku. " +
-                "Typing replaces your clipboard. Turning it off blocks new actions at once; it cannot undo what was already done.",
-            style = Type.caption, modifier = Modifier.padding(top = 10.dp),
+            "The agent can then see this phone's screen, tap, type and run shell commands. Typing replaces your clipboard.",
+            style = Type.caption, modifier = Modifier.padding(top = 8.dp),
         )
         state.problem?.let { Text(it, style = Type.small.copy(color = Palette.danger), modifier = Modifier.padding(top = 10.dp)) }
         if (state.allowed && !state.connected) {
@@ -286,31 +274,18 @@ fun WorkProfileSection(local: LocalRuntime, state: LocalAdbState, modifier: Modi
             finally { busy = false; confirming = false }
         }
     }
-    Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)
-            .border(1.dp, Palette.borderSoft, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("Work profile for the agent", style = Type.body.copy(fontWeight = FontWeight.Medium))
-        Text(
-            when {
-                busy -> "Working…"
-                !loaded -> "Checking…"
-                profile != null -> "Created (Android user $profile). The agent opens its apps there in its hidden session."
-                else -> "None. The agent's hidden session opens apps in your own account."
-            },
-            style = Type.caption.copy(color = if (profile != null) Palette.added else Palette.muted),
-        )
-        Text(
-            "A separate work profile on this phone: the apps the agent adds there (copies of apps you have installed) start without your accounts and data, " +
-                "and you keep using your phone meanwhile. Removing it deletes those apps and everything they stored.",
-            style = Type.caption,
-        )
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingHead(detail = when {
+            busy -> "Working…"
+            !loaded -> "Checking…"
+            profile != null -> "The agent opens its apps there, apart from your accounts and data."
+            else -> null
+        })
         problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
         when {
             !loaded -> {}
-            profile == null -> Pill("Create the work profile", primary = true, enabled = !busy) { act { local.createWorkProfile() } }
-            !confirming -> Pill("Remove the work profile", enabled = !busy) { confirming = true }
+            profile == null -> Pill("Create", enabled = !busy) { act { local.createWorkProfile() } }
+            !confirming -> Pill("Remove…", enabled = !busy) { confirming = true }
             else -> {
                 Text("Remove it, with its apps and their data?", style = Type.small.copy(color = Palette.danger))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

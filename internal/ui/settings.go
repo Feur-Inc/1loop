@@ -71,32 +71,57 @@ func jsonEntry(value map[string]any) *widget.Entry {
 
 // The sections are the shared list's (internal/settings), with an icon each.
 var sectionIcons = map[string]fyne.Resource{
-	registry.General:  iconSliders,
-	registry.Models:   iconPlug,
-	registry.Agent:    iconShield,
-	registry.Remote:   iconGlobe,
-	registry.Tools:    iconPuzzle,
-	registry.Updates:  iconArrowTurn,
-	registry.Advanced: iconTerminal,
+	registry.Appearance: iconSliders,
+	registry.Window:     iconBell,
+	registry.Keyboard:   iconKeyboard,
+	registry.Updates:    iconArrowTurn,
+	registry.Models:     iconPlug,
+	registry.Agent:      iconShield,
+	registry.Chats:      iconChat,
+	registry.Tools:      iconPuzzle,
+	registry.Remote:     iconGlobe,
 }
+
+var (
+	iconBell     = lineIcon("bell", `<path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8v2.6L3 11h10l-1.2-2.4V6A3.8 3.8 0 0 0 8 2.2z"/><path d="M6.6 13.2a1.6 1.6 0 0 0 2.8 0"/>`)
+	iconKeyboard = lineIcon("keyboard", `<rect x="1.8" y="4" width="12.4" height="8" rx="1.4"/><path d="M4.4 6.7h.01M6.8 6.7h.01M9.2 6.7h.01M11.6 6.7h.01M5.5 9.5h5"/>`)
+)
+
+// The sections' pages, by the title that names them.
+var (
+	pageAppearance = registry.SectionTitle(registry.Appearance)
+	pageWindow     = registry.SectionTitle(registry.Window)
+	pageUpdates    = registry.SectionTitle(registry.Updates)
+	pageModels     = registry.SectionTitle(registry.Models)
+	pageAgent      = registry.SectionTitle(registry.Agent)
+	pageChats      = registry.SectionTitle(registry.Chats)
+	pageTools      = registry.SectionTitle(registry.Tools)
+	pageRemote     = registry.SectionTitle(registry.Remote)
+)
 
 // subPages are pages of their own, opened from a row of their section.
 var subPages = map[string]string{
-	"Extensions":           registry.Tools,
-	"Connectors":           registry.Tools,
-	"Git servers":          registry.Tools,
-	registry.ShortcutsPage: registry.General,
+	"Extensions":  registry.Tools,
+	"GitHub":      registry.Tools,
+	"Git servers": registry.Tools,
 }
 
 // pageAliases are pages of earlier versions, still named by links and
 // messages: they open where their settings went.
 var pageAliases = map[string]string{
-	"SSH machines":  "Remote", // #443: everything remote is on one page
-	"Remote server": "Remote",
-	"Phone":         "Remote",
-	"Phone remote":  "Remote",
-	"Connections":   "Models & accounts",
-	"Instructions":  "Agent & approvals",
+	"SSH machines":       pageRemote, // #443: everything remote is on one page
+	"Remote server":      pageRemote,
+	"Phone":              pageRemote,
+	"Phone remote":       pageRemote,
+	"Remote":             pageRemote,
+	"Connections":        pageModels,
+	"Instructions":       pageAgent,
+	"Agent & approvals":  pageAgent,
+	"Tools & extensions": pageTools,
+	"Connectors":         "GitHub",
+	"General":            pageAppearance,
+	"Updates":            pageUpdates,
+	"Advanced":           pageUpdates,
 }
 
 // pageSection is the title of the section a page belongs to.
@@ -150,31 +175,28 @@ type settingsView struct {
 }
 
 func (ui *desktopUI) buildSettings() {
-	view := &settingsView{ui: ui, rows: map[string]*tapRow{}, section: "General", page: "General", anchors: map[string]*settingAnchor{}, servers: map[string]*settingsServer{}}
+	view := &settingsView{ui: ui, rows: map[string]*tapRow{}, section: firstPage(), page: firstPage(), anchors: map[string]*settingAnchor{}, servers: map[string]*settingsServer{}}
 	back := newRow("Back to 1loop", iconChevronLeft, styleNav, view.close)
 	view.leave = back
 	nav := container.New(layout.NewCustomPaddedVBoxLayout(1))
-	if !browserClient { // 1loop's sections, then Loopy's pages (settings_spaces.go)
-		nav.Add(settingsGroup(false))
-	}
+	// 1loop's sections under their headings, then Loopy's pages.
+	head := ""
 	for _, section := range registry.Sections() {
 		name := section.Title
-		if !settingsSectionShown(name) {
+		if section.Head == registry.HeadLoopy || !settingsSectionShown(name) {
 			continue
+		}
+		if section.Head != head {
+			head = section.Head
+			nav.Add(settingsHead(head))
 		}
 		row := newRow(name, sectionIcons[section.ID], styleNav, func() { view.show(name) })
 		view.rows[name] = row
 		nav.Add(row)
-		if section.ID == registry.Models { // beside the accounts it counts (#415)
-			usage := newRow(UsagePage, iconUsage, styleNav, func() { view.show(UsagePage) })
-			view.rows[UsagePage] = usage
-			nav.Add(usage)
-		}
 	}
-	// The browser has no Loopy pages: browserSettings would show the
-	// server's General page in their place.
+	// The browser has no Loopy pages.
 	if !browserClient {
-		nav.Add(settingsGroup(true))
+		nav.Add(settingsHead(registry.HeadLoopy))
 		for _, p := range loopyPages {
 			page := p.page
 			row := newRow(p.label, p.icon, styleNav, func() {
@@ -315,8 +337,9 @@ func (view *settingsView) showNow(page string) {
 	view.release(view.server)
 	view.page, view.folded = page, false // the group's pages are listed under its server
 	view.renderServers()
-	if _, ok := view.rows[section]; !ok {
-		section, page, view.server = "General", "General", ""
+	// Usage has no row here: the sidebar has one, just above Settings.
+	if _, ok := view.rows[section]; !ok && section != UsagePage {
+		section, page, view.server = firstPage(), firstPage(), ""
 		view.renderServers()
 	}
 	view.section, view.page = section, page
@@ -329,7 +352,7 @@ func (view *settingsView) showNow(page string) {
 	if page != section {
 		view.frames = append(view.frames, settingsFrame{content: view.build(page)})
 	}
-	if !loopyPage(page) && view.server == "" {
+	if !loopyPage(page) && page != UsagePage && view.server == "" {
 		view.oneloopPage = page
 	}
 	view.present()
@@ -347,32 +370,34 @@ func (view *settingsView) build(page string) fyne.CanvasObject {
 		return content
 	}
 	switch page {
-	case "Models & accounts":
-		return ui.modelSettings()
-	case "Agent & approvals":
-		return ui.agentSettings()
-	case "Tools & extensions":
-		return ui.toolSettings()
-	case "Remote":
-		return ui.remoteSettings()
-	case "Updates":
+	case pageWindow:
+		return ui.windowSettings()
+	case pageUpdates:
 		return ui.updateSettings()
-	case "Advanced":
-		return ui.advancedSettings()
+	case pageModels:
+		return ui.modelSettings()
+	case pageAgent:
+		return ui.agentSettings()
+	case pageChats:
+		return ui.chatSettings()
+	case pageTools:
+		return ui.toolSettings()
+	case pageRemote:
+		return ui.remoteSettings()
 	case registry.ShortcutsPage:
 		return ui.shortcutSettings()
 	case loopySettingsPage, loopyLinksPage, loopyVaultPage:
 		return ui.loopySettings(page)
 	case "Extensions":
-		return ui.extensionSettings(localExtensions{ui}, container.NewVBox(view.pageTitle("Extensions", "Tools & extensions", nil), view.scope()))
-	case "Connectors":
-		return ui.connectorSettings(localGitHub{}, container.NewVBox(view.pageTitle("Connectors", "Tools & extensions", nil), view.scope()))
+		return ui.extensionSettings(localExtensions{ui}, container.NewVBox(view.pageTitle("Extensions", pageTools, nil), view.scope()))
+	case "GitHub":
+		return ui.connectorSettings(localGitHub{}, container.NewVBox(view.pageTitle("GitHub", pageTools, nil), view.scope()))
 	case "Git servers":
-		return ui.gitServersSettings(localGitForge{}, container.NewVBox(view.pageTitle("Git servers", "Tools & extensions", nil), view.scope()))
+		return ui.gitServersSettings(localGitForge{}, container.NewVBox(view.pageTitle("Git servers", pageTools, nil), view.scope()))
 	case UsagePage:
 		return ui.usageSettings()
 	}
-	return ui.generalSettings()
+	return ui.appearanceSettings()
 }
 
 // link shows a sub-page over its section, from one of the section's rows.
@@ -490,9 +515,24 @@ func card(rows ...fyne.CanvasObject) fyne.CanvasObject {
 	return surface(box, colSurface, colBorder, 12, 0)
 }
 
+// openRow is the "Open ›" at the end of a setting that has a page.
+func openRow(onTap func()) *tapRow {
+	row := newRow("Open", iconChevronRight, styleChip, onTap)
+	row.iconAfter = true
+	return row
+}
+
 // settingRow is a title and its explanation, with a control at the end.
 func settingRow(title, detail string, control fyne.CanvasObject) fyne.CanvasObject {
 	return settingRowTitled(plainFlow(title, 14, colText), detail, control)
+}
+
+// detailBeside is a row's detail, or "" when it only repeats the title.
+func detailBeside(title, detail string) string {
+	if detail == title {
+		return ""
+	}
+	return detail
 }
 
 // settingRowTitled is settingRow with a title of its own, such as titleInfo's.
@@ -646,26 +686,53 @@ func (renderer *toggleRenderer) Objects() []fyne.CanvasObject {
 
 func (renderer *toggleRenderer) Destroy() {}
 
-// ---------------------------------------------------------------------------
-// General.
+// row is a setting's row: its title and explanation are the shared list's,
+// the same on this page, on a server's, in the search and on the phone.
+func (view *settingsView) row(key string, control fyne.CanvasObject) fyne.CanvasObject {
+	return view.rowSaying(key, registryText(key), control)
+}
 
-func (ui *desktopUI) generalSettings() fyne.CanvasObject {
+// rowSaying is row with an explanation of its own: what is chosen now.
+func (view *settingsView) rowSaying(key, detail string, control fyne.CanvasObject) fyne.CanvasObject {
+	return view.mark(key, settingOf(key, detail, control))
+}
+
+// settingOf is a setting's row that the search does not lead to: a server's.
+func settingOf(key, detail string, control fyne.CanvasObject) fyne.CanvasObject {
+	setting, _ := registry.Lookup(key)
+	return settingRow(setting.Title, detail, control)
+}
+
+// registryText is a setting's explanation in the shared list.
+func registryText(key string) string {
+	setting, _ := registry.Lookup(key)
+	return setting.Description
+}
+
+// gap separates two cards that need no heading between them.
+func gap() fyne.CanvasObject {
+	space := canvas.NewRectangle(color.Transparent)
+	space.SetMinSize(fyne.NewSize(0, 8))
+	return space
+}
+
+// ---------------------------------------------------------------------------
+// Appearance, Notifications & window.
+
+// firstPage is the page the settings open on: the first one shown, though
+// not the version's, which is the browser client's only page of its own.
+func firstPage() string {
+	for _, section := range registry.Sections() {
+		if section.Title != pageUpdates && settingsSectionShown(section.Title) {
+			return section.Title
+		}
+	}
+	return pageModels
+}
+
+func (ui *desktopUI) appearanceSettings() fyne.CanvasObject {
 	view := ui.prefs
-	change := newRow("Open…", nil, styleOutline, func() {
-		ui.pick(pickRequest{title: "Open a project", start: ui.computerConfig().Workspace, folder: true}, func(paths []string) {
-			root, err := agent.ResolveWorkspace(paths[0])
-			if err != nil {
-				ui.notice("Workspace", err.Error())
-				return
-			}
-			ui.useComputer() // a folder of this computer: its chats run here
-			if root != ui.cfg.Workspace {
-				ui.selectProject(root) // shows the project's start screen: come back here
-				view.openOn("General")
-			}
-		})
-	})
-	sortPicker := newPicker(ui.window, "Worktree order", styleField, nil)
+	sortPicker := newPicker(ui.window, "Sort worktrees by", styleField, nil)
 	order, _ := registry.Lookup(registry.KeyWorktreeSort)
 	for _, value := range order.Values {
 		sortPicker.Options = append(sortPicker.Options, value.Label)
@@ -682,38 +749,29 @@ func (ui *desktopUI) generalSettings() fyne.CanvasObject {
 			}
 		}
 	}
-	worktrees := view.mark(registry.KeyWorktreeSort, settingRow(order.Title, "", sized(230, sortPicker.row)))
-	page := container.NewVBox(view.pageTitle("General", "", nil), view.intro(registry.General), sectionTitle("Workspace"))
-	page.Add(card(view.mark("general.workspace", settingRow("Project folder", "", change)), worktrees))
-	page.Add(sectionTitle("Appearance"))
-	page.Add(card(ui.appearanceRows(view)...))
-	page.Add(sectionTitle("Window"))
-	page.Add(card(view.mark("general.close_to_tray", settingRow("Close to tray", "",
-		newToggle(!ui.closeQuits, func(on bool) {
-			ui.closeQuits = !on
-			platform.Devf("ui", "close to tray %v", on)
-			ui.save()
-		})))))
-	page.Add(sectionTitle("Notifications"))
-	page.Add(card(view.mark(registry.KeyNotifications, settingRow("Notifications",
-		"When a chat finishes or waits for you, with 1loop in the background.",
-		newToggle(!ui.notificationsOff, ui.setNotifications)))))
-	page.Add(sectionTitle("Motion"))
-	page.Add(card(view.mark(registry.KeyAnimations, settingRow("Animations", "",
-		newToggle(!animationsOff, ui.setAnimations)))))
-	page.Add(sectionTitle("Discord"))
-	page.Add(card(view.mark(registry.KeyDiscordPresence, settingRow("Discord status", "Shows what the agent is doing on your Discord profile.",
-		newToggle(ui.discordPresence, func(on bool) { ui.setDiscordPresence(on, ui.discordDetails) }))),
-		view.mark(registry.KeyDiscordDetails, settingRow("Share the chat",
-			"Adds the chat's title and project to the status.",
-			newToggle(ui.discordDetails, func(on bool) { ui.setDiscordPresence(ui.discordPresence, on) })))))
-	page.Add(sectionTitle("Keyboard"))
-	page.Add(card(settingRow(registry.ShortcutsPage, "", view.pageButton(registry.ShortcutsPage))))
-	page.Add(sectionTitle("Usage"))
-	page.Add(card(view.mark("general.usage", settingRow("Usage & spend", "", view.pageButton(UsagePage)))))
-	page.Add(sectionTitle("Import"))
-	page.Add(card(view.mark("general.import", ui.importRow())))
-	return page
+	look, custom := ui.appearanceRows(view)
+	return container.NewVBox(view.pageTitle(pageAppearance, "", nil),
+		card(append(look, view.row(registry.KeyAnimations, newToggle(!animationsOff, ui.setAnimations)))...),
+		sectionTitle(registry.GroupThemes),
+		card(custom...),
+		sectionTitle(registry.GroupSidebar),
+		card(view.row(registry.KeyWorktreeSort, sized(200, sortPicker.row))))
+}
+
+// windowSettings is Notifications & window: what 1loop shows of itself
+// outside its window.
+func (ui *desktopUI) windowSettings() fyne.CanvasObject {
+	view := ui.prefs
+	return container.NewVBox(view.pageTitle(pageWindow, "", nil),
+		card(view.row(registry.KeyNotifications, newToggle(!ui.notificationsOff, ui.setNotifications)),
+			view.row("general.close_to_tray", newToggle(!ui.closeQuits, func(on bool) {
+				ui.closeQuits = !on
+				platform.Devf("ui", "close to tray %v", on)
+				ui.save()
+			}))),
+		sectionTitle(registry.GroupDiscord),
+		card(view.row(registry.KeyDiscordPresence, newToggle(ui.discordPresence, func(on bool) { ui.setDiscordPresence(on, ui.discordDetails) })),
+			view.row(registry.KeyDiscordDetails, newToggle(ui.discordDetails, func(on bool) { ui.setDiscordPresence(ui.discordPresence, on) }))))
 }
 
 // setDiscordPresence turns the Discord status on or off, with or without
@@ -748,9 +806,7 @@ func (ui *desktopUI) setWorktreeSort(id string) {
 
 // pageButton opens a sub-page of the section.
 func (view *settingsView) pageButton(page string) fyne.CanvasObject {
-	open := newRow("Open", iconChevronRight, styleChip, view.link(page))
-	open.iconAfter = true
-	return open
+	return openRow(view.link(page))
 }
 
 // emptyRow is a zero-size hidden placeholder for optional items in a VBox.
@@ -761,18 +817,8 @@ func emptyRow() fyne.CanvasObject {
 	return empty
 }
 
-// intro is the line under a section's title, from the shared list.
-func (view *settingsView) intro(section string) fyne.CanvasObject {
-	for _, entry := range registry.Sections() {
-		if entry.ID == section {
-			return padded(0, 4, 2, 0, plainFlow(entry.Intro, 13, colMuted))
-		}
-	}
-	return emptyRow()
-}
-
 // modelSettings is Models & accounts: the connections, and what happens at
-// a rate limit.
+// a usage limit.
 func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 	view := ui.prefs
 	add := newRow("Add connection", iconPlus, stylePrimary, func() {
@@ -788,25 +834,33 @@ func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 		}
 	}
 	return container.NewVBox(
-		view.pageTitle("Models & accounts", "", nil),
-		view.intro(registry.Models),
+		view.pageTitle(pageModels, "", container.NewCenter(add)),
 		view.scope(),
-		container.NewBorder(nil, nil, nil, padded(14, 4, 0, 0, add), sectionTitle("Connections")),
-		padded(0, 10, 2, 0, plainFlow("Each enabled connection's models appear in the composer.", 13, colMuted)),
 		view.mark("models.connections", ui.connectionRows()),
-		sectionTitle("Rate limits"),
-		card(view.mark(registry.KeyAutoResume, settingRow("Automatic resumption",
-			"Waits for the reset, or switches model in your order.",
-			container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(resumeToggle), newRow("Configure…", nil, styleOutline, ui.configureAutoResume))))),
-		sectionTitle("Chat names"),
-		card(view.mark(registry.KeyNamingModel, ui.namingSetting())),
+		padded(6, 4, 2, 0, plainFlow(registryText("models.connections"), 12.5, colMuted)),
+		gap(),
+		card(view.row(registry.KeyAutoResume,
+			container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(resumeToggle), newRow("Set up…", nil, styleOutline, ui.configureAutoResume)))),
+	)
+}
+
+// chatSettings is Chats: what 1loop does in a chat and around it.
+func (ui *desktopUI) chatSettings() fyne.CanvasObject {
+	view := ui.prefs
+	return container.NewVBox(
+		view.pageTitle(pageChats, "", nil),
+		view.scope(),
+		card(view.row(registry.KeyWrapUp, newToggle(!ui.wrapUpOff, func(on bool) { ui.setWrapUp(on) })),
+			view.row(registry.KeyDynamicCompaction, newToggle(!ui.classicCompaction, func(on bool) { ui.setDynamicCompaction(on) })),
+			view.mark(registry.KeyNamingModel, ui.namingSetting()),
+			view.row("general.import", newRow("Import…", nil, styleOutline, ui.importChats))),
 	)
 }
 
 // setAutoResume turns automatic resumption on or off; on needs steps.
 func (ui *desktopUI) setAutoResume(on bool) error {
 	if on && (ui.autoResume == nil || len(ui.autoResume.Steps) == 0) {
-		return errors.New("automatic resumption has no steps yet: choose them in Settings first")
+		return errors.New("nothing to do at a usage limit yet: choose it in Settings first")
 	}
 	if ui.autoResume == nil {
 		ui.autoResume = &agent.AutoResume{}
@@ -817,8 +871,19 @@ func (ui *desktopUI) setAutoResume(on bool) error {
 	return nil
 }
 
-// agentSettings is Agent & approvals: permissions, what the agent is told
-// and what it remembers, and its context.
+// permissionText says what a choice of Tool permissions does.
+func permissionText(mode string) string {
+	switch mode {
+	case "yolo":
+		return "The agent runs commands and edits files without asking you."
+	case "auto":
+		return "Commands that only read run at once, the others in a sandbox."
+	}
+	return "The agent asks you before each command and each file edit."
+}
+
+// agentSettings is Permissions & instructions: what the agent may do, what
+// it is told, what it remembers, and the commands run around its work.
 func (ui *desktopUI) agentSettings() fyne.CanvasObject {
 	view := ui.prefs
 	mode := newPicker(ui.window, "Tool permissions", styleField, nil)
@@ -843,6 +908,7 @@ func (ui *desktopUI) agentSettings() fyne.CanvasObject {
 		platform.Devf("ui", "approval mode %s", ui.approvalMode)
 		ui.updateApprovalControl()
 		ui.save()
+		view.redraw() // the row says what the choice does
 	}
 	entry := widget.NewMultiLineEntry()
 	entry.Wrapping = fyne.TextWrapWord
@@ -854,33 +920,28 @@ func (ui *desktopUI) agentSettings() fyne.CanvasObject {
 		ui.save()
 	}
 	ui.preferencesEntry = entry
-	page := container.NewVBox(
-		view.pageTitle("Agent & approvals", "", nil),
-		view.intro(registry.Agent),
+	instructions, _ := registry.Lookup("agent.preferences")
+	told := []fyne.CanvasObject{
+		view.mark("agent.preferences", settingStack(instructions.Title, instructions.Description, entry)),
+		view.row(registry.KeyMemory, newToggle(!ui.memoryOff, func(on bool) { ui.setMemory(on) })),
+	}
+	about := registryText("agent.project_memory")
+	open := ui.computerConfig()
+	edit := newRow("Edit", nil, styleOutline, func() { ui.editProjectMemory(localTarget, open.Workspace) })
+	if open.Workspace == "" || open.InScratch() {
+		about = "Open a project first."
+		edit.Disable()
+	}
+	told = append(told, view.rowSaying("agent.project_memory", about, edit))
+	return container.NewVBox(
+		view.pageTitle(pageAgent, "", nil),
 		view.scope(),
-		sectionTitle("Permissions"),
-		card(view.mark(registry.KeyApprovalMode, settingRowTitled(titleInfo(ui.tips, "Tool permissions", "Auto runs reads at once and other commands in a sandbox. YOLO runs everything with your rights."), "Asks before commands and edits. YOLO runs them at once.",
-			sized(230, mode.row)))),
-		sectionTitle("Instructions and memory"),
-		card(view.mark("agent.preferences", settingStack("Your preferences",
-			"Added to every chat's system prompt, from the next turn.",
-			entry)),
-			view.mark(registry.KeyMemory, settingRow("Memory",
-				"The agent proposes what it learns; you approve each change.",
-				newToggle(!ui.memoryOff, func(on bool) { ui.setMemory(on) })))),
-		card(view.mark(registry.KeyWrapUp, settingRow("Next-step card",
-			"A recap at the end of each turn, with buttons for your reply.",
-			newToggle(!ui.wrapUpOff, func(on bool) { ui.setWrapUp(on) })))),
-		sectionTitle("Project memory"),
-		view.mark("agent.project_memory", card(settingRow("Project memory",
-			"Each project's AGENTS.md. Edit it from the project's … menu.", nil))),
+		card(view.rowSaying(registry.KeyApprovalMode, permissionText(ui.approvalMode), sized(200, mode.row))),
+		sectionTitle(registry.GroupInstructions),
+		card(told...),
+		sectionTitle(registry.GroupAutomation),
+		card(view.mark("advanced.hooks", ui.hooksRow())),
 	)
-	page.Add(sectionTitle("Loopy"))
-	page.Add(card(settingRow("Loopy, the personal agent", "Its model, its morning summary, its context and its memory.", newRow("Open", iconChevronRight, styleChip, view.link(loopySettingsPage)))))
-	page.Add(sectionTitle("Context"))
-	page.Add(card(view.mark(registry.KeyDynamicCompaction, settingRow("Dynamic compaction", "Compacts at natural breaks in the work, not when nearly full.",
-		newToggle(!ui.classicCompaction, func(on bool) { ui.setDynamicCompaction(on) })))))
-	return page
 }
 
 func (ui *desktopUI) setMemory(on bool) {
@@ -901,15 +962,15 @@ func (ui *desktopUI) setDynamicCompaction(on bool) {
 	ui.save()
 }
 
-// toolSettings is Tools & extensions: what extends the agent, and its
+// toolSettings is Tools: what extends the agent, and its
 // browser and screen.
 func (ui *desktopUI) toolSettings() fyne.CanvasObject {
 	view := ui.prefs
-	github := "Not connected."
+	github := registryText("tools.github") // what it is for, until it is connected
 	if state := githubconnector.Default.Status(); state.Connected {
 		github = "Connected as @" + state.Login + "."
 	}
-	gitServersText := "Off."
+	gitServersText := registryText("tools.git_servers")
 	if gs := gitforge.Default.Status(); gs.Enabled {
 		active := 0
 		for _, s := range gs.Servers {
@@ -918,50 +979,29 @@ func (ui *desktopUI) toolSettings() fyne.CanvasObject {
 			}
 		}
 		if active > 0 {
-			gitServersText = fmt.Sprintf("On (%d active).", active)
-		} else {
-			gitServersText = "On (no active server)."
+			gitServersText = fmt.Sprintf("%d connected.", active)
 		}
 	}
 	return container.NewVBox(
-		view.pageTitle("Tools & extensions", "", nil),
-		view.intro(registry.Tools),
-		sectionTitle("Extensions"),
-		card(view.mark("tools.extensions", settingRow("Skills, plugins and MCP servers", "", view.pageButton("Extensions"))),
-			view.mark("tools.github", settingRow("GitHub connector", "Lets the agent work on your repositories and issues. "+github, view.pageButton("Connectors"))),
-			view.mark("tools.git_servers", settingRow("Git servers", "Connect Gitea, Forgejo, GitLab, GitHub Enterprise or local Git servers. "+gitServersText, view.pageButton("Git servers")))),
-		sectionTitle("Browser"),
-		card(view.mark("tools.browser_data", settingRow("Browsing data", "Cookies, logins and history the agents' browser keeps.",
-			ui.clearBrowserButton())),
-			view.mark("tools.import_cookies", settingRow("Import cookies",
-				"Cookies from an export or a browser profile. Review them first.",
-				newRow("Import…", nil, styleOutline, ui.importCookies)))),
-		sectionTitle("Computer Use"),
-		card(view.mark("tools.computer_screen", ui.computerScreenRow())),
+		view.pageTitle(pageTools, "", nil),
+		view.scope(),
+		card(view.row("tools.extensions", view.pageButton("Extensions")),
+			view.rowSaying("tools.github", github, view.pageButton("GitHub")),
+			view.rowSaying("tools.git_servers", gitServersText, view.pageButton("Git servers"))),
+		sectionTitle(registry.GroupBrowser),
+		card(view.row("tools.browser_data", ui.clearBrowserButton()),
+			view.row("tools.import_cookies", newRow("Import…", nil, styleOutline, ui.importCookies)),
+			view.mark("tools.computer_screen", ui.computerScreenRow())),
 	)
 }
 
-// advancedSettings is Advanced: the hooks and crash reports.
-func (ui *desktopUI) advancedSettings() fyne.CanvasObject {
-	view := ui.prefs
-	return container.NewVBox(
-		view.pageTitle("Advanced", "", nil),
-		view.intro(registry.Advanced),
-		sectionTitle("Hooks"),
-		card(view.mark("advanced.hooks", ui.hooksRow())),
-		sectionTitle("Crashes"),
-		card(view.mark(registry.KeyCrashReports, settingRow("Offer to report crashes", "After a crash, offers an anonymous report to file on GitHub.",
-			newToggle(!ui.crashReportsOff, ui.setCrashReports)))),
-	)
-}
-
-// setCrashReports turns the offer after a crash on or off.
 func (ui *desktopUI) setNotifications(on bool) {
 	ui.notificationsOff = !on
 	platform.Devf("ui", "notifications %v", on)
 	ui.save()
 }
 
+// setCrashReports turns the offer after a crash on or off.
 func (ui *desktopUI) setCrashReports(on bool) {
 	ui.crashReportsOff = !on
 	platform.Devf("ui", "crash reports %v", on)
@@ -973,9 +1013,12 @@ func (ui *desktopUI) setCrashReports(on bool) {
 func (ui *desktopUI) hooksRow() fyne.CanvasObject {
 	path := agent.HooksPath()
 	count := agent.HookCount()
-	detail := fmt.Sprintf("%d configured, in %s.", count, path)
+	detail := registryText("advanced.hooks")
+	if count > 0 {
+		detail = fmt.Sprintf("%d in use, from %s.", count, path)
+	}
 	edit := newRow("Edit", nil, styleOutline, ui.editHooks)
-	return settingRow("Hook commands", detail, container.NewHBox(edit, newRow("Open file", nil, styleChip, func() {
+	return settingOf("advanced.hooks", detail, container.NewHBox(edit, newRow("Open file", nil, styleChip, func() {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			_ = os.MkdirAll(filepath.Dir(path), 0700)
 			_ = os.WriteFile(path, []byte("{\n  \"hooks\": {\n    \"PreToolUse\": [],\n    \"PostToolUse\": [],\n    \"UserPromptSubmit\": [],\n    \"Stop\": []\n  }\n}\n"), 0600)
@@ -1010,8 +1053,8 @@ func (ui *desktopUI) editHooks() {
 			return
 		}
 		dialog.dismiss()
-		if ui.prefs.on("Advanced") {
-			ui.prefs.show("Advanced") // the count follows
+		if ui.prefs.on(pageAgent) {
+			ui.prefs.show(pageAgent) // the count follows
 		}
 	})
 	dialog = ui.modal("Hooks", body, 640, nil, cancel, save)
@@ -1039,18 +1082,17 @@ func (ui *desktopUI) clearBrowserButton() fyne.CanvasObject {
 // pick another one in the desktop's dialog or to forget the permission.
 func (ui *desktopUI) computerScreenRow() fyne.CanvasObject {
 	grant := computeruse.LoadComputerGrant()
-	detail := "Asks which screen to share. Choose \u201cRemember\u201d to stop asking."
+	detail := "Your system asks which screen to share each time."
 	if grant.Token != "" {
-		detail = fmt.Sprintf("Shared without asking: %d \u00d7 %d at %d, %d. Forget stops it.",
-			grant.Width, grant.Height, grant.X, grant.Y)
+		detail = fmt.Sprintf("Shared without asking: %d \u00d7 %d.", grant.Width, grant.Height)
 	}
 	refresh := func() { // the page, if it is still the one on screen
-		if ui.prefs.on("Tools & extensions") {
-			ui.prefs.show("Tools & extensions")
+		if ui.prefs.on(pageTools) {
+			ui.prefs.show(pageTools)
 		}
 	}
 	var change *tapRow
-	change = newRow("Change screen…", nil, styleOutline, func() {
+	change = newRow("Change…", nil, styleOutline, func() {
 		change.Disable()
 		ui.chooseComputerScreen(func(err error) {
 			change.Enable()
@@ -1069,7 +1111,7 @@ func (ui *desktopUI) computerScreenRow() fyne.CanvasObject {
 	if grant.Token == "" {
 		forget.Disable()
 	}
-	return settingRow("Shared screen", detail, container.NewHBox(change, forget))
+	return settingOf("tools.computer_screen", detail, container.NewHBox(change, forget))
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,7 +1141,7 @@ func (ui *desktopUI) connectionRows() fyne.CanvasObject {
 		if ui.keyMissing(connectionValue.ID) && !ui.keysLoading {
 			detail += " · " + keyNeeded
 		}
-		rows = append(rows, settingRow(connectionValue.Name, detail, container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
+		rows = append(rows, settingRow(connectionValue.Name, detailBeside(connectionValue.Name, detail), container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
 	}
 	if len(rows) == 0 {
 		rows = append(rows, settingRow("No connection yet", "Add one to get started.", nil))
@@ -1515,7 +1557,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		title = "New connection"
 	}
 	page := container.NewVBox(
-		settings.pageTitle(title, "Models & accounts", nil),
+		settings.pageTitle(title, pageModels, nil),
 		card(
 			settingRow("Name", "", sized(340, name)),
 			settingRow("Type", "", sized(340, typePicker.row)),

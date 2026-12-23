@@ -114,7 +114,7 @@ func unlockCard(why string) loopy.Card {
 }
 
 // unlockStay opens the vault and has this machine open it by itself from
-// then on: no master password at each start (Settings → Loopy → Vault
+// then on: no master password at each start (Settings → Loopy → Password vault
 // turns it off).
 const unlockStay = "Unlock, and keep it open here"
 

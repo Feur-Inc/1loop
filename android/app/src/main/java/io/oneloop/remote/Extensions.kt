@@ -51,7 +51,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-// Settings → Extensions: the desktop's store, installed list and MCP servers
+// Settings → Tools → Extensions: the desktop's store, installed list and MCP servers
 // (internal/ui/extensions_page.go), through the routes of
 // internal/extensions/http.go where the agent runs.
 

@@ -1,92 +1,82 @@
 {
   "sections": [
     {
-      "id": "general",
-      "title": "General",
-      "intro": "The project folder, how 1loop looks, and what comes from elsewhere."
+      "id": "appearance",
+      "head": "App",
+      "title": "Appearance",
+      "intro": "Theme, colours, animations"
     },
     {
-      "id": "remote",
-      "title": "Remote",
-      "intro": "Where the agent runs, the devices that control this 1loop, and the phone app."
+      "id": "window",
+      "head": "App",
+      "title": "Notifications \u0026 window",
+      "intro": "What 1loop shows while it works"
     },
     {
-      "id": "models",
-      "title": "Models \u0026 accounts",
-      "intro": "Services and accounts the models come from."
-    },
-    {
-      "id": "agent",
-      "title": "Agent \u0026 approvals",
-      "intro": "What the agent may do, is told and remembers."
-    },
-    {
-      "id": "tools",
-      "title": "Tools \u0026 extensions",
-      "intro": "What extends the agent, and its browser and screen."
+      "id": "keyboard",
+      "head": "App",
+      "title": "Keyboard shortcuts",
+      "intro": "The keys of each action"
     },
     {
       "id": "updates",
-      "title": "Updates",
-      "intro": "This version of 1loop, and the newer ones."
+      "head": "App",
+      "title": "About \u0026 updates",
+      "intro": "Version, updates, crash reports"
     },
     {
-      "id": "advanced",
-      "title": "Advanced",
-      "intro": "Commands around the agent's work, and crash reports."
+      "id": "models",
+      "head": "Agent",
+      "title": "Models \u0026 accounts",
+      "intro": "Accounts, keys, usage limits"
+    },
+    {
+      "id": "agent",
+      "head": "Agent",
+      "title": "Permissions \u0026 instructions",
+      "intro": "What the agent may do and must follow"
+    },
+    {
+      "id": "chats",
+      "head": "Agent",
+      "title": "Chats",
+      "intro": "Next step, long chats, names"
+    },
+    {
+      "id": "tools",
+      "head": "Agent",
+      "title": "Tools",
+      "intro": "Extensions, GitHub, browser"
+    },
+    {
+      "id": "remote",
+      "head": "Agent",
+      "title": "Devices \u0026 servers",
+      "intro": "Phones, servers, other computers"
+    },
+    {
+      "id": "loopy",
+      "head": "Loopy",
+      "title": "Model, day \u0026 memory",
+      "intro": "Its model, morning summary, memory, accounts"
+    },
+    {
+      "id": "autolinks",
+      "head": "Loopy",
+      "title": "AutoLinks",
+      "intro": "Scripts Loopy runs for you"
+    },
+    {
+      "id": "vault",
+      "head": "Loopy",
+      "title": "Password vault",
+      "intro": "Sign-ins and keys typed for you"
     }
   ],
   "settings": [
     {
-      "key": "general.workspace",
-      "section": "general",
-      "title": "Project folder",
-      "description": "",
-      "keywords": [
-        "workspace",
-        "directory",
-        "project",
-        "folder",
-        "path",
-        "cwd"
-      ],
-      "kind": "action",
-      "where": "desktop",
-      "protected": true
-    },
-    {
-      "key": "general.worktree_sort",
-      "section": "general",
-      "title": "Worktree order",
-      "description": "",
-      "keywords": [
-        "worktree",
-        "sort",
-        "order",
-        "branch",
-        "git",
-        "sidebar"
-      ],
-      "kind": "choice",
-      "values": [
-        {
-          "id": "recent",
-          "label": "Latest commit"
-        },
-        {
-          "id": "name",
-          "label": "Name"
-        },
-        {
-          "id": "pull",
-          "label": "Pull requests first"
-        }
-      ],
-      "where": "both"
-    },
-    {
       "key": "general.theme",
-      "section": "general",
+      "section": "appearance",
       "title": "Theme",
       "description": "",
       "keywords": [
@@ -124,7 +114,7 @@
     },
     {
       "key": "general.accent",
-      "section": "general",
+      "section": "appearance",
       "title": "Accent colour",
       "description": "",
       "keywords": [
@@ -175,82 +165,45 @@
       "where": "both"
     },
     {
-      "key": "general.close_to_tray",
-      "section": "general",
-      "title": "Close to tray",
+      "key": "general.animations",
+      "section": "appearance",
+      "title": "Animations",
       "description": "",
       "keywords": [
-        "tray",
-        "close",
-        "quit",
-        "background",
-        "minimize",
-        "window"
-      ],
-      "kind": "action",
-      "where": "desktop"
-    },
-    {
-      "key": "general.notifications",
-      "section": "general",
-      "title": "Notifications",
-      "description": "When a chat finishes or waits for you, with 1loop in the background.",
-      "keywords": [
-        "notification",
-        "notify",
-        "alert",
-        "popup",
-        "toast",
-        "mute",
-        "silence",
-        "do not disturb",
-        "done",
-        "background"
+        "animation",
+        "motion",
+        "reduce motion",
+        "reduced motion",
+        "transitions",
+        "effects",
+        "accessibility",
+        "fade"
       ],
       "kind": "toggle",
       "where": "both"
     },
     {
-      "key": "general.discord_presence",
-      "section": "general",
-      "title": "Discord status",
-      "description": "Shows on your Discord profile what the agent is doing.",
+      "key": "general.theme_files",
+      "section": "appearance",
+      "group": "Custom themes",
+      "title": "Make your own",
+      "description": "A theme is a file. Once added, it is in Theme above.",
       "keywords": [
-        "discord",
-        "rich presence",
-        "status",
-        "activity",
-        "profile",
-        "playing",
-        "rpc"
+        "theme file",
+        "custom theme",
+        "matugen",
+        "import",
+        "add a theme"
       ],
-      "kind": "toggle",
-      "where": "desktop",
-      "protected": true
-    },
-    {
-      "key": "general.discord_details",
-      "section": "general",
-      "title": "Share the chat on Discord",
-      "description": "Adds the chat's title and project to the Discord status.",
-      "keywords": [
-        "discord",
-        "rich presence",
-        "privacy",
-        "project",
-        "chat",
-        "details",
-        "share"
-      ],
-      "kind": "toggle",
-      "where": "desktop",
-      "protected": true
+      "kind": "action",
+      "where": "both"
     },
     {
       "key": "general.shader_fps",
-      "section": "general",
-      "title": "Shader background",
-      "description": "Redraws of a theme's shader background. Off saves battery.",
+      "section": "appearance",
+      "group": "Custom themes",
+      "title": "Animated background",
+      "description": "For themes that draw one. Fewer images a second save battery.",
       "keywords": [
         "shader",
         "background",
@@ -284,67 +237,187 @@
       "where": "desktop"
     },
     {
-      "key": "general.animations",
-      "section": "general",
-      "title": "Animations",
-      "description": "",
+      "key": "general.worktree_sort",
+      "section": "appearance",
+      "group": "Sidebar",
+      "title": "Sort worktrees by",
+      "description": "The Git worktrees listed under each project in the sidebar.",
       "keywords": [
-        "animation",
-        "motion",
-        "reduce motion",
-        "reduced motion",
-        "transitions",
-        "effects",
-        "accessibility",
-        "fade"
+        "worktree order",
+        "worktree",
+        "sort",
+        "order",
+        "branch",
+        "git",
+        "sidebar"
+      ],
+      "kind": "choice",
+      "values": [
+        {
+          "id": "recent",
+          "label": "Latest commit"
+        },
+        {
+          "id": "name",
+          "label": "Name"
+        },
+        {
+          "id": "pull",
+          "label": "Pull requests first"
+        }
+      ],
+      "where": "both"
+    },
+    {
+      "key": "general.notifications",
+      "section": "window",
+      "title": "Notifications",
+      "description": "When a chat finishes or needs you, and 1loop is in the background.",
+      "keywords": [
+        "notification",
+        "notify",
+        "alert",
+        "popup",
+        "toast",
+        "mute",
+        "silence",
+        "do not disturb",
+        "done",
+        "background"
       ],
       "kind": "toggle",
       "where": "both"
     },
     {
-      "key": "general.usage",
-      "section": "general",
-      "page": "Usage",
-      "title": "Usage \u0026 spend",
-      "description": "",
+      "key": "phone.status",
+      "section": "window",
+      "title": "While the agent works",
+      "description": "What shows over other apps while the agent works.",
       "keywords": [
-        "usage",
-        "spend",
-        "cost",
-        "costs",
-        "tokens",
-        "price",
-        "prices",
-        "money",
-        "billing",
-        "budget",
-        "dollars"
+        "badge",
+        "status",
+        "overlay",
+        "notification",
+        "live update",
+        "bubble",
+        "floating"
       ],
-      "kind": "action",
-      "where": "both"
+      "kind": "choice",
+      "values": [
+        {
+          "id": "badge",
+          "label": "Badge"
+        },
+        {
+          "id": "live",
+          "label": "Live Update"
+        },
+        {
+          "id": "off",
+          "label": "Off"
+        }
+      ],
+      "where": "phone"
     },
     {
-      "key": "general.import",
-      "section": "general",
-      "title": "Import chats",
-      "description": "Bring chats over from Claude Code, Codex and other apps.",
+      "key": "general.close_to_tray",
+      "section": "window",
+      "title": "Keep running when closed",
+      "description": "Closing the window leaves 1loop in the system tray. Ctrl+Q quits.",
       "keywords": [
-        "import",
-        "history",
-        "migrate",
-        "conversations",
-        "codex",
-        "claude"
+        "close to tray",
+        "tray",
+        "close",
+        "quit",
+        "background",
+        "minimize",
+        "window"
       ],
       "kind": "action",
       "where": "desktop"
     },
     {
+      "key": "general.discord_presence",
+      "section": "window",
+      "group": "Discord",
+      "title": "Show activity on Discord",
+      "description": "Your profile says what the agent is doing.",
+      "keywords": [
+        "discord",
+        "rich presence",
+        "status",
+        "activity",
+        "profile",
+        "playing",
+        "rpc"
+      ],
+      "kind": "toggle",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "general.discord_details",
+      "section": "window",
+      "group": "Discord",
+      "title": "Include the chat on Discord",
+      "description": "Adds the chat's title and project, seen by everyone who sees your profile.",
+      "keywords": [
+        "discord",
+        "rich presence",
+        "privacy",
+        "project",
+        "chat",
+        "details",
+        "share"
+      ],
+      "kind": "toggle",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "updates.check",
+      "section": "updates",
+      "title": "Version and updates",
+      "description": "Checked every six hours.",
+      "keywords": [
+        "update",
+        "upgrade",
+        "version",
+        "release",
+        "new",
+        "download"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "advanced.crash_reports",
+      "section": "updates",
+      "title": "Offer to report crashes",
+      "description": "You read the report before you send it to GitHub.",
+      "keywords": [
+        "crash",
+        "report",
+        "bug",
+        "issue",
+        "github",
+        "closed unexpectedly",
+        "don't ask again",
+        "feedback",
+        "anonymous",
+        "privacy"
+      ],
+      "kind": "toggle",
+      "where": "both"
+    },
+    {
       "key": "models.connections",
       "section": "models",
       "title": "Connections",
-      "description": "Services and accounts the models come from, with their keys.",
+      "description": "Turn one off to hide its models from the model menu.",
       "keywords": [
+        "keys",
+        "services",
         "accounts",
         "api key",
         "provider",
@@ -365,7 +438,7 @@
       "key": "models.default_preset",
       "section": "models",
       "title": "Default model preset",
-      "description": "A model per level for each account, used by Default.",
+      "description": "The model used at each level when you choose Default.",
       "keywords": [
         "default",
         "preset",
@@ -376,26 +449,13 @@
       "where": "phone"
     },
     {
-      "key": "models.context",
-      "section": "models",
-      "title": "Model context",
-      "description": "Tokens at which each model's chats are compacted.",
-      "keywords": [
-        "context",
-        "tokens",
-        "compact",
-        "window",
-        "limit"
-      ],
-      "kind": "action",
-      "where": "phone"
-    },
-    {
       "key": "models.auto_resume",
       "section": "models",
-      "title": "Automatic resumption",
-      "description": "At a rate limit, wait for the reset or switch model.",
+      "title": "Continue after a usage limit",
+      "description": "Waits until the limit resets, or switches to a model you choose.",
       "keywords": [
+        "automatic resumption",
+        "limit",
         "rate limit",
         "quota",
         "resume",
@@ -409,31 +469,10 @@
       "where": "both"
     },
     {
-      "key": "models.naming_model",
-      "section": "models",
-      "title": "Chat naming model",
-      "description": "",
-      "keywords": [
-        "name",
-        "naming",
-        "title",
-        "rename",
-        "auto name",
-        "auto title",
-        "summarize",
-        "summary",
-        "chat name",
-        "files",
-        "privacy"
-      ],
-      "kind": "action",
-      "where": "both"
-    },
-    {
       "key": "agent.approval_mode",
       "section": "agent",
       "title": "Tool permissions",
-      "description": "Asks before commands and edits, or runs them at once (YOLO).",
+      "description": "Whether the agent asks you before it runs a command or edits a file.",
       "keywords": [
         "approval",
         "approve",
@@ -467,9 +506,12 @@
     {
       "key": "agent.preferences",
       "section": "agent",
-      "title": "Your preferences",
-      "description": "Added to every chat: language, tone, conventions.",
+      "group": "Instructions",
+      "title": "Your instructions",
+      "description": "Sent to the agent with every message: language, tone, coding rules.",
       "keywords": [
+        "your preferences",
+        "preferences",
         "instructions",
         "system prompt",
         "personalization",
@@ -486,8 +528,9 @@
     {
       "key": "agent.memory",
       "section": "agent",
+      "group": "Instructions",
       "title": "Memory",
-      "description": "The agent proposes what it learns; you approve each change.",
+      "description": "The agent suggests what to add to your instructions. You approve each change.",
       "keywords": [
         "memory",
         "remember",
@@ -498,11 +541,64 @@
       "where": "both"
     },
     {
-      "key": "agent.wrap_up",
+      "key": "agent.project_memory",
       "section": "agent",
-      "title": "Next-step card",
-      "description": "A recap at the end of each turn, with buttons for your reply.",
+      "group": "Instructions",
+      "title": "This project's instructions",
+      "description": "The AGENTS.md file, read by every agent that works in the project.",
       "keywords": [
+        "project memory",
+        "agents.md",
+        "project",
+        "instructions",
+        "memory",
+        "claude.md"
+      ],
+      "kind": "action",
+      "where": "desktop"
+    },
+    {
+      "key": "server.max_subchats",
+      "section": "agent",
+      "group": "Automation",
+      "title": "Subchats at once",
+      "description": "The others wait their turn.",
+      "keywords": [
+        "subchat",
+        "subchats",
+        "parallel",
+        "concurrent",
+        "memory",
+        "queue",
+        "limit"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
+      "key": "advanced.hooks",
+      "section": "agent",
+      "group": "Automation",
+      "title": "Hooks",
+      "description": "Your own commands, run before or after the agent's actions.",
+      "keywords": [
+        "hooks",
+        "pretooluse",
+        "posttooluse",
+        "scripts",
+        "commands",
+        "automation"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "agent.wrap_up",
+      "section": "chats",
+      "title": "Suggest the next step",
+      "description": "Ends a finished task with a recap and buttons to answer.",
+      "keywords": [
+        "next-step card",
         "wrap up",
         "next step",
         "recap",
@@ -514,158 +610,14 @@
       "where": "both"
     },
     {
-      "key": "agent.project_memory",
-      "section": "agent",
-      "title": "Project memory",
-      "description": "Each project's AGENTS.md, read by every agent.",
-      "keywords": [
-        "agents.md",
-        "project",
-        "instructions",
-        "memory",
-        "claude.md"
-      ],
-      "kind": "action",
-      "where": "both"
-    },
-    {
-      "key": "loopy.home",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Where Loopy lives",
-      "description": "This computer, or a server where Loopy's routines go on when this computer is off.",
-      "keywords": [
-        "loopy",
-        "assistant",
-        "personal agent",
-        "server",
-        "host",
-        "always on"
-      ],
-      "kind": "action",
-      "where": "desktop",
-      "protected": true
-    },
-    {
-      "key": "loopy.model",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Loopy's model",
-      "description": "The model Loopy, the personal agent, works with: its own, or the one chosen for your projects.",
-      "keywords": [
-        "loopy",
-        "assistant",
-        "personal agent",
-        "model"
-      ],
-      "kind": "action",
-      "where": "both"
-    },
-    {
-      "key": "loopy.summary",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Morning summary",
-      "description": "When Loopy sums up each morning what needs you and what is in progress, or never; and its night.",
-      "keywords": [
-        "loopy",
-        "morning",
-        "summary",
-        "brief",
-        "night",
-        "quiet"
-      ],
-      "kind": "action",
-      "where": "both"
-    },
-    {
-      "key": "loopy.memory",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Loopy's memory",
-      "description": "What Loopy remembers of you: rules, how you like answers, facts, its journal; whether it learns on its own.",
-      "keywords": [
-        "loopy",
-        "memory",
-        "remember",
-        "journal",
-        "forget",
-        "habits",
-        "style",
-        "learn"
-      ],
-      "kind": "action",
-      "where": "both"
-    },
-    {
-      "key": "loopy.accounts",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Loopy's accounts",
-      "description": "The mail and calendar accounts Loopy reads. It sends and adds only from a card you press.",
-      "keywords": [
-        "loopy",
-        "mail",
-        "email",
-        "imap",
-        "calendar",
-        "caldav",
-        "account"
-      ],
-      "kind": "action",
-      "where": "both",
-      "protected": true
-    },
-    {
-      "key": "loopy.vault",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Loopy's vault",
-      "description": "Your password manager, behind a master password: sign-ins, keys and two-step codes 1loop types in a page or hands to an AutoLink, which Loopy never sees.",
-      "keywords": [
-        "loopy",
-        "vault",
-        "password",
-        "manager",
-        "master",
-        "sign in",
-        "login",
-        "secret",
-        "totp",
-        "two-step",
-        "api key"
-      ],
-      "kind": "action",
-      "where": "both",
-      "protected": true
-    },
-    {
-      "key": "loopy.autolinks",
-      "section": "agent",
-      "page": "Loopy",
-      "title": "Loopy's AutoLinks",
-      "description": "The scripts Loopy made to reach a service or watch something: what each may do, when it runs, its history, its script.",
-      "keywords": [
-        "loopy",
-        "autolink",
-        "connector",
-        "script",
-        "python",
-        "automation",
-        "automate",
-        "watch",
-        "trigger"
-      ],
-      "kind": "action",
-      "where": "both",
-      "protected": true
-    },
-    {
       "key": "agent.dynamic_compaction",
-      "section": "agent",
-      "title": "Dynamic compaction",
-      "description": "Compacts at natural breaks in the work, not when nearly full.",
+      "section": "chats",
+      "title": "Summarise long chats early",
+      "description": "At a pause in the work, instead of when the model's memory is full.",
       "keywords": [
+        "dynamic compaction",
+        "compaction",
+        "long chats",
         "context",
         "compact",
         "summary",
@@ -677,11 +629,66 @@
       "where": "both"
     },
     {
+      "key": "models.context",
+      "section": "chats",
+      "title": "Conversation size",
+      "description": "How long a chat may get before it is summarised, for each model.",
+      "keywords": [
+        "model context",
+        "context",
+        "tokens",
+        "compact",
+        "window",
+        "limit"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
+      "key": "models.naming_model",
+      "section": "chats",
+      "title": "Name new chats with",
+      "description": "None uses the first words of your message.",
+      "keywords": [
+        "chat naming model",
+        "naming model",
+        "name",
+        "naming",
+        "title",
+        "rename",
+        "auto name",
+        "auto title",
+        "summarize",
+        "summary",
+        "chat name",
+        "files",
+        "privacy"
+      ],
+      "kind": "action",
+      "where": "both"
+    },
+    {
+      "key": "general.import",
+      "section": "chats",
+      "title": "Import chats",
+      "description": "From Claude Code and Codex on this computer.",
+      "keywords": [
+        "import",
+        "history",
+        "migrate",
+        "conversations",
+        "codex",
+        "claude"
+      ],
+      "kind": "action",
+      "where": "desktop"
+    },
+    {
       "key": "tools.extensions",
       "section": "tools",
       "page": "Extensions",
-      "title": "Skills, plugins and MCP servers",
-      "description": "",
+      "title": "Extensions",
+      "description": "Skills, plugins and MCP servers that give the agent new abilities.",
       "keywords": [
         "extensions",
         "skills",
@@ -696,10 +703,11 @@
     {
       "key": "tools.github",
       "section": "tools",
-      "page": "Connectors",
-      "title": "GitHub connector",
-      "description": "Lets the agent work on your GitHub repositories and issues.",
+      "page": "GitHub",
+      "title": "GitHub",
+      "description": "Lets the agent work on your repositories, issues and pull requests.",
       "keywords": [
+        "github connector",
         "github",
         "git",
         "connector",
@@ -718,7 +726,7 @@
       "section": "tools",
       "page": "Git servers",
       "title": "Git servers",
-      "description": "Connect Gitea, Forgejo, GitLab, GitHub Enterprise, or custom/local Git servers.",
+      "description": "The same as GitHub, for GitLab, Gitea, Forgejo or your own server.",
       "keywords": [
         "git",
         "gitea",
@@ -735,10 +743,27 @@
       "protected": true
     },
     {
+      "key": "server.installs",
+      "section": "tools",
+      "title": "Install on the server",
+      "description": "Chromium, for the agent's browser, and Claude Code.",
+      "keywords": [
+        "install",
+        "chromium",
+        "browser",
+        "claude code",
+        "download",
+        "lend"
+      ],
+      "kind": "action",
+      "where": "phone"
+    },
+    {
       "key": "tools.browser_data",
       "section": "tools",
+      "group": "Browser and screen",
       "title": "Browsing data",
-      "description": "Cookies, logins and history the agent's browser keeps.",
+      "description": "Cookies, sign-ins and history of the agent's browser.",
       "keywords": [
         "browser",
         "cookies",
@@ -754,8 +779,9 @@
     {
       "key": "tools.import_cookies",
       "section": "tools",
+      "group": "Browser and screen",
       "title": "Import cookies",
-      "description": "Cookies from an export or a browser profile, for the agent.",
+      "description": "Signs the agent in to the sites where you already are.",
       "keywords": [
         "cookies",
         "browser",
@@ -772,9 +798,11 @@
     {
       "key": "tools.computer_screen",
       "section": "tools",
-      "title": "Shared screen",
-      "description": "The screen Computer Use sees, remembered between restarts.",
+      "group": "Browser and screen",
+      "title": "Screen the agent sees",
+      "description": "For tasks where it uses the mouse and keyboard.",
       "keywords": [
+        "shared screen",
         "computer use",
         "screen",
         "display",
@@ -789,6 +817,7 @@
     {
       "key": "tools.linux",
       "section": "tools",
+      "group": "This phone",
       "title": "Linux",
       "description": "Debian for the local agent: packages, terminal and reset.",
       "keywords": [
@@ -805,10 +834,12 @@
     {
       "key": "general.target",
       "section": "remote",
-      "group": "Where the agent runs",
-      "title": "Execution target",
-      "description": "Where the agent runs: this computer, SSH, a server or phone.",
+      "group": "Computers and servers",
+      "title": "Linked computers and servers",
+      "description": "Where the agent works. Each project stays on its own.",
       "keywords": [
+        "execution target",
+        "target",
         "server",
         "computer",
         "desktop",
@@ -824,34 +855,15 @@
         "forget"
       ],
       "kind": "action",
-      "where": "both",
-      "protected": true
-    },
-    {
-      "key": "general.ssh",
-      "section": "remote",
-      "group": "Where the agent runs",
-      "title": "SSH machines",
-      "description": "",
-      "keywords": [
-        "ssh",
-        "remote",
-        "machine",
-        "host",
-        "server",
-        "computer",
-        "vm"
-      ],
-      "kind": "action",
-      "where": "desktop",
+      "where": "phone",
       "protected": true
     },
     {
       "key": "general.remote_server",
       "section": "remote",
-      "group": "Where the agent runs",
+      "group": "Computers and servers",
       "title": "Connect a server",
-      "description": "",
+      "description": "1loop on another machine, which keeps working when this computer is off.",
       "keywords": [
         "remote",
         "server",
@@ -870,11 +882,53 @@
       "protected": true
     },
     {
+      "key": "general.ssh",
+      "section": "remote",
+      "group": "Computers and servers",
+      "title": "Add an SSH machine",
+      "description": "Commands run there. Models, browser and screen stay on this computer.",
+      "keywords": [
+        "ssh",
+        "remote",
+        "machine",
+        "host",
+        "server",
+        "computer",
+        "vm"
+      ],
+      "kind": "action",
+      "where": "desktop",
+      "protected": true
+    },
+    {
+      "key": "phone.remote",
+      "section": "remote",
+      "group": "Paired devices",
+      "title": "Let phones connect",
+      "description": "The 1loop Android app, on the same network as this computer.",
+      "keywords": [
+        "phone app",
+        "pair a phone",
+        "phone",
+        "mobile",
+        "android",
+        "remote",
+        "network",
+        "lan",
+        "pair",
+        "qr",
+        "code"
+      ],
+      "kind": "toggle",
+      "where": "desktop",
+      "protected": true
+    },
+    {
       "key": "phone.pairing",
       "section": "remote",
-      "group": "Devices that control this 1loop",
+      "group": "Paired devices",
       "title": "Paired devices",
-      "description": "Phones and browsers paired with this computer or the server in use.",
+      "description": "Phones and browsers that can control it. Forget one to stop its access.",
       "keywords": [
         "pair",
         "paired",
@@ -894,7 +948,7 @@
     {
       "key": "phone.sharing",
       "section": "remote",
-      "group": "Devices that control this 1loop",
+      "group": "This phone",
       "title": "Share this phone",
       "description": "Lets the desktop or another phone use this phone's agent.",
       "keywords": [
@@ -912,62 +966,9 @@
       "protected": true
     },
     {
-      "key": "phone.remote",
-      "section": "remote",
-      "group": "Phone app",
-      "title": "Phone app on this network",
-      "description": "",
-      "keywords": [
-        "phone",
-        "mobile",
-        "android",
-        "remote",
-        "network",
-        "lan",
-        "pair",
-        "qr",
-        "code"
-      ],
-      "kind": "toggle",
-      "where": "desktop",
-      "protected": true
-    },
-    {
-      "key": "phone.status",
-      "section": "remote",
-      "group": "Phone app",
-      "title": "While a model runs",
-      "description": "What shows over other apps while the agent works.",
-      "keywords": [
-        "badge",
-        "status",
-        "overlay",
-        "notification",
-        "live update",
-        "bubble",
-        "floating"
-      ],
-      "kind": "choice",
-      "values": [
-        {
-          "id": "badge",
-          "label": "Badge"
-        },
-        {
-          "id": "live",
-          "label": "Live Update"
-        },
-        {
-          "id": "off",
-          "label": "Off"
-        }
-      ],
-      "where": "phone"
-    },
-    {
       "key": "phone.adb",
       "section": "remote",
-      "group": "Phone app",
+      "group": "This phone",
       "title": "Phone access",
       "description": "Lets the local agent use this phone, via Shizuku or ADB.",
       "keywords": [
@@ -984,7 +985,7 @@
     {
       "key": "phone.work_profile",
       "section": "remote",
-      "group": "Phone app",
+      "group": "This phone",
       "title": "Work profile for the agent",
       "description": "A separate Android profile for the agent's apps.",
       "keywords": [
@@ -1001,9 +1002,9 @@
     {
       "key": "phone.background",
       "section": "remote",
-      "group": "Phone app",
+      "group": "This phone",
       "title": "Background execution",
-      "description": "",
+      "description": "Android may stop 1loop in the background unless you allow this.",
       "keywords": [
         "battery",
         "background",
@@ -1016,61 +1017,136 @@
       "where": "phone"
     },
     {
-      "key": "updates.check",
-      "section": "updates",
-      "title": "1loop updates",
-      "description": "",
+      "key": "loopy.home",
+      "section": "loopy",
+      "title": "Where Loopy lives",
+      "description": "On a server, Loopy's routines go on when this computer is off.",
       "keywords": [
-        "update",
-        "upgrade",
-        "version",
-        "release",
-        "new",
-        "download"
+        "loopy",
+        "assistant",
+        "personal agent",
+        "server",
+        "host",
+        "always on"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "loopy.model",
+      "section": "loopy",
+      "title": "Loopy's model",
+      "description": "The same as your projects, or one of its own.",
+      "keywords": [
+        "loopy",
+        "assistant",
+        "personal agent",
+        "model"
       ],
       "kind": "action",
       "where": "both"
     },
     {
-      "key": "advanced.hooks",
-      "section": "advanced",
-      "title": "Hook commands",
-      "description": "",
+      "key": "loopy.summary",
+      "section": "loopy",
+      "group": "Every day",
+      "title": "Morning summary",
+      "description": "Once a day: what needs you and what is in progress.",
       "keywords": [
-        "hooks",
-        "pretooluse",
-        "posttooluse",
-        "scripts",
-        "commands",
-        "automation"
+        "loopy",
+        "morning",
+        "summary",
+        "brief",
+        "night",
+        "quiet"
       ],
       "kind": "action",
       "where": "both"
     },
     {
-      "key": "advanced.crash_reports",
-      "section": "advanced",
-      "title": "Offer to report crashes",
-      "description": "Offer an anonymous crash report. You file it on GitHub.",
+      "key": "loopy.memory",
+      "section": "loopy",
+      "group": "Memory",
+      "title": "Loopy's memory",
+      "description": "The rules, habits and facts it remembers. Edit or forget any of them.",
       "keywords": [
-        "crash",
-        "report",
-        "bug",
-        "issue",
-        "github",
-        "closed unexpectedly",
-        "don't ask again",
-        "feedback",
-        "anonymous",
-        "privacy"
+        "loopy",
+        "memory",
+        "remember",
+        "journal",
+        "forget",
+        "habits",
+        "style",
+        "learn"
       ],
-      "kind": "toggle",
+      "kind": "action",
       "where": "both"
+    },
+    {
+      "key": "loopy.accounts",
+      "section": "loopy",
+      "group": "Accounts",
+      "title": "Loopy's accounts",
+      "description": "Mail and calendars it reads. It sends or adds nothing until you approve it.",
+      "keywords": [
+        "loopy",
+        "mail",
+        "email",
+        "imap",
+        "calendar",
+        "caldav",
+        "account"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "loopy.autolinks",
+      "section": "autolinks",
+      "title": "Loopy's AutoLinks",
+      "description": "Small scripts Loopy wrote: what each may do, when it runs, its code.",
+      "keywords": [
+        "loopy",
+        "autolink",
+        "connector",
+        "script",
+        "python",
+        "automation",
+        "automate",
+        "watch",
+        "trigger"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
+      "key": "loopy.vault",
+      "section": "vault",
+      "title": "Loopy's password vault",
+      "description": "Sign-ins and keys typed for you. Loopy never sees them.",
+      "keywords": [
+        "loopy",
+        "vault",
+        "password",
+        "manager",
+        "master",
+        "sign in",
+        "login",
+        "secret",
+        "totp",
+        "two-step",
+        "api key"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
     },
     {
       "key": "shortcuts.find",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Find in the chat",
       "description": "",
       "keywords": [
@@ -1092,8 +1168,7 @@
     },
     {
       "key": "shortcuts.search",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Search chats and settings",
       "description": "",
       "keywords": [
@@ -1115,8 +1190,7 @@
     },
     {
       "key": "shortcuts.new_chat",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "New chat",
       "description": "",
       "keywords": [
@@ -1136,8 +1210,7 @@
     },
     {
       "key": "shortcuts.new_window",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "New window",
       "description": "",
       "keywords": [
@@ -1159,8 +1232,7 @@
     },
     {
       "key": "shortcuts.close_window",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Close the pane or window",
       "description": "",
       "keywords": [
@@ -1181,8 +1253,7 @@
     },
     {
       "key": "shortcuts.split_right",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Split side by side",
       "description": "",
       "keywords": [
@@ -1204,8 +1275,7 @@
     },
     {
       "key": "shortcuts.split_down",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Split top and bottom",
       "description": "",
       "keywords": [
@@ -1228,8 +1298,7 @@
     },
     {
       "key": "shortcuts.pane_left",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Pane on the left",
       "description": "",
       "keywords": [
@@ -1250,8 +1319,7 @@
     },
     {
       "key": "shortcuts.pane_right",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Pane on the right",
       "description": "",
       "keywords": [
@@ -1272,8 +1340,7 @@
     },
     {
       "key": "shortcuts.pane_up",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Pane above",
       "description": "",
       "keywords": [
@@ -1294,8 +1361,7 @@
     },
     {
       "key": "shortcuts.pane_down",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Pane below",
       "description": "",
       "keywords": [
@@ -1316,8 +1382,7 @@
     },
     {
       "key": "shortcuts.new_project",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Add a project",
       "description": "",
       "keywords": [
@@ -1339,8 +1404,7 @@
     },
     {
       "key": "shortcuts.settings",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Open Settings",
       "description": "",
       "keywords": [
@@ -1360,8 +1424,7 @@
     },
     {
       "key": "shortcuts.sidebar",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Show or hide the sidebar",
       "description": "",
       "keywords": [
@@ -1382,8 +1445,7 @@
     },
     {
       "key": "shortcuts.prompt",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Go to the message box",
       "description": "",
       "keywords": [
@@ -1405,8 +1467,7 @@
     },
     {
       "key": "shortcuts.editor",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Expand the message box",
       "description": "",
       "keywords": [
@@ -1430,8 +1491,7 @@
     },
     {
       "key": "shortcuts.model",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Choose the model",
       "description": "",
       "keywords": [
@@ -1452,8 +1512,7 @@
     },
     {
       "key": "shortcuts.stop",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Stop the agent",
       "description": "",
       "keywords": [
@@ -1474,8 +1533,7 @@
     },
     {
       "key": "shortcuts.copy_answer",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Copy the last answer",
       "description": "",
       "keywords": [
@@ -1496,8 +1554,7 @@
     },
     {
       "key": "shortcuts.previous_chat",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Previous chat",
       "description": "",
       "keywords": [
@@ -1519,8 +1576,7 @@
     },
     {
       "key": "shortcuts.next_chat",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Next chat",
       "description": "",
       "keywords": [
@@ -1542,8 +1598,7 @@
     },
     {
       "key": "shortcuts.restart",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Restart 1loop",
       "description": "Saves everything, then starts 1loop again.",
       "keywords": [
@@ -1563,8 +1618,7 @@
     },
     {
       "key": "shortcuts.quit",
-      "section": "general",
-      "page": "Keyboard shortcuts",
+      "section": "keyboard",
       "title": "Quit 1loop",
       "description": "Quits 1loop, even when it stays in the tray.",
       "keywords": [

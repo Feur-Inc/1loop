@@ -48,14 +48,19 @@ class SettingsSearchTest {
         for (setting in list.onPhone()) assertTrue(setting.key, list.sectionTitle(setting.section).isNotEmpty())
     }
 
-    // #443: everything remote is in one section, its parts in order, and the Phone section is gone.
+    // Each part of a section is one card, as on the desktop, and everything remote is in one section (#443).
     @Test
-    fun remoteIsOneSection() {
-        assertTrue(list.sections.none { it.id == "phone" })
-        val parts = listOf("Where the agent runs", "Devices that control this 1loop", "Phone app")
+    fun partsAreCards() {
+        assertEquals(listOf("App", "Agent", "Loopy"), list.sections.map { it.head }.distinct())
+        for (section in list.sections) {
+            val groups = list.onPhone().filter { it.section == section.id }.map { it.group }
+            val cards = groups.filterIndexed { i, group -> i == 0 || groups[i - 1] != group }
+            assertEquals(section.title, cards.distinct(), cards)
+        }
         val remote = list.onPhone().filter { it.section == "remote" }
-        assertEquals(listOf("general.target", "phone.pairing", "phone.sharing", "phone.status", "phone.adb", "phone.work_profile", "phone.background"), remote.map { it.key })
-        assertEquals(parts, remote.map { it.group }.distinct())
-        assertTrue(list.settings.filter { it.section != "remote" }.all { it.group.isEmpty() })
+        assertEquals(listOf("general.target", "phone.pairing", "phone.sharing", "phone.adb", "phone.work_profile", "phone.background"), remote.map { it.key })
+        assertEquals(listOf("Computers and servers", "Paired devices", "This phone"), remote.map { it.group }.distinct())
+        // Loopy's tabs are the sections of the list.
+        assertEquals(list.sections.filter { it.head == "Loopy" }.associate { it.id to it.title }, LOOPY_TABS)
     }
 }

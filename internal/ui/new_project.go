@@ -350,7 +350,7 @@ func (form *projectForm) maker(name string) (func(context.Context) (madeProject,
 	case targetSSH:
 		machine := ui.machineFor(form.target.id)
 		if machine == nil {
-			return nil, errors.New("This SSH machine is no longer in Settings → General")
+			return nil, errors.New("This SSH machine is no longer in Settings → Devices & servers")
 		}
 		return func(ctx context.Context) (madeProject, error) {
 			folder, err := machine.ProjectsFolder(ctx)

@@ -122,7 +122,7 @@ func (remote *remoteDesktop) presetRows() []fyne.CanvasObject {
 			}
 			dialog = ui.modal(account.Name+" · Default", container.NewVBox(ui.defaultModelFields(&draft, models), problem), 620, nil, cancel, save)
 		})
-		rows = append(rows, card(settingRow(account.Name, account.Kind, edit)))
+		rows = append(rows, card(settingRow(account.Name, detailBeside(account.Name, account.Kind), edit)))
 	}
 	return rows
 }

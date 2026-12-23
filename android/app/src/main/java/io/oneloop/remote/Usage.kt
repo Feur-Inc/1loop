@@ -41,7 +41,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-// Settings → Usage: where the tokens and the money went, as the desktop's
+// The menu's Usage: where the tokens and the money went, as the desktop's
 // Usage page shows it (internal/ui/usage_page.go), from the ledger of the
 // computer or the server the agent runs on (internal/usage, GET /api/usage).
 

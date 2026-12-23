@@ -47,6 +47,7 @@ object Icons {
     val arrowDown = lineIcon("arrow-down", line("M8 3.2v9.4M3.9 8.5 8 12.6l4.1-4.1", 1.8f))
     val send = lineIcon("send", line("M8 13.2V2.9M3.5 7.4 8 2.9l4.5 4.5", 2f))
     val usage = lineIcon("usage", line("M2.4 12.2A6 6 0 1 1 13.6 12.2"), line("M8 9.8 10.9 6.6"), line("M8 9.9h.01", 2.4f)) // the desktop's gauge
+    val bell = lineIcon("bell", line("M8 2.2a3.8 3.8 0 0 0-3.8 3.8v2.6L3 11h10l-1.2-2.4V6A3.8 3.8 0 0 0 8 2.2z"), line("M6.6 13.2a1.6 1.6 0 0 0 2.8 0"))
     val shield = lineIcon("shield", line("M8 2.2l4.6 1.8v3.5c0 3-2 5.1-4.6 6.3-2.6-1.2-4.6-3.3-4.6-6.3V4z"))
     val bolt = lineIcon("bolt", line("M8.9 1.8 3.7 9h4.1l-.7 5.2L12.3 7H8.2z"))
     val shieldCheck = lineIcon("shield-check", line("M8 2.2l4.6 1.8v3.5c0 3-2 5.1-4.6 6.3-2.6-1.2-4.6-3.3-4.6-6.3V4z"), line("M5.9 7.8 7.4 9.3l2.8-3"))

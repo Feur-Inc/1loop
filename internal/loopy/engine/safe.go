@@ -76,7 +76,7 @@ var safeTime, safeMemory, safeThreads = uint32(3), uint32(64 << 10), uint8(4)
 
 var (
 	errLocked = errors.New("the vault is locked")
-	errNoSafe = errors.New("the vault has no master password yet: the user makes one in Settings → Loopy → Vault")
+	errNoSafe = errors.New("the vault has no master password yet: the user makes one in Settings → Loopy → Password vault")
 )
 
 // openSafe reads the safe kept in dir, opened when this machine may.

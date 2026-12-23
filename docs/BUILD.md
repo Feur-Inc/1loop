@@ -9,7 +9,7 @@ The CI writes the version in `VERSION` before anything is built: a
 release's, `0.4.0-alpha.3` on `dev` or `0.4.0-beta.1` on `main`, chosen by
 semantic-release ([CONTRIBUTING.md](../CONTRIBUTING.md)); otherwise one that
 says which run and commit it was built from, `0.3.2-alpha.199.a2e2d63`. It
-shows in Settings → Updates, in the file names and in the package version.
+shows in Settings → About & updates, in the file names and in the package version.
 Update checks only read the `0.4.0`.
 
 | Script | Downloads in `dist/` |
@@ -245,7 +245,7 @@ silently install it on users' devices.
 5. **Wait for Pages to deploy, then verify.** Open the release page and
    [`updates/latest.json`](https://feur-inc.github.io/1loop/updates/latest.json). The manifest is a signed envelope, rather
    than plain release notes; let an installed app verify it with
-   **Settings → Updates → Check now**. Confirm the offered version and try
+   **Settings → About & updates → Check now**. Confirm the offered version and try
    the update. On Android, complete the system install confirmation yourself.
 
 ### The end of a sprint

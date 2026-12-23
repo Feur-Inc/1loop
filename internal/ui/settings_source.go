@@ -2,7 +2,7 @@
 
 package ui
 
-// Where Settings → Extensions and Connectors read and change what they
+// Where Settings → Tools → Extensions and GitHub read and change what they
 // show: this computer's, or a server's through its API (its page under
 // Servers, and the browser client's), since its agent is the one using them.
 
@@ -209,7 +209,7 @@ type githubSource interface {
 type localGitHub struct{}
 
 func (localGitHub) where() string { return "this computer" }
-func (localGitHub) page() string  { return "Connectors" }
+func (localGitHub) page() string  { return "GitHub" }
 
 func (localGitHub) status(context.Context) (githubconnector.Status, error) {
 	return githubconnector.Default.Status(), nil

@@ -277,7 +277,7 @@ func (w *setupWindow) drawDone(p *painter, since float64) {
 		p.stroke(line, 11, colText)
 	}
 	p.text("1loop is ready", cx, 268, 26, true, colText, .5)
-	p.text("It keeps itself up to date: Settings → Updates.", cx, 304, 14.5, false, colMuted, .5)
+	p.text("It keeps itself up to date: Settings → About & updates.", cx, 304, 14.5, false, colMuted, .5)
 	w.bigButton(p, w.button("open", "Open 1loop", func() { w.launch(); w.quit() }), cx-100, 350, 200, true)
 	w.bigButton(p, w.button("close", "Close", w.quit), cx-60, 404, 120, false)
 }

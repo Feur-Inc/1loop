@@ -27,9 +27,9 @@ private class ServerInstallItem(val what: String, val field: String, val title: 
 
 private val serverInstallItems = listOf(
     ServerInstallItem("chromium", "browser", "Chromium", "Install Chromium",
-        "For Browser Use: the agent's browser tabs run on the server. It downloads Chromium (about 200 MB, checked against Google's checksum) into its data folder, with the system libraries it needs from Debian's signed packages."),
+        "For the agent's browser. About 200 MB."),
     ServerInstallItem("claude-code", "claudeCode", "Claude Code", "Install Claude Code",
-        "For Claude Code connections. The server downloads Anthropic's claude command into its data folder, checked against Anthropic's release signature and checksum."),
+        "For Claude Code connections."),
 )
 
 @Composable
@@ -46,13 +46,14 @@ fun ColumnScope.ServerInstallSection(app: RemoteApp) {
             delay(1000)
         }
     }
+    SettingHead()
     val current = state ?: return
     val installs = current.optJSONObject("installs")
     for (item in serverInstallItems) {
         val job = installs?.optJSONObject(item.what)
         val running = job?.optBoolean("running") == true
         if (!running && (!current.has(item.field) || current.optBoolean(item.field))) continue
-        Text(item.title + " on the server", style = Type.title)
+        Text(item.title, style = Type.body)
         Text(item.detail, style = Type.small)
         val error = job?.optString("error").orEmpty()
         Pill(

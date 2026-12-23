@@ -200,8 +200,8 @@ func (ui *desktopUI) keyNeededConnection() (agent.Connection, bool) {
 func (ui *desktopUI) openConnection(id string) {
 	for _, conn := range ui.connectionsList {
 		if conn.ID == id {
-			ui.prefs.openOn("Models & accounts")
-			if ui.prefs.at("Models & accounts") {
+			ui.prefs.openOn(pageModels)
+			if ui.prefs.at(pageModels) {
 				ui.connectionEditor(conn)
 			}
 			return

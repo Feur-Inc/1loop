@@ -55,17 +55,3 @@ fun CrashReportDialog(crash: CrashReport, onDismiss: () -> Unit) {
         },
     )
 }
-
-/** Settings → Advanced: the offer after a crash, back on after Don't ask again. */
-@Composable
-fun CrashReportsSection() {
-    val context = LocalContext.current
-    var on by remember { mutableStateOf(CrashReports.enabled(context)) }
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Offer to report crashes", style = Type.title)
-            Text("After 1loop closes unexpectedly, the next start shows what happened, anonymized, and offers to open a GitHub issue with it that you check and submit from your own account. 1loop sends nothing by itself.", style = Type.small)
-        }
-        Toggle(on, enabled = true) { on = it; CrashReports.setEnabled(context, it) }
-    }
-}

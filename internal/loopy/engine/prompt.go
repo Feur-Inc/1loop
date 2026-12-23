@@ -63,7 +63,7 @@ func (e *Engine) prompt(r *run) string {
 		fmt.Fprintf(&b, "- %s account: %s\n", account.Kind, account.Address)
 	}
 	if len(accounts) == 0 {
-		b.WriteString("- No mail or calendar account is connected (Settings → Loopy → Accounts).\n")
+		b.WriteString("- No mail or calendar account is connected (Settings → Loopy → Model, day & memory).\n")
 	}
 	for _, task := range tasks[max(0, len(tasks)-8):] {
 		fmt.Fprintf(&b, "- Coding task %q in %s: %s", task.Title, filepath.Base(task.Project), task.Status)

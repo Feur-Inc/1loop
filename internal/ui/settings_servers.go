@@ -76,26 +76,23 @@ func serverPages() []serverPage {
 		return found
 	}
 	return []serverPage{
-		{name: "Connections", scoped: true, find: same("models.connections"),
+		{name: pageModels, scoped: true, find: same("models.connections"),
 			build: func(_ *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
 				return remote.connectionSettings(head)
 			}},
-		{name: "Chat names", scoped: true, find: same(registry.KeyNamingModel),
-			build: func(_ *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
-				return container.NewVBox(head(nil), card(remote.namingSetting()))
-			}},
-		{name: "Agent", scoped: true, find: append(same(registry.KeyApprovalMode, "agent.preferences", registry.KeyMemory, registry.KeyWrapUp, "advanced.hooks"),
-			registry.Setting{Key: "server.max_subchats", Title: "Subchats at once", Kind: registry.Choice,
-				Description: "Most subchats working at once; extra ones queue when memory is low.",
-				Keywords:    []string{"subchat", "subchats", "parallel", "concurrent", "memory", "queue", "limit"}}),
+		{name: pageAgent, scoped: true, find: same(registry.KeyApprovalMode, "agent.preferences", registry.KeyMemory, "server.max_subchats", "advanced.hooks"),
 			build: func(_ *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
 				return remote.agentSettings(head)
+			}},
+		{name: pageChats, scoped: true, find: same(registry.KeyWrapUp, registry.KeyDynamicCompaction, registry.KeyNamingModel),
+			build: func(_ *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
+				return remote.chatSettings(head)
 			}},
 		{name: "Extensions", scoped: true, find: same("tools.extensions"),
 			build: func(view *settingsView, remote *remoteDesktop, id string, head serverHead) fyne.CanvasObject {
 				return view.ui.extensionSettings(serverExtensions{remote, id}, head(nil))
 			}},
-		{name: "Connectors", scoped: true, find: same("tools.github"),
+		{name: "GitHub", scoped: true, find: same("tools.github"),
 			build: func(view *settingsView, remote *remoteDesktop, id string, head serverHead) fyne.CanvasObject {
 				return view.ui.connectorSettings(serverGitHub{remote, id}, head(nil))
 			}},
@@ -103,10 +100,7 @@ func serverPages() []serverPage {
 			build: func(view *settingsView, remote *remoteDesktop, id string, head serverHead) fyne.CanvasObject {
 				return view.ui.gitServersSettings(serverGitForge{remote, id}, head(nil))
 			}},
-		{name: "Installs", find: []registry.Setting{
-			{Key: "server.installs", Title: "Chromium and Claude Code", Kind: registry.Action,
-				Description: "Install the browser and Claude Code on the server.",
-				Keywords:    []string{"install", "chromium", "browser", "claude code", "download", "lend"}}},
+		{name: "Installs", find: same("server.installs"),
 			build: func(view *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
 				page := container.NewVBox(head(nil), remote.installRows(true))
 				if rows := view.ui.lendRows(remote.client.address.URL); rows != nil { // or this computer's browser, lent to it
@@ -476,7 +470,7 @@ func (view *settingsView) renderServers() {
 				view.keepInView()
 				return
 			}
-			view.show(serverPageID(address, "Connections"))
+			view.show(serverPageID(address, pageModels))
 		})
 		header.mark = serverTarget(address).mark("")
 		header.accent = shown

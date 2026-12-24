@@ -985,21 +985,21 @@ fun AgentCursor(modifier: Modifier = Modifier) {
 }
 
 // The desktop's footer under the task list: the context by category (it
-// replaces the first line, Context · % · tokens), and when it compacts.
+// replaces the line Context · % · tokens), and what the chat spent.
 @Composable
 private fun ContextFooter(app: RemoteApp, chat: String, meta: Meta?) {
-    var text = meta?.contextStatus?.ifEmpty { null } ?: when {
+    // An older server's compaction lines follow the first.
+    val text = meta?.contextStatus?.substringBefore('\n')?.ifEmpty { null } ?: when {
         meta == null || meta.window <= 0 -> "Context usage is available once a model is selected."
         else -> "Context · ${minOf(100, meta.used * 100 / meta.window)}% · ${tokens(meta.used)} / ${tokens(meta.window)} tokens"
     }
     val usage = meta?.contextUsage
-    if (usage != null) text = text.substringAfter('\n', "")
     Column {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (usage != null) ContextBreakdown(app, chat, usage)
-            if (text.isNotEmpty()) Text(text, style = Type.caption.copy(color = Palette.muted))
-            if (meta?.spent?.isNotEmpty() == true) Text(meta.spent, style = Type.caption.copy(color = Palette.muted))
+            else Text(text, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (meta?.spent?.isNotEmpty() == true) Text(meta.spent, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

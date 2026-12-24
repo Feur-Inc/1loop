@@ -785,7 +785,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 	for _, sub := range server.subchatsLocked(chat) {
 		meta.Subchats = append(meta.Subchats, server.subchatInfoLocked(sub))
 	}
-	meta.ContextStatus = agent.TaskContextText(chat.Config, meta.Used, meta.Window, server.classic, meta.Mark)
+	meta.ContextStatus = agent.TaskContextText(meta.Used, meta.Window)
 	meta.ContextUsage = agent.ChatContextUsage(chat.Config, chat.History, chat.ContextUsage, server.classic).Summary()
 	meta.Spent = server.usage.ChatSpend(server.prices, chat.ID)
 	return meta

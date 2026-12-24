@@ -154,19 +154,13 @@ private fun breakdown(t: UsageTotals): String = buildList {
     if (t.reasoning > 0) add("${tokenCount(t.reasoning)} reasoning")
 }.joinToString(", ")
 
-/** A chat's line under its context breakdown, from its meta's "spent" (usage.ChatSpend.Text). */
+/** A chat's one line under its context breakdown, from its meta's "spent" (usage.ChatSpend.Text). */
 fun spentText(o: JSONObject?): String {
     o ?: return ""
-    fun amount(t: UsageTotals) = when {
-        t.cost == 0.0 && t.unpriced > 0 -> "${tokenCount(t.total)} tokens, no known price"
-        t.planCost > 0 && t.planCost >= t.cost * 0.99 -> money(t.cost) + " API-equivalent"
-        else -> money(t.cost)
-    }
-    val own = UsageTotals.from(o)
-    var text = "Spent in this chat: " + amount(own)
-    if (own.calls > 0) text += " · ${tokenCount(own.total)} tokens in ${own.calls} model calls"
-    o.optJSONObject("subchats")?.let { text += " · its subchats: " + amount(UsageTotals.from(it)) }
-    return text
+    val all = listOfNotNull(UsageTotals.from(o), o.optJSONObject("subchats")?.let { UsageTotals.from(it) })
+    val cost = all.sumOf { it.cost }
+    val text = "Chat total: ${tokenCount(all.sumOf { it.total })} tokens"
+    return if (cost > 0 || all.all { it.unpriced == 0L }) "$text · ${money(cost)}" else text
 }
 
 data class ModelPrice(

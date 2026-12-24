@@ -1425,8 +1425,8 @@ func (remote *remoteDesktop) todoItems() []agent.TodoItem {
 	return items
 }
 
-// refreshTodoFooter draws the server's context breakdown above its
-// compaction lines; the MCP tools' list is asked when it is opened.
+// refreshTodoFooter draws the server's context breakdown above the line of
+// what the chat spent; the MCP tools' list is asked when it is opened.
 func (remote *remoteDesktop) refreshTodoFooter() {
 	if remote.todoFooter == nil {
 		return
@@ -1441,7 +1441,6 @@ func (remote *remoteDesktop) refreshTodoFooter() {
 		return
 	}
 	remote.todoFooterKey = key
-	lines := strings.Split(remote.meta.ContextStatus, "\n")
 	remote.todoFooter.Objects = nil
 	if usage != nil {
 		chat, state := remote.current, remote.todoUsage
@@ -1457,15 +1456,11 @@ func (remote *remoteDesktop) refreshTodoFooter() {
 			}()
 		}
 		remote.todoFooter.Add(contextUsageView(usage, state, tools, remote.refreshTodoFooter))
-		lines = lines[1:]
-	}
-	for _, line := range lines {
-		if line != "" {
-			remote.todoFooter.Add(plainFlow(line, 12, colMuted))
-		}
+	} else if line, _, _ := strings.Cut(remote.meta.ContextStatus, "\n"); line != "" { // an older server's compaction lines follow
+		remote.todoFooter.Add(newFitLabel(line, 12, colMuted))
 	}
 	if spent != "" {
-		remote.todoFooter.Add(plainFlow(spent, 12, colMuted))
+		remote.todoFooter.Add(newFitLabel(spent, 12, colMuted))
 	}
 	remote.todoFooter.Refresh()
 }

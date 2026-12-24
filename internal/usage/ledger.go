@@ -11,7 +11,6 @@ package usage
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -203,30 +202,22 @@ func (ledger *Ledger) ChatSpend(prices *Prices, chat string) *ChatSpend {
 	return spend
 }
 
-// Text is the chat's line under its context breakdown.
+// Text is the chat's one line under its context breakdown: the tokens and
+// the cost of all its calls, its subchats' with them. The cost is left out
+// when no call could be priced.
 func (spend *ChatSpend) Text() string {
 	if spend == nil {
 		return ""
 	}
-	text := "Spent in this chat: " + amount(spend.Totals)
-	if spend.Calls > 0 {
-		text += fmt.Sprintf(" · %s tokens in %d model calls", core.CompactCount(spend.Total()), spend.Calls)
-	}
+	tokens, cost, unpriced := spend.Total(), spend.Cost, spend.Unpriced
 	if spend.Subchats != nil {
-		text += " · its subchats: " + amount(*spend.Subchats)
+		tokens += spend.Subchats.Total()
+		cost += spend.Subchats.Cost
+		unpriced += spend.Subchats.Unpriced
 	}
-	return text
-}
-
-// amount is a cost, said to be API-equivalent when a plan paid for it, or
-// the tokens when nothing could be priced.
-func amount(totals Totals) string {
-	if totals.Cost == 0 && totals.Unpriced > 0 {
-		return core.CompactCount(totals.Total()) + " tokens, no known price"
-	}
-	text := Money(totals.Cost)
-	if totals.PlanCost > 0 && totals.PlanCost >= totals.Cost*0.99 {
-		text += " API-equivalent"
+	text := "Chat total: " + core.CompactCount(tokens) + " tokens"
+	if cost > 0 || unpriced == 0 {
+		text += " · " + Money(cost)
 	}
 	return text
 }

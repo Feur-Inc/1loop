@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestAdminSocketPairs(t *testing.T) {
 	}
 	t.Cleanup(closeAdmin)
 	info, err := os.Stat(filepath.Join(dir, adminSocketName))
-	if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
+	if err != nil || info.Mode()&os.ModeSocket == 0 || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("admin socket: %v %v", info, err)
 	}
 	if _, err := server.listenAdmin(dir); err == nil {
@@ -131,6 +132,14 @@ func TestPairCommand(t *testing.T) {
 func TestAdminSocketWithALongDataDirectory(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_RUNTIME_DIR", "")
+	if runtime.GOOS == "windows" { // as short as a user's own: the socket goes there
+		local, err := os.MkdirTemp("", "1l")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(local) })
+		t.Setenv("LOCALAPPDATA", local)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	dir := filepath.Join(t.TempDir(), strings.Repeat("a-rather-long-folder-name/", 5), "data")

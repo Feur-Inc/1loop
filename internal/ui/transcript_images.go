@@ -67,6 +67,7 @@ func (cache *transcriptThumbnailCache) getSized(part core.ImagePart) (image.Imag
 type userImageView struct {
 	box      *fyne.Container
 	pictures *fyne.Container
+	message  *fyne.Container // the bubble and its controls, in box: an edit takes their place (message_edit.go)
 }
 
 func (ui *desktopUI) setUserImages(view *userImageView, parts []core.ImagePart) {
@@ -105,6 +106,9 @@ func (ui *desktopUI) refreshItemImages(chat *conversation, index int) {
 	switch view := ui.liveView(chat, index).(type) {
 	case *userImageView:
 		ui.setUserImages(view, chat.Items[index].Images)
+		if ui.messageEdit.is(chat, index) {
+			ui.setUserImages(ui.messageEdit.pictures, chat.Items[index].Images)
+		}
 		ui.items.changed(view.box)
 	case *toolRow:
 		view.update(chat.Items[index], runState(chat, index))

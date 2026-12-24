@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/scrollbar"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -623,6 +624,10 @@ func (ui *desktopUI) renderChats() {
 // chatTexts are a chat's messages, what search reads: not tool output.
 func chatTexts(items []agent.ChatItem) []string { return remoteapi.ChatTexts(items) }
 
+// sideGutter is the room at the sidebar's right, beside its rows: the
+// lists' bar is drawn in it, at its widest too, never over a row.
+const sideGutter = scrollbar.Edge + scrollbar.Wide
+
 // buildSidebar assembles the sidebar column.
 func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	ui.connections = newRow("Settings", theme.SettingsIcon(), styleNav, ui.settings)
@@ -637,7 +642,8 @@ func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	}
 	ui.sideMarker = canvas.NewRectangle(colAmber)
 	ui.sideMarker.Hide()
-	ui.sideLists = container.NewVBox(container.NewStack(container.NewWithoutLayout(ui.sideGlide.pill, ui.sideMarker), ui.projectList))
+	gutter := func(object fyne.CanvasObject) *fyne.Container { return padded(0, 0, 0, sideGutter, object) }
+	ui.sideLists = gutter(container.NewVBox(container.NewStack(container.NewWithoutLayout(ui.sideGlide.pill, ui.sideMarker), ui.projectList)))
 	lists := ui.sideLists
 	divider := canvas.NewRectangle(colBorderSoft)
 	divider.SetMinSize(fyne.NewSize(0, 1))
@@ -649,7 +655,7 @@ func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	// Under the logo: the chats, or the settings' sections while they are open.
 	scroll := newKineticVScroll(lists)
 	ui.sideGlide.scroll = scroll
-	ui.sideApp = container.NewBorder(ui.sideActions(), bottom, nil, nil, scroll)
-	content := padded(0, 0, 12, 12, container.NewBorder(brand, nil, nil, nil, container.NewStack(ui.sideApp, ui.prefs.side)))
+	ui.sideApp = container.NewBorder(gutter(ui.sideActions()), gutter(bottom), nil, nil, scroll)
+	content := padded(0, 0, 12, 0, container.NewBorder(gutter(brand), nil, nil, nil, container.NewStack(ui.sideApp, gutter(ui.prefs.side))))
 	return container.NewStack(blurBehind("sidebar", canvas.NewRectangle(colSidebar), &colSidebar), content)
 }

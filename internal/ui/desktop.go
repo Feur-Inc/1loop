@@ -316,6 +316,8 @@ type desktopApp struct {
 	choices          map[string]agent.ModelChoice
 	modelUnavailable map[string]string // model catalog problems, displayed inside the selector
 	accountLimits    map[string]agent.AccountLimits
+	limitsStale      map[string]bool                        // the accounts a turn used since their limits were read
+	limitsReads      map[string][]func(agent.AccountLimits) // the reads under way, by account, and who waits for them
 	userInstructions string
 	approvalMode     string
 	inForeground     bool // the window has the focus

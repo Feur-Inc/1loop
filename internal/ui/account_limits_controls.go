@@ -71,7 +71,9 @@ func (layoutSpec limitGaugeLayout) Layout(objects []fyne.CanvasObject, size fyne
 	reset.Move(fyne.NewPos(0, 24))
 }
 
-func modelLimitsStrip(conn agent.Connection, limits agent.AccountLimits, problem string) fyne.CanvasObject {
+// modelLimitsStrip is an account's gauges; reading says newer numbers are
+// being read, beside the time of those shown.
+func modelLimitsStrip(conn agent.Connection, limits agent.AccountLimits, problem string, reading bool) fyne.CanvasObject {
 	icon := canvas.NewImageFromResource(modelAccountBadge(conn.Provider))
 	icon.FillMode = canvas.ImageFillContain
 	name := textLine(conn.Name, 12, colText)
@@ -85,6 +87,9 @@ func modelLimitsStrip(conn agent.Connection, limits agent.AccountLimits, problem
 	at := ""
 	if !limits.Checked.IsZero() {
 		at = "Checked at " + limits.Checked.Local().Format("15:04")
+	}
+	if reading && len(limits.Windows) > 0 {
+		at = strings.TrimPrefix(at+" · Updating…", " · ")
 	}
 	header := container.New(limitStripHeaderLayout{conn.Name, tag}, icon, name, textLine(tag, 11, colMuted), textLine(at, 11, colMuted))
 	var body fyne.CanvasObject = textLine(limits.Note, 12, colMuted)

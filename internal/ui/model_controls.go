@@ -88,11 +88,11 @@ func (ui *desktopUI) modelMenu() {
 	menu.menu, menu.columns, menu.anchor = true, true, ui.model.row
 	shown := ""
 	groups := [3][]*tapRow{}
-	values := map[string]agent.AccountLimits{}
+	values, reading := map[string]agent.AccountLimits{}, map[string]bool{}
 	refreshStrip := func() {
 		for _, account := range accounts {
 			if account.ID == shown {
-				strip.Objects = []fyne.CanvasObject{modelLimitsStrip(account, values[account.ID], ui.modelUnavailable[account.ID])}
+				strip.Objects = []fyne.CanvasObject{modelLimitsStrip(account, values[account.ID], ui.modelUnavailable[account.ID], reading[account.ID])}
 			}
 		}
 		strip.Refresh()
@@ -324,8 +324,8 @@ func (ui *desktopUI) modelMenu() {
 		if groups[0][i].disabled || ui.modelUnavailable[account.ID] == keyNeeded {
 			continue
 		}
-		ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
-			values[account.ID] = limits
+		ui.loadAccountLimits(menu, account, func(limits agent.AccountLimits, underway bool) {
+			values[account.ID], reading[account.ID] = limits, underway
 			refreshStrip()
 		})
 	}
@@ -347,8 +347,8 @@ func (ui *desktopUI) modelMenu() {
 						if groups[0][i].disabled || ui.modelUnavailable[account.ID] == keyNeeded || account.Provider == "antigravity" {
 							continue
 						}
-						ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
-							values[account.ID] = limits
+						ui.loadAccountLimits(menu, account, func(limits agent.AccountLimits, underway bool) {
+							values[account.ID], reading[account.ID] = limits, underway
 							refreshStrip()
 						})
 					}

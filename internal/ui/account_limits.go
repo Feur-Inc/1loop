@@ -12,26 +12,52 @@ import (
 	"1loop/internal/agent"
 )
 
-func (ui *desktopUI) loadAccountLimits(ctx context.Context, menu *sheet, conn agent.Connection, show func(agent.AccountLimits)) {
-	if cached, ok := ui.accountLimits[conn.ID]; ok {
-		show(cached)
-		if time.Since(cached.Checked) < time.Minute {
-			return
-		}
-	}
-	if conn.Provider != "openai" && conn.Provider != "claudecode" && conn.Provider != "antigravity" && conn.Provider != "openrouter" {
-		show(agent.AccountLimits{Note: agent.NoLimitsNote})
+// limitsReadTime bounds a read of an account's limits.
+const limitsReadTime = 35 * time.Second
+
+// loadAccountLimits shows an account's limits in the model menu: the last
+// numbers at once, then fresh ones when those are over a minute old. The
+// read belongs to 1loop, not to the menu: closing the menu early does not
+// stop it, and opening it again meanwhile waits for the same one. show is
+// only called while menu is open; reading says whether a read is under way.
+func (ui *desktopUI) loadAccountLimits(menu *sheet, conn agent.Connection, show func(limits agent.AccountLimits, reading bool)) {
+	cached, known := ui.accountLimits[conn.ID]
+	if known && !ui.limitsStale[conn.ID] && time.Since(cached.Checked) < time.Minute {
+		show(cached, false)
 		return
 	}
-	if _, ok := ui.accountLimits[conn.ID]; !ok {
-		show(agent.AccountLimits{Note: "Loading limits…"})
+	if conn.Provider != "openai" && conn.Provider != "claudecode" && conn.Provider != "antigravity" && conn.Provider != "openrouter" {
+		show(agent.AccountLimits{Note: agent.NoLimitsNote}, false)
+		return
+	}
+	if !known {
+		cached = agent.AccountLimits{Note: "Loading limits…"}
+	}
+	show(cached, true)
+	ui.readAccountLimits(conn, func(limits agent.AccountLimits) {
+		if ui.model.open == menu && !menu.closing {
+			show(limits, false)
+		}
+	})
+}
+
+// readAccountLimits reads an account's limits off the interface's thread,
+// once at a time for each account, and keeps them; done gets them.
+func (ui *desktopUI) readAccountLimits(conn agent.Connection, done func(agent.AccountLimits)) {
+	if ui.limitsReads == nil {
+		ui.limitsReads = map[string][]func(agent.AccountLimits){}
+	}
+	waiting, reading := ui.limitsReads[conn.ID]
+	ui.limitsReads[conn.ID] = append(waiting, done)
+	if reading {
+		return
 	}
 	key := ui.keys[conn.ID]
 	go func() {
+		ctx, cancel := context.WithTimeout(ui.ctx, limitsReadTime)
+		defer cancel()
 		limits, err := ui.backend.ConnectionLimits(ctx, conn, key)
-		if err != nil {
-			limits = agent.AccountLimits{Note: agent.LimitsNote(err)}
-		} else {
+		if err == nil {
 			if limits.Checked.IsZero() {
 				limits.Checked = time.Now()
 			}
@@ -39,13 +65,10 @@ func (ui *desktopUI) loadAccountLimits(ctx context.Context, menu *sheet, conn ag
 				ui.usage.NoteLimits(conn.ID, limits.UsageWindows(), limits.Checked) // the Usage page's pace
 			}
 		}
+		if ui.ctx.Err() != nil {
+			return // 1loop is closing
+		}
 		fyne.Do(func() {
-			if ctx.Err() != nil || ui.model.open != menu || menu.closing {
-				return
-			}
-			if ui.accountLimits == nil {
-				ui.accountLimits = map[string]agent.AccountLimits{}
-			}
 			if err != nil {
 				// Keep the last good numbers, with the reason beside them
 				// (and their own time: they are not new).
@@ -54,20 +77,36 @@ func (ui *desktopUI) loadAccountLimits(ctx context.Context, menu *sheet, conn ag
 					limits.Checked = time.Now()
 				}
 			}
-			ui.accountLimits[conn.ID] = limits
-			show(limits)
+			ui.keepAccountLimits(conn.ID, limits)
+			waiting := ui.limitsReads[conn.ID]
+			delete(ui.limitsReads, conn.ID)
+			for _, done := range waiting {
+				done(limits)
+			}
 		})
 	}()
 }
 
 // staleAccountLimits marks an account's limits out of date once a turn has
 // used it: the next look at them asks the provider again, showing the old
-// figures meanwhile, and nothing is fetched until someone looks.
+// figures and their time meanwhile, and nothing is fetched until someone
+// looks.
 func (ui *desktopUI) staleAccountLimits(connectionID string) {
-	if limits, ok := ui.accountLimits[connectionID]; ok {
-		limits.Checked = time.Time{}
-		ui.accountLimits[connectionID] = limits
+	if _, ok := ui.accountLimits[connectionID]; ok {
+		if ui.limitsStale == nil {
+			ui.limitsStale = map[string]bool{}
+		}
+		ui.limitsStale[connectionID] = true
 	}
+}
+
+// keepAccountLimits keeps an account's limits as just read.
+func (ui *desktopUI) keepAccountLimits(connectionID string, limits agent.AccountLimits) {
+	if ui.accountLimits == nil {
+		ui.accountLimits = map[string]agent.AccountLimits{}
+	}
+	ui.accountLimits[connectionID] = limits
+	delete(ui.limitsStale, connectionID)
 }
 
 // noteLimits reads a subscription's usage windows into the usage ledger, at
@@ -94,10 +133,7 @@ func (ui *desktopUI) noteLimits(connectionID string, every time.Duration, done f
 			return
 		}
 		fyne.Do(func() {
-			if ui.accountLimits == nil {
-				ui.accountLimits = map[string]agent.AccountLimits{}
-			}
-			ui.accountLimits[conn.ID] = limits
+			ui.keepAccountLimits(conn.ID, limits)
 			if done != nil {
 				done()
 			}
@@ -128,10 +164,7 @@ func (ui *desktopUI) noteAllLimits(ctx context.Context) {
 			defer wait.Done()
 			if limits, ok := ui.backend.NoteLimits(ctx, conn, keys[conn.ID], ui.usage, 2*time.Minute); ok {
 				fyne.Do(func() {
-					if ui.accountLimits == nil {
-						ui.accountLimits = map[string]agent.AccountLimits{}
-					}
-					ui.accountLimits[conn.ID] = limits
+					ui.keepAccountLimits(conn.ID, limits)
 				})
 			}
 		}()

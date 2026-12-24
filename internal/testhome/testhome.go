@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -15,7 +16,8 @@ import (
 // or write the settings, credentials or lent browser of whoever runs them:
 // a test that drew the GitHub connector read the real one and called GitHub
 // with it. HOME stays: the sandbox's tests check that it cannot be written,
-// which the temporary folder can.
+// which the temporary folder can. Windows has no sandbox, and its home,
+// USERPROFILE, is the temporary folder too.
 func Run(m *testing.M) int {
 	home, err := os.MkdirTemp("", "1loop-test-home-")
 	if err != nil {
@@ -34,6 +36,9 @@ func Run(m *testing.M) int {
 			return 1
 		}
 		os.Setenv(name, path)
+	}
+	if runtime.GOOS == "windows" {
+		os.Setenv("USERPROFILE", home)
 	}
 	return m.Run()
 }

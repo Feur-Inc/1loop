@@ -117,6 +117,7 @@ type toolRow struct {
 	settle   float32         // how far its outcome (+3 −1, 2 s, Failed) has come in, once the call ends
 	settling *fyne.Animation // its slide
 	preview  *generatedImagePreview
+	group    *toolGroup // the card it is in, nil on a line of its own
 }
 
 func newToolRow(item agent.ChatItem, state string, onTap func()) *toolRow {
@@ -140,6 +141,9 @@ func (row *toolRow) update(item agent.ChatItem, state string) {
 		row.preview.update(item, state)
 	}
 	row.Refresh()
+	if row.group != nil {
+		row.group.changed()
+	}
 }
 
 func (row *toolRow) Tapped(*fyne.PointEvent) {
@@ -156,8 +160,7 @@ func (row *toolRow) MouseOut()                      { row.fade(0) }
 // The row's height does not depend on its text or width. Measuring an
 // off-screen call must not create its renderer and shape its full target.
 func (row *toolRow) MinSize() fyne.Size {
-	height := textSize("Ag", 13.5, fyne.TextStyle{}).Height + 12
-	return fyne.NewSize(120, height)
+	return fyne.NewSize(120, toolRowHeight())
 }
 
 func (row *toolRow) fade(to float32) {
@@ -492,7 +495,7 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 			row.preview = newGeneratedImagePreview(item, state, row.onTap)
 			ui.place(container.NewVBox(row, row.preview.box))
 		} else {
-			ui.place(row)
+			ui.placeTool(row)
 		}
 	}
 }
@@ -502,6 +505,9 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 // Container.Add lays everything out each time, which made opening a chat
 // quadratic (0.7 s for 240 items).
 func (ui *desktopUI) place(view fyne.CanvasObject) {
+	if group := ui.lastToolGroup(); group != nil {
+		group.setLive(false) // the agent went on to something else
+	}
 	if ui.building {
 		ui.transcript.Objects = append(ui.transcript.Objects, view)
 		return
@@ -855,6 +861,10 @@ func measureRow(object fyne.CanvasObject, width float32) fyne.Size {
 		measureTranscriptText(object, true)
 		defer measureTranscriptText(object, false)
 	}
+	if group, ok := object.(*toolGroup); ok { // its height is known undrawn, like a call's
+		group.fit(width)
+		return group.MinSize()
+	}
 	row, fixed := object.(*toolRow)
 	// Plain calls have a fixed height. Resize only when they enter the
 	// viewport, otherwise BaseWidget.Resize creates every hidden renderer.
@@ -1065,6 +1075,9 @@ func (layoutSpec *transcriptLayout) Layout(objects []fyne.CanvasObject, size fyn
 		}
 		object.Move(fyne.NewPos(0, y))
 		object.Resize(fyne.NewSize(size.Width, min.Height))
+		if group, ok := object.(*toolGroup); ok {
+			group.reveal(top-y, bottom-y)
+		}
 		row.size = min
 		if revived {
 			// Its text was only measured (or released) while hidden, and a

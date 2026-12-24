@@ -284,6 +284,28 @@
       "where": "desktop"
     },
     {
+      "key": "general.group_tool_calls",
+      "section": "general",
+      "title": "Group tool calls",
+      "description": "What the agent does between two messages, in one card that folds.",
+      "keywords": [
+        "tool calls",
+        "tools",
+        "actions",
+        "commands",
+        "group",
+        "fold",
+        "collapse",
+        "compact",
+        "conversation",
+        "chat",
+        "pictures",
+        "images"
+      ],
+      "kind": "toggle",
+      "where": "desktop"
+    },
+    {
       "key": "general.animations",
       "section": "general",
       "title": "Animations",

@@ -120,12 +120,15 @@ func (renderer *pictureTileRenderer) Layout(size fyne.Size) {
 	}
 	renderer.view.Move(fyne.NewPos(0, m))
 	renderer.view.Resize(shown)
-	renderer.view.CornerRadius = fyne.Min(8, fyne.Min(shown.Width, shown.Height)/4)
+	renderer.view.CornerRadius = pictureCorner(shown)
 	if tile.remove != nil {
 		tile.remove.Resize(fyne.NewSquareSize(pictureRemoveSize))
 		tile.remove.Move(fyne.NewPos(shown.Width+m-pictureRemoveSize, 0))
 	}
 }
+
+// pictureCorner rounds a small picture less than a large one.
+func pictureCorner(size fyne.Size) float32 { return fyne.Min(8, fyne.Min(size.Width, size.Height)/4) }
 
 func (renderer *pictureTileRenderer) MinSize() fyne.Size { return renderer.tile.MinSize() }
 func (renderer *pictureTileRenderer) Refresh() {

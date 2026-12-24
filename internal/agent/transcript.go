@@ -110,16 +110,7 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 		}
 		return pick("Edited", "Editing"), path, false
 	case "apply_patch":
-		var args struct{ Patch string }
-		_ = json.Unmarshal([]byte(item.Args), &args)
-		var paths []string
-		for _, line := range strings.Split(args.Patch, "\n") {
-			for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: "} {
-				if name, ok := strings.CutPrefix(line, prefix); ok {
-					paths = append(paths, strings.TrimSpace(name))
-				}
-			}
-		}
+		paths := patchPaths(item.Args)
 		switch len(paths) {
 		case 0:
 			return pick("Edited", "Editing"), diffPath(item.Diff), false
@@ -208,6 +199,21 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 		return pick("Used", "Using"), item.Tool, false
 	}
 	return pick("Used", "Using") + " " + item.Tool + ":", target, false
+}
+
+// patchPaths are the files an apply_patch call names.
+func patchPaths(raw string) []string {
+	var args struct{ Patch string }
+	_ = json.Unmarshal([]byte(raw), &args)
+	var paths []string
+	for _, line := range strings.Split(args.Patch, "\n") {
+		for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: "} {
+			if name, ok := strings.CutPrefix(line, prefix); ok {
+				paths = append(paths, strings.TrimSpace(name))
+			}
+		}
+	}
+	return paths
 }
 
 func diffPath(diff string) string {

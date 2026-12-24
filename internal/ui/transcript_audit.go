@@ -106,6 +106,9 @@ func describeRow(object fyne.CanvasObject) string {
 	if row, ok := object.(*toolRow); ok {
 		return fmt.Sprintf("tool %s, item %d", row.item.Tool, row.index)
 	}
+	if group, ok := object.(*toolGroup); ok {
+		return fmt.Sprintf("group of %d tools, from item %d", len(group.rows), group.rows[0].index)
+	}
 	if text := firstText(object); text != "" {
 		return fmt.Sprintf("%T %q", object, platform.DevText(text, 48))
 	}

@@ -949,11 +949,8 @@ func (ui *desktopUI) buildChat() {
 	// a selection too (selectCatcher).
 	ui.scroll = newKineticVScroll(container.NewStack(newSelectCatcher(ui), container.New(columnLayout{width: 760, inset: 24, endInset: ui.panelToggleInset}, ui.column)))
 	ui.followTail = true
-	ui.scroll.OnScrolled = func(position fyne.Position) {
-		// A small tolerance absorbs fractional pixel rounding at the bottom.
-		// Content.Size, not MinSize: MinSize walks the whole chat on every event.
-		bottom := fyne.Max(0, ui.scroll.Content.Size().Height-ui.scroll.Size().Height)
-		ui.followTail = bottom-position.Y <= 2
+	ui.scroll.OnScrolled = func(fyne.Position) {
+		ui.followTail = ui.atTail()
 		ui.syncFooterFade()
 		ui.chatBar.sync()
 		relayout(ui.transcript) // items entering the view come back, those leaving it rest
@@ -1461,6 +1458,14 @@ func (chat *conversation) runningBackgroundTasks() int {
 	return n
 }
 
+// atTail tells whether the end of the conversation is in view.
+func (ui *desktopUI) atTail() bool {
+	// A small tolerance absorbs fractional pixel rounding at the bottom.
+	// Content.Size, not MinSize: MinSize walks the whole chat on every event.
+	bottom := fyne.Max(0, ui.scroll.Content.Size().Height-ui.scroll.Size().Height)
+	return bottom-ui.scroll.Offset.Y <= 2
+}
+
 // syncRun shows the open chat's run state: the stop button, the activity
 // line under the conversation and the waiting messages.
 func (ui *desktopUI) syncRun() {
@@ -1468,6 +1473,9 @@ func (ui *desktopUI) syncRun() {
 	if ui.settled != nil {
 		ui.settled.Stop()
 		ui.settled = nil
+	}
+	if group := ui.lastToolGroup(); group != nil && !group.chat.working() {
+		group.setLive(false)
 	}
 	if ui.server != nil {
 		ui.server.syncRun()
@@ -2487,6 +2495,7 @@ type savedState struct {
 	LoopyAt           string                `json:"loopyAt,omitempty"`
 	LoopyShown        bool                  `json:"loopyShown,omitempty"`
 	AnimationsOff     bool                  `json:"animationsOff,omitempty"`
+	SeparateToolCalls bool                  `json:"separateToolCalls,omitempty"`
 	TrayNoticeShown   bool                  `json:"trayNoticeShown,omitempty"`
 	DiscordPresence   bool                  `json:"discordPresence,omitempty"`
 	DiscordDetails    bool                  `json:"discordDetails,omitempty"`
@@ -2605,6 +2614,7 @@ func (ui *desktopUI) persist(wait bool) {
 		ui.loopyAt,
 		ui.loopyShown,
 		animationsOff,
+		toolCallsApart,
 		ui.trayNoticeShown,
 		ui.discordPresence,
 		ui.discordDetails,
@@ -2828,6 +2838,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	ui.notificationsOff = state.NotificationsOff
 	ui.loopyAt, ui.loopyShown = state.LoopyAt, state.LoopyShown
 	animationsOff = state.AnimationsOff
+	toolCallsApart = state.SeparateToolCalls
 	ui.autoResume = state.AutoResume
 	ui.namingModel = state.NamingModel
 	ui.discordPresence, ui.discordDetails = state.DiscordPresence, state.DiscordDetails

@@ -187,6 +187,8 @@ func (ui *desktopUI) settingsAccess() *agent.SettingsAccess {
 					value = onOff(!ui.notificationsOff)
 				case registry.KeyAnimations:
 					value = onOff(!animationsOff)
+				case registry.KeyGroupToolCalls:
+					value = onOff(!toolCallsApart)
 				case registry.KeyCrashReports:
 					value = onOff(!ui.crashReportsOff)
 				case registry.KeyDynamicCompaction:
@@ -226,6 +228,8 @@ func (ui *desktopUI) settingsAccess() *agent.SettingsAccess {
 					ui.setNotifications(on)
 				case registry.KeyAnimations:
 					ui.setAnimations(on)
+				case registry.KeyGroupToolCalls:
+					ui.setGroupToolCalls(on)
 				case registry.KeyCrashReports:
 					ui.setCrashReports(on)
 				case registry.KeyDynamicCompaction:

@@ -90,6 +90,9 @@ func (ui *desktopUI) advanceChatLoad() {
 			ui.appendItem(load.chat, index)
 			if position == len(ui.transcript.Objects) {
 				position = -1
+				if row, ok := ui.views[index].(*toolRow); ok && row.group != nil {
+					position = len(ui.transcript.Objects) - 1 // in the group before it
+				}
 			}
 			load.positions = append(load.positions, position)
 			load.items = append(load.items, snapshotChatItem(load.chat.Items[index]))
@@ -162,8 +165,16 @@ func (ui *desktopUI) replaceLoadingItem(load *conversationLoad, index int) {
 	if position < 0 {
 		return
 	}
+	if row, ok := ui.views[index].(*toolRow); ok && row.group != nil {
+		row.update(load.chat.Items[index], runState(load.chat, index))
+		ui.items.changed(row.group)
+		return
+	}
 	old := ui.transcript.Objects[position]
 	count := len(ui.transcript.Objects)
+	if last := ui.lastToolGroup(); last != nil { // still the last one afterwards
+		defer last.setLive(last.live)
+	}
 	ui.appendItem(load.chat, index)
 	ui.transcript.Objects[position] = ui.transcript.Objects[count]
 	ui.transcript.Objects = ui.transcript.Objects[:count]

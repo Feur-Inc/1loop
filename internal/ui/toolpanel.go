@@ -591,8 +591,8 @@ func (layoutSpec placedLayout) Layout(objects []fyne.CanvasObject, size fyne.Siz
 
 // syncRows highlights the transcript row of the call on display.
 func (panel *toolPanel) syncRows() {
-	for _, object := range panel.ui.transcript.Objects {
-		if row, ok := object.(*toolRow); ok {
+	for _, view := range panel.ui.views { // those in a group too
+		if row, ok := view.(*toolRow); ok {
 			if selected := panel.showing(row.chat, row.index); selected != row.selected {
 				row.selected = selected
 				row.Refresh()

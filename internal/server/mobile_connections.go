@@ -402,8 +402,8 @@ func (server *headlessServer) limits(w http.ResponseWriter, r *http.Request) {
 	server.mu.Unlock()
 	results := make([]agent.AccountLimits, len(connections))
 	// The read goes on when the client leaves (the menu closed early): the
-	// next look at the limits has its numbers.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 35*time.Second)
+	// next look at the limits has its numbers. Closing the server ends it.
+	ctx, cancel := context.WithTimeout(server.ctx, 35*time.Second)
 	defer cancel()
 	var wait sync.WaitGroup
 	for index, connection := range connections {

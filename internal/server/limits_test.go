@@ -109,3 +109,29 @@ func TestLimitsReadOutlivesTheClient(t *testing.T) {
 		t.Fatalf("the read stopped with its client: %+v", got)
 	}
 }
+
+// Closing the server ends a read under way: it does not hold the shutdown.
+func TestLimitsReadEndsWithTheServer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nexec sleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ONELOOP_FLATPAK", "")
+	server, _, _ := testServer(t)
+	ctx, stop := context.WithCancel(server.ctx)
+	server.mu.Lock()
+	server.ctx = ctx
+	server.connections = []agent.Connection{{ID: "agy", Name: "Google", Provider: "antigravity", Enabled: true}}
+	server.limitsCache = nil
+	server.mu.Unlock()
+	time.AfterFunc(200*time.Millisecond, stop)
+	started := time.Now()
+	server.limits(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/limits", nil))
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("the read went on for %v", took)
+	}
+}

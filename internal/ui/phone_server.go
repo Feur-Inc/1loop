@@ -48,6 +48,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -1282,6 +1283,7 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 	var accounts []agent.Connection
 	keys := map[string]string{}
 	cached := map[string]agent.AccountLimits{}
+	stale := map[string]bool{} // a turn used them since
 	server.onUI(func() {
 		for _, conn := range server.ui.connectionsList {
 			if !conn.Enabled {
@@ -1291,13 +1293,17 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 			keys[conn.ID] = server.ui.keys[conn.ID]
 			if limits, ok := server.ui.accountLimits[conn.ID]; ok {
 				cached[conn.ID] = limits
+				stale[conn.ID] = server.ui.limitsStale[conn.ID]
 			}
 		}
 	})
-	results := make([]agent.AccountLimits, len(accounts))
+	results, read := make([]agent.AccountLimits, len(accounts)), make([]bool, len(accounts))
+	// The read goes on when the client leaves, as the desktop's own menu's.
+	ctx, cancel := context.WithTimeout(server.ui.ctx, limitsReadTime)
+	defer cancel()
 	var wg sync.WaitGroup
 	for i, conn := range accounts {
-		if limits, ok := cached[conn.ID]; ok && (time.Since(limits.Checked) < time.Minute || (poll && conn.Provider == "antigravity")) {
+		if limits, ok := cached[conn.ID]; ok && (!stale[conn.ID] && time.Since(limits.Checked) < time.Minute || (poll && conn.Provider == "antigravity")) {
 			results[i] = limits
 			continue
 		}
@@ -1306,9 +1312,10 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 			continue
 		}
 		wg.Add(1)
+		read[i] = true
 		go func() {
 			defer wg.Done()
-			limits, err := server.ui.backend.ConnectionLimits(req.Context(), conn, keys[conn.ID])
+			limits, err := server.ui.backend.ConnectionLimits(ctx, conn, keys[conn.ID])
 			if err != nil {
 				limits = agent.LimitsAfterError(cached[conn.ID], err) // last good numbers, and why they are old
 			} else if limits.Checked.IsZero() {
@@ -1323,11 +1330,10 @@ func (server *remoteServer) limits(writer http.ResponseWriter, req *http.Request
 	wg.Wait()
 	out := []remoteapi.Limits{}
 	server.onUI(func() {
-		if server.ui.accountLimits == nil {
-			server.ui.accountLimits = map[string]agent.AccountLimits{}
-		}
 		for i, conn := range accounts {
-			server.ui.accountLimits[conn.ID] = results[i]
+			if _, known := server.ui.accountLimits[conn.ID]; read[i] || !known {
+				server.ui.keepAccountLimits(conn.ID, results[i])
+			}
 			value := remoteapi.Limits{Account: conn.ID, Note: results[i].Note, Windows: []remoteapi.LimitWindow{}, Checked: results[i].Checked.UnixMilli()}
 			for _, window := range results[i].Windows {
 				reset := int64(0)

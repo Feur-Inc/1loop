@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -99,4 +101,35 @@ func TestLimitsReadOutlivesTheMenu(t *testing.T) {
 			t.Errorf("reads under way: %v", underway)
 		}
 	})
+}
+
+// A phone gets what an account has left after the turn that used it, not the
+// numbers of before, even when it leaves meanwhile; the desktop then has
+// them too. Its background polls do not start agy, and leave the mark.
+func TestPhoneLimitsAfterATurn(t *testing.T) {
+	reads := slowAgy(t)
+	ui := sidebarUI(t)
+	ui.backend = &agent.App{}
+	ui.connectionsList = []agent.Connection{{ID: "g", Name: "Google", Provider: "antigravity", Enabled: true}}
+	ui.accountLimits = map[string]agent.AccountLimits{"g": {Checked: time.Now(), Windows: []agent.AccountLimitWindow{agent.NewAccountLimitWindow("Gemini · 5h", 90, time.Time{})}}}
+	server := &remoteServer{ui: ui}
+	ask := func(path string, ctx context.Context) {
+		server.limits(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil).WithContext(ctx))
+	}
+	ask("/api/limits", context.Background())
+	if n := reads(); n != 0 {
+		t.Fatalf("fresh numbers were read again: %d", n)
+	}
+	ui.staleAccountLimits("g")
+	ask("/api/limits?poll=1", context.Background())
+	if n := reads(); n != 0 || !ui.limitsStale["g"] {
+		t.Fatalf("a poll: %d reads, stale %v", n, ui.limitsStale["g"])
+	}
+	// (agy's answer to the test before, less than a minute old, serves here.)
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	ask("/api/limits", gone)
+	if left := ui.accountLimits["g"].Windows[0].Remaining(); reads() > 1 || left > 43 || ui.limitsStale["g"] {
+		t.Errorf("after a turn: %d reads, %v %% left, stale %v", reads(), left, ui.limitsStale["g"])
+	}
 }

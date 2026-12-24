@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -34,6 +35,7 @@ type patchHunk struct {
 	anchor     string   // the @@ line, searched for before the hunk
 	old, fresh []string // lines before and after
 	endOfFile  bool
+	restart    bool // searched from the top of the file: a new section starts here
 }
 
 type patchFile struct {
@@ -122,7 +124,55 @@ func parsePatch(text string) ([]patchFile, error) {
 			return nil, fmt.Errorf("%s: no change given", file.path)
 		}
 	}
-	return files, nil
+	return mergeUpdates(files)
+}
+
+// mergeUpdates joins the sections that update one file, in their order: each
+// is written against the file the ones before it leave. Anything else said
+// twice about a file has no clear order and is refused.
+func mergeUpdates(files []patchFile) ([]patchFile, error) {
+	var merged []patchFile
+	at := map[string]int{}
+	for _, file := range files {
+		name := path.Clean(strings.ReplaceAll(file.path, "\\", "/"))
+		i, seen := at[name]
+		if !seen {
+			at[name] = len(merged)
+			merged = append(merged, file)
+			continue
+		}
+		first := &merged[i]
+		if first.op != "update" || file.op != "update" || first.moveTo != "" && file.moveTo != "" {
+			return nil, fmt.Errorf("%s: the patch changes this file twice; give it one section", file.path)
+		}
+		if len(file.hunks) > 0 {
+			file.hunks[0].restart = true
+		}
+		first.hunks = append(first.hunks, file.hunks...)
+		if file.moveTo != "" {
+			first.moveTo = file.moveTo
+		}
+	}
+	return merged, nil
+}
+
+// distinctFiles refuses a patch where two sections reach one file by
+// different names (a link, a case the disk ignores, a move onto another).
+func distinctFiles(changes []patchChange) error {
+	seen := map[string]bool{}
+	for _, change := range changes {
+		paths := []string{change.path}
+		if change.target != change.path {
+			paths = append(paths, change.target)
+		}
+		for _, name := range paths {
+			if seen[name] {
+				return fmt.Errorf("%s: the patch changes this file twice; give it one section", change.rel)
+			}
+			seen[name] = true
+		}
+	}
+	return nil
 }
 
 // findLines is where want starts in lines, from start: exactly, then
@@ -158,13 +208,19 @@ func applyHunks(path, text string, hunks []patchHunk) (string, error) {
 	if crlf {
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 	}
-	lines := strings.Split(text, "\n")
+	var lines []string // an empty file has no line, not an empty one
+	if text != "" {
+		lines = strings.Split(text, "\n")
+	}
 	trailingNewline := strings.HasSuffix(text, "\n")
 	if trailingNewline {
 		lines = lines[:len(lines)-1]
 	}
 	position := 0
 	for _, hunk := range hunks {
+		if hunk.restart {
+			position = 0
+		}
 		if hunk.anchor != "" {
 			at := findLines(lines, []string{hunk.anchor}, position, false)
 			if at < 0 {
@@ -273,6 +329,9 @@ func (backend *App) applyPatch(ctx context.Context, root, text string, begin fun
 		changes = append(changes, change)
 		diffs = append(diffs, diff)
 	}
+	if err := distinctFiles(changes); err != nil {
+		return "", "", err
+	}
 	var names []string
 	for _, change := range changes {
 		names = append(names, change.targetRel)
@@ -306,10 +365,14 @@ func (backend *App) applyPatch(ctx context.Context, root, text string, begin fun
 		case "delete":
 			err = os.Remove(change.path)
 		case "add":
-			err = writeNewFile(change.path, change.after)
+			err = writeNewFile(change.path, change.after, 0644)
 		default:
 			if change.target != change.path {
-				if err = writeNewFile(change.target, change.after); err == nil {
+				var info os.FileInfo
+				if info, err = os.Stat(change.path); err != nil {
+					break
+				}
+				if err = writeNewFile(change.target, change.after, info.Mode().Perm()); err == nil {
 					err = os.Remove(change.path)
 				}
 			} else {
@@ -323,15 +386,20 @@ func (backend *App) applyPatch(ctx context.Context, root, text string, begin fun
 	return "Patch applied: " + strings.Join(names, ", ") + "\n" + note + diff, diff, nil
 }
 
-func writeNewFile(path, text string) error {
+// writeNewFile creates a file. A moved one keeps its mode: a script stays
+// executable, whatever the umask.
+func writeNewFile(path, text string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
 	}
 	_, err = io.WriteString(file, text)
+	if err == nil && mode != 0644 {
+		err = file.Chmod(mode)
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}

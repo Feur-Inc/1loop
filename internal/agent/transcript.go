@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"1loop/internal/core"
@@ -115,7 +116,7 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 		var paths []string
 		for _, line := range strings.Split(args.Patch, "\n") {
 			for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: "} {
-				if name, ok := strings.CutPrefix(line, prefix); ok {
+				if name, ok := strings.CutPrefix(line, prefix); ok && !slices.Contains(paths, strings.TrimSpace(name)) {
 					paths = append(paths, strings.TrimSpace(name))
 				}
 			}

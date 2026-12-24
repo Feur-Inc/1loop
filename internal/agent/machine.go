@@ -469,6 +469,9 @@ func (backend *App) applyMachinePatch(ctx context.Context, machine Machine, root
 		changes = append(changes, change)
 		diffs = append(diffs, diff)
 	}
+	if err := distinctFiles(changes); err != nil {
+		return "", "", err
+	}
 	var names []string
 	for _, change := range changes {
 		names = append(names, change.targetRel)

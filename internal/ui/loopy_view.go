@@ -1269,14 +1269,8 @@ func (mode *loopyMode) syncBrowser() {
 	var page *browser.Page
 	if chat := mode.ui.loopyHome.chat; chat != nil && mode.ui.panel != nil {
 		state := mode.ui.panel.stateOf(chat)
-		for i := len(state.tabs) - 1; i >= 0; i-- {
-			tab := state.tabs[i]
-			if tab.browser != nil && tab.content != nil {
-				view, page = tab.content, tab.browser
-				if i == state.active {
-					break
-				}
-			}
+		if at := state.workingBrowser(); at >= 0 {
+			view, page = state.tabs[at].content, state.tabs[at].browser
 		}
 		// Chromium sends frames only for a page shown, as the side panel does
 		// for a project chat's tab (syncBrowsers).

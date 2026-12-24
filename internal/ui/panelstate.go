@@ -48,6 +48,17 @@ func toolTab(tabs []panelTab, active int, last string, id func(panelTab) string)
 	return newest
 }
 
+// workingBrowser is the browser tab the model works in, -1 for none: where
+// no user chooses one (Loopy's), the tab on show says nothing of it.
+func (state *panelState) workingBrowser() int {
+	for i, tab := range state.tabs {
+		if id := browserID(tab); id != "" && id == state.lastBrowser {
+			return i
+		}
+	}
+	return toolTab(state.tabs, state.active, "", browserID)
+}
+
 func browserID(tab panelTab) string {
 	if tab.browser == nil {
 		return ""

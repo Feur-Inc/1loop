@@ -117,8 +117,7 @@ func (ui *desktopUI) browserTools(chat *conversation) agent.PanelToolHandler {
 				problem = fmt.Errorf("No browser tab in this chat; open one with browser_tabs first")
 				return
 			}
-			page = tabs[at].browser
-			state.lastBrowser = page.Snapshot().ID
+			use(tabs[at])
 		})
 		if ctx.Err() != nil {
 			return agent.PanelToolResult{}, ctx.Err()

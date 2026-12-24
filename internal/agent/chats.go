@@ -271,8 +271,8 @@ func (backend *App) chatsTool(ctx context.Context, arguments string, begin func(
 		}
 		if info.Relation == "" { // its own parent or subchats: no approval, as before
 			preview := fmt.Sprintf("To %s\n\n%s%s", chatLine(info), text, filesPreview(args.Files))
-			if !backend.confirm(ctx, emit, "Message another chat?", preview) {
-				return "", fmt.Errorf("The user did not send the message")
+			if err := backend.confirm(ctx, emit, "Message another chat?", preview, "The user did not send the message"); err != nil {
+				return "", err
 			}
 		}
 		begin()

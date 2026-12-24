@@ -186,8 +186,10 @@ func (backend *App) models(ctx context.Context, cfg Config) (map[string]any, err
 	return map[string]any{"data": data, "account": map[string]any{"email": email}}, nil
 }
 
-func (backend *App) confirm(ctx context.Context, emit emitter, title, preview string) bool {
-	return backend.confirmAnswer(ctx, emit, title, preview, nil).Allow
+// confirm is nil when the action goes on. If not, it is what the model is told:
+// refusal, with the reason the user gave.
+func (backend *App) confirm(ctx context.Context, emit emitter, title, preview, refusal string) error {
+	return backend.confirmAnswer(ctx, emit, title, preview, nil).refused(refusal)
 }
 
 func (backend *App) confirmAnswer(ctx context.Context, emit emitter, title, preview string, files []ReviewFile) ApprovalAnswer {

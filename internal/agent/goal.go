@@ -776,8 +776,10 @@ func (backend *App) goalTool(ctx context.Context, name, arguments string, emit e
 		// The rule is 1loop's, not only the prompt's: a goal the user did
 		// not ask for in their message waits for their yes, in every
 		// approval mode.
-		if !asked && !backend.askApproval(ctx, emit, "Set a goal for this chat?", "The agent asks to keep working on this, turn after turn, until it is done:\n\n"+objective) {
-			return "", fmt.Errorf("The user declined the goal. Do not set one unless they ask for it")
+		if !asked {
+			if err := backend.askApproval(ctx, emit, "Set a goal for this chat?", "The agent asks to keep working on this, turn after turn, until it is done:\n\n"+objective, "The user declined the goal. Do not set one unless they ask for it"); err != nil {
+				return "", err
+			}
 		}
 		now := time.Now()
 		goal := &Goal{ID: core.Identifier()[:12], Objective: objective, Status: GoalActive, By: "agent", CreatedAt: now, UpdatedAt: now}

@@ -196,8 +196,8 @@ func (backend *App) changeSettings(ctx context.Context, arguments string, begin 
 	}
 	preview := fmt.Sprintf("%s (Settings → %s)\n%s\n\nFrom: %s\nTo:   %s", setting.Title, settings.SectionTitle(setting.Section), setting.Description, setting.Label(before), setting.Label(value))
 	// Asked even in YOLO and Auto: a setting outlives the chat.
-	if !backend.askApproval(ctx, emit, "Change a 1loop setting?", preview) {
-		return "", fmt.Errorf("Setting change denied: %s stays %s", setting.Title, setting.Label(before))
+	if err := backend.askApproval(ctx, emit, "Change a 1loop setting?", preview, fmt.Sprintf("Setting change denied: %s stays %s", setting.Title, setting.Label(before))); err != nil {
+		return "", err
 	}
 	begin()
 	if err = access.Set(ctx, key, value); err != nil {

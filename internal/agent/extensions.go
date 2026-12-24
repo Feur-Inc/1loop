@@ -279,8 +279,10 @@ var claudeToolNames = map[string][]string{
 }
 
 func (backend *App) callMCPTool(ctx context.Context, cfg Config, server extensions.MCPServer, tool extensions.MCPTool, call ToolCall, begin func(), emit emitter) (output string, images []core.ImagePart, err error) {
-	if !tool.Annotations.ReadOnly && !backend.confirm(ctx, emit, "Use "+server.Name+" · "+tool.Name+"?", call.Function.Arguments) {
-		return "", nil, fmt.Errorf("The user denied this MCP tool call")
+	if !tool.Annotations.ReadOnly {
+		if err := backend.confirm(ctx, emit, "Use "+server.Name+" · "+tool.Name+"?", call.Function.Arguments, "The user denied this MCP tool call"); err != nil {
+			return "", nil, err
+		}
 	}
 	if !cfg.toolAvailable(call.Function.Name) {
 		return "", nil, fmt.Errorf("This tool is unavailable or its permission was revoked")

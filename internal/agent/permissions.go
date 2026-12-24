@@ -101,8 +101,8 @@ func (backend *App) requestPermissions(ctx context.Context, arguments string, be
 	if args.Network {
 		preview += "\n\nNetwork access"
 	}
-	if !backend.confirm(ctx, emit, "Grant access?", preview) {
-		return "", fmt.Errorf("The user refused this access")
+	if err := backend.confirm(ctx, emit, "Grant access?", preview, "The user refused this access"); err != nil {
+		return "", err
 	}
 	begin()
 	grants.mu.Lock()

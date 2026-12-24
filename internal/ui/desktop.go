@@ -2183,9 +2183,9 @@ func (ui *desktopUI) compactChat(focus string) {
 }
 
 // showApproval asks before a command or an edit, whichever chat it comes
-// from: the run waits for the answer. An edit of the chat on screen is
-// reviewed in the side panel (review.go); elsewhere a dialog asks, and
-// offers that review.
+// from: the run waits for the answer. The chat on screen asks in its side
+// panel (review.go), beside the conversation; elsewhere a dialog asks, and
+// offers an edit's review.
 func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 	app := ui
 	ui = ui.viewOf(chat).sheetView(chat) // the window showing it, else the one in use (windows.go)
@@ -2222,7 +2222,7 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 		chat.run.answer = resolve
 	}
 	openTab := func(view *desktopUI, files []agent.ReviewFile) {
-		closeReview = view.panel.openReview(chat, title, files, resolve)
+		closeReview = view.panel.openReview(chat, title, preview, files, resolve)
 		if chat.run != nil && chat.run.approvalID == id {
 			chat.run.closeReview = func() { resolved = true; closeReview() }
 		}
@@ -2244,8 +2244,12 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 			ui.syncTray()
 		}
 	}
-	if review && chat.server == nil && ui.panel != nil && ui.panel.owner == chat && chat == ui.current {
-		if files := ui.backend.Review(id); len(files) > 0 {
+	if chat.server == nil && ui.panel != nil && ui.panel.owner == chat && chat == ui.current {
+		var files []agent.ReviewFile
+		if review {
+			files = ui.backend.Review(id)
+		}
+		if len(files) > 0 || !review {
 			openTab(ui, files)
 			waiting()
 			return nil
@@ -2282,7 +2286,7 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 						ui.notice("Review", "This edit cannot be reviewed any more: it may have been answered elsewhere.")
 						return
 					}
-					view := newReviewView(ui, ui.window, title, files, resolve)
+					view := newReviewView(ui, ui.window, title, preview, files, resolve)
 					size := ui.window.Canvas().Size()
 					body := container.NewGridWrap(fyne.NewSize(fyne.Min(940, size.Width-90), fyne.Max(280, size.Height-190)), view.view)
 					old := dialog
@@ -2302,9 +2306,48 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 	actions = append(actions, newRow("Allow", nil, stylePrimary, func() { resolve(agent.ApprovalAnswer{Allow: true}) }))
 	intro := textLine("1loop needs your approval to perform this action.", 14, colMuted)
 	body := container.NewBorder(padded(0, 10, 0, 0, intro), nil, nil, nil, codeBlock(preview, 360))
+	hint := textLine("Ctrl+Enter allows  ·  Esc denies", 11.5, colFaint)
+	body = container.NewBorder(nil, padded(10, 0, 0, 0, hint), nil, nil, body)
 	dialog = ui.modal(shown, body, 680, func() { resolve(agent.ApprovalAnswer{}) }, actions...)
+	ui.approvalKeys(dialog, func() { resolve(agent.ApprovalAnswer{Allow: true}) })
 	waiting()
 	return dialog
+}
+
+// approvalKeys makes Ctrl+Enter allow from an approval's dialog, and gives
+// the message being written the text typed meanwhile: the dialog opened
+// under the user's fingers. The keys that answer wait for reviewGrace.
+func (ui *desktopUI) approvalKeys(dialog *sheet, allow func()) {
+	opened := time.Now()
+	settled := func() bool { return time.Since(opened) >= reviewGrace }
+	dialog.onShortcut = func(s fyne.Shortcut) bool {
+		c, ok := s.(*desktop.CustomShortcut)
+		if !ok || c.Modifier != fyne.KeyModifierControl || c.KeyName != fyne.KeyReturn && c.KeyName != fyne.KeyEnter {
+			return false
+		}
+		if settled() {
+			allow()
+		}
+		return true
+	}
+	// The chat may be in a pane beside the one the user writes in.
+	dialog.onRune = func(r rune) {
+		if prompt := ui.focused().prompt; prompt != nil {
+			prompt.TypedRune(r)
+		}
+	}
+	dialog.onKey = func(key *fyne.KeyEvent) bool {
+		switch key.Name {
+		case fyne.KeyEscape:
+			return !settled()
+		case fyne.KeyBackspace:
+			if prompt := ui.focused().prompt; prompt != nil {
+				prompt.TypedKey(key)
+			}
+			return true
+		}
+		return false
+	}
 }
 
 // approve answers an approval: this computer's agent, or the server's.

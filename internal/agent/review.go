@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,6 +48,18 @@ func (answer ApprovalAnswer) denial(what string) error {
 		return fmt.Errorf("%s denied by the user: %s", what, note)
 	}
 	return fmt.Errorf("%s denied", what)
+}
+
+// refused is nil when the action goes on, else what the model is told: the
+// refusal, with the user's reason.
+func (answer ApprovalAnswer) refused(refusal string) error {
+	if answer.Allow {
+		return nil
+	}
+	if note := strings.TrimSpace(answer.Note); note != "" {
+		return errors.New(refusal + ". Their reason: " + note)
+	}
+	return errors.New(refusal)
 }
 
 // text is a file's text as approved, and whether the user changed it. The
@@ -253,9 +266,9 @@ func claudeEditedInput(name string, input json.RawMessage, file *ReviewFile, tex
 	return json.Marshal(in)
 }
 
-// askApproval asks the user, whatever the approval mode.
-func (backend *App) askApproval(ctx context.Context, emit emitter, title, preview string) bool {
-	return backend.askAnswer(ctx, emit, title, preview, nil).Allow
+// askApproval is confirm whatever the approval mode: the user is asked.
+func (backend *App) askApproval(ctx context.Context, emit emitter, title, preview, refusal string) error {
+	return backend.askAnswer(ctx, emit, title, preview, nil).refused(refusal)
 }
 
 // askAnswer asks the user; an edit's files wait beside it, for Review.

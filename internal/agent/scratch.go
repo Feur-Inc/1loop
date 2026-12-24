@@ -309,8 +309,8 @@ func (backend *App) moveTool(ctx context.Context, cfg Config, call ToolCall, beg
 		preview = target + "\n\n1loop creates this folder and copies the chat's files there at the end of this turn."
 	}
 	explicit := context.WithValue(ctx, approvalContextKey{}, approvalPolicy{})
-	if !backend.confirm(explicit, emit, "Move this chat to a folder?", preview) {
-		return "", fmt.Errorf("The user declined the move. Keep working in the folder 1loop made for this chat, and do not offer to move it again")
+	if err := backend.confirm(explicit, emit, "Move this chat to a folder?", preview, "The user declined the move. Keep working in the folder 1loop made for this chat, and do not offer to move it again"); err != nil {
+		return "", err
 	}
 	begin()
 	if subfolder != "" {

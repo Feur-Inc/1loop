@@ -41,7 +41,7 @@ func (ui *desktopUI) setNewProjects(folder string) {
 	ui.newProjects = folder
 	platform.Devf("ui", "new projects folder chosen: %v", folder != "")
 	ui.save()
-	if ui.prefs != nil && ui.prefs.page == pageProjects {
+	if ui.prefs != nil && ui.prefs.at(pageProjects) {
 		ui.prefs.redraw()
 	}
 }

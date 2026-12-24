@@ -54,6 +54,12 @@ func TestNewProjectsFolder(t *testing.T) {
 		t.Errorf("an added folder opens %q, want %q", made.open, elsewhere)
 	}
 
+	ui.prefs.closeNow() // the picker's answer may come once the settings are closed
+	ui.setNewProjects(elsewhere)
+	if ui.prefs.open || len(ui.prefs.frames) > 0 {
+		t.Errorf("a change with the settings closed: open %v, %d pages", ui.prefs.open, len(ui.prefs.frames))
+	}
+
 	ui.setNewProjects("")
 	ui.projects = []string{filepath.Join(last, "app")}
 	if got := ui.newProjectsFolder(); got != last {

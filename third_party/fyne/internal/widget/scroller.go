@@ -154,6 +154,7 @@ func (a *scrollBarArea) MouseOut() {
 
 // scrollTo moves the view to offset along the bar, within the content.
 func (a *scrollBarArea) scrollTo(offset float32) {
+	a.scroll.StopWheel() // 1loop: the bar is held, the wheel's motion is over
 	_, view, content, _ := a.metrics()
 	offset = fyne.Min(fyne.Max(0, offset), fyne.Max(0, content-view))
 	old := a.scroll.Offset
@@ -495,6 +496,7 @@ func (s *Scroll) ScrollToOffset(p fyne.Position) {
 		return
 	}
 
+	s.StopWheel() // 1loop: what is left of it is not from here
 	s.Offset = p
 	s.refreshBars()
 }

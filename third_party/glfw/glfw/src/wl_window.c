@@ -1612,9 +1612,9 @@ static void pointerHandleAxis(void* userData,
     if (!window)
         return;
 
-    // 1loop: a wheel's scroll waits for the end of its frame, where its
-    // notches are known
-    if (_glfw.wl.scroll.wheel)
+    // 1loop: a scroll waits for the end of its frame, where its source and
+    // its notches are known: they may come after its distance
+    if (wl_pointer_get_version(pointer) >= WL_POINTER_FRAME_SINCE_VERSION)
     {
         if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL)
             _glfw.wl.scroll.x -= wl_fixed_to_double(value) / 10.0;
@@ -1632,12 +1632,12 @@ static void pointerHandleAxis(void* userData,
 }
 
 // 1loop: which scrolls are a wheel's, and by how many notches. A frame
-// groups the events of one scroll; compositors name its source first.
+// groups the events of one scroll, in any order.
 static void pointerHandleFrame(void* userData, struct wl_pointer* pointer)
 {
     if (_glfw.wl.scroll.moved && _glfw.wl.pointerFocus)
     {
-        _glfw.wl.scroll.reporting = GLFW_TRUE;
+        _glfw.wl.scroll.reporting = _glfw.wl.scroll.wheel;
         _glfwInputScroll(_glfw.wl.pointerFocus,
                          _glfw.wl.scroll.x, _glfw.wl.scroll.y);
     }

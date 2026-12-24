@@ -59,3 +59,15 @@ func TestWheelMotionKeepsUpWithTheWheel(t *testing.T) {
 		t.Errorf("a notch after a pause takes %v", got)
 	}
 }
+
+// For scroller_jump_test.go, which needs an app and so its own package.
+
+func (s *Scroll) SetWheelGoing() {
+	s.wheel = &wheelMotion{y: wheelTravel{distance: -120}, start: time.Now(), lasts: wheelTime}
+}
+
+func (s *Scroll) WheelGoing() bool { return s.wheel != nil }
+
+func (s *Scroll) DragBarTo(offset float32) {
+	newScrollBarArea(s, scrollBarOrientationVertical).scrollTo(offset)
+}

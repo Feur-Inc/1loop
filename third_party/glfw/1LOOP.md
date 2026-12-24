@@ -56,9 +56,10 @@ untouched upstream copy, so `git diff` against it shows every change.
 - `glfw/src/wl_window.c`, `wl_init.c`, `wl_platform.h`,
   `include/GLFW/glfw3native.h`, `native_linbsd_wayland.go`: the seat is bound
   up to version 8 (it was 4), so the pointer's events name their source and
-  count a wheel's notches. A wheel's scroll is reported at the end of its
-  frame, and the native `glfwGetWaylandScrollNotches` gives its notches
-  during the callback; a touchpad's is reported as before. The keymap is
+  count a wheel's notches. A scroll is reported at the end of its frame
+  (at once below version 5, which has no frames), and the native
+  `glfwGetWaylandScrollNotches` gives a wheel's notches during the
+  callback, and says no for a touchpad's. The keymap is
   mapped privately, as `wl_keyboard` 7 requires.
 - `glfw/src/x11_window.c`, `x11_init.c`, `x11_platform.h`,
   `include/GLFW/glfw3native.h`, `native_linbsd_x11.go`: while the pointer is

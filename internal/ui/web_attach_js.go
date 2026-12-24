@@ -88,7 +88,7 @@ func (ui *desktopUI) listenBrowserFiles() {
 	}), true)
 	window.Call("addEventListener", "keyup", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if pasting && strings.EqualFold(args[0].Get("key").String(), "v") {
-			pasting = false
+			pasting, plain = false, false // the paste event came before
 			args[0].Call("stopImmediatePropagation")
 		}
 		return nil
@@ -101,8 +101,17 @@ func (ui *desktopUI) listenBrowserFiles() {
 		}
 		event.Call("preventDefault")
 		text := data.Call("getData", "text/plain").String()
-		if entry, ok := ui.window.Canvas().Focused().(*chatEntry); ok && plain && text != "" {
-			go fyne.Do(func() { entry.pasteAsText(pastedText(text)) })
+		if plain { // text only: a picture or a file beside it stays there
+			plain = false // the next paste may come from the browser's own menu
+			if text != "" {
+				go fyne.Do(func() {
+					if entry, ok := ui.window.Canvas().Focused().(*chatEntry); ok {
+						entry.pasteAsText(pastedText(text))
+						return
+					}
+					ui.pasteText(text)
+				})
+			}
 			return nil
 		}
 		var files []js.Value

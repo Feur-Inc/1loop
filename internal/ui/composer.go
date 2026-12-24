@@ -228,13 +228,17 @@ func (entry *chatEntry) pasteAsText(clipboard fyne.Clipboard) {
 	if text == "" {
 		return
 	}
-	if textTooBig(entry.Text + text) {
-		if entry.long == nil {
-			entry.long = map[string]bool{}
-		}
-		entry.long[entry.draftKey] = true
+	if entry.long == nil {
+		entry.long = map[string]bool{}
 	}
+	// The cursor may be anywhere in the text: only the result says whether
+	// it is too big.
+	was := entry.long[entry.draftKey]
+	entry.long[entry.draftKey] = true
 	entry.Entry.TypedShortcut(&fyne.ShortcutPaste{Clipboard: clipboard})
+	if !was && !textTooBig(entry.Text) {
+		delete(entry.long, entry.draftKey)
+	}
 }
 
 func (entry *chatEntry) TypedKey(key *fyne.KeyEvent) {

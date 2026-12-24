@@ -144,12 +144,22 @@ func (ui *desktopUI) fileLabel(file fileAttachment, width float32) fyne.CanvasOb
 	return container.NewStack(label, newLinkArea(func() { ui.openAttachment(file) }))
 }
 
+// pathInWorkspace names an attached file from its workspace, with slashes:
+// a Windows server's too, whatever system shows it.
+func pathInWorkspace(file fileAttachment) string {
+	name, workspace := filepath.ToSlash(file.Path), filepath.ToSlash(file.Workspace)
+	if len(workspace) > 1 && workspace[1] == ':' || strings.HasPrefix(workspace, `\\`) { // elsewhere a name may have a backslash
+		name, workspace = strings.ReplaceAll(name, `\`, "/"), strings.ReplaceAll(workspace, `\`, "/")
+	}
+	if inside, ok := strings.CutPrefix(name, strings.TrimRight(workspace, "/")+"/"); ok {
+		return inside
+	}
+	return name
+}
+
 // openAttachment shows an attached file in the Files tab.
 func (ui *desktopUI) openAttachment(file fileAttachment) {
-	name := filepath.ToSlash(file.Path)
-	if inside, ok := strings.CutPrefix(name, strings.TrimRight(filepath.ToSlash(file.Workspace), "/")+"/"); ok {
-		name = inside
-	}
+	name := pathInWorkspace(file)
 	if ui.server != nil {
 		ui.server.openFileAt(name, 0, 0)
 		return

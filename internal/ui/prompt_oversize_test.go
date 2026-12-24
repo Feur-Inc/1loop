@@ -111,3 +111,57 @@ func TestPastedTextOpensInThePanel(t *testing.T) {
 		t.Error("a pasted text is not clickable")
 	}
 }
+
+// Ctrl+Shift+V in the middle of a draft: a line made too long by it stays in
+// the prompt too, and a draft it leaves short enough keeps the usual rule.
+func TestPasteAsTextInsideADraft(t *testing.T) {
+	app := test.NewTempApp(t)
+	entry := newChatEntry()
+	entry.Resize(fyne.NewSize(600, 40))
+	attached := 0
+	entry.oversize = func(string) { attached++ }
+	entry.bindDrafts(loadPromptDrafts(filepath.Join(t.TempDir(), "drafts.json")))
+	entry.switchDraft("chat")
+	paste := &desktop.CustomShortcut{KeyName: fyne.KeyV, Modifier: fyne.KeyModifierControl | fyne.KeyModifierShift}
+
+	first := strings.Repeat("a", 3000)
+	entry.SetText(first + "\nshort")
+	entry.CursorRow, entry.CursorColumn = 0, len(first)
+	app.Clipboard().SetContent(strings.Repeat("b", 2000))
+	entry.TypedShortcut(paste)
+	if want := first + strings.Repeat("b", 2000) + "\nshort"; entry.Text != want || attached != 0 {
+		t.Fatalf("prompt %d bytes of %d, %d attached", len(entry.Text), len(want), attached)
+	}
+
+	entry.switchDraft("other")
+	app.Clipboard().SetContent("a few words")
+	entry.TypedShortcut(paste)
+	if entry.Text != "a few words" || entry.long["other"] {
+		t.Fatalf("prompt %q, long %v", entry.Text, entry.long["other"])
+	}
+	app.Clipboard().SetContent(strings.Repeat("b", promptMaxLine))
+	entry.TypedShortcut(&fyne.ShortcutPaste{Clipboard: app.Clipboard()})
+	if attached != 1 {
+		t.Errorf("Ctrl+V past the limit: %d attached", attached)
+	}
+}
+
+// A file attached on a Windows server is named from its project on every
+// client; elsewhere a name may have a backslash.
+func TestAttachmentNamedFromItsWorkspace(t *testing.T) {
+	for _, test := range []struct{ path, workspace, want string }{
+		{"/srv/app/.1loop/pasted.txt", "/srv/app", ".1loop/pasted.txt"},
+		{`C:\Users\me\app\.1loop\pasted.txt`, `C:\Users\me\app`, ".1loop/pasted.txt"},
+		{`\\nas\app\.1loop\pasted.txt`, `\\nas\app\`, ".1loop/pasted.txt"},
+		{"/elsewhere/pasted.txt", "/srv/app", "/elsewhere/pasted.txt"},
+	} {
+		if got := pathInWorkspace(fileAttachment{Path: test.path, Workspace: test.workspace}); got != test.want {
+			t.Errorf("%s in %s: %q, want %q", test.path, test.workspace, got, test.want)
+		}
+	}
+	if filepath.Separator == '/' {
+		if got := pathInWorkspace(fileAttachment{Path: `/srv/app/a\b.txt`, Workspace: "/srv/app"}); got != `a\b.txt` {
+			t.Errorf("a name with a backslash: %q", got)
+		}
+	}
+}

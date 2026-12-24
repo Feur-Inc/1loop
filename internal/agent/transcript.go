@@ -62,6 +62,12 @@ func ReadsImage(item ChatItem) bool {
 }
 
 func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) {
+	if TodoNote(item) {
+		if item.Text == TodoCheckNote {
+			return "Checked", "the task list · steps not completed", false
+		}
+		return "Reminded of", "the task list", false
+	}
 	if verb, target, mono, ok := describeAction(item, running); ok { // tool_summary.go
 		return verb, target, mono
 	}
@@ -110,16 +116,7 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 		}
 		return pick("Edited", "Editing"), path, false
 	case "apply_patch":
-		var args struct{ Patch string }
-		_ = json.Unmarshal([]byte(item.Args), &args)
-		var paths []string
-		for _, line := range strings.Split(args.Patch, "\n") {
-			for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: "} {
-				if name, ok := strings.CutPrefix(line, prefix); ok {
-					paths = append(paths, strings.TrimSpace(name))
-				}
-			}
-		}
+		paths := patchPaths(item.Args)
 		switch len(paths) {
 		case 0:
 			return pick("Edited", "Editing"), diffPath(item.Diff), false
@@ -210,6 +207,21 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 	return pick("Used", "Using") + " " + item.Tool + ":", target, false
 }
 
+// patchPaths are the files an apply_patch call names.
+func patchPaths(raw string) []string {
+	var args struct{ Patch string }
+	_ = json.Unmarshal([]byte(raw), &args)
+	var paths []string
+	for _, line := range strings.Split(args.Patch, "\n") {
+		for _, prefix := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: "} {
+			if name, ok := strings.CutPrefix(line, prefix); ok {
+				paths = append(paths, strings.TrimSpace(name))
+			}
+		}
+	}
+	return paths
+}
+
 func diffPath(diff string) string {
 	for _, line := range strings.SplitN(diff, "\n", 3) {
 		if strings.HasPrefix(line, "+++ b/") {
@@ -230,6 +242,19 @@ func describeChatMessage(id string, pick func(done, doing string) string) (verb,
 		return pick("Asked", "Asking"), "the parent conversation", false
 	}
 	return pick("Messaged", "Messaging"), "chat " + id, false
+}
+
+// What the chat says when 1loop reminds the model of its TODO list
+// (todoWatch).
+const (
+	TodoReminderNote = "TODO reminder"
+	TodoCheckNote    = "TODO check · steps not completed"
+)
+
+// TodoNote tells whether an item is one of these: the desktop shows it as a
+// call, like the list's updates.
+func TodoNote(item ChatItem) bool {
+	return item.Kind == "note" && (item.Text == TodoReminderNote || item.Text == TodoCheckNote)
 }
 
 // TodoTool says whether a tool call updates the chat's task list: 1loop's

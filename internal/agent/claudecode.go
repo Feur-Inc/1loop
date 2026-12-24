@@ -1383,7 +1383,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				message := Message{Role: "user", Internal: true, Content: reminder}
 				messages = append(messages, message)
 				send(claudePrompt(message, ""))
-				emit("context_note", "TODO reminder")
+				emit("context_note", TodoReminderNote)
 			}
 		case "result":
 			answered = true
@@ -1418,7 +1418,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				message := Message{Role: "user", Internal: true, Content: reminder}
 				messages = append(messages, message)
 				send(claudePrompt(message, ""))
-				emit("context_note", "TODO check · steps not completed")
+				emit("context_note", TodoCheckNote)
 			} else {
 				idle, idleSince = true, time.Now()
 				waitBackground()

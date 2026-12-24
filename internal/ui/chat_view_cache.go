@@ -134,7 +134,13 @@ func (ui *desktopUI) restoreChatView(chat *conversation) bool {
 	ui.transcript.Objects, ui.views, ui.copyRows = cache.objects, cache.views, cache.copies
 	ui.items.restore(cache.layout)
 	for _, object := range cache.objects {
-		if row, ok := object.(*toolRow); ok && row.hover != 0 {
+		if group, ok := object.(*toolGroup); ok { // left while it moved
+			group.settle()
+			ui.items.changed(group)
+		}
+	}
+	for _, view := range cache.views {
+		if row, ok := view.(*toolRow); ok && row.hover != 0 {
 			if row.anim != nil {
 				row.anim.Stop()
 			}

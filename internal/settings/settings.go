@@ -141,6 +141,7 @@ const (
 	KeyTheme             = "general.theme"
 	KeyAccent            = "general.accent"
 	KeyAnimations        = "general.animations"
+	KeyGroupToolCalls    = "general.group_tool_calls"
 	KeyNotifications     = "general.notifications"
 	KeyShaderFPS         = "general.shader_fps"
 	KeyCrashReports      = "advanced.crash_reports"
@@ -175,6 +176,9 @@ var list = []Setting{
 		Description: "Redraws of a theme's shader background. Off saves battery.",
 		Keywords:    []string{"shader", "background", "glsl", "animation", "fps", "frame rate", "theme", "wallpaper", "battery"},
 		Values:      []Value{{"off", "Off"}, {"15", "15 fps"}, {"30", "30 fps"}, {"60", "60 fps"}}},
+	{Key: KeyGroupToolCalls, Section: General, Title: "Group tool calls", Where: OnDesktop, Kind: Toggle,
+		Description: "What the agent does between two messages, in one card that folds.",
+		Keywords:    []string{"tool calls", "tools", "actions", "commands", "group", "fold", "collapse", "compact", "conversation", "chat", "pictures", "images"}},
 	{Key: KeyAnimations, Section: General, Title: "Animations", Where: OnBoth, Kind: Toggle,
 		Keywords: []string{"animation", "motion", "reduce motion", "reduced motion", "transitions", "effects", "accessibility", "fade"}},
 	{Key: "general.usage", Section: General, Page: "Usage", Title: "Usage & spend", Where: OnBoth, Kind: Action,

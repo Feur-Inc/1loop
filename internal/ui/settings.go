@@ -698,6 +698,10 @@ func (ui *desktopUI) generalSettings() fyne.CanvasObject {
 	page.Add(card(view.mark(registry.KeyNotifications, settingRow("Notifications",
 		"When a chat finishes or waits for you, with 1loop in the background.",
 		newToggle(!ui.notificationsOff, ui.setNotifications)))))
+	page.Add(sectionTitle("Conversation"))
+	page.Add(card(view.mark(registry.KeyGroupToolCalls, settingRow("Group tool calls",
+		"What the agent does between two messages, in one card that folds.",
+		newToggle(!toolCallsApart, ui.setGroupToolCalls)))))
 	page.Add(sectionTitle("Motion"))
 	page.Add(card(view.mark(registry.KeyAnimations, settingRow("Animations", "",
 		newToggle(!animationsOff, ui.setAnimations)))))

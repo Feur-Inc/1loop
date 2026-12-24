@@ -44,24 +44,65 @@ func (cache *transcriptThumbnailCache) getSized(part core.ImagePart) (image.Imag
 	if cached, ok := cache.images[key]; ok {
 		return cached.img, cached.width, cached.height
 	}
+	made := makeThumbnail(part)
+	if made.img != nil {
+		cache.keep(key, made)
+	}
+	return made.img, made.width, made.height
+}
+
+// thumbnailJobs bounds how many pictures are decoded at once: a large one
+// takes tens of megabytes meanwhile.
+var thumbnailJobs = make(chan struct{}, 2)
+
+// load gives the thumbnail of part to show, on the UI thread: at once when
+// it was made before, else when it is decoded, which a chat full of
+// screenshots must not wait for. Nothing is shown of a broken picture.
+func (cache *transcriptThumbnailCache) load(part core.ImagePart, show func(image.Image)) {
+	key := imageHashKey(part.Data)
+	if cached, ok := cache.images[key]; ok {
+		show(cached.img)
+		return
+	}
+	go func() {
+		thumbnailJobs <- struct{}{}
+		made := makeThumbnail(part)
+		<-thumbnailJobs
+		if made.img == nil {
+			return
+		}
+		fyne.Do(func() {
+			cache.keep(key, made)
+			show(made.img)
+		})
+	}()
+}
+
+// makeThumbnail decodes a picture and makes it small; it has no img when
+// the picture cannot be read.
+func makeThumbnail(part core.ImagePart) cachedThumbnail {
 	raw, err := base64.StdEncoding.DecodeString(part.Data)
 	if err != nil || !core.ImageDecodable(raw) {
-		return nil, 0, 0
+		return cachedThumbnail{}
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return nil, 0, 0
+		return cachedThumbnail{}
 	}
-	width, height := img.Bounds().Dx(), img.Bounds().Dy()
-	img = thumbnail(img, 256)
+	return cachedThumbnail{thumbnail(img, 256), img.Bounds().Dx(), img.Bounds().Dy()}
+}
+
+func (cache *transcriptThumbnailCache) keep(key [32]byte, made cachedThumbnail) {
+	if _, kept := cache.images[key]; kept {
+		return
+	}
 	if cache.images == nil {
 		cache.images = make(map[[32]byte]cachedThumbnail)
 	}
 	delete(cache.images, cache.order[cache.next])
 	cache.order[cache.next] = key
 	cache.next = (cache.next + 1) % transcriptThumbnailLimit
-	cache.images[key] = cachedThumbnail{img, width, height}
-	return img, width, height
+	cache.images[key] = made
 }
 
 type userImageView struct {

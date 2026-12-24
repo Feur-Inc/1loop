@@ -64,6 +64,11 @@ machine.
 
 ## Tools and the side panel
 
+The calls the agent makes between two messages share one card: the last three
+while it works, then a line that says what was done, with the pictures it
+looked at. Click the line to see every call, a picture to enlarge it.
+**Settings → General → Group tool calls** turns this off.
+
 The agent reads and edits files, runs shell commands (60 s by default, up to
 10 minutes, or in the background with no limit), and keeps a **task list**.
 The side panel holds its **Tasks**, **Terminal** tabs, a **Browser** it can use,

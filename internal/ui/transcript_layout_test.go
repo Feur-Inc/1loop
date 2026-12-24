@@ -247,7 +247,7 @@ func TestTranscriptRowsDrawAfterScrollingBack(t *testing.T) {
 func TestTranscriptRowsFollowAChangedHeight(t *testing.T) {
 	ui, _ := perfWindow(t, 120)
 	layout := ui.items
-	for _, at := range []int{3, 40, 119} {
+	for _, at := range []int{3, 40, len(layout.rows) - 1} {
 		before := append([]float32(nil), layout.tops...)
 		row := &layout.rows[at]
 		const grow = 37

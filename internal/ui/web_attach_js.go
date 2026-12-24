@@ -77,18 +77,18 @@ func (ui *desktopUI) listenBrowserFiles() {
 	// The canvas takes every key and stops the browser's own handling, the
 	// paste with it: Ctrl+V skips it here, before it gets there, and what
 	// is pasted comes in the paste event, pictures and files included.
-	pasting := false
+	pasting, plain := false, false // plain: Ctrl+Shift+V, text only
 	window.Call("addEventListener", "keydown", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		event := args[0]
 		if strings.EqualFold(event.Get("key").String(), "v") && (event.Get("ctrlKey").Bool() || event.Get("metaKey").Bool()) && !event.Get("altKey").Bool() {
-			pasting = true
+			pasting, plain = true, event.Get("shiftKey").Bool()
 			event.Call("stopImmediatePropagation")
 		}
 		return nil
 	}), true)
 	window.Call("addEventListener", "keyup", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if pasting && strings.EqualFold(args[0].Get("key").String(), "v") {
-			pasting = false
+			pasting, plain = false, false // the paste event came before
 			args[0].Call("stopImmediatePropagation")
 		}
 		return nil
@@ -100,6 +100,20 @@ func (ui *desktopUI) listenBrowserFiles() {
 			return nil
 		}
 		event.Call("preventDefault")
+		text := data.Call("getData", "text/plain").String()
+		if plain { // text only: a picture or a file beside it stays there
+			plain = false // the next paste may come from the browser's own menu
+			if text != "" {
+				go fyne.Do(func() {
+					if entry, ok := ui.window.Canvas().Focused().(*chatEntry); ok {
+						entry.pasteAsText(pastedText(text))
+						return
+					}
+					ui.pasteText(text)
+				})
+			}
+			return nil
+		}
 		var files []js.Value
 		items := data.Get("items")
 		for i := 0; i < items.Get("length").Int(); i++ {
@@ -113,7 +127,6 @@ func (ui *desktopUI) listenBrowserFiles() {
 			ui.attachBrowserFiles(files, "pasted-image")
 			return nil
 		}
-		text := data.Call("getData", "text/plain").String()
 		go fyne.Do(func() { ui.pasteText(text) })
 		return nil
 	}))

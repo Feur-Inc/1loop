@@ -178,6 +178,10 @@ func (entry *chatEntry) renameDraft(key string) {
 		entry.histories[key] = history
 		delete(entry.histories, entry.draftKey)
 	}
+	if entry.long[entry.draftKey] {
+		entry.long[key] = true
+		delete(entry.long, entry.draftKey)
+	}
 	entry.draftKey = key
 }
 
@@ -198,7 +202,7 @@ func (entry *chatEntry) switchDraft(key string) {
 // replace sets the text without recording an undo step or a draft change,
 // and returns it: a text too long for the prompt is attached instead.
 func (entry *chatEntry) replace(text string) string {
-	if entry.oversize != nil && textTooBig(text) {
+	if entry.oversize != nil && !entry.long[entry.draftKey] && textTooBig(text) {
 		entry.oversize(text)
 		text = ""
 	}
@@ -228,7 +232,7 @@ func (entry *chatEntry) history() *promptHistory {
 // changed runs on every change of the text: typed ones become undo steps
 // and are saved; replaced ones only move the reference.
 func (entry *chatEntry) changed(text string) {
-	if !entry.restoring && entry.oversize != nil && textTooBig(text) {
+	if !entry.restoring && entry.oversize != nil && !entry.long[entry.draftKey] && textTooBig(text) {
 		// Typed or pasted past the limit: the text becomes an attachment
 		// and the prompt starts again, before it grows any slower.
 		if entry.drafts != nil {

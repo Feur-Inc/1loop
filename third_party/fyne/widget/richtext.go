@@ -365,6 +365,13 @@ func (t *RichText) rowBoundary(row int) *rowBoundary {
 // RowLength returns the number of visible characters in the row specified.
 // The row parameter should be between 0 and t.Rows()-1.
 func (t *RichText) rowLength(row int) int {
+	if row >= 0 && row < t.rows() { // 1loop: a row of one text is not decoded to be counted
+		if bound := t.rowBounds[row]; len(bound.segments) == 1 {
+			if _, ok := bound.segments[0].(*TextSegment); ok {
+				return bound.end - bound.begin
+			}
+		}
+	}
 	return len(t.row(row))
 }
 
@@ -677,6 +684,10 @@ func (r *textRenderer) Refresh() {
 	scroll := r.obj.Scroll
 
 	var objs []fyne.CanvasObject
+	// 1loop: a segment's rows follow each other, so its text is decoded once
+	// rather than for every row.
+	var decoded *TextSegment
+	var runes []rune
 	for _, bound := range bounds {
 		for i, seg := range bound.segments {
 			if _, ok := seg.(*TextSegment); !ok {
@@ -693,8 +704,9 @@ func (r *textRenderer) Refresh() {
 			obj := r.obj.cachedSegmentVisual(seg, reuse)
 			seg.Update(obj)
 			txt := obj.(*canvas.Text)
-			textSeg := seg.(*TextSegment)
-			runes := []rune(textSeg.Text)
+			if textSeg := seg.(*TextSegment); textSeg != decoded {
+				decoded, runes = textSeg, []rune(textSeg.Text)
+			}
 
 			if i == 0 {
 				if len(bound.segments) == 1 {

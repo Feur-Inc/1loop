@@ -76,6 +76,8 @@ sharing.
 
 - Every conversation keeps its own **draft**: what you type survives a crash,
   closing 1loop or switching chats, with Ctrl+Z / Ctrl+Y.
+- A very long text pasted with Ctrl+V is attached as `pasted-text.txt`: click it
+  to read it in the side panel. **Ctrl+Shift+V** pastes it in the prompt.
 - Changing **provider, account or model** mid-conversation asks how the new
   model receives it: as it is, or summarized (by the previous model, which
   still has it cached, or by the new one), with 1loop's recommendation.

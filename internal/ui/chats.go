@@ -227,7 +227,7 @@ func (ui *desktopUI) appendChatMessage(chat *conversation, item agent.ChatItem) 
 		ui.setUserImages(pictures, item.Images)
 		body.Add(padded(0, 0, pad, pad, pictures.pictures))
 	}
-	if chips := fileChips(item.Files); chips != nil { // and the other files, as the user's show
+	if chips := ui.fileChips(item.Files); chips != nil { // and the other files, as the user's show
 		body.Add(padded(0, 0, pad, pad, chips))
 	}
 	body.Add(padded(0, pad, pad, pad, container.NewStack(text, newSelectLayer(ui, text))))
@@ -240,11 +240,11 @@ func (ui *desktopUI) appendChatMessage(chat *conversation, item agent.ChatItem) 
 
 // fileChips are a message's attached files as the transcript shows them, a
 // chip with each name; nil when there is none but pictures, shown apart.
-func fileChips(attached []agent.FileAttachment) *fyne.Container {
+func (ui *desktopUI) fileChips(attached []agent.FileAttachment) *fyne.Container {
 	var files []fyne.CanvasObject
 	for _, file := range attached {
 		if !file.Image { // a picture already shows above
-			files = append(files, surface(textLine(fitText(file.Name, 12.5, fyne.TextStyle{}, 220), 12.5, colText), colCode, colBorderSoft, 8, 6))
+			files = append(files, surface(ui.fileLabel(file, 220), colCode, colBorderSoft, 8, 6))
 		}
 	}
 	if len(files) == 0 {

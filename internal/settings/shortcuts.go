@@ -84,7 +84,7 @@ func Shortcuts() []Setting { return append([]Setting(nil), shortcuts...) }
 
 // reserved are the keys the text boxes keep for themselves.
 var reserved = map[string]string{
-	"Ctrl+A": "Select all", "Ctrl+C": "Copy", "Ctrl+Insert": "Copy", "Ctrl+V": "Paste", "Ctrl+X": "Cut",
+	"Ctrl+A": "Select all", "Ctrl+C": "Copy", "Ctrl+Insert": "Copy", "Ctrl+V": "Paste", "Ctrl+Shift+V": "Paste as text", "Ctrl+X": "Cut",
 	"Ctrl+Z": "Undo", "Ctrl+Y": "Redo", "Ctrl+Shift+Z": "Redo", "Ctrl+Enter": "Steer",
 }
 

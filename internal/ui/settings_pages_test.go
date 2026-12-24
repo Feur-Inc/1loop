@@ -5,9 +5,17 @@
 package ui
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"fyne.io/fyne/v2"
+
+	"1loop/internal/remoteapi"
 	registry "1loop/internal/settings"
 )
 
@@ -56,6 +64,43 @@ func TestEverySectionHasItsPage(t *testing.T) {
 		view.showNow(old)
 		if view.page != now {
 			t.Errorf("%s opens %s, want %s", old, view.page, now)
+		}
+	}
+}
+
+// A switch changed from the phone changes on the page open here, too.
+func TestChatsPageFollowsThePhone(t *testing.T) {
+	ui, _ := deleteTreeWindow(t)
+	ui.statePath = filepath.Join(t.TempDir(), "state.json")
+	server := &remoteServer{ui: ui, hub: remoteapi.NewEvents(ui.ctx)}
+	ui.settings()
+	ui.prefs.showNow(pageChats)
+	switches := func() (on int) {
+		var walk func(fyne.CanvasObject)
+		walk = func(object fyne.CanvasObject) {
+			switch object := object.(type) {
+			case *toggle:
+				if object.on {
+					on++
+				}
+			case *fyne.Container:
+				for _, child := range object.Objects {
+					walk(child)
+				}
+			}
+		}
+		walk(ui.prefs.column)
+		return on
+	}
+	for name, change := range map[string]http.HandlerFunc{"next steps": server.setWrapUp, "dynamic compaction": server.setDynamicCompaction} {
+		post := func(on bool) {
+			change(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(fmt.Sprintf(`{"enabled":%v}`, on))))
+		}
+		post(true)
+		with := switches()
+		post(false)
+		if without := switches(); without != with-1 || !ui.prefs.at(pageChats) {
+			t.Errorf("%s: %d switches on, then %d once the phone turned it off", name, with, without)
 		}
 	}
 }

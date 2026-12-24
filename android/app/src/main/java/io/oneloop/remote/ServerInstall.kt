@@ -32,6 +32,9 @@ private val serverInstallItems = listOf(
         "For Claude Code connections."),
 )
 
+/** Whether the server says it lacks a program 1loop can install there. */
+internal fun serverLacksPrograms(state: JSONObject) = serverInstallItems.any { state.has(it.field) && !state.optBoolean(it.field) }
+
 @Composable
 fun ColumnScope.ServerInstallSection(app: RemoteApp) {
     val scope = rememberCoroutineScope()
@@ -42,7 +45,9 @@ fun ColumnScope.ServerInstallSection(app: RemoteApp) {
         while (true) {
             state = try { app.extensionsCall("/api/state") } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
             val installs = state?.optJSONObject("installs")
-            if (serverInstallItems.none { installs?.optJSONObject(it.what)?.optBoolean("running") == true }) break
+            val running = serverInstallItems.any { installs?.optJSONObject(it.what)?.optBoolean("running") == true }
+            state?.let { app.serverInstalls = running || serverLacksPrograms(it) } // nothing left to install: the section goes
+            if (!running) break
             delay(1000)
         }
     }

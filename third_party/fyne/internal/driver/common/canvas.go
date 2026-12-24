@@ -63,6 +63,11 @@ func (c *Canvas) AddShortcut(shortcut fyne.Shortcut, handler func(shortcut fyne.
 	c.shortcut.AddShortcut(shortcut, handler)
 }
 
+// HasShortcut says whether the canvas has a handler for the shortcut (1loop).
+func (c *Canvas) HasShortcut(shortcut fyne.Shortcut) bool {
+	return c.shortcut.HasShortcut(shortcut)
+}
+
 func (c *Canvas) DrawDebugOverlay(obj fyne.CanvasObject, pos fyne.Position, size fyne.Size, clip *internal.ClipItem) {
 	switch obj.(type) {
 	case fyne.Widget:

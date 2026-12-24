@@ -45,9 +45,11 @@ import (
 
 // mdMedia is what a Markdown view needs to draw its images: relayout, once
 // a picture has loaded or changed height, lays its page out again (its
-// scroll), as Fyne only measures a container's objects when it is.
+// scroll), as Fyne only measures a container's objects when it is. open shows
+// a picture that was clicked.
 type mdMedia struct {
 	relayout func()
+	open     func(title string, img image.Image)
 	pending  bool
 }
 
@@ -165,6 +167,7 @@ func videoAddress(address string) bool {
 type remoteImage struct {
 	widget.BaseWidget
 	src     string
+	title   string  // its alt text
 	asked   float32 // the width its tag asks for, 0 for its own
 	media   *mdMedia
 	alt     *flowText
@@ -178,7 +181,7 @@ type remoteImage struct {
 func newRemoteImage(s span, size float32, media *mdMedia) *remoteImage {
 	label := s
 	label.media, label.video, label.mediaWidth = "", false, 0
-	view := &remoteImage{src: s.media, asked: s.mediaWidth, media: media, alt: newFlowText([]span{label}, size, colText)}
+	view := &remoteImage{src: s.media, title: strings.TrimSpace(s.text), asked: s.mediaWidth, media: media, alt: newFlowText([]span{label}, size, colText)}
 	view.picture = canvas.NewImageFromImage(nil)
 	view.picture.FillMode = canvas.ImageFillStretch
 	view.picture.ScaleMode = canvas.ImageScaleSmooth
@@ -192,6 +195,9 @@ func newRemoteImage(s span, size float32, media *mdMedia) *remoteImage {
 
 // show puts the loaded picture in place of the alt text.
 func (view *remoteImage) show(img image.Image) {
+	if img == nil { // it cannot load: the alt text stays
+		return
+	}
 	bounds := img.Bounds()
 	if bounds.Dx() == 0 || bounds.Dy() == 0 {
 		return
@@ -238,7 +244,26 @@ func fitPicture(natural fyne.Size, asked, width float32) fyne.Size {
 	return fyne.NewSize(w, w*natural.Height/natural.Width)
 }
 
-func (view *remoteImage) Tapped(*fyne.PointEvent) { openInBrowser(view.src) }
+// Tapped shows the picture in 1loop, once it has loaded if it has not yet;
+// only one that 1loop cannot load opens in the browser.
+func (view *remoteImage) Tapped(*fyne.PointEvent) {
+	open := view.media.open
+	parsed, err := url.Parse(view.src)
+	switch {
+	case open == nil || view.picture.Image == nil && (err != nil || !githubHosted(parsed)):
+		openInBrowser(view.src)
+	case view.picture.Image != nil:
+		open(view.title, view.picture.Image)
+	default:
+		loadRemoteImage(view.src, func(img image.Image) {
+			if img == nil {
+				openInBrowser(view.src)
+				return
+			}
+			open(view.title, img)
+		})
+	}
+}
 
 func (view *remoteImage) Cursor() desktop.Cursor { return desktop.PointerCursor }
 
@@ -349,8 +374,8 @@ var remoteImages = struct {
 }
 
 // loadRemoteImage calls show, on the UI thread, once the picture at address
-// has loaded: at once when it already has. It is never called when the
-// picture cannot load (the alt text stays).
+// has loaded: at once when it already has. It is given nil when the picture
+// cannot load, and is not called for an address that 1loop does not load.
 func loadRemoteImage(address string, show func(image.Image)) {
 	if parsed, err := url.Parse(address); err != nil || !githubHosted(parsed) {
 		return // other sites, http, data: and relative addresses stay links
@@ -395,7 +420,6 @@ func loadRemoteImage(address string, show func(image.Image)) {
 		cache.Unlock()
 		if err != nil {
 			platform.Devf("ui", "image not loaded: %s: %v", address, err)
-			return
 		}
 		deliver(func() {
 			for _, show := range waiters {

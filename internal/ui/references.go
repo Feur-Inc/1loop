@@ -13,15 +13,20 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image"
 	"image/color"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/core"
 	"1loop/internal/githubconnector"
@@ -352,9 +357,10 @@ func referenceView(ui *desktopUI, detail *gitrepo.Detail, refresh func()) fyne.C
 	}
 	open := newRow("Open on GitHub", nil, styleOutline, func() { openInBrowser(detail.URL) })
 	again := newRow("Refresh", nil, styleOutline, refresh)
+	about, _ := ui.readable(container.NewVBox(title, plainFlow(meta, 12.5, colMuted)))
 	header := padded(12, 8, 16, 16, container.NewVBox(
-		container.NewBorder(nil, nil, textLine(stateName(detail.State), 12.5, stateColor(detail.State)), container.NewHBox(again, open)),
-		ui.selectable(container.NewVBox(title, plainFlow(meta, 12.5, colMuted)))))
+		container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedHBoxLayout(8), textLine(stateName(detail.State), 12.5, stateColor(detail.State)), newRefNumber(ui, detail.Ref.Number)), container.NewHBox(again, open)),
+		about))
 
 	views := []struct {
 		name  string
@@ -362,8 +368,16 @@ func referenceView(ui *desktopUI, detail *gitrepo.Detail, refresh func()) fyne.C
 		build func() fyne.CanvasObject
 	}{{"Conversation", len(detail.Posts), func() fyne.CanvasObject {
 		media := &mdMedia{} // its images and videos (markdown_media.go)
-		scroll := newKineticVScroll(ui.selectable(conversationView(detail, media)))
+		page, layer := ui.readable(conversationView(detail, media))
+		scroll := newKineticVScroll(page)
 		media.relayout = scroll.Refresh
+		if layer != nil {
+			media.relayout = func() {
+				scroll.Refresh()
+				layer.changed() // what is clicked is where it now is
+			}
+			media.open = func(title string, img image.Image) { ui.openImage(title, img) }
+		}
 		return scroll
 	}}}
 	if detail.Pull {
@@ -372,7 +386,10 @@ func referenceView(ui *desktopUI, detail *gitrepo.Detail, refresh func()) fyne.C
 				name  string
 				count int
 				build func() fyne.CanvasObject
-			}{"Commits", len(detail.CommitList), func() fyne.CanvasObject { return newKineticVScroll(ui.selectable(commitsView(detail))) }},
+			}{"Commits", len(detail.CommitList), func() fyne.CanvasObject {
+				page, _ := ui.readable(commitsView(detail))
+				return newKineticVScroll(page)
+			}},
 			struct {
 				name  string
 				count int
@@ -402,6 +419,43 @@ func referenceView(ui *desktopUI, detail *gitrepo.Detail, refresh func()) fyne.C
 	}
 	rows[0].onTap()
 	return container.NewBorder(container.NewVBox(header, padded(0, 6, 12, 12, tabs)), nil, nil, nil, page)
+}
+
+// refNumber is an issue's or a pull request's number, #12: a click copies
+// 12, to use elsewhere, and says so above the pointer.
+type refNumber struct {
+	widget.BaseWidget
+	ui     *desktopUI
+	number int
+	label  *canvas.Text
+}
+
+func newRefNumber(ui *desktopUI, number int) *refNumber {
+	view := &refNumber{ui: ui, number: number, label: textLine("#"+strconv.Itoa(number), 12.5, colMuted)}
+	view.ExtendBaseWidget(view)
+	return view
+}
+
+func (view *refNumber) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(view.label)
+}
+
+func (view *refNumber) Tapped(e *fyne.PointEvent) {
+	fyne.CurrentApp().Clipboard().SetContent(strconv.Itoa(view.number))
+	if view.ui != nil && view.ui.tips != nil {
+		view.ui.tips.flash(e.AbsolutePosition, "Copied")
+	}
+}
+
+func (view *refNumber) Cursor() desktop.Cursor { return desktop.PointerCursor }
+
+func (view *refNumber) MouseIn(*desktop.MouseEvent)    { view.tint(colText) }
+func (view *refNumber) MouseMoved(*desktop.MouseEvent) {}
+func (view *refNumber) MouseOut()                      { view.tint(colMuted) }
+
+func (view *refNumber) tint(ink color.NRGBA) {
+	view.label.Color = ink
+	view.label.Refresh()
 }
 
 // stateColor is GitHub's meaning of each state, in 1loop's colours.

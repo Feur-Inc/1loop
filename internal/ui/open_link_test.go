@@ -3,11 +3,15 @@
 package ui
 
 import (
+	"context"
+	"image"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 
 	"1loop/internal/gitrepo"
@@ -61,5 +65,63 @@ func TestOpenOnGitHubOpensTheBrowser(t *testing.T) {
 	openLink(address)
 	if len(*panel) != 1 || len(*browser) != 0 {
 		t.Errorf("link in text: browser %q, side panel %q", *browser, *panel)
+	}
+}
+
+// A click on a picture of an issue or a pull request shows it in 1loop, in a
+// table too, where the layer that selects text hid it; the text around it
+// keeps the arrow.
+func TestReferencePicturesOpenInTheApp(t *testing.T) {
+	test.NewTempApp(t)
+	browser, _ := links(t)
+	withFetch(t, func(context.Context, string) (image.Image, error) {
+		return image.NewRGBA(image.Rect(0, 0, 200, 100)), nil
+	})
+	var opened []string
+	media := &mdMedia{open: func(title string, _ image.Image) { opened = append(opened, title) }}
+	shot := "https://github.com/user-attachments/assets/shot"
+	text := newMarkdownMediaView("Some text\n\n| Before | After |\n| - | - |\n| ![one]("+shot+"1) | ![two]("+shot+"2) |", media)
+	page, layer := (&desktopUI{}).readable(text.box)
+	window := test.NewTempWindow(t, page)
+	window.Resize(fyne.NewSize(700, 500))
+	var table *markdownTable
+	for _, object := range text.box.Objects {
+		if found, ok := object.(*markdownTable); ok {
+			table = found
+		}
+	}
+	waitFor(t, "the pictures", func() bool {
+		loaded := 0
+		table.eachPicture(func(picture *remoteImage) {
+			if picture.picture.Image != nil {
+				loaded++
+			}
+		})
+		return loaded == 2
+	})
+	page.Refresh()
+	layer.changed()
+	table.eachPicture(func(picture *remoteImage) {
+		at := table.Position().Add(picture.Position()).AddXY(10, 10)
+		tap := layer.below(at)
+		if tap == nil || tap.object != fyne.CanvasObject(picture) {
+			t.Fatalf("under %v: %+v, want the picture", at, tap)
+		}
+		tap.object.(fyne.Tappable).Tapped(&fyne.PointEvent{})
+	})
+	if !slices.Equal(opened, []string{"one", "two"}) || len(*browser) != 0 {
+		t.Errorf("opened %q, browser %q", opened, *browser)
+	}
+	if got := layer.Cursor(); got != desktop.DefaultCursor {
+		t.Errorf("cursor %v over the text", got)
+	}
+}
+
+// A click on the number copies it without its #.
+func TestReferenceNumberCopies(t *testing.T) {
+	test.NewTempApp(t)
+	newRefNumber(nil, 911).Tapped(&fyne.PointEvent{})
+	if got := fyne.CurrentApp().Clipboard().Content(); got != "911" {
+		t.Errorf("copied %q", got)
 	}
 }

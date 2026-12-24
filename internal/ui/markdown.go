@@ -505,6 +505,17 @@ func (table *markdownTable) selPieces() []selPiece {
 	return pieces
 }
 
+// eachPicture calls f for each picture of the cells.
+func (table *markdownTable) eachPicture(f func(*remoteImage)) {
+	for _, row := range table.pictures {
+		for _, pictures := range row {
+			for _, picture := range pictures {
+				f(picture)
+			}
+		}
+	}
+}
+
 // linkAt and Tapped pass on to the cell under the pointer.
 func (table *markdownTable) linkAt(at fyne.Position) string {
 	for _, row := range table.cells {
@@ -703,13 +714,7 @@ func (renderer *tableRenderer) Refresh() {
 			cell.Refresh()
 		}
 	}
-	for _, row := range renderer.table.pictures {
-		for _, pictures := range row {
-			for _, picture := range pictures {
-				picture.Refresh()
-			}
-		}
-	}
+	renderer.table.eachPicture(func(picture *remoteImage) { picture.Refresh() })
 }
 
 func (renderer *tableRenderer) Objects() []fyne.CanvasObject {
@@ -722,13 +727,7 @@ func (renderer *tableRenderer) Objects() []fyne.CanvasObject {
 			objects = append(objects, cell)
 		}
 	}
-	for _, row := range renderer.table.pictures {
-		for _, pictures := range row {
-			for _, picture := range pictures {
-				objects = append(objects, picture)
-			}
-		}
-	}
+	renderer.table.eachPicture(func(picture *remoteImage) { objects = append(objects, picture) })
 	return objects
 }
 

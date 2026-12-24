@@ -28,12 +28,22 @@ type State struct {
 	Records  map[string]bool `json:"records,omitempty"` // memory records the history still holds
 	Session  string          `json:"session,omitempty"` // Claude Code's session
 	SeenBy   string          `json:"seenBy,omitempty"`  // the model the history ran with
+	Waiting  []Waiting       `json:"waiting,omitempty"` // Loopy's own things to do when 1loop closed
 	// Memory is the facts of earlier versions, moved to the memory.
 	Memory []struct {
 		Text, Category string
 		Pinned         bool
 		Time           time.Time `json:"t"`
 	} `json:"memory,omitempty"`
+}
+
+// Waiting is a routine, a card's answer or an AutoLink's news that waited
+// for the run in progress.
+type Waiting struct {
+	Text    string `json:"text"` // for the model
+	Why     string `json:"why,omitempty"`
+	Routine string `json:"routine,omitempty"`
+	Link    string `json:"link,omitempty"`
 }
 
 // Store keeps the state in a file.

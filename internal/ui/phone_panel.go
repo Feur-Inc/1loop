@@ -95,7 +95,7 @@ func remoteTabOf(chat *conversation, tab panelTab) remoteapi.Tab {
 // Called on the UI thread, like the other panel lookups.
 func (server *remoteServer) panelChat(id string) *conversation {
 	if id == loopyChatID {
-		return server.ui.loopyHome.chat
+		return server.ui.loopyHome.chat.Load()
 	}
 	workspace, home := strings.CutPrefix(id, "home:")
 	if !home {

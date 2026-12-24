@@ -1267,7 +1267,7 @@ func (mode *loopyMode) syncBrowser() {
 	}
 	var view fyne.CanvasObject
 	var page *browser.Page
-	if chat := mode.ui.loopyHome.chat; chat != nil && mode.ui.panel != nil {
+	if chat := mode.ui.loopyHome.chat.Load(); chat != nil && mode.ui.panel != nil {
 		state := mode.ui.panel.stateOf(chat)
 		for i := len(state.tabs) - 1; i >= 0; i-- {
 			tab := state.tabs[i]

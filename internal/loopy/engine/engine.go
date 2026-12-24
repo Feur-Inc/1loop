@@ -86,6 +86,7 @@ type Engine struct {
 	generation uint64
 	run        *run
 	queue      []queued // own runs waiting: routines, answers
+	paused     bool     // stopped by the user: what waits goes on with the next thing asked
 	state      string
 	label      string
 	calling    string // the tool behind the state, "" for none
@@ -179,7 +180,9 @@ func Open(ctx context.Context, dir string, host Host) (*Engine, error) {
 	}
 	for i := range store.Messages { // a run cut by the end of 1loop
 		m := &store.Messages[i]
-		m.Pending = false
+		if m.Pending { // not read yet: it is answered now
+			e.queue = append(e.queue, queued{text: m.Text, message: m.ID})
+		}
 		if m.Card.Waiting() && (m.Card.Kind == "approval" || m.Card.Kind == "unlock" || m.Card.Kind == "chats" || m.Card.Kind == "signin" || m.Card.Kind == "secret") && m.Card.Task == "" {
 			m.Card.Answer, m.Card.Result = "Expired", "1loop closed before your answer. Ask again."
 		}
@@ -190,6 +193,10 @@ func Open(ctx context.Context, dir string, host Host) (*Engine, error) {
 			store.Tasks[i].Steps = append(store.Tasks[i].Steps, loopy.Step{Time: e.now(), Text: "1loop closed while it worked"})
 		}
 	}
+	for _, waiting := range store.Waiting {
+		e.queue = append(e.queue, queued{text: waiting.Text, why: waiting.Why, routine: waiting.Routine, link: waiting.Link})
+	}
+	store.Waiting = nil
 	old := store.State.Memory
 	store.State.Memory = nil
 	store.Unlock()
@@ -216,6 +223,16 @@ func (e *Engine) Close() {
 	e.mu.Unlock()
 	e.cancel()
 	e.wait.Wait()
+	e.mu.Lock()
+	e.store.Lock()
+	e.store.Waiting = nil
+	for _, q := range e.queue {
+		if q.message == "" { // the user's own are in the conversation, pending
+			e.store.Waiting = append(e.store.Waiting, loopy.Waiting{Text: q.text, Why: q.why, Routine: q.routine, Link: q.link})
+		}
+	}
+	e.store.Unlock()
+	e.mu.Unlock()
 	e.memory.Save()
 	e.store.Save()
 	e.folder.root.Close()
@@ -225,7 +242,7 @@ func (e *Engine) Close() {
 func (e *Engine) Busy() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.run != nil || len(e.queue) > 0 || e.learning
+	return e.run != nil || len(e.queue) > 0 && !e.paused || e.learning
 }
 
 // Wakes says whether Loopy must stay awake to do what it was given: a
@@ -550,17 +567,20 @@ func (e *Engine) Send(text string, files []string) (loopy.Message, error) {
 		}
 	}
 	e.mu.Lock()
-	if e.closed {
+	if e.closing() {
 		e.mu.Unlock()
 		return loopy.Message{}, errors.New("1loop is closing")
 	}
 	running := e.run
+	// It waits behind what runs, and behind a message kept from the last time
+	// 1loop closed that has not started yet.
+	waits := running != nil || len(e.queue) > 0 && e.queue[0].message != ""
 	// A run of Loopy's own (or one already stopping) does not absorb new
 	// user messages as steer: they queue for the next turn instead.
 	steer := running != nil && running.why == "" && !running.stopped
 	e.mu.Unlock()
 	e.closeAnsweredInChat()
-	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: running != nil})
+	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: waits})
 	if steer {
 		e.mu.Lock()
 		if e.run == running && !running.stopped {
@@ -586,14 +606,19 @@ func (e *Engine) enqueue(q queued, first bool) {
 	} else {
 		e.queue = append(e.queue, q)
 	}
+	e.paused = false
 	e.mu.Unlock()
 	e.next()
 }
 
+// closing says whether 1loop closes: it ends the context it gave before it
+// calls Close, and what waits then is for the next start. Under e.mu.
+func (e *Engine) closing() bool { return e.closed || e.ctx.Err() != nil }
+
 // next starts the first thing queued, when nothing runs.
 func (e *Engine) next() {
 	e.mu.Lock()
-	if e.run != nil || len(e.queue) == 0 || e.closed {
+	if e.run != nil || len(e.queue) == 0 || e.paused || e.closing() {
 		e.mu.Unlock()
 		return
 	}
@@ -612,8 +637,10 @@ func (e *Engine) next() {
 	}()
 }
 
-// Stop ends what Loopy does, including any queued messages waiting behind
-// the current run so nothing auto-starts after Stopped.
+// Stop ends what Loopy does, and the messages waiting behind it, so nothing
+// starts by itself after Stopped. A routine or a card's answer that waits is
+// kept: nothing on screen says it would be lost. It goes on after the next
+// thing Loopy is asked, or has to do.
 func (e *Engine) Stop() {
 	var dropped []string
 	e.mu.Lock()
@@ -621,12 +648,15 @@ func (e *Engine) Stop() {
 	if r != nil {
 		r.stopped = true
 	}
+	var kept []queued
 	for _, q := range e.queue {
 		if q.message != "" {
 			dropped = append(dropped, q.message)
+		} else {
+			kept = append(kept, q)
 		}
 	}
-	e.queue = nil
+	e.queue, e.paused = kept, true
 	e.mu.Unlock()
 	for _, id := range dropped {
 		e.update(id, func(m *loopy.Message) { m.Pending = false })
@@ -688,9 +718,6 @@ func (e *Engine) work(ctx context.Context, r *run, q queued) {
 	}
 
 	content := q.text
-	if cfg.Provider == "claudecode" && session == "" || cfg.Provider == "claudecode" && seenBy != model {
-		content = recent(history) + content // a new session has seen none of it
-	}
 	if len(files) > 0 {
 		content += "\n\n[Files they sent, in your folder: " + strings.Join(files, ", ") + "]"
 	}
@@ -747,23 +774,6 @@ func plainHistory(history []agent.Message) []agent.Message {
 		}
 	}
 	return out
-}
-
-// recent is the end of the conversation, for a session that starts.
-func recent(history []agent.Message) string {
-	said := plainHistory(history)
-	var b strings.Builder
-	for _, m := range said[max(0, len(said)-16):] {
-		who := "You"
-		if m.Role == "user" {
-			who = "User"
-		}
-		b.WriteString(who + ": " + firstWords(m.Content, 120) + "\n")
-	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return "[The end of your conversation so far]\n" + b.String() + "[Their new message]\n"
 }
 
 // takeSteer are the messages sent while Loopy worked.
@@ -1124,7 +1134,7 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 	e.mu.Lock()
 	cleared := e.generation != r.gen
 	if !cleared {
-		if stopped {
+		if r.stopped { // not when 1loop closes: they wait for the next start
 			droppedSteer = r.steer
 			r.steer = nil
 		} else {
@@ -1259,7 +1269,7 @@ func (e *Engine) Clear() {
 		r.steer = nil
 		e.run = nil
 	}
-	e.queue = nil
+	e.queue, e.paused = nil, false
 	e.used = 0
 	if e.settle != nil {
 		e.settle.Stop()

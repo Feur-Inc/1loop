@@ -105,7 +105,7 @@ func TestLimitsByAccount(t *testing.T) {
 	if len(accounts) != 3 || accounts[0].name != "Claude Code" || len(accounts[0].windows) != 2 || accounts[2].name != "Subscription" {
 		t.Fatalf("accounts %+v", accounts)
 	}
-	if limitsSection(nil, "", nil) != nil {
+	if limitsSection(nil, "", nil, nil) != nil {
 		t.Fatal("a section without limits")
 	}
 	test.NewApp()
@@ -133,7 +133,7 @@ func TestLimitsByAccount(t *testing.T) {
 				}
 			}
 		}
-		walk(limitsSection(limits, chosen, func(string) {}))
+		walk(limitsSection(limits, chosen, nil, func(string) {}))
 		if tabs != 3 || len(selected) != 1 || selected[0] != want {
 			t.Errorf("%s chosen: %d tabs, selected %v, want %s", chosen, tabs, selected, want)
 		}

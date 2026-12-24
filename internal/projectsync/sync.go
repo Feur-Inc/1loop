@@ -353,6 +353,9 @@ type Plan struct {
 	Bytes         int64             `json:"bytes"`
 	SourceHashes  map[string]string `json:"sourceHashes,omitempty"`
 	TargetHashes  map[string]string `json:"targetHashes,omitempty"`
+	// RefBases are the hashes, after the previous copy, of the Git branches
+	// and tags that now differ (settleRefs).
+	RefBases map[string]string `json:"refBases,omitempty"`
 }
 
 func (plan Plan) Empty() bool {
@@ -434,6 +437,14 @@ func MakePlan(source, target Manifest, base Base) Plan {
 			plan.TargetHashes[p] = target.Files[p].Hash
 		}
 	}
+	for p, hash := range base.Files {
+		if name, ok := strings.CutPrefix(p, ".git/"); ok && branchOrTag(name) && (source.Files[p].Hash != hash || target.Files[p].Hash != hash) {
+			if plan.RefBases == nil {
+				plan.RefBases = map[string]string{}
+			}
+			plan.RefBases[p] = hash
+		}
+	}
 	return plan
 }
 
@@ -501,12 +512,15 @@ type header struct {
 	ChatConflicts []string          `json:"chatConflicts"`
 	SourceHashes  map[string]string `json:"sourceHashes,omitempty"`
 	TargetHashes  map[string]string `json:"targetHashes,omitempty"`
+	RefBases      map[string]string `json:"refBases,omitempty"`   // the plan's
+	PackedRefs    map[string]string `json:"packedRefs,omitempty"` // the source's branches and tags that are only in packed-refs
 }
 
 // Export writes the plan's files and chats as an archive.
 func Export(w io.Writer, root, from string, plan Plan, chats []Chat) error {
 	archive := tar.NewWriter(w)
-	head, _ := json.Marshal(header{From: from, Conflicts: plan.Conflicts, Delete: plan.Delete, ChatConflicts: plan.ChatConflicts, SourceHashes: plan.SourceHashes, TargetHashes: plan.TargetHashes})
+	head, _ := json.Marshal(header{From: from, Conflicts: plan.Conflicts, Delete: plan.Delete, ChatConflicts: plan.ChatConflicts, SourceHashes: plan.SourceHashes, TargetHashes: plan.TargetHashes,
+		RefBases: plan.RefBases, PackedRefs: readRefs(root).onlyPacked()})
 	if err := writeEntry(archive, "sync.json", 0600, head); err != nil {
 		return err
 	}
@@ -599,7 +613,7 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 	conflicts := map[string]bool{}
 	var chatBytes int64
 	missing, index := committedOnly(root), false
-	var packed []byte
+	refs, packedConflict := readRefs(root), false
 	pruneTrash(trash, time.Now())
 	stamp := time.Now().Format("2006-01-02 15.04.05") + "-" + core.Identifier()[:8]
 	for {
@@ -658,11 +672,7 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 				}
 				if conflicts[relative] {
 					if _, err := os.Lstat(target); err == nil && strings.HasPrefix(relative, ".git/") {
-						if relative == ".git/packed-refs" {
-							if packed, err = os.ReadFile(target); err != nil {
-								return err
-							}
-						}
+						packedConflict = packedConflict || relative == ".git/packed-refs"
 						branch, err := setAsideGit(root, trash, relative, head.From, stamp)
 						if err != nil {
 							return err
@@ -714,14 +724,12 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 	if !seenHeader {
 		return result, fmt.Errorf("missing copy manifest")
 	}
-	if packed != nil {
-		kept, err := keepPackedRefs(root, packed, head.From, stamp)
-		for _, branch := range kept {
-			result.Conflicts = append(result.Conflicts, "Git "+branch)
-		}
-		if err != nil {
-			return result, err
-		}
+	kept, err := settleRefs(root, refs, head, packedConflict, stamp)
+	for _, branch := range kept {
+		result.Conflicts = append(result.Conflicts, "Git "+branch)
+	}
+	if err != nil {
+		return result, err
 	}
 	if index {
 		restoreCommitted(root, missing)

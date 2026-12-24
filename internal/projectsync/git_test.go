@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"1loop/internal/remoteapi"
 )
 
 func runGit(t *testing.T, root string, args ...string) string {
@@ -149,12 +151,12 @@ func TestCopyExecutableBit(t *testing.T) {
 	}
 }
 
-// A plan and a checkpoint name every file: over 1 MiB for a large project.
+// A plan and a checkpoint name every file: over 2 MiB for a large project.
 func TestCopyLargeProject(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	desktop, phone := newEngine(t, "Desktop"), newEngine(t, "Phone")
 	folder := strings.Repeat("a_long_folder_name/", 12)
-	for i := range 4000 {
+	for i := range 6000 {
 		write(t, desktop.root, fmt.Sprintf("%sfile_%05d.go", folder, i), "x")
 	}
 	manifest, export, importing := phone.Local.Routes()
@@ -163,17 +165,17 @@ func TestCopyLargeProject(t *testing.T) {
 	mux.HandleFunc("POST /api/sync/export", export)
 	mux.HandleFunc("POST /api/sync/import", importing)
 	mux.HandleFunc("/api/sync/base", phone.Local.BaseRoute)
-	server := httptest.NewTLSServer(mux)
+	server := httptest.NewTLSServer(remoteapi.Harden(mux)) // with the limits a real target has
 	defer server.Close()
 	sum := sha256.Sum256(server.Certificate().Raw)
 	peer := &Peer{URL: server.URL, Token: "t", Fingerprint: hex.EncodeToString(sum[:])}
 	report := copyProject(t, desktop, peer, &BaseStore{Path: filepath.Join(t.TempDir(), "a.json")})
-	if body, _ := json.Marshal(report.Plan); len(body) < 1<<20 {
+	if body, _ := json.Marshal(report.Plan); len(body) <= remoteapi.MaxBody {
 		t.Fatalf("the plan is only %d bytes: this test proves nothing", len(body))
 	}
 	back := newEngine(t, "Laptop")
 	report = copyProject(t, peer, back, &BaseStore{Path: filepath.Join(t.TempDir(), "b.json")})
-	if report.Result.Files != 4000 {
+	if report.Result.Files != 6000 {
 		t.Fatalf("%d files came back", report.Result.Files)
 	}
 }
@@ -187,5 +189,83 @@ func TestPruneTrash(t *testing.T) {
 	entries, _ := os.ReadDir(trash)
 	if len(entries) != 2 || strings.HasSuffix(entries[0].Name(), "-old") {
 		t.Fatalf("left: %v", entries)
+	}
+}
+
+// Each side packs its refs when it likes: whichever file a branch is in, only
+// the side that moved it counts, and commits of both sides stay on a branch.
+func TestCopyBranchesPackedOnOneSide(t *testing.T) {
+	commit := func(name string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			write(t, root, name+".txt", name)
+			runGit(t, root, "add", name+".txt")
+			runGit(t, root, "commit", "-q", "-m", name)
+		}
+	}
+	pack := func(t *testing.T, root string) { runGit(t, root, "pack-refs", "--all") }
+	amend := func(t *testing.T, root string) { runGit(t, root, "commit", "-q", "--amend", "-m", "amended") }
+	// A commit over a packed branch, then a rewrite of packed-refs, which
+	// keeps the branch as it was before the commit.
+	stale := func(name string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			commit(name+"0")(t, root)
+			runGit(t, root, "branch", "gone-"+name)
+			pack(t, root)
+			commit(name)(t, root)
+			runGit(t, root, "branch", "-D", "gone-"+name)
+		}
+	}
+	type steps []func(*testing.T, string)
+	for _, c := range []struct {
+		name           string
+		desktop, phone steps  // the source's, the target's
+		main           string // whose
+		aside          bool   // the target's commit goes to a branch of its own
+	}{
+		{"both moved, stale entries", steps{stale("d")}, steps{stale("p")}, "desktop", true},
+		{"both moved, target packed", steps{commit("d")}, steps{commit("p"), pack}, "desktop", true},
+		{"both moved, source packed", steps{commit("d"), pack}, steps{commit("p")}, "desktop", true},
+		{"both moved, target amended and packed", steps{commit("d")}, steps{amend, pack}, "desktop", true},
+		{"source moved, target packed", steps{commit("d")}, steps{pack}, "desktop", false},
+		{"source amended, target packed", steps{amend}, steps{pack}, "desktop", false},
+		{"source moved and packed", steps{commit("d"), pack}, nil, "desktop", false},
+		{"target moved, source packed", steps{pack}, steps{commit("p")}, "phone", false},
+		{"target amended, source packed", steps{pack}, steps{amend}, "phone", false},
+		{"target moved and packed", nil, steps{commit("p"), pack}, "phone", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			desktop, phone, bases := gitProject(t)
+			copyProject(t, desktop, phone, bases)
+			for _, do := range c.desktop {
+				do(t, desktop.root)
+			}
+			for _, do := range c.phone {
+				do(t, phone.root)
+			}
+			mains := map[string]string{"desktop": runGit(t, desktop.root, "rev-parse", "main"), "phone": runGit(t, phone.root, "rev-parse", "main")}
+			report := copyProject(t, desktop, phone, bases)
+			if got := runGit(t, phone.root, "rev-parse", "main"); got != mains[c.main] {
+				t.Errorf("main = %s, want the %s's: %v", got, c.main, mains)
+			}
+			var aside []string
+			for _, conflict := range report.Result.Conflicts {
+				if strings.HasPrefix(conflict, "Git heads/") {
+					aside = append(aside, conflict)
+				}
+			}
+			branches := runGit(t, phone.root, "branch", "--contains", mains["phone"])
+			if c.aside && (len(aside) != 1 || !strings.Contains(branches, "main-before-copy-from-desktop-")) {
+				t.Errorf("the target's commit is on %q, told %q", branches, aside)
+			}
+			if !c.aside && len(aside) > 0 {
+				t.Errorf("a conflict where only one side moved: %q", aside)
+			}
+			if again := copyProject(t, desktop, phone, bases); len(again.Result.Conflicts) > 0 {
+				t.Errorf("copied again: %q", again.Result.Conflicts)
+			}
+			if got := runGit(t, phone.root, "rev-parse", "main"); got != mains[c.main] {
+				t.Errorf("copied again: main = %s", got)
+			}
+		})
 	}
 }

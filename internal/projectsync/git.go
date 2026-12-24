@@ -8,10 +8,16 @@ package projectsync
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -131,39 +137,145 @@ func packedRefs(data []byte) map[string]string {
 	return refs
 }
 
-// keepPackedRefs gives back the branches and tags only the target's
-// packed-refs had: under their name when it is free, else as refConflict.
-func keepPackedRefs(root string, old []byte, from, stamp string) ([]string, error) {
-	data, err := os.ReadFile(filepath.Join(root, ".git", "packed-refs"))
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
+// gitRefs are a repository's branches and tags ("refs/heads/main") by where
+// they are written. The loose one counts: Git leaves the packed one as it was.
+type gitRefs struct{ loose, packed map[string]string }
+
+func isHash(text string) bool {
+	return (len(text) == 40 || len(text) == 64) && strings.Trim(text, "0123456789abcdef") == ""
+}
+
+func branchOrTag(name string) bool {
+	return path.Clean(name) == name && (strings.HasPrefix(name, "refs/heads/") || strings.HasPrefix(name, "refs/tags/"))
+}
+
+func readRefs(root string) gitRefs {
+	refs := gitRefs{map[string]string{}, map[string]string{}}
+	git := filepath.Join(root, ".git")
+	for _, kind := range []string{"heads", "tags"} {
+		filepath.WalkDir(filepath.Join(git, "refs", kind), func(full string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.Type().IsRegular() {
+				return nil
+			}
+			data, err := os.ReadFile(full)
+			if hash := strings.TrimSpace(string(data)); err == nil && isHash(hash) {
+				name, _ := filepath.Rel(git, full)
+				refs.loose[filepath.ToSlash(name)] = hash
+			}
+			return nil
+		})
 	}
-	fresh := packedRefs(data)
+	if data, err := os.ReadFile(filepath.Join(git, "packed-refs")); err == nil {
+		for name, hash := range packedRefs(data) {
+			if branchOrTag(name) && isHash(hash) {
+				refs.packed[name] = hash
+			}
+		}
+	}
+	return refs
+}
+
+// onlyPacked are the refs no file of their own holds: a copy of the
+// repository's files does not name them.
+func (refs gitRefs) onlyPacked() map[string]string {
+	only := map[string]string{}
+	for name, hash := range refs.packed {
+		if _, loose := refs.loose[name]; !loose {
+			only[name] = hash
+		}
+	}
+	return only
+}
+
+// isAncestor says whether a commit is part of another's history; known is
+// false when Git cannot tell.
+func isAncestor(root, commit, of string) (yes, known bool) {
+	err := exec.Command("git", "-C", root, "merge-base", "--is-ancestor", commit, of).Run()
+	var exit *exec.ExitError
+	return err == nil, err == nil || errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+// settleRefs ends the copy of a repository. Each side packs its refs when it
+// likes, so a branch may be a file on one side and a line of packed-refs on
+// the other, which comparing files does not see. had is what the target had
+// before the copy. As for files, what only one side moved is its version, and
+// what both moved is the source's, with the target's under refConflict's
+// name. It returns the branches and tags written for the target.
+func settleRefs(root string, had gitRefs, head header, packedConflict bool, stamp string) ([]string, error) {
+	now, suffix := readRefs(root), refSuffix(head.From, stamp)
 	var kept []string
-	for name, hash := range packedRefs(old) {
-		if fresh[name] == hash || path.Clean(name) != name || !strings.HasPrefix(name, "refs/heads/") && !strings.HasPrefix(name, "refs/tags/") {
+	// moved compares a ref with what both sides had after the previous copy.
+	moved := func(name, hash string) (yes, known bool) {
+		base, known := head.RefBases[".git/"+name]
+		sum := sha256.Sum256([]byte(hash + "\n"))
+		return base != hex.EncodeToString(sum[:]), known
+	}
+	keep := func(name, hash string) error {
+		full, err := inside(root, ".git/"+name)
+		if err != nil {
+			return err
+		}
+		kept = append(kept, strings.TrimPrefix(name, "refs/"))
+		return writeFile(full, strings.NewReader(hash+"\n"), 0644)
+	}
+	aside := func(name string) string { return strings.TrimPrefix(refConflict(".git/"+name, suffix), ".git/") }
+
+	// The target's refs that were only packed: the source's packed-refs, or
+	// a file of its own, may have taken their place. One the target also had
+	// as a file was out of date, and is not its version.
+	mine := had.onlyPacked()
+	for _, name := range slices.Sorted(maps.Keys(mine)) {
+		hash := mine[name]
+		current, loose := now.loose[name]
+		if !loose {
+			current = now.packed[name]
+		}
+		if current == hash || !loose && !packedConflict { // or only the source changed packed-refs
 			continue
 		}
-		relative := ".git/" + name
-		full, err := inside(root, relative)
+		if yes, known := moved(name, hash); known && !yes {
+			continue
+		}
+		if current == "" {
+			if err := keep(name, hash); err != nil {
+				return kept, err
+			}
+			continue
+		}
+		if yes, _ := isAncestor(root, hash, current); yes {
+			continue
+		}
+		if err := keep(aside(name), hash); err != nil {
+			return kept, err
+		}
+	}
+
+	// The source's refs that are only packed, where a file the target kept
+	// hides them.
+	for _, name := range slices.Sorted(maps.Keys(head.PackedRefs)) {
+		hash := head.PackedRefs[name]
+		current, loose := now.loose[name]
+		if !loose || !branchOrTag(name) || !isHash(hash) || current == hash || had.loose[name] != current || now.packed[name] != hash || had.packed[name] == hash {
+			continue
+		}
+		if yes, known := moved(name, hash); known && !yes {
+			continue
+		}
+		if ahead, known := isAncestor(root, hash, current); ahead || !known {
+			continue
+		}
+		if behind, _ := isAncestor(root, current, hash); !behind {
+			if err := keep(aside(name), current); err != nil {
+				return kept, err
+			}
+		}
+		full, err := inside(root, ".git/"+name)
 		if err != nil {
 			return kept, err
 		}
-		if loose, err := os.ReadFile(full); err == nil {
-			if strings.TrimSpace(string(loose)) == hash {
-				continue
-			}
-			relative = refConflict(relative, refSuffix(from, stamp))
-		} else if fresh[name] != "" {
-			relative = refConflict(relative, refSuffix(from, stamp))
-		}
-		if full, err = inside(root, relative); err != nil {
+		if err := os.Remove(full); err != nil {
 			return kept, err
 		}
-		if err := writeFile(full, strings.NewReader(hash+"\n"), 0644); err != nil {
-			return kept, err
-		}
-		kept = append(kept, strings.TrimPrefix(relative, ".git/refs/"))
 	}
 	return kept, nil
 }

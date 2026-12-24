@@ -67,7 +67,11 @@ type acpConn struct {
 	respMu sync.Mutex
 	resps  map[string]chan acpMessage
 
-	updates   chan acpMessage
+	// The notifications not handled yet, in order, however many: one left out
+	// is a hole in the answer. wake holds one signal while there are some.
+	updateMu  sync.Mutex
+	updates   []acpMessage
+	wake      chan struct{}
 	requests  chan acpMessage
 	quit      chan struct{}
 	quitOnce  sync.Once
@@ -90,7 +94,7 @@ func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
 		cmd:      cmd,
 		stdin:    stdin,
 		resps:    map[string]chan acpMessage{},
-		updates:  make(chan acpMessage, 256),
+		wake:     make(chan struct{}, 1),
 		requests: make(chan acpMessage, 32),
 		quit:     make(chan struct{}),
 		readDone: make(chan struct{}),
@@ -145,19 +149,12 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 			// Agent -> Client notification (e.g. session/update). Never block
 			// readLoop while nobody is draining updates (e.g. during initialize,
 			// session/resume, or shutdown) or RPC responses behind it deadlock.
+			c.updateMu.Lock()
+			c.updates = append(c.updates, msg)
+			c.updateMu.Unlock()
 			select {
-			case c.updates <- msg:
-			case <-c.quit:
+			case c.wake <- struct{}{}:
 			default:
-				select {
-				case <-c.updates:
-				default:
-				}
-				select {
-				case c.updates <- msg:
-				case <-c.quit:
-				default:
-				}
 			}
 		case len(msg.ID) > 0:
 			// Response to a Client -> Agent request.
@@ -184,6 +181,15 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		delete(c.resps, k)
 	}
 	c.respMu.Unlock()
+}
+
+// takeUpdates returns the notifications received since the last call.
+func (c *acpConn) takeUpdates() []acpMessage {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+	taken := c.updates
+	c.updates = nil
+	return taken
 }
 
 func (c *acpConn) writeJSON(v any) error {
@@ -902,6 +908,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		text.Reset()
 	}
+	// However the turn ends (Stop, an error, a limit), the text already shown
+	// is part of the conversation. It does not make the turn an answered one.
+	defer func() {
+		was := answered
+		flushText()
+		answered = was
+	}()
 	recordTool := func(p *pendingCall) {
 		call := ToolCall{ID: p.outcome.ID, Type: "function"}
 		call.Function.Name, call.Function.Arguments = p.outcome.Name, p.outcome.Args
@@ -1202,20 +1215,16 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			return ctx.Err()
 		case <-steerTick.C:
 			pollSteer()
-		case upd := <-conn.updates:
-			handleUpdate(upd.Params)
+		case <-conn.wake:
+			for _, upd := range conn.takeUpdates() {
+				handleUpdate(upd.Params)
+			}
 		case req := <-conn.requests:
 			handleRequest(req)
 		case res := <-promptCh:
 			// Drain any updates already queued before processing end of turn.
-		drain:
-			for {
-				select {
-				case upd := <-conn.updates:
-					handleUpdate(upd.Params)
-				default:
-					break drain
-				}
+			for _, upd := range conn.takeUpdates() {
+				handleUpdate(upd.Params)
 			}
 			inFlight--
 			if res.err != nil {
@@ -1411,20 +1420,16 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
 			return "", ctx.Err()
-		case upd := <-conn.updates:
-			collect(upd.Params)
+		case <-conn.wake:
+			for _, upd := range conn.takeUpdates() {
+				collect(upd.Params)
+			}
 		case req := <-conn.requests:
 			// Plan mode should not ask to run tools; deny any unexpected request.
 			conn.reply(req.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 		case perr := <-done:
-		drain:
-			for {
-				select {
-				case upd := <-conn.updates:
-					collect(upd.Params)
-				default:
-					break drain
-				}
+			for _, upd := range conn.takeUpdates() {
+				collect(upd.Params)
 			}
 			if perr != nil {
 				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(perr.Error(), 300))

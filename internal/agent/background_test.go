@@ -78,7 +78,7 @@ func TestBackgroundTasks(t *testing.T) {
 	}
 	select {
 	case wake := <-woken:
-		if !strings.Contains(wake.Content, "Background task 2 was stopped by the user") {
+		if !strings.Contains(wake.Content, "Background task 2 was stopped, as you asked") {
 			t.Fatalf("stopped wake: %q", wake.Content)
 		}
 	case <-time.After(5 * time.Second):

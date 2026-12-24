@@ -418,7 +418,11 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		ui.place(view.box)
 	case "error":
 		if item.Flag != nil {
-			ui.place(ui.flagCard(chat, index))
+			card := ui.flagCard(chat, index)
+			if at := userItemBefore(chat, index); at >= 0 { // back to the answer another model gave
+				card = container.NewVBox(card, container.NewHBox(ui.versionControls(chat, chat.Items[at].ID+":reply")))
+			}
+			ui.place(card)
 			return
 		}
 		ink := colDanger

@@ -112,26 +112,50 @@ func (spec *flagButtonsLayout) Layout(o []fyne.CanvasObject, size fyne.Size) {
 }
 
 // serverModel is the label of a server's model that runs the Claude model id
-// with the open chat's account, "" when it offers none.
-func (remote *remoteDesktop) serverModel(id string) string {
+// with a chat's account, "" when it offers none.
+func (remote *remoteDesktop) serverModel(chat *conversation, id string) string {
+	// The chat's model as last heard: an opened chat waits for the server's.
+	shown := chat.Config.Model
+	if remote.current == chat.serverID && remote.meta.Model != "" {
+		shown = remote.meta.Model
+	}
 	account := ""
 	for _, model := range remote.models {
-		if model.Label == remote.meta.Model {
+		if model.Label == shown {
 			account = model.Account
 		}
 	}
-	for _, model := range remote.models {
-		if (account == "" || model.Account == account) && (model.ID == id || strings.Contains(model.Name, agent.ModelName(id)) && agent.ModelName(id) != id) {
-			return model.Label
+	if account == "" { // a model its list does not have: its one Claude Code account, if so
+		for _, other := range remote.accounts {
+			if other.Provider != "claudecode" {
+				continue
+			}
+			if account != "" {
+				return ""
+			}
+			account = other.ID
 		}
 	}
-	return ""
+	label := ""
+	for _, model := range remote.models {
+		if account == "" || model.Account != account || model.ID == "default" {
+			continue
+		}
+		if model.ID == id {
+			return model.Label
+		}
+		// An alias ("opus") says which version it is only in its name.
+		if name, _, _ := strings.Cut(model.Name, " · "); label == "" && strings.TrimPrefix(name, "Claude ") == agent.ModelName(id) {
+			label = model.Label
+		}
+	}
+	return label
 }
 
 // canUseModel tells whether the chat can go on with the Claude model id:
 // Claude Code takes any model's full ID here, a server one of its list.
 func (ui *desktopUI) canUseModel(chat *conversation, id string) bool {
-	return chat.server == nil || chat.server.serverModel(id) != ""
+	return chat.server == nil || chat.server.serverModel(chat, id) != ""
 }
 
 // setChatModel gives a chat the Claude model id, by its place in the
@@ -160,7 +184,12 @@ func (ui *desktopUI) setChatModel(chat *conversation, id string) {
 // retryWithModel answers the flagged message again with another model.
 func (ui *desktopUI) retryWithModel(chat *conversation, index int, id string) {
 	if remote := chat.server; remote != nil {
-		remote.act("/api/model", map[string]string{"chat": chat.serverID, "label": remote.serverModel(id)}, remoteAction{key: "model:label:" + chat.serverID, title: "Model", done: func(err error) {
+		label := remote.serverModel(chat, id)
+		if label == "" { // gone since the card was drawn
+			ui.notice("Model", "The server no longer offers "+agent.ModelName(id)+" with this chat's account.")
+			return
+		}
+		remote.act("/api/model", map[string]string{"chat": chat.serverID, "label": label}, remoteAction{key: "model:label:" + chat.serverID, title: "Model", done: func(err error) {
 			if err != nil {
 				ui.notice("Model", err.Error())
 				return

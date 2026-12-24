@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +75,22 @@ func TestSubagentFlagKeepsTheTurn(t *testing.T) {
     printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s-flag"}'`)
 	if err != nil || deltas != "done" {
 		t.Fatalf("answer %q, error %v", deltas, err)
+	}
+}
+
+// Nor is it the reason of a turn that failed on something else later.
+func TestSubagentFlagIsNotALaterError(t *testing.T) {
+	_, _, err := runFlagged(t, `    printf '%s\n' '{"type":"system","subtype":"model_refusal_no_fallback","original_model":"claude-opus-5","api_refusal_category":"bio","content":"x"}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"API Error: 500 Internal server error","session_id":"s-flag"}'`)
+	var flagged *FlaggedError
+	if err == nil || errors.As(err, &flagged) || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("error %#v", err)
+	}
+	// Without words, the refusal is all there is to tell.
+	_, _, err = runFlagged(t, `    printf '%s\n' '{"type":"system","subtype":"model_refusal_no_fallback","original_model":"claude-opus-5","api_refusal_category":"bio","content":"x"}'
+    printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s-flag"}'`)
+	if !errors.As(err, &flagged) {
+		t.Fatalf("error %#v", err)
 	}
 }
 

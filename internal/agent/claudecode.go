@@ -1411,8 +1411,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				}
 			}
 			flag, refused := flaggedAnswer(claudeEventValue.Result)
-			if !claudeEventValue.IsError {
-				flagged = nil // a subagent's: the turn itself was answered
+			if !claudeEventValue.IsError || !refused && claudeEventValue.Result != "" {
+				flagged = nil // a subagent's: the turn was answered, or failed on something else
 			} else if refused && flagged == nil {
 				flagged = &flag
 			}

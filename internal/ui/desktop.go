@@ -184,6 +184,7 @@ type desktopUI struct {
 	editor          *promptEditor // the message box as a tall editor (prompt_editor.go)
 	prompt          *chatEntry
 	attach          *tapRow
+	dictation       *dictation // the composer's microphone (dictation.go)
 	attachRow       *fyne.Container
 	attachTray      fyne.CanvasObject // attachRow with its margins, hidden when empty
 	attachments     []core.ImagePart
@@ -313,6 +314,7 @@ type desktopApp struct {
 	keysLoading      bool            // the saved keys are still being read
 	vault            *keyVault
 	connectionsList  []agent.Connection
+	dictating        *dictation // the prompt whose microphone is open, nil when none
 	choices          map[string]agent.ModelChoice
 	modelUnavailable map[string]string // model catalog problems, displayed inside the selector
 	accountLimits    map[string]agent.AccountLimits
@@ -1067,8 +1069,14 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	ui.prompt = newChatEntry()
 	ui.prompt.placeholders = promptPlaceholders
 	ui.prompt.SetPlaceHolder(ui.prompt.placeholders[0])
-	ui.prompt.send = ui.submit
-	ui.prompt.steer = ui.steerNow
+	ui.dictation = newDictation(ui, ui.prompt, func() {
+		if ui.controls != nil {
+			ui.controls.Refresh()
+		}
+	})
+	submit := ui.dictation.before(ui.submit)
+	ui.prompt.send = submit
+	ui.prompt.steer = ui.dictation.before(ui.steerNow)
 	// The message being typed will go to the model: open the connection now.
 	ui.prompt.typing = func() {
 		if ui.server == nil {
@@ -1077,6 +1085,10 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 		ui.updateCommandMenu()
 	}
 	ui.prompt.escape = func() {
+		if ui.dictation.active() {
+			ui.dictation.drop()
+			return
+		}
 		if ui.editor.open {
 			ui.editor.close()
 			return
@@ -1111,7 +1123,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 		}
 		ui.modelMenu()
 	}
-	ui.send = newIconButton(iconSend, colAmber, colInk, ui.submit)
+	ui.send = newIconButton(iconSend, colAmber, colInk, submit)
 	ui.send.iconPx = 20
 	ui.send.onHover = func(in bool) {
 		if in {
@@ -1119,12 +1131,15 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 			if ui.current != nil && ui.current.run != nil {
 				tip = "Queue for the next turn · Enter"
 			}
+			if ui.dictation.active() {
+				tip = "Finish dictating and send · Enter"
+			}
 			ui.tips.show(ui.send, tip)
 		} else {
 			ui.tips.hide()
 		}
 	}
-	ui.steer = newRow("Steer", iconArrowTurn, styleChip, ui.steerNow)
+	ui.steer = newRow("Steer", iconArrowTurn, styleChip, ui.dictation.before(ui.steerNow))
 	ui.steer.onHover = func(in bool) {
 		if in {
 			ui.tips.show(ui.steer, "Join the current task at the next step · Ctrl+Enter")
@@ -1182,7 +1197,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	// so nothing else moves when a task starts or ends.
 	ui.model.row.truncate = true // a long model name is cut short rather than pushed out of the card
 	settings := container.New(composerSettingsLayout{model: ui.model.row}, container.NewCenter(ui.approvalControl), ui.model.row)
-	actions := container.New(composerActionsLayout{}, ui.steer, ui.stop, ui.send)
+	actions := container.New(composerActionsLayout{}, ui.steer, ui.stop, ui.dictation.object, ui.send)
 	ui.controls = container.New(&composerControlsLayout{}, settings, actions)
 	ui.model.relayout = ui.controls.Refresh
 
@@ -2317,6 +2332,7 @@ func (ui *desktopUI) approve(chat *conversation, id string, answer agent.Approva
 }
 
 func (ui *desktopUI) refreshModels() {
+	ui.syncDictation() // the connections changed
 	ui.modelLoad++
 	generation := ui.modelLoad
 	previous := ui.cfg

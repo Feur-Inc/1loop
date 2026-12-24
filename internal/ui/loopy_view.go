@@ -43,10 +43,11 @@ import (
 
 // loopyMode is the Loopy space of a window, built the first time it opens.
 type loopyMode struct {
-	ui     *desktopUI
-	view   loopy.View // the last one read, kept up to date by apply
-	loaded bool
-	load   int // the latest reload: an older answer is dropped
+	ui        *desktopUI
+	dictation *dictation // its microphone (dictation.go)
+	view      loopy.View // the last one read, kept up to date by apply
+	loaded    bool
+	load      int // the latest reload: an older answer is dropped
 
 	sidebar, main  fyne.CanvasObject
 	mainFill       *canvas.Rectangle // the window colour behind the conversation, clear over a shader
@@ -194,6 +195,7 @@ func newLoopyMode(ui *desktopUI) *loopyMode {
 	onBlurSync = append(onBlurSync, mode.syncBubblesBlur)
 	mode.renderSide()
 	mode.reload()
+	mode.dictation.sync()
 	return mode
 }
 
@@ -519,7 +521,14 @@ func (mode *loopyMode) buildMain() {
 
 	mode.prompt = newChatEntry()
 	mode.prompt.SetPlaceHolder("Message Loopy…")
-	mode.prompt.send = mode.submit
+	mode.dictation = newDictation(ui, mode.prompt, func() {
+		if mode.main != nil {
+			mode.main.Refresh()
+		}
+	})
+	submit := mode.dictation.before(mode.submit)
+	mode.prompt.send = submit
+	mode.prompt.escape = mode.dictation.drop
 	// A picture in the clipboard joins the message, as in 1loop's composer;
 	// text, the entry pastes itself.
 	mode.prompt.paste = mode.pastePicture
@@ -530,7 +539,7 @@ func (mode *loopyMode) buildMain() {
 	}
 	attach := newIconButton(iconPlus, overlay(0x0d), color.NRGBA{}, mode.attach)
 	attach.iconPx, attach.padPx = 18, 6
-	mode.sendBtn = newIconButton(iconSend, colAmber, colInk, mode.submit)
+	mode.sendBtn = newIconButton(iconSend, colAmber, colInk, submit)
 	mode.sendBtn.iconPx = 20
 	mode.stopBtn = newIconButton(iconStop, colText, colBackground, func() {
 		mode.do(func(ctx context.Context, client loopy.Client) error { return client.Stop(ctx) }, nil)
@@ -550,7 +559,7 @@ func (mode *loopyMode) buildMain() {
 	_, tray := stripScroll(mode.fileRow)
 	mode.fileTray = padded(2, 4, 2, 0, tray)
 	mode.fileTray.Hide()
-	line := container.NewBorder(nil, nil, container.NewCenter(attach), container.NewHBox(container.NewCenter(mode.stopBtn), container.NewCenter(mode.sendBtn)), input)
+	line := container.NewBorder(nil, nil, container.NewCenter(attach), container.NewHBox(container.NewCenter(mode.stopBtn), container.NewCenter(mode.dictation.object), container.NewCenter(mode.sendBtn)), input)
 	card := canvas.NewRectangle(colSurface)
 	card.CornerRadius = rounded(18)
 	card.StrokeColor = colBorder

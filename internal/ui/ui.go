@@ -343,6 +343,7 @@ var (
 	iconRename       = lineIcon("rename", `<path d="M9.8 3.4l2.8 2.8-6.8 6.8H3v-2.8z"/>`)
 	iconFolder       = lineIcon("folder", `<path d="M2.5 5c0-.8.6-1.5 1.4-1.5h2.7l1.3 1.4h4.2c.8 0 1.4.6 1.4 1.4v4.9c0 .8-.6 1.3-1.4 1.3H3.9c-.8 0-1.4-.5-1.4-1.3z"/>`)
 	iconSend         = lineIcon("send", `<path d="M8 13.2V2.9M3.5 7.4 8 2.9l4.5 4.5" stroke-width="2"/>`)
+	iconMicrophone   = lineIcon("microphone", `<rect x="5.9" y="2" width="4.2" height="7.4" rx="2.1"/><path d="M3.6 7.4a4.4 4.4 0 0 0 8.8 0M8 11.8v2.2"/>`)
 	iconStop         = fyne.NewStaticResource("1loop-stop.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.4" fill="currentColor"/></svg>`))
 	iconShield       = lineIcon("shield", `<path d="M8 2.2l4.6 1.8v3.5c0 3-2 5.1-4.6 6.3-2.6-1.2-4.6-3.3-4.6-6.3V4z"/>`)
 	iconBolt         = lineIcon("bolt", `<path d="M8.9 1.8 3.7 9h4.1l-.7 5.2L12.3 7H8.2z"/>`)

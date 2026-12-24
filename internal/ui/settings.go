@@ -40,6 +40,7 @@ import (
 	"1loop/internal/gitforge"
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
+	"1loop/internal/microphone"
 	"1loop/internal/platform"
 	registry "1loop/internal/settings"
 )
@@ -1280,8 +1281,16 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 			})
 		}()
 	}
-	oauthFields := card(settingStack("ChatGPT account", "Uses your ChatGPT subscription. Sign in with your browser.",
-		container.NewVBox(account, container.NewHBox(login), loginLink)))
+	oauthRows := []fyne.CanvasObject{settingStack("ChatGPT account", "Uses your ChatGPT subscription. Sign in with your browser.",
+		container.NewVBox(account, container.NewHBox(login), loginLink))}
+	if dictationSupported {
+		detail := "Adds a microphone to the message box, for every model. One account at a time."
+		if problem := microphone.Problem(); problem != "" {
+			detail += " " + problem
+		}
+		oauthRows = append(oauthRows, settingRow("Dictate messages", detail, newToggle(draft.Dictation, func(on bool) { draft.Dictation = on })))
+	}
+	oauthFields := card(oauthRows...)
 	claudeState := plainFlow("", 12.5, colMuted)
 	claudeAccount := plainFlow("", 12.5, colMuted)
 	installClaude := newRow("Install Claude Code", nil, styleOutline, nil)
@@ -1575,8 +1584,12 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 				return false
 			}
 		}
+		draft.Dictation = draft.Dictation && draft.Provider == "openai"
 		found := false
 		for i, connectionValue := range ui.connectionsList {
+			if draft.Dictation { // one account dictates
+				ui.connectionsList[i].Dictation = false
+			}
 			if connectionValue.ID == draft.ID {
 				ui.connectionsList[i] = cloneConnection(draft)
 				found = true

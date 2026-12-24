@@ -509,6 +509,11 @@ func (e *Engine) View() loopy.View {
 	view.Taken = view.Browser && e.taken()
 	if cfg, err := e.host.Config(view.Settings, e.folder.dir); err == nil {
 		view.Model = cfg.Model
+		for _, model := range view.Models {
+			if model.ID == cfg.Model && model.Connection == cfg.ConnectionID {
+				view.ModelName = model.Label
+			}
+		}
 	}
 	return view
 }

@@ -37,6 +37,14 @@ class LoopyTest {
         assertTrue(secret.getBoolean("keep"))
     }
 
+    @Test fun theModelIsShownByItsName() {
+        fun label(view: String) = loopyModelLabel(JSONObject(view))
+        assertEquals("Same as 1loop: Opus 5.5", label("""{"model":"default","modelName":"Opus 5.5","settings":{}}"""))
+        assertEquals("Opus 5.5", label("""{"model":"opus","modelName":"Opus 5.5","settings":{"model":"opus"}}"""))
+        assertEquals("Same as 1loop: default", label("""{"model":"default","settings":{}}""")) // an older 1loop
+        assertEquals("", label("""{"settings":{}}"""))
+    }
+
     @Test fun schedulesAndFactsInWords() {
         assertEquals("Monday to Friday at 09:30", describeWhen("weekdays 09:30"))
         assertEquals("Every 2h", describeWhen("every 2h"))

@@ -114,6 +114,16 @@ data class LoopyFact(val id: String, val text: String, val kind: String, val sin
 
 data class LoopyFile(val path: String, val dir: Boolean, val size: Long)
 
+/** The model Loopy works with, by its name, and that it follows 1loop's when it does (loopy.View.ModelLabel). */
+fun loopyModelLabel(view: JSONObject): String {
+    val name = view.optString("modelName").ifEmpty { view.optString("model") }
+    val chosen = view.optJSONObject("settings")?.optString("model").orEmpty()
+    return if (name.isNotEmpty() && chosen.isEmpty()) "$AS_1LOOP: $name" else name
+}
+
+/** What Loopy's model is called when none was chosen for it. */
+const val AS_1LOOP = "Same as 1loop"
+
 data class LoopyModel(val connection: String, val id: String, val label: String, val efforts: List<String>)
 
 /** The memory page's titles, in its order (loopy.KindNames). */
@@ -185,7 +195,7 @@ class LoopyStore(private val app: RemoteApp, private val scope: CoroutineScope) 
     var links by mutableStateOf(listOf<LoopyLink>())
     var accounts by mutableStateOf(listOf<JSONObject>())
     var settings by mutableStateOf(JSONObject())
-    var model by mutableStateOf("")
+    var model by mutableStateOf("") // the name of the one it works with
     var models by mutableStateOf(listOf<LoopyModel>())
     var facts by mutableStateOf(0)
     var browser by mutableStateOf(false)
@@ -239,7 +249,7 @@ class LoopyStore(private val app: RemoteApp, private val scope: CoroutineScope) 
         rules = view.objects("rules") { it }; vault = view.objects("vault") { it }; vaultState = view.optString("vaultState"); vaultStays = view.optBoolean("vaultStays")
         links = view.objects("links") { LoopyLink(it) }; accounts = view.objects("accounts") { it }
         settings = view.optJSONObject("settings") ?: JSONObject()
-        model = view.optString("model")
+        model = loopyModelLabel(view)
         models = view.objects("models") { LoopyModel(it.optString("connection"), it.optString("id"), it.optString("label"), it.strings("efforts")) }
         facts = view.optInt("facts"); browser = view.optBoolean("browser"); taken = view.optBoolean("taken")
         loaded = true

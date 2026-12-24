@@ -2,7 +2,7 @@
 
 package ui
 
-// SSH machines (internal/sshmachine): Settings → Remote adds them,
+// SSH machines (internal/sshmachine): Settings → Devices & servers adds them,
 // the target menu chooses one, and its projects are folders in its
 // projects folder there. The agent keeps running here; its files,
 // commands, terminal and Git changes are on the machine (agent.Machine).
@@ -627,7 +627,7 @@ func (ui *desktopUI) sshEditor(original sshmachine.Settings) {
 		title = "New SSH machine"
 	}
 	page := container.NewVBox(
-		settings.pageTitle(title, "General", nil),
+		settings.pageTitle(title, pageRemote, nil),
 		card(
 			settingRow("Name", "As the target menu shows it.", sized(340, name)),
 			settingRow("Host", "Its name or IP address.", sized(340, host)),

@@ -16,9 +16,16 @@ import (
 	registry "1loop/internal/settings"
 )
 
-// Every section is shown: Remote has the page's servers and the devices
-// paired with them, without a computer's SSH machines and phone app.
-func settingsSectionShown(string) bool { return true }
+// A computer's look, window and keys have no page: they are not the
+// server's. Devices & servers has the page's servers and the devices paired
+// with them, without a computer's SSH machines and phone app.
+func settingsSectionShown(title string) bool {
+	switch title {
+	case registry.SectionTitle(registry.Appearance), registry.SectionTitle(registry.Window), registry.SectionTitle(registry.Keyboard):
+		return false
+	}
+	return true
+}
 
 func (ui *desktopUI) browserSettings(section string) fyne.CanvasObject {
 	remote := ui.server
@@ -31,22 +38,23 @@ func (ui *desktopUI) browserSettings(section string) fyne.CanvasObject {
 		return func(trailing fyne.CanvasObject) fyne.CanvasObject { return view.pageTitle(section, back, trailing) }
 	}
 	switch section {
-	case "Agent & approvals":
-		return remote.instructionSettings()
-	case "Models & accounts":
-		return container.NewVBox(view.mark("models.connections", remote.connectionSettings(title(section, ""))),
-			sectionTitle("Chat names"), card(view.mark(registry.KeyNamingModel, remote.namingSetting())))
-	case "Extensions":
-		return ui.extensionSettings(serverExtensions{remote, section}, title(section, "Tools & extensions")(nil))
-	case "Connectors":
-		return ui.connectorSettings(serverGitHub{remote, section}, title(section, "Tools & extensions")(nil))
-	case "Tools & extensions":
+	case pageAgent:
+		return remote.agentSettings(title(section, ""))
+	case pageChats:
+		return remote.chatSettings(title(section, ""))
+	case UsagePage:
 		return nil // this page's own
-	case "Updates":
+	case "Extensions":
+		return ui.extensionSettings(serverExtensions{remote, section}, title(section, pageTools)(nil))
+	case "GitHub":
+		return ui.connectorSettings(serverGitHub{remote, section}, title(section, pageTools)(nil))
+	case pageTools:
+		return container.NewVBox(ui.toolSettings(), remote.installRows(false))
+	case pageUpdates:
 		return remote.updateSettings(title(section, ""))
-	case "Remote":
+	case pageRemote:
 		return ui.browserRemoteSettings()
-	default:
-		return remote.generalSettings()
+	default: // Models & accounts, the first page
+		return view.mark("models.connections", remote.connectionSettings(title(pageModels, "")))
 	}
 }

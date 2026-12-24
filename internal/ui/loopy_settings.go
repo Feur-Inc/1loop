@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/loopy"
+	registry "1loop/internal/settings"
 )
 
 // Loopy's pages in the settings' sidebar: one for each of what were the
@@ -37,9 +38,9 @@ type loopyPageInfo struct {
 }
 
 var loopyPages = []loopyPageInfo{
-	{loopySettingsPage, loopyTabGeneral, "General", iconSliders, "Loopy is the personal agent you reach from the logo at the top of the sidebar: one conversation apart from your projects, for mail, errands, routines and the coding tasks it hands to an agent in a project."},
-	{loopyLinksPage, loopyTabLinks, "AutoLinks", iconBolt, "The small programs Loopy runs for you on the sites you allowed: when they run, what they may reach, their script."},
-	{loopyVaultPage, loopyTabVault, "Vault", iconShield, "The sign-ins and keys Loopy uses for you, kept encrypted on this computer: Loopy never sees what they hold."},
+	{loopySettingsPage, loopyTabGeneral, registry.SectionTitle(registry.Loopy), iconSliders, "Loopy is your personal agent, apart from your projects. Open it from the logo at the top left."},
+	{loopyLinksPage, loopyTabLinks, registry.SectionTitle(registry.LoopyLinks), iconBolt, "Small scripts Loopy writes and runs for you, only on the sites you allowed. Ask it for one: “make an AutoLink that reads my grades”."},
+	{loopyVaultPage, loopyTabVault, registry.SectionTitle(registry.LoopyVault), iconShield, "Your sign-ins and keys, kept encrypted. 1loop types them for you; Loopy never sees them."},
 }
 
 // loopyPage tells whether a settings page is one of Loopy's.
@@ -78,7 +79,7 @@ func (ui *desktopUI) loopySettings(page string) fyne.CanvasObject {
 	ui.loopySettingsShown = draw
 	draw()
 	mode.reload()
-	return container.NewVBox(view.pageTitle(info.label, "", nil), note(info.about), rows)
+	return container.NewVBox(view.pageTitle(info.label, "", nil), padded(0, 10, 2, 0, plainFlow(info.about, 13, colMuted)), rows)
 }
 
 // choice is a row whose control picks one of the values.
@@ -134,7 +135,7 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 		}
 		return strings.TrimPrefix(strings.TrimPrefix(at, "https://"), "http://")
 	}
-	home := mode.choice("Where Loopy lives", "On this computer, its routines run while 1loop is open. On a server they go on when this computer is off. Each place has a Loopy of its own: its conversation, memory and folder do not move.",
+	home := mode.choice("Where Loopy lives", registryText("loopy.home")+" Its chat and memory do not move with it.",
 		placeName(ui.loopyServer()), places, placeName, func(at string) { ui.setLoopyAt(at) })
 
 	// The models.
@@ -172,7 +173,7 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 		}
 		return strings.ToUpper(value[:1]) + value[1:]
 	}
-	models := []fyne.CanvasObject{view.mark("loopy.model", modelRow("Loopy's model", "Its own model, from the connections of where it lives, or the one chosen for your projects.", "As in 1loop", settings.Connection, settings.Model, func(connection, id string) {
+	models := []fyne.CanvasObject{view.mark("loopy.model", modelRow("Model", "", "Same as your projects", settings.Connection, settings.Model, func(connection, id string) {
 		change(func(s *loopy.Settings) { s.Connection, s.Model, s.Effort = connection, id, "" })
 	}))}
 	if len(efforts) > 0 {
@@ -180,7 +181,7 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 			change(func(s *loopy.Settings) { s.Effort = value })
 		}))
 	}
-	models = append(models, modelRow("Memory's model", "It reads what you wrote, from time to time, for facts worth keeping. A small model does.", "The same as Loopy's", settings.LearnerConnection, settings.Learner, func(connection, id string) {
+	models = append(models, modelRow("Model for its memory", "Picks out what is worth remembering. A small, cheap model is enough.", "Same as above", settings.LearnerConnection, settings.Learner, func(connection, id string) {
 		change(func(s *loopy.Settings) { s.LearnerConnection, s.Learner = connection, id })
 	}))
 
@@ -196,7 +197,7 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 	}
 	nightName := func(value string) string {
 		if value == "-" {
-			return "No night"
+			return "None"
 		}
 		from, to, _ := strings.Cut(value, "-")
 		return from + " to " + to
@@ -215,10 +216,10 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 	wants.SetPlaceHolder("Only what needs me today, and CI on dev…")
 	saveWants := newRow("Save", nil, styleChip, func() { change(func(s *loopy.Settings) { s.Wants = strings.TrimSpace(wants.Text) }) })
 	day := []fyne.CanvasObject{
-		view.mark("loopy.summary", mode.choice("Morning summary", "What needs you and what is in progress, in a card, once a day.", summaryName(settings.Summary), []string{"06:30", "07:00", "07:30", "08:00", "08:30", "09:00", "10:00", "off"}, summaryName, func(value string) {
+		view.mark("loopy.summary", mode.choice("Morning summary", registryText("loopy.summary"), summaryName(settings.Summary), []string{"06:30", "07:00", "07:30", "08:00", "08:30", "09:00", "10:00", "off"}, summaryName, func(value string) {
 			change(func(s *loopy.Settings) { s.Summary = value })
 		})),
-		mode.choice("Night", "Only a watch that breaks, or a card you must answer, notifies you then.", nightName(night), []string{"22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-09:00", "-"}, nightName, func(value string) {
+		mode.choice("Quiet hours", "Loopy notifies you only when something breaks or needs your answer.", nightName(night), []string{"22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-09:00", "-"}, nightName, func(value string) {
 			from, to, _ := strings.Cut(value, "-")
 			if value == "-" {
 				from, to = "00:00", "00:00"
@@ -230,15 +231,15 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 
 	// Memory.
 	memory := []fyne.CanvasObject{
-		view.mark("loopy.memory", settingRow("What Loopy remembers", "Rules, how you like answers, facts about you, and its journal. Edit, pin or forget any of them.", newRow("Open", iconChevronRight, styleChip, func() {
+		view.mark("loopy.memory", settingRow("What Loopy remembers", registryText("loopy.memory"), openRow(func() {
 			ui.openLoopy()
 			mode.openMemory()
 		}))),
-		settingRow("Learn on its own", "On: Loopy also keeps what your words show of your ways (a rule, a style, a habit, a person). Off: only what you ask it to remember.",
+		settingRow("Learn on its own", "Off, it remembers only what you ask it to.",
 			newToggle(!settings.AskToRemember, func(on bool) { change(func(s *loopy.Settings) { s.AskToRemember = !on }) })),
-		settingRow("Journal", "Loopy notes what it did, dated, and searches it later.",
+		settingRow("Journal", "Loopy writes down what it did each day.",
 			newToggle(!settings.JournalOff, func(on bool) { change(func(s *loopy.Settings) { s.JournalOff = !on }) })),
-		settingRow("Its folder", "Its notes, and what you give it.", newRow("Open", iconChevronRight, styleChip, func() {
+		settingRow("Its folder", "Its notes and the files you gave it.", openRow(func() {
 			ui.openLoopy()
 			mode.openFiles("/")
 		})),
@@ -247,9 +248,9 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 	// Accounts.
 	var accounts []fyne.CanvasObject
 	for _, account := range mode.view.Accounts {
-		what := "Mail: Loopy reads it. What it writes is sent only from a card you press."
+		what := "Mail"
 		if account.Kind == "calendar" {
-			what = "Calendar: Loopy reads it. What it adds is added only from a card you press."
+			what = "Calendar"
 		}
 		accounts = append(accounts, settingRow(account.Address, what, newRow("Remove", nil, styleChip, func() {
 			ui.confirm("Remove "+account.Address+"?", "Loopy no longer reaches this account. Its password is forgotten.", "Remove", func() {
@@ -257,15 +258,14 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 			})
 		})))
 	}
-	accounts = append(accounts, settingRow("Connect an account", "Mail (IMAP and SMTP) or a calendar (CalDAV), with an app password.", container.NewHBox(
+	accounts = append(accounts, settingRow("Connect an account", registryText("loopy.accounts"), container.NewHBox(
 		newRow("Mail", iconPlus, styleChip, func() { mode.addAccount("mail") }), newRow("Calendar", iconPlus, styleChip, func() { mode.addAccount("calendar") }))))
 
 	out := []fyne.CanvasObject{
-		sectionTitle("Home"), card(view.mark("loopy.home", home)),
-		sectionTitle("Model"), card(models...),
-		sectionTitle("Every day"), card(day...),
-		sectionTitle("Memory"), card(memory...),
-		sectionTitle("Accounts"), card(view.mark("loopy.accounts", container.NewVBox(accounts...))),
+		card(append([]fyne.CanvasObject{view.mark("loopy.home", home)}, models...)...),
+		sectionTitle(registry.GroupDay), card(day...),
+		sectionTitle(registry.GroupMemory), card(memory...),
+		sectionTitle(registry.GroupAccounts), card(view.mark("loopy.accounts", container.NewVBox(accounts...))),
 	}
 	if len(mode.view.Rules) > 0 {
 		var rules []fyne.CanvasObject
@@ -277,11 +277,11 @@ func (ui *desktopUI) loopySettingsRows(mode *loopyMode) []fyne.CanvasObject {
 			if kind, ok := strings.CutPrefix(rule.Kind, "browser:"); ok {
 				what = strings.ToUpper(kind[:1]) + kind[1:] + " on " + rule.Site
 			}
-			rules = append(rules, settingRow(what, "Allowed without asking since "+rule.Time.Local().Format("2 Jan 2006"), newRow("Ask again", nil, styleChip, func() {
+			rules = append(rules, settingRow(what, "Since "+rule.Time.Local().Format("2 Jan 2006"), newRow("Ask again", nil, styleChip, func() {
 				mode.action(loopy.Action{Do: "rule.remove", ID: rule.ID}, nil)
 			})))
 		}
-		out = append(out, sectionTitle("Always allowed"), card(rules...))
+		out = append(out, sectionTitle("Allowed without asking"), card(rules...))
 	}
 	return out
 }

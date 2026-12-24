@@ -165,7 +165,7 @@ type desktopUI struct {
 	current          *conversation
 	localWorkspace   string // this computer's project while an SSH machine is the target
 	modelLoad        int
-	extPage          *extensionsPage // Settings → Extensions, while it was last built
+	extPage          *extensionsPage // Settings → Tools → Extensions, while it was last built
 	server           *remoteDesktop  // the server the window works on, nil for this computer (remote_desktop.go)
 	localCfg         agent.Config    // this computer's settings while a server is the target
 	machine          *tapRow         // the target: this computer, an SSH machine or a server
@@ -321,7 +321,7 @@ type desktopApp struct {
 	inForeground     bool // the window has the focus
 	chats            []*conversation
 	projects         []string
-	sshMachines      []sshmachine.Settings          // Settings → Remote
+	sshMachines      []sshmachine.Settings          // Settings → Devices & servers
 	machineProjects  map[string][]string            // each SSH machine's projects (paths there), by machine ID
 	machines         map[string]*sshmachine.Machine // the machines in use, by ID (ssh_machines.go)
 	worktrees        map[string]string              // this computer's worktrees: folder → project (worktrees.go)
@@ -1784,7 +1784,7 @@ func (ui *desktopUI) notReady() string {
 	}
 	if ui.cfg.MachineID != "" { // the project is on the machine: it is checked there
 		if ui.machineFor(ui.cfg.MachineID) == nil {
-			return "This SSH machine is no longer in Settings → Remote."
+			return "This SSH machine is no longer in Settings → Devices & servers."
 		}
 		if ui.cfg.Workspace == "" {
 			return "Create a project on " + ui.targetLabel() + " first (Projects, +)."

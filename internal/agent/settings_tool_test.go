@@ -63,7 +63,7 @@ func TestSettingsTool(t *testing.T) {
 
 	// get lists what the model may change, never the security settings.
 	output, err, _ := runSettings(t, access, true, map[string]string{"action": "get"})
-	if err != nil || !strings.Contains(output, settings.KeyDynamicCompaction+": Dynamic compaction") || !strings.Contains(output, "allowed: recent (Latest commit), name (Name), pull (Pull requests first)") {
+	if err != nil || !strings.Contains(output, settings.KeyDynamicCompaction+": Summarise long chats early") || !strings.Contains(output, "allowed: recent (Latest commit), name (Name), pull (Pull requests first)") {
 		t.Fatalf("get = %q, %v", output, err)
 	}
 	if strings.Contains(output, settings.KeyApprovalMode) {
@@ -75,7 +75,7 @@ func TestSettingsTool(t *testing.T) {
 	if err != nil || stored[settings.KeyWorktreeSort] != "name" || !strings.Contains(output, "from Latest commit to Name") {
 		t.Fatalf("set = %q, %v; stored %q", output, err, stored[settings.KeyWorktreeSort])
 	}
-	if len(asked) != 1 || !strings.Contains(asked[0], "Worktree order") || !strings.Contains(asked[0], "From: Latest commit\nTo:   Name") {
+	if len(asked) != 1 || !strings.Contains(asked[0], "Sort worktrees by") || !strings.Contains(asked[0], "From: Latest commit\nTo:   Name") {
 		t.Fatalf("the user was asked %q", asked)
 	}
 
@@ -128,7 +128,7 @@ func TestDescribeSettings(t *testing.T) {
 	}{
 		{`{"action":"get","key":""}`, false, "Read", "1loop's settings"},
 		{`{"action":"set","key":"agent.memory"}`, true, "Changing", "Memory"},
-		{`{"action":"set","key":"general.worktree_sort"}`, false, "Changed", "Worktree order"},
+		{`{"action":"set","key":"general.worktree_sort"}`, false, "Changed", "Sort worktrees by"},
 	} {
 		verb, target, _ := DescribeTool(ChatItem{Tool: "settings", Args: test.args}, test.running)
 		if verb != test.verb || target != test.target {

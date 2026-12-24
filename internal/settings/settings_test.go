@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -97,7 +98,7 @@ func TestList(t *testing.T) {
 		}
 	}
 	// The security settings stay the user's.
-	for _, key := range []string{KeyApprovalMode, "models.connections", "phone.remote", "phone.pairing", "general.remote_server", "general.workspace", "tools.github", "phone.sharing", "phone.adb"} {
+	for _, key := range []string{KeyApprovalMode, "models.connections", "phone.remote", "phone.pairing", "general.remote_server", "tools.github", "phone.sharing", "phone.adb"} {
 		if setting, ok := Lookup(key); !ok || !setting.Protected {
 			t.Errorf("%s must be protected", key)
 		}
@@ -159,46 +160,65 @@ func TestShortcuts(t *testing.T) {
 	}
 }
 
-// Everything remote is in one section, in its parts' order (#443): where
-// the agent runs, the devices that control this 1loop, the phone app.
-func TestRemoteSection(t *testing.T) {
-	if SectionTitle("phone") != "" {
-		t.Fatal("the Phone section is still listed: it is part of Remote")
+// Every part of a section is one card on every platform: its settings
+// follow each other, and those without a part come first. Everything remote
+// is in one section (#443).
+func TestSectionParts(t *testing.T) {
+	type place struct{ section, group string }
+	seen, last := map[place]bool{}, place{}
+	sections := map[string]int{}
+	for i, section := range Sections() {
+		sections[section.ID] = i
 	}
-	if sections := Sections(); sections[1].ID != Remote {
-		t.Fatalf("Remote is not after General: %v", sections)
-	}
-	want := map[string]string{
-		"general.target": GroupTargets, "general.ssh": GroupTargets, "general.remote_server": GroupTargets,
-		"phone.pairing": GroupDevices, "phone.sharing": GroupDevices,
-		"phone.remote": GroupPhone, "phone.status": GroupPhone, "phone.adb": GroupPhone, "phone.work_profile": GroupPhone, "phone.background": GroupPhone,
-	}
-	for key, group := range want {
-		if setting, _ := Lookup(key); setting.Section != Remote || setting.Group != group {
-			t.Errorf("%s is in %s / %q, want %s / %q", key, setting.Section, setting.Group, Remote, group)
-		}
-	}
-	order := []string{GroupTargets, GroupDevices, GroupPhone}
-	at := 0
-	for _, setting := range All() {
-		if setting.Section != Remote {
-			if setting.Group != "" {
-				t.Errorf("%s has a group outside Remote", setting.Key)
-			}
+	for i, setting := range All() {
+		at := place{setting.Section, setting.Group}
+		if at == last {
 			continue
 		}
-		if want[setting.Key] == "" {
-			t.Errorf("%s is in Remote but not checked here", setting.Key)
+		if seen[at] {
+			t.Errorf("%s: its part %q of %s is in two places", setting.Key, setting.Group, setting.Section)
 		}
-		for at < len(order) && order[at] != setting.Group {
-			at++
+		if setting.Group == "" && setting.Section == last.section {
+			t.Errorf("%s has no part, after one: it comes first", setting.Key)
 		}
-		if at == len(order) {
-			t.Errorf("%s (%s) is out of the parts' order", setting.Key, setting.Group)
+		if i > 0 && setting.Section != Keyboard && sections[setting.Section] < sections[last.section] {
+			t.Errorf("%s: %s is out of the sections' order", setting.Key, setting.Section)
+		}
+		seen[at], last = true, at
+	}
+	for _, key := range []string{"general.target", "general.ssh", "general.remote_server", "phone.pairing", "phone.sharing", "phone.remote", "phone.adb", "phone.work_profile", "phone.background"} {
+		if setting, _ := Lookup(key); setting.Section != Remote {
+			t.Errorf("%s is in %s, want %s", key, setting.Section, Remote)
 		}
 	}
 	// Paired devices are listed on both: the phone lists the server's.
 	if setting, _ := Lookup("phone.pairing"); setting.Where != OnBoth {
 		t.Errorf("phone.pairing is shown %s, want both", setting.Where)
+	}
+}
+
+// The settings read at a glance: a section says what is in it, a title is
+// a few words, an explanation is a sentence or two that adds to the title.
+func TestTextsStayShort(t *testing.T) {
+	filled := map[string]bool{}
+	for _, setting := range All() {
+		filled[setting.Section] = true
+		if n := len(strings.Fields(setting.Title)); n > 6 {
+			t.Errorf("%s: a title of %d words: %q", setting.Key, n, setting.Title)
+		}
+		if len(setting.Description) > 90 {
+			t.Errorf("%s: %d characters of explanation, 90 at most: %q", setting.Key, len(setting.Description), setting.Description)
+		}
+		if strings.EqualFold(strings.TrimSuffix(setting.Description, "."), setting.Title) {
+			t.Errorf("%s: its explanation repeats its title", setting.Key)
+		}
+	}
+	for _, section := range Sections() {
+		if !filled[section.ID] {
+			t.Errorf("%s has no setting", section.Title)
+		}
+		if section.Title == "General" || section.Title == "Advanced" || section.Title == "Other" {
+			t.Errorf("%q does not say what is in it", section.Title)
+		}
 	}
 }

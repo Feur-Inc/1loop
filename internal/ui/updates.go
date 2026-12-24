@@ -4,11 +4,12 @@ package ui
 
 // Updates of the desktop app from the release page (internal/update): a
 // check at start and every six hours, a notification and a sidebar row when
-// a version is out, and Settings → Updates to install it and restart.
+// a version is out, and Settings → About & updates to install it and restart.
 
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -71,13 +72,13 @@ func (ui *desktopUI) checkUpdates(done func()) {
 			platform.Devf("update", "current %s latest %s available %v problem %q", status.Current, status.Latest, status.Available, status.Problem)
 			if status.Available && ui.updates.notified != status.Latest {
 				ui.updates.notified = status.Latest
-				fyne.CurrentApp().SendNotification(fyne.NewNotification("1loop "+status.Latest+" is available", "Settings → Updates installs it and restarts 1loop."))
+				fyne.CurrentApp().SendNotification(fyne.NewNotification("1loop "+status.Latest+" is available", "Settings → About & updates installs it and restarts 1loop."))
 				var prompt *sheet
 				later := newRow("Later", nil, styleOutline, func() { prompt.dismiss() })
 				view := newRow("View update", nil, stylePrimary, func() {
 					prompt.dismiss()
 					ui.settings()
-					ui.prefs.show("Updates")
+					ui.prefs.show(pageUpdates)
 				})
 				prompt = ui.modal("1loop "+status.Latest+" is available", note("Review the release notes, then install when ready. Chats are kept."), 520, nil, later, view)
 			}
@@ -112,7 +113,7 @@ func (ui *desktopUI) drawUpdateRow() {
 	}
 }
 
-// updateSettings is Settings → Updates.
+// updateSettings is Settings → About & updates.
 func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 	status := widget.NewLabel("")
 	status.Wrapping = fyne.TextWrapWord
@@ -123,24 +124,24 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 	install := newRow("Update and restart", nil, stylePrimary, nil)
 	render = func() {
 		state := ui.updates.status
-		text := "This is 1loop " + update.Version + "."
+		text := ""
 		switch {
 		case ui.updates.checking:
-			text += " Checking the release page…"
+			text = "Checking for a new version…"
 		case ui.updates.checked.IsZero():
-			text += " Not checked yet."
+			text = "Not checked yet."
 		case state.Available:
-			text += fmt.Sprintf(" Version %s is available.", state.Latest)
+			text = fmt.Sprintf("Version %s is available.", state.Latest)
 		case state.Latest != "":
-			text += " It is up to date."
+			text = "Up to date."
 		}
 		if state.Problem != "" {
 			text += "\n" + state.Problem
 		}
 		if !ui.updates.checked.IsZero() {
-			text += "\nLast checked " + ui.updates.checked.Format("15:04") + "."
+			text += "\nLast checked at " + ui.updates.checked.Format("15:04") + "."
 		}
-		status.SetText(text)
+		status.SetText(strings.TrimSpace(text))
 		notes.ParseMarkdown(state.Notes)
 		if state.CanUpdate && !ui.updates.installer {
 			install.Show()
@@ -174,10 +175,10 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 			})
 		}()
 	}
-	box.Add(ui.prefs.pageTitle("Updates", "", nil))
-	box.Add(ui.prefs.intro(registry.Updates))
-	box.Add(card(ui.prefs.mark("updates.check", settingStack("1loop updates", "Checks the release page every six hours. Verified by signature.",
-		container.NewVBox(status, container.NewHBox(check, install))))))
+	box.Add(ui.prefs.pageTitle(pageUpdates, "", nil))
+	box.Add(card(ui.prefs.mark("updates.check", settingStack("1loop "+update.Version, "",
+		container.NewVBox(padded(-8, -4, -8, 0, status), container.NewHBox(check, install)))),
+		ui.prefs.row(registry.KeyCrashReports, newToggle(!ui.crashReportsOff, ui.setCrashReports))))
 	box.Add(notes.box)
 	render()
 	if ui.updates.checked.IsZero() {

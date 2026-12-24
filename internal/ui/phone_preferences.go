@@ -36,8 +36,8 @@ func (server *remoteServer) setMemory(w http.ResponseWriter, r *http.Request) {
 		server.ui.memoryOff = !args.Enabled
 		server.ui.save()
 		server.settingsChanged()
-		if server.ui.prefs != nil && server.ui.prefs.on("Agent & approvals") {
-			server.ui.prefs.showNow("Agent & approvals") // its switch shows the change
+		if server.ui.prefs != nil && server.ui.prefs.on(pageAgent) {
+			server.ui.prefs.showNow(pageAgent) // its switch shows the change
 		}
 	})
 	core.WriteJSON(w, 200, map[string]bool{"memory": args.Enabled})
@@ -53,8 +53,8 @@ func (server *remoteServer) setWrapUp(w http.ResponseWriter, r *http.Request) {
 		server.ui.wrapUpOff = !args.Enabled
 		server.ui.save()
 		server.settingsChanged()
-		if server.ui.prefs != nil && server.ui.prefs.on("Agent & approvals") {
-			server.ui.prefs.showNow("Agent & approvals") // its switch shows the change
+		if server.ui.prefs != nil && server.ui.prefs.on(pageChats) {
+			server.ui.prefs.showNow(pageChats) // its switch shows the change
 		}
 	})
 	core.WriteJSON(w, 200, map[string]bool{"wrapUp": args.Enabled})
@@ -70,8 +70,8 @@ func (server *remoteServer) setDynamicCompaction(w http.ResponseWriter, r *http.
 	server.onUI(func() {
 		server.ui.setDynamicCompaction(args.Enabled)
 		server.settingsChanged()
-		if server.ui.prefs != nil && server.ui.prefs.on("Agent & approvals") {
-			server.ui.prefs.showNow("Agent & approvals") // its switch shows the change
+		if server.ui.prefs != nil && server.ui.prefs.on(pageChats) {
+			server.ui.prefs.showNow(pageChats) // its switch shows the change
 		}
 	})
 	core.WriteJSON(w, 200, map[string]bool{"dynamicCompaction": args.Enabled})

@@ -1227,7 +1227,7 @@ func (s *linkScript) github(ctx context.Context, method, path string, body json.
 	}
 	auth := s.e.host.GitHub(ctx)
 	if auth == "" {
-		return nil, errors.New("GitHub is not connected (Settings → Tools & extensions)")
+		return nil, errors.New("GitHub is not connected (Settings → Tools)")
 	}
 	var reader io.Reader
 	if len(body) > 0 && string(body) != "null" {

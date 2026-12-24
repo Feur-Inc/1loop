@@ -320,7 +320,7 @@ func htmlText(html string) string {
 func (e *Engine) mailTool(ctx context.Context, args toolArgs) (string, error) {
 	account, ok := e.account("mail")
 	if !ok {
-		return "", errors.New("no mail account is connected: the user can add one in Settings → Loopy → Accounts")
+		return "", errors.New("no mail account is connected: the user can add one in Settings → Loopy → Model, day & memory")
 	}
 	box, err := dialMail(ctx, account)
 	if err != nil {
@@ -605,7 +605,7 @@ func calendars(ctx context.Context, account loopy.Account) (*caldav.Client, []ca
 func (e *Engine) calendarTool(ctx context.Context, args toolArgs) (string, error) {
 	account, ok := e.account("calendar")
 	if !ok {
-		return "", errors.New("no calendar is connected: the user can add one in Settings → Loopy → Accounts")
+		return "", errors.New("no calendar is connected: the user can add one in Settings → Loopy → Model, day & memory")
 	}
 	from, err := time.ParseInLocation("2006-01-02", args.From, time.Local)
 	if err != nil {

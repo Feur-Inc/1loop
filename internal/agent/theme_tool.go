@@ -79,7 +79,7 @@ func (backend *App) writeTheme(ctx context.Context, name, text, shader string, b
 			return "", err
 		}
 	}
-	return fmt.Sprintf("Saved %s. 1loop reads it within a second; then settings set general.theme to file:%s applies it (check the key with get). A shader that fails to compile is reported to the user in Settings → General, not here.", target, id), nil
+	return fmt.Sprintf("Saved %s. 1loop reads it within a second; then settings set general.theme to file:%s applies it (check the key with get). A shader that fails to compile is reported to the user in Settings → Appearance, not here.", target, id), nil
 }
 
 func isDir(path string) bool {

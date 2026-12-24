@@ -83,8 +83,7 @@ fun GitHubConnectorSection(app: RemoteApp) {
             refresh()
         }
     }
-    Text("GitHub connector", style = Type.title)
-    Text("Connect the account whose repositories the agent may use. GitHub tools are offered only while this connector is connected and enabled, and follow the current approval mode.", style = Type.small)
+    Text("The agent works on the repositories of the account you connect.", style = Type.small)
     problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
     val view = state
     if (view == null) {

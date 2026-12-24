@@ -74,7 +74,7 @@ limit is reached or memory is short, the new subchat waits in a queue (*queued*)
 and starts automatically once another ends or memory returns. The concurrency
 limit defaults to a value based on the machine's total memory (1 under 2.5 GiB,
 2 under 5.5 GiB, 3 under 9.5 GiB, 4 above) and can be changed in the server's
-Settings → Agent.
+Settings → Permissions & instructions.
 
 When the server restarts all the same (a crash, a reboot, an update), a turn
 it cut off says *Interrupted: the server restarted*. A subchat working in
@@ -136,9 +136,9 @@ off on any server.
 
 A server without them (the slim image, or any server without Chromium or
 `claude`) can download them when you need them: in a paired client, Settings →
-General shows **Install Chromium** and **Install Claude Code** for what the
-server lacks (desktop and browser client: under "On the server"; Android:
-under Linked targets). The server downloads them into its data folder, as its
+Tools shows **Install Chromium** and **Install Claude Code** for what the
+server lacks (desktop and the desktop has them on the
+server's Installs page, Android under Linked computers and servers). The server downloads them into its data folder, as its
 own user, without administrator rights, so they survive restarts and new
 images (`/data` in Docker):
 
@@ -408,8 +408,8 @@ Browsers cannot pin the fingerprint: for the web client without a
 certificate warning, see [Behind a reverse proxy](#behind-a-reverse-proxy).
 
 1. On desktop, click **This computer** under the message box and choose
-   **Connect a server…**, or open **Settings → Remote → Where the agent runs →
-   Connect a server…**, which lists these steps too. On Android, choose
+   **Connect a server…**, or open **Settings → Devices & servers →
+   Connect a server**, which lists these steps too. On Android, choose
    **Add by address**.
 2. Enter `https://your-server:47101`. For a generated/private certificate,
    enter the fingerprint read directly from the server console. Leave it
@@ -453,11 +453,11 @@ random, travels in the URL's fragment (browsers never send it in a request
 line, so proxies do not log it), works once, and stops working as soon as a
 device is paired. Revoking the last device prints a new one.
 
-A paired device can also unpair devices: Settings → Remote → Devices that
-control this 1loop, on the desktop and in the browser (with the server in
-use), lists the devices paired with it, each with **Remove**, and **Forget**
-on a server (Settings → Remote → Where the agent runs) unpairs this device
-there before forgetting it; the phone has the same under Settings → Remote.
+A paired device can also unpair devices: Settings → Servers → Devices on
+the desktop, or Settings → Devices & servers in the browser (with the server
+in use), lists the devices paired with it, each with **Remove**, and **Forget**
+on a server (Settings → Devices & servers) unpairs this device
+there before forgetting it; the phone has the same under Settings → Devices & servers.
 All of them ask first. They use `GET /api/devices` and
 `POST /api/devices/{id}/revoke`.
 

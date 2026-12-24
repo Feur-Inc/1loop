@@ -193,7 +193,7 @@ func (ui *desktopUI) askUnlink(url string) {
 		})
 }
 
-// browserRemoteSettings is the browser client's Settings → Remote (#443),
+// browserRemoteSettings is the browser client's Settings → Devices & servers (#443),
 // the desktop's parts that a page has: the servers it works on, and the
 // devices paired with the one in use. SSH machines and the phone app are a
 // computer's.
@@ -220,16 +220,13 @@ func (ui *desktopUI) browserRemoteSettings() fyne.CanvasObject {
 		}
 		rows = append(rows, settingRow(serverName(url), detail, control))
 	}
-	rows = append(rows, settingRow("Link a server", "Another 1loop server's projects and chats are listed in the sidebar beside this one's, and its chats run there.",
-		newRow("Link a server…", iconPlus, styleOutline, ui.linkAnotherServer)))
-	page := container.NewVBox(view.pageTitle("Remote", "", nil), view.intro(registry.Remote),
+	rows = append(rows, settingRow("Link a server", "Its projects and chats join this one's in the sidebar.",
+		newRow("Link…", iconPlus, styleOutline, ui.linkAnotherServer)))
+	page := container.NewVBox(view.pageTitle(pageRemote, "", nil),
 		sectionTitle(registry.GroupTargets),
-		partNote("The 1loop servers this page works on: its own, and those it linked. The target button under the conversation switches between them too."),
-		view.mark("general.target", card(rows...)),
-		sectionTitle(registry.GroupDevices),
-		partNote("The phones and browsers paired with the server in use, this one included. Removing one stops its access at once: it must be paired again to come back."))
+		view.mark("general.target", card(rows...)))
 	if ui.server != nil {
-		page.Add(partTitle("Paired with " + serverName(ui.server.client.address.URL)))
+		page.Add(sectionTitle(registry.GroupDevices))
 		page.Add(view.mark("phone.pairing", ui.serverDevicesCard(ui.server)))
 	}
 	return page

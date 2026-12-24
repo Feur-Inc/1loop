@@ -327,33 +327,31 @@ private fun LoopySettingsPage(app: RemoteApp) {
     LoopyTabs(app.loopyTab) { app.loopyTab = it }
     when (app.loopyTab) {
         "AutoLinks" -> return AutoLinksTab(app)
-        "Vault" -> return VaultTab(app)
+        "Password vault" -> return VaultTab(app)
     }
     var account by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<Pair<String, JSONObject>?>(null) } // what (an action), the entry
     val settings = loopy.settings
-    Group("Home") {
-        Line("Where Loopy lives", "On this phone, its routines run while the agent here runs. On a server they always go on. Each place has a Loopy of its own: its conversation, memory and folder do not move.")
-        Choose(app.loopyHome ?: app.server?.key.orEmpty(), app.linked.map { it.key to it.name }) { app.chooseLoopyHome(it) }
-        Spacer(Modifier.height(8.dp))
-    }
     val models = loopy.models.map { "${it.connection}\u0000${it.id}" to it.label }
     fun of(connection: String, id: String) = if (settings.optString(id).isEmpty()) "" else "${settings.optString(connection)}\u0000${settings.optString(id)}"
     fun pick(connection: String, id: String, value: String) = loopy.set { it.put(connection, value.substringBefore('\u0000')).put(id, value.substringAfter('\u0000', "")); if (id == "model") it.put("effort", "") }
-    Group("Model") {
-        Line("Loopy's model", "Its own model, from the connections of where it lives, or the one chosen for your projects.") { Choose(of("connection", "model"), listOf("" to "As in 1loop") + models) { pick("connection", "model", it) } }
+    Group("") {
+        Line("Where Loopy lives", "On a server, its routines go on when this phone is off. Its chat and memory do not move with it.") {
+            Choose(app.loopyHome ?: app.server?.key.orEmpty(), app.linked.map { it.key to it.name }) { app.chooseLoopyHome(it) }
+        }
+        Line("Model", "") { Choose(of("connection", "model"), listOf("" to "Same as your projects") + models) { pick("connection", "model", it) } }
         val efforts = loopy.models.firstOrNull { it.id == settings.optString("model") && it.connection == settings.optString("connection") }?.efforts.orEmpty()
         if (efforts.isNotEmpty()) Line("Reasoning effort", "") { Choose(settings.optString("effort"), listOf("" to "The model's default") + efforts.map { it to it.replaceFirstChar(Char::uppercase) }) { value -> loopy.set { it.put("effort", value) } } }
-        Line("Memory's model", "It reads what you wrote, from time to time, for facts worth keeping. A small model does.") { Choose(of("learnerConnection", "learner"), listOf("" to "The same as Loopy's") + models) { pick("learnerConnection", "learner", it) } }
+        Line("Model for its memory", "Picks out what is worth remembering. A small, cheap model is enough.") { Choose(of("learnerConnection", "learner"), listOf("" to "Same as above") + models) { pick("learnerConnection", "learner", it) } }
     }
     val night = if (settings.optString("quietFrom").isEmpty() && settings.optString("quietTo").isEmpty()) "23:00-07:00"
     else if (settings.optString("quietFrom") == settings.optString("quietTo")) "-" else "${settings.optString("quietFrom")}-${settings.optString("quietTo")}"
     Group("Every day") {
-        Line("Morning summary", "What needs you and what is in progress, in a card, once a day.") {
+        Line("Morning summary", "Once a day: what needs you and what is in progress.") {
             Choose(settings.optString("summary").ifEmpty { "08:00" }, listOf("06:30", "07:00", "07:30", "08:00", "08:30", "09:00", "10:00").map { it to "At $it" } + ("off" to "Never")) { value -> loopy.set { it.put("summary", value) } }
         }
-        Line("Night", "Only a watch that breaks, or a card you must answer, notifies you then.") {
-            Choose(night, listOf("22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-09:00").map { it to it.replace("-", " to ") } + ("-" to "No night")) { value ->
+        Line("Quiet hours", "Loopy notifies you only when something breaks or needs your answer.") {
+            Choose(night, listOf("22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-09:00").map { it to it.replace("-", " to ") } + ("-" to "None")) { value ->
                 loopy.set { if (value == "-") it.put("quietFrom", "00:00").put("quietTo", "00:00") else it.put("quietFrom", value.substringBefore('-')).put("quietTo", value.substringAfter('-')) }
             }
         }
@@ -363,21 +361,21 @@ private fun LoopySettingsPage(app: RemoteApp) {
         if (wants != settings.optString("wants")) Link("Save") { loopy.set { it.put("wants", wants.trim()) } }
     }
     Group("Memory") {
-        Line("What Loopy remembers", "Rules, how you like answers, facts about you, and its journal.") { Link("Open") { app.loopyPage = "memory" } }
-        Line("Learn on its own", "On: Loopy also keeps what your words show of your ways. Off: only what you ask it to remember.") { Toggle(!settings.optBoolean("askToRemember"), app.connected) { on -> loopy.set { it.put("askToRemember", !on) } } }
-        Line("Journal", "Loopy notes what it did, dated, and searches it later.") { Toggle(!settings.optBoolean("journalOff"), app.connected) { on -> loopy.set { it.put("journalOff", !on) } } }
+        Line("What Loopy remembers", "The rules, habits and facts it remembers. Edit or forget any of them.") { Link("Open") { app.loopyPage = "memory" } }
+        Line("Learn on its own", "Off, it remembers only what you ask it to.") { Toggle(!settings.optBoolean("askToRemember"), app.connected) { on -> loopy.set { it.put("askToRemember", !on) } } }
+        Line("Journal", "Loopy writes down what it did each day.") { Toggle(!settings.optBoolean("journalOff"), app.connected) { on -> loopy.set { it.put("journalOff", !on) } } }
     }
     Group("Accounts") {
-        for (entry in loopy.accounts) Line(entry.optString("address"), if (entry.optString("kind") == "calendar") "Calendar: what it adds is added only from a card you press." else "Mail: what it writes is sent only from a card you press.") { Link("Remove") { removing = "account.remove" to entry } }
-        Line("Connect an account", "Mail (IMAP and SMTP) or a calendar (CalDAV), with an app password.")
+        for (entry in loopy.accounts) Line(entry.optString("address"), if (entry.optString("kind") == "calendar") "Calendar" else "Mail") { Link("Remove") { removing = "account.remove" to entry } }
+        Line("Connect an account", "Mail and calendars it reads. It sends or adds nothing until you approve it.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("Mail", icon = Icons.plus) { account = "mail" }; Pill("Calendar", icon = Icons.plus) { account = "calendar" } }
         Spacer(Modifier.height(6.dp))
     }
-    if (loopy.rules.isNotEmpty()) Group("Always allowed") {
+    if (loopy.rules.isNotEmpty()) Group("Allowed without asking") {
         for (rule in loopy.rules) {
             val kind = rule.optString("kind")
             val what = if (kind.startsWith("browser:")) kind.removePrefix("browser:").replaceFirstChar(Char::uppercase) + " on " + rule.optString("site") else if (kind == "script") "Scripts that act on ${rule.optString("site")}" else "Sign in to ${rule.optString("site")} with the vault"
-            Line(what, "Allowed without asking since ${day(instant(rule.optString("t")))}") { Link("Ask again") { loopy.change("rule.remove", rule.optString("id")) } }
+            Line(what, "Since ${day(instant(rule.optString("t")))}") { Link("Ask again") { loopy.change("rule.remove", rule.optString("id")) } }
         }
     }
     account?.let { AccountForm(app, it) { account = null } }

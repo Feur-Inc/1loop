@@ -160,7 +160,7 @@ func (engine *Engine) start() error {
 		var contextOptions []chromedp.ContextOption
 		// One profile, kept between sessions: the agent's browser stays
 		// logged in, with its cookies and history, until the user clears
-		// it (Settings → Tools & extensions → Browser).
+		// it (Settings → Tools → Browser).
 		dir := engine.Profile
 		if dir == "" {
 			dir = ProfileDir()

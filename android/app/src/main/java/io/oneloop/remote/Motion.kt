@@ -11,7 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 
 /**
- * The app's animations switch (Settings, General: Animations). Compose
+ * The app's animations switch (Settings, Appearance: Animations). Compose
  * already ends every animation at once while the system's "Remove
  * animations" is on; this is the app's own way to the same, for the
  * animations that pass their spec through [motion].

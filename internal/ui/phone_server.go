@@ -14,7 +14,7 @@ package ui
 // the config folder), which phones pin by its SHA-256 fingerprint.
 //
 // Pairing (remoteapi.PairingBook): the user opens a QR code on the computer
-// (Settings → Remote), which gives the phone the address, the
+// (Settings → Devices & servers), which gives the phone the address, the
 // fingerprint and a secret; or a phone asks and the user types the six
 // digits the computer shows, after checking the fingerprint's start shown
 // on both. The phone then gets a token; only its hash is kept. Every other
@@ -388,7 +388,7 @@ func (server *remoteServer) ConfirmPairing(_ *http.Request, body remoteapi.PairC
 			server.showPairSheet(nil)
 		}
 		if errors.Is(err, remoteapi.ErrPairingLocked) {
-			server.ui.notice("Phone pairing paused", "Too many wrong codes. To pair a phone, use Settings → Remote.")
+			server.ui.notice("Phone pairing paused", "Too many wrong codes. To pair a phone, use Settings → Devices & servers.")
 		}
 		if err != nil {
 			return
@@ -396,8 +396,8 @@ func (server *remoteServer) ConfirmPairing(_ *http.Request, body remoteapi.PairC
 		token = core.Identifier()
 		server.ui.setDevices(append(server.ui.devices, remoteapi.PairedDevice{Name: paired.Device, TokenHash: remoteapi.TokenHash(token), Added: time.Now()}))
 		server.ui.save()
-		if server.ui.prefs.on("Remote") {
-			server.ui.prefs.show("Remote")
+		if server.ui.prefs.on(pageRemote) {
+			server.ui.prefs.show(pageRemote)
 		}
 	})
 	if err != nil {
@@ -816,7 +816,7 @@ func (server *remoteServer) deleteChat(writer http.ResponseWriter, req *http.Req
 	core.WriteJSON(writer, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
 
-// clearBrowser is Settings → Tools & extensions → Browsing data → Clear, asked from the phone.
+// clearBrowser is Settings → Tools → Browsing data → Clear, asked from the phone.
 func (server *remoteServer) clearBrowser(writer http.ResponseWriter, _ *http.Request) {
 	result := make(chan error, 1)
 	server.onUI(func() { server.ui.clearBrowserData(func(err error) { result <- err }) })
@@ -1518,19 +1518,19 @@ func (server *remoteServer) setApprovalMode(writer http.ResponseWriter, req *htt
 }
 
 // ---------------------------------------------------------------------------
-// Settings → Remote: the phone app's switch and the paired phones.
+// Settings → Devices & servers: the phone app's switch and the paired phones.
 
-// phoneAppRows are Remote's Phone app: the switch that lets the phone app
+// phoneAppRows are its first rows: the switch that lets the phone app
 // reach this computer, and pairing a phone while it is on.
 func (ui *desktopUI) phoneAppRows() []fyne.CanvasObject {
 	describe := func() string {
 		switch {
 		case ui.remote.listening():
-			return fmt.Sprintf("Listening on port %d as “%s” (HTTPS). Pair a phone with its QR code.", ui.remote.port, ui.remote.name)
+			return fmt.Sprintf("On, as “%s”, port %d.", ui.remote.name, ui.remote.port)
 		case ui.remoteEnabled:
-			return "The remote could not start: the network is unavailable."
+			return "Could not start: the network is unavailable."
 		}
-		return "Off: phones can neither find nor reach this computer."
+		return registryText("phone.remote")
 	}
 	enabled := newToggle(ui.remoteEnabled, func(on bool) {
 		ui.remoteEnabled = on
@@ -1540,11 +1540,11 @@ func (ui *desktopUI) phoneAppRows() []fyne.CanvasObject {
 			ui.remote.stopLAN()
 		}
 		ui.save()
-		ui.prefs.show("Remote") // the state line and the pairing row follow
+		ui.prefs.show(pageRemote) // the state line and the pairing row follow
 	})
-	rows := []fyne.CanvasObject{ui.prefs.mark("phone.remote", settingRow("Allow the 1loop phone app on this network", describe(), enabled))}
+	rows := []fyne.CanvasObject{ui.prefs.rowSaying("phone.remote", describe(), enabled)}
 	if ui.remote.listening() {
-		rows = append(rows, settingRow("Pair a phone", "Shows a QR code to scan with the 1loop app; a phone without a camera types a six-digit code instead.", newRow("Pair a phone", iconPhone, styleChip, ui.showPairingQR)))
+		rows = append(rows, settingRow("Pair a phone", "With a QR code or a six-digit code.", newRow("Pair…", iconPhone, styleOutline, ui.showPairingQR)))
 	}
 	return rows
 }
@@ -1557,9 +1557,6 @@ func (ui *desktopUI) pairedPhoneRows() []fyne.CanvasObject {
 		pairedDevice := pairedDevice
 		remove := newRow("Forget", iconTrash, styleChip, func() { ui.forgetPhone(pairedDevice) })
 		phones = append(phones, settingRow(pairedDevice.Name, "Paired "+pairedDevice.Added.Format("2 Jan 2006 15:04"), remove))
-	}
-	if len(phones) == 0 {
-		phones = append(phones, settingRow("No paired phone yet", "Turn on the phone app below, then pair a phone connected to the same network.", nil))
 	}
 	return phones
 }

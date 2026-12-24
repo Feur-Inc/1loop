@@ -76,9 +76,9 @@ func TestConnectServerCardIsOneLine(t *testing.T) {
 	ui := remoteSettingsUI(t)
 	page := ui.remoteSettings()
 	for _, row := range tapRows(page) {
-		if row.text == "Connect a server…" {
+		if row.text == "Connect…" {
 			return
 		}
 	}
-	t.Fatal("Remote has no Connect a server… button")
+	t.Fatal("Remote has no Connect… button")
 }

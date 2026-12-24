@@ -80,7 +80,7 @@ class Notifier(private val context: Context) {
         private const val PREFERENCES = "1loop-notifications"
         private const val OFF = "off"
 
-        /** The switch in Settings, General: Notifications. Read each time: the local
+        /** The switch in Settings, Notifications & window. Read each time: the local
          * agent's service outlives the app's screen. */
         fun chatsOn(context: Context) = !context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(OFF, false)
 

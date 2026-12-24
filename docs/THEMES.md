@@ -2,14 +2,14 @@
 
 # Theme files
 
-1loop's desktop app reads themes of your own from a folder. The phone app takes them too: **Settings → General → Theme → Add a theme file** reads a theme's `.toml`, or the `.zip` it was shared as, from the phone's files. On the phone a theme brings its name, `base`, `accents` and `[colors]` (the colours it leaves out derived as on the desktop); its `shader` or `background_image`, fonts, `[blur]` and `roundness` are the desktop's for now. A project can have its own theme there too: the project's menu → **Theme**.
+1loop's desktop app reads themes of your own from a folder. The phone app takes them too: **Settings → Appearance → Theme → Add a theme file** reads a theme's `.toml`, or the `.zip` it was shared as, from the phone's files. On the phone a theme brings its name, `base`, `accents` and `[colors]` (the colours it leaves out derived as on the desktop); its `shader` or `background_image`, fonts, `[blur]` and `roundness` are the desktop's for now. A project can have its own theme there too: the project's menu → **Theme**.
 
 
 - Linux: `~/.config/1loop/themes/`
 - macOS: `~/Library/Application Support/1loop/themes/`
 - Windows: `%AppData%\1loop\themes\`
 
-A theme is stored in one of three ways (see [One zip per theme](#one-zip-per-theme)): a `.zip` file, a folder laid out like the zip, or loose files (a `.toml` with its shader and fonts beside it). Each one there is a theme. It appears in **Settings → General → Theme** next to Dark, Light and System as soon as it is saved, without a restart, and the theme in use is painted again each time its file changes. A file that cannot be read is listed in red under the theme picker with the reason (and the line, for a syntax error); the other themes keep working, and a theme in use whose file breaks shows 1loop's dark look until it is fixed.
+A theme is stored in one of three ways (see [One zip per theme](#one-zip-per-theme)): a `.zip` file, a folder laid out like the zip, or loose files (a `.toml` with its shader and fonts beside it). Each one there is a theme. It appears in **Settings → Appearance → Theme** next to Dark, Light and System as soon as it is saved, without a restart, and the theme in use is painted again each time its file changes. A file that cannot be read is listed in red under the theme picker with the reason (and the line, for a syntax error); the other themes keep working, and a theme in use whose file breaks shows 1loop's dark look until it is fixed.
 
 Under the picker:
 
@@ -96,9 +96,9 @@ Write only the shader's body, without `#version`: 1loop adds the version for you
 
 The shader is drawn again as the pointer moves only when it uses `iMouse` or `u_mouse_inside`; one that doesn't costs nothing more.
 
-**Settings → General → Shader background** sets the frame rate (15, 30 or 60 fps; 30 by default) or turns shaders off, which shows the theme's plain colours. The shader pauses while the window is hidden in the tray or not focused, and is still while Animations are off.
+**Settings → Appearance → Animated background** sets the frame rate (15, 30 or 60 fps; 30 by default) or turns shaders off, which shows the theme's plain colours. The shader pauses while the window is hidden in the tray or not focused, and is still while Animations are off.
 
-A shader that does not compile or link is not drawn: the theme's plain colours are shown, with the compiler's message in red in Settings → General. It is tried again as soon as a file in the folder changes.
+A shader that does not compile or link is not drawn: the theme's plain colours are shown, with the compiler's message in red in Settings → Appearance. It is tried again as soon as a file in the folder changes.
 
 Examples: [`themes/aurora.frag`](themes/aurora.frag) (reacts to the agent's state, used by `aurora.toml`) and [`themes/grain.frag`](themes/grain.frag) (used by `paper.toml`). `glslangValidator` can check a shader before you save it: put `#version 110` and the uniforms above in front of it.
 
@@ -106,7 +106,7 @@ Examples: [`themes/aurora.frag`](themes/aurora.frag) (reacts to the agent's stat
 
 Instead of a shader, a picture drawn behind the whole window: `.png`, `.jpg`, `.webp`, or an animated `.gif`, which loops at its own frame delays. The path is relative to the theme file. It covers the window (cropped to keep its proportions), and the background and sidebar are laid over it at `shader_opacity`, like a shader. A theme has either `shader` or `background_image`, not both.
 
-A GIF pauses like a shader: while the window is hidden or in the background, and while Animations are off. **Shader background → Off** hides the picture too and shows the theme's plain colours. A picture that can't be read is reported in red in Settings → General, like a shader that fails. Example: [`themes/drift.toml`](themes/drift.toml) with `drift.gif`.
+A GIF pauses like a shader: while the window is hidden or in the background, and while Animations are off. **Animated background → Off** hides the picture too and shows the theme's plain colours. A picture that can't be read is reported in red in Settings → Appearance, like a shader that fails. Example: [`themes/drift.toml`](themes/drift.toml) with `drift.gif`.
 
 ### blur
 
@@ -122,7 +122,7 @@ Frosted glass for parts of the window: `[blur]` gives an element a blur radius (
 | `dialogs` | dialogs: the whole window behind them, blurred live |
 | `responses` | the agent's response blocks (the backdrop over a shader or picture sits behind them only, never behind your messages, the gaps or the composer; no key, no blur) |
 
-The blur follows the corners (`roundness`), works on dark and light bases, and is drawn on the GPU only when the window redraws. Without a background behind the window (no `shader` or `background_image`) the sidebar, panel, composer and headers blur the plain window colour: use them with a background. Where the GPU can't blur (Mesa drawing on the CPU, see Settings → General's renderer, or a GL older than 3.0) the elements keep their plain, opaque look; menus and dialogs keep 1loop's own frosted glass.
+The blur follows the corners (`roundness`), works on dark and light bases, and is drawn on the GPU only when the window redraws. Without a background behind the window (no `shader` or `background_image`) the sidebar, panel, composer and headers blur the plain window colour: use them with a background. Where the GPU can't blur (Mesa drawing on the CPU, see Settings → Appearance's renderer, or a GL older than 3.0) the elements keep their plain, opaque look; menus and dialogs keep 1loop's own frosted glass.
 
 ### fonts
 

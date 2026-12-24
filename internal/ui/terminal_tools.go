@@ -118,7 +118,7 @@ func (ui *desktopUI) terminalTools(chat *conversation) agent.PanelToolHandler {
 				}
 			})
 			if missing {
-				return agent.PanelToolResult{}, fmt.Errorf("This conversation's SSH machine is no longer in Settings → General")
+				return agent.PanelToolResult{}, fmt.Errorf("This conversation's SSH machine is no longer in Settings → Devices & servers")
 			}
 			var err error
 			if dir, err = agent.TerminalDir(ctx, machine, workspace, args.Cwd); err != nil {

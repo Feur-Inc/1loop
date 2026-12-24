@@ -91,8 +91,8 @@ func TestLocalSettingsIgnoreTheOpenProject(t *testing.T) {
 	ui := settingsUI(t)
 	saveServerAddress(serverAddress{URL: "https://dietpi:47101", Token: "t"})
 	ui.linkServers() // paired: its group is under Servers either way
-	// Updates is left out: its line follows the release page's check.
-	pages := []string{"General", "Models & accounts", "Agent & approvals", "Tools & extensions", "Advanced", "Extensions", "Connectors"}
+	// About & updates is left out: its line follows the release page's check.
+	pages := []string{pageAppearance, pageWindow, pageModels, pageAgent, pageChats, pageTools, pageRemote, "Extensions", "GitHub"}
 	shown := map[string][]string{}
 	ui.settings()
 	for _, page := range pages {
@@ -188,17 +188,17 @@ func TestServerPagesFromTheServersGroup(t *testing.T) {
 		t.Fatal("no row for the server under Servers")
 	}
 	fyne.DoAndWait(func() { header.onTap() })
-	connections := serverPageID(alpha.URL, "Connections")
+	connections := serverPageID(alpha.URL, pageModels)
 	until(t, "the server's connections", func() bool { return contains(shownPage(ui.prefs), "Server OpenRouter") })
 	fyne.DoAndWait(func() {
 		page := shownPage(ui.prefs)
-		if ui.prefs.page != connections || !contains(page, "Connections · on "+label) || !contains(page, "Used by chats on "+label) {
+		if ui.prefs.page != connections || !contains(page, "Models & accounts · on "+label) || !contains(page, "Used by chats on "+label) {
 			t.Errorf("page %q shows %q", ui.prefs.page, page)
 		}
 		if row := ui.prefs.rows[connections]; row == nil || !row.selected {
 			t.Error("the server's Connections is not selected in the sidebar")
 		}
-		for _, name := range []string{"Chat names", "Agent", "Extensions", "Installs", "Devices", "Updates"} {
+		for _, name := range []string{pageAgent, pageChats, "Extensions", "Installs", "Devices", "Updates"} {
 			if !contains(serverNavTexts(ui.prefs), name) {
 				t.Errorf("%s is not among the server's pages", name)
 			}
@@ -215,7 +215,7 @@ func TestServerPagesFromTheServersGroup(t *testing.T) {
 	var entry *settingsServer
 	fyne.DoAndWait(func() {
 		entry = ui.prefs.servers[alpha.URL]
-		ui.prefs.show("General")
+		ui.prefs.show(pageAppearance)
 	})
 	fyne.DoAndWait(func() {
 		if entry == nil || entry.remote != nil {
@@ -238,12 +238,12 @@ func TestOfflineServerPageExplains(t *testing.T) {
 	label := serverName(beta.URL)
 	fyne.DoAndWait(func() {
 		ui.settings()
-		ui.prefs.show(serverPageID(beta.URL, "Connections"))
+		ui.prefs.show(serverPageID(beta.URL, pageModels))
 	})
 	until(t, "the offline explanation", func() bool { return contains(shownPage(ui.prefs), label+" doesn't answer") })
 	fyne.DoAndWait(func() {
 		page := shownPage(ui.prefs)
-		if !contains(page, "Reconnect") || !contains(page, "Offline") || !contains(page, "Connections · on "+label) ||
+		if !contains(page, "Reconnect") || !contains(page, "Offline") || !contains(page, "Models & accounts · on "+label) ||
 			!contains(page, "Connection refused: nothing answers at "+label) || contains(page, "dial tcp") {
 			t.Errorf("the offline page shows %q", page)
 		}
@@ -335,7 +335,7 @@ func TestOpenServerFolds(t *testing.T) {
 	_, alpha := settingsServerAPI(t, "alpha")
 	saveServerAddress(alpha)
 	ui.linkServers()
-	connections := serverPageID(alpha.URL, "Connections")
+	connections := serverPageID(alpha.URL, pageModels)
 	label := ui.serverLabel(alpha.URL)
 	fyne.DoAndWait(func() {
 		ui.settings()
@@ -400,7 +400,7 @@ func TestSettingsSidebarTakesTheWheel(t *testing.T) {
 	ui.linkServers()
 	fyne.DoAndWait(func() {
 		ui.settings()
-		ui.prefs.show(serverPageID(alpha.URL, "Connections"))
+		ui.prefs.show(serverPageID(alpha.URL, pageModels))
 	})
 	until(t, "the server's page", func() bool { return contains(shownPage(ui.prefs), "Server OpenRouter") })
 	fyne.DoAndWait(func() {

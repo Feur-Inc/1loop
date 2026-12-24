@@ -23,7 +23,7 @@ sudo apt install ./1loop-VERSION-amd64.deb
 
 1loop goes to `/usr/lib/1loop`, with `1loop` on your `PATH`, the launcher
 entry in `/usr/share/applications` and the icons in `/usr/share/icons/hicolor`.
-Updates come from the release page as a new `.deb`: Settings → Updates tells
+Updates come from the release page as a new `.deb`: Settings → About & updates tells
 you when one is out but does not replace a packaged 1loop. Remove it with
 `sudo apt remove 1loop`.
 
@@ -49,7 +49,7 @@ you when one is out but does not replace a packaged 1loop. Remove it with
    you move the folder; `install.sh --uninstall` removes both.
 
 Keep `1loop` and `1loop-wayland` together, and the folder writable by you:
-1loop updates itself there (Settings → Updates).
+1loop updates itself there (Settings → About & updates).
 
 Older versions (install.sh, or 1loop itself on every start) wrote
 `~/.local/share/applications/1loop.desktop`. 1loop's entry is now named after
@@ -239,7 +239,7 @@ do not expose X11, so that retry is unavailable there.
 
 ### Import browser cookies on desktop
 
-In **Settings → General → Browser → Import cookies**, choose a JSON file
+In **Settings → Tools → Import cookies**, choose a JSON file
 or a compatible local browser profile. Read the account-access warning,
 turn on **I understand**, then select **Import**. This is desktop-only;
 no cookie import is exposed on Android or through the remote API.
@@ -311,7 +311,7 @@ and ScreenCast (GNOME and KDE do).
 1. Download `1loop-VERSION-windows-amd64-setup.exe` and run it. It installs
    1loop for you alone, without administrator rights, in
    `%LOCALAPPDATA%\Programs\1loop`, with a Start menu shortcut and, if you
-   ask, one on the desktop. 1loop updates itself there (Settings → Updates).
+   ask, one on the desktop. 1loop updates itself there (Settings → About & updates).
 2. Windows SmartScreen may say the app is unrecognized: choose
    **More info → Run anyway**.
 
@@ -354,7 +354,7 @@ finds Chrome, Chromium or Microsoft Edge, or downloads its own Chromium into
    *More details → Install anyway*).
 4. Open 1loop and choose where the agent works:
    - **Remote desktop**: a 1loop desktop on your network. On the desktop,
-     **Settings → Remote → Phone app → Pair a phone** shows a QR code; scan it with
+     **Settings → Devices & servers → Pair a phone** shows a QR code; scan it with
      **Scan QR code**, or tap the computer in the list and type the 6-digit
      code it shows.
    - **Remote server**: a headless 1loop server, by its HTTPS address and
@@ -363,7 +363,7 @@ finds Chrome, Chromium or Microsoft Edge, or downloads its own Chromium into
      environment the first time. Phone Use needs
      [Shizuku](https://shizuku.rikka.app/) and your permission.
 
-Updating: **Settings → Updates** downloads the next version and opens
+Updating: **Settings → About & updates** downloads the next version and opens
 Android's update screen. Your chats and settings are kept. The first time,
 Android asks to allow 1loop to install apps: that permission is used for
 1loop's own updates and for the APKs the agent installs (below).
@@ -411,8 +411,8 @@ when it can update, and updates it on request.
 
 ## GitHub connector
 
-1. On desktop, open **Settings → Connectors → GitHub**. On Android, open
-   **Settings → Connectors · GitHub**. The connection belongs to the execution
+1. On desktop, open **Settings → Tools → GitHub**. On Android, open
+   **Settings → Tools → GitHub**. The connection belongs to the execution
    target: the computer, server or Local phone currently running the agent.
 2. Choose **Choose repositories on GitHub** and install
    [1loop GitHub Connector](https://github.com/apps/1loop-github-connector)
@@ -508,7 +508,7 @@ a refusal is reported without switching accounts or charging an API key.
 
 ## Claude Code sign-in
 
-On desktop, open Settings → Connections, add or edit a Claude Code connection,
+On desktop, open Settings → Models & accounts, add or edit a Claude Code connection,
 and choose **Sign in**. Complete Claude Code’s own browser authorization.
 If it supplies a code, paste it into the dialog and submit it. Close the dialog
 after success, then load the connection’s models. The phone keeps its existing
@@ -537,7 +537,7 @@ connection one of two logins, chosen under **Login** in its settings:
   same rules and instructions apply; where links are not allowed (Windows
   without Developer Mode) it starts from Claude Code's defaults.
 
-To add a second account: Settings → Connections → **Add connection**, type
+To add a second account: Settings → Models & accounts → **Add connection**, type
 **Claude Code**. A new Claude Code connection gets its own login when another
 one already uses the system login. Choose **Sign in** and authorize the other
 Claude account; if the browser is already signed in to the first one, sign out
@@ -549,7 +549,7 @@ A chat's Claude Code session exists only in the folder that created it. When a
 chat moves to a connection with another login, Claude Code starts a new
 session there and the conversation goes through the usual handoff; coming
 back to the first connection resumes its session. **Import…** (Settings →
-General) lists the sessions of the system login and of every connection's own
+Chats) lists the sessions of the system login and of every connection's own
 login. Removing a connection with its own login signs it out of Claude Code;
 its folder (and its sessions) stay on disk.
 
@@ -575,7 +575,7 @@ OAuth renewal failure. See [Claude Code authentication](https://code.claude.com/
 The Antigravity CLI connection drives the `agy` command installed on this
 computer (in the Flatpak, the host's `agy`, through `flatpak-spawn --host`).
 Install it with Google's instructions, then run `agy` once in a terminal to
-sign in: 1loop has no sign-in of its own for it. Open Settings → Connections,
+sign in: 1loop has no sign-in of its own for it. Open Settings → Models & accounts,
 add a connection of type **Antigravity CLI** and load its models. agy lists
 each model once per effort (`gemini-3.8-flash-low`, `-medium`, `-high`);
 1loop shows one model with an effort setting and starts

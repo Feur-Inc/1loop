@@ -206,8 +206,9 @@ type desktopUI struct {
 	commandFilter, commandDismissed string
 	commandsLoading                 bool
 	commandsErr                     error
-	mentioning, mentionsLoading     bool // the same menu offering "@" mentions (mentions.go)
-	mentionAt                       int  // the "@"'s place in the composer's text
+	commandsOf                      string // the provider commandsErr is about
+	mentioning, mentionsLoading     bool   // the same menu offering "@" mentions (mentions.go)
+	mentionAt                       int    // the "@"'s place in the composer's text
 	mentionOptions                  []commandOption
 	queueTitle                      *fitLabel
 	model                           *picker
@@ -1732,8 +1733,8 @@ func (ui *desktopUI) submit() {
 		ui.subchatCommand(strings.TrimPrefix(text, "/subchat"))
 		return
 	}
-	// Claude Code and Antigravity compact their own session: there /compact
-	// is sent as it is.
+	// Claude Code compacts its own session, and Antigravity's /compact runs in
+	// its turn (agy_commands.go): there it is sent as it is.
 	if !agent.CLIHarness(ui.cfg.Provider) && (text == "/compact" || strings.HasPrefix(text, "/compact ")) {
 		ui.prompt.clearSent()
 		ui.compactChat(strings.TrimSpace(strings.TrimPrefix(text, "/compact")))
@@ -2171,11 +2172,7 @@ func (ui *desktopUI) compactChat(focus string) {
 				ui.addItem(chat, agent.ChatItem{Kind: "error", Text: err.Error()})
 			} else {
 				chat.History = kept
-				text := "Context compacted: the earlier rounds were condensed"
-				if records := chat.Compaction.List(); len(records) > 0 {
-					text = "Context compacted · asked by you · " + records[len(records)-1].Label() + ". Earlier details remain available through recall."
-				}
-				ui.addItem(chat, agent.ChatItem{Kind: "note", Text: text})
+				ui.addItem(chat, agent.ChatItem{Kind: "note", Text: agent.CompactedNote(chat.Compaction)})
 			}
 			ui.runEnded(chat, ended)
 		})

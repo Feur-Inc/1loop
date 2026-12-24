@@ -42,3 +42,35 @@ func TestOtherSessionsSeparatesAntigravityAndSystemClaude(t *testing.T) {
 		t.Fatalf("recovered antigravity HarnessMark = %d, want 8", got)
 	}
 }
+
+// Antigravity's turns mark and reset its own session, active or kept aside,
+// never Claude Code's.
+func TestAntigravityMarksAndResetsItsOwnSession(t *testing.T) {
+	kept := map[string]LoginSession{"agy": {Session: "agy:old"}, "acct": {Session: "c2@acct", Mark: 3}}
+	cfg := Config{Provider: "antigravity", Session: "claude-1", SessionMark: 5, OtherSessions: kept}
+	cfg.SyncClaudeSession(9)
+	if HarnessMark(cfg) != 9 || cfg.SessionMark != 5 {
+		t.Errorf("marks: Antigravity %d, Claude Code %d", HarnessMark(cfg), cfg.SessionMark)
+	}
+	cfg.ResetSession()
+	if got := HarnessSession(cfg); got != "" {
+		t.Errorf("Antigravity resumes %q after a reset", got)
+	}
+	if cfg.Session != "claude-1" || cfg.SessionMark != 5 || cfg.OtherSessions["acct"].Mark != 3 {
+		t.Errorf("Claude Code's sessions: %q at %d, %v", cfg.Session, cfg.SessionMark, cfg.OtherSessions)
+	}
+	if len(kept) != 2 || kept["agy"].Mark != 0 {
+		t.Errorf("another copy's sessions changed: %v", kept)
+	}
+
+	cfg = Config{Provider: "antigravity"}
+	cfg.SetClaudeSession("agy:new")
+	cfg.SyncClaudeSession(4)
+	if HarnessMark(cfg) != 4 {
+		t.Errorf("the active session's mark = %d", HarnessMark(cfg))
+	}
+	cfg.ResetSession()
+	if cfg.Session != "" || cfg.SessionMark != 0 {
+		t.Errorf("still at %q, %d", cfg.Session, cfg.SessionMark)
+	}
+}

@@ -148,6 +148,21 @@ func DropAgyProcess(chat string) {
 	}
 }
 
+// closeAgyProcess ends a chat's kept Antigravity ACP process and waits for
+// it: its session can then be opened by another one.
+func closeAgyProcess(chat string) {
+	agyParked.Lock()
+	p := agyParked.byChat[chat]
+	delete(agyParked.byChat, chat)
+	agyParked.Unlock()
+	if p != nil {
+		if p.idle != nil {
+			p.idle.Stop()
+		}
+		p.close(false)
+	}
+}
+
 // DropAgyChat ends all kept Antigravity processes for chat id (any version).
 func DropAgyChat(id string) {
 	agyParked.Lock()

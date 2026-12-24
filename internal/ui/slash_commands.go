@@ -2,12 +2,13 @@
 
 package ui
 
-// Slash commands in a Claude Code chat. Claude Code runs in its stream mode,
-// where its interactive commands answer "isn't available in this
-// environment" and an unknown one goes to the model as a prompt. So 1loop:
+// Slash commands in a Claude Code or Antigravity chat. Claude Code runs in
+// its stream mode, where its interactive commands answer "isn't available in
+// this environment" and an unknown one goes to the model as a prompt;
+// Antigravity's agy acp lists only a few. So 1loop:
 //   - handles the interactive ones itself (oneloopCommands);
-//   - sends as they are the ones Claude Code lists in its handshake
-//     (built-in commands, .claude/commands, skills, plugins);
+//   - sends as they are the ones the harness lists when it starts (built-in
+//     commands, .claude/commands, skills, plugins);
 //   - says so for any other, instead of sending it.
 // Typing "/" in the composer offers them in a menu over the composer.
 
@@ -29,7 +30,7 @@ type commandOption struct {
 	name, hint, about string
 }
 
-// oneloopCommands are the commands 1loop runs itself in a Claude Code chat.
+// oneloopCommands are the commands 1loop runs itself in these chats.
 var oneloopCommands = []commandOption{
 	{"status", "", "Show this connection's account, model and usage"},
 	{"model", "[model]", "Choose the model"},
@@ -51,6 +52,23 @@ var claudeUnavailable = map[string]string{
 	"quit":   "Close the chat or 1loop instead.",
 }
 
+// agyUnavailable are the same for Antigravity.
+var agyUnavailable = map[string]string{
+	"login":  "Run agy once in a terminal to sign in.",
+	"logout": "Sign Antigravity out from a terminal with agy.",
+	"resume": claudeUnavailable["resume"],
+	"exit":   claudeUnavailable["exit"],
+	"quit":   claudeUnavailable["quit"],
+}
+
+// unavailableCommands are those of provider's harness.
+func unavailableCommands(provider string) map[string]string {
+	if provider == "antigravity" {
+		return agyUnavailable
+	}
+	return claudeUnavailable
+}
+
 // matchCommands is the menu for what is typed after "/": names that start
 // with it first, then names that contain it.
 func matchCommands(options []commandOption, typed string) []commandOption {
@@ -67,15 +85,18 @@ func matchCommands(options []commandOption, typed string) []commandOption {
 	return append(first, then...)
 }
 
-// commandOptions are 1loop's commands, then those Claude Code accepts.
-func commandOptions(info agent.ClaudeInfo) []commandOption {
-	options := append([]commandOption(nil), oneloopCommands...)
-	taken := map[string]bool{}
-	for _, option := range options {
+// commandOptions are 1loop's commands, then those provider's harness accepts.
+func commandOptions(provider string, info agent.ClaudeInfo) []commandOption {
+	var options []commandOption
+	taken, unavailable := map[string]bool{}, unavailableCommands(provider)
+	for _, option := range oneloopCommands {
 		taken[option.name] = true
+		if unavailable[option.name] == "" {
+			options = append(options, option)
+		}
 	}
 	for _, command := range info.Commands {
-		if taken[command.Name] || oneloopAliases[command.Name] != "" || claudeUnavailable[command.Name] != "" {
+		if taken[command.Name] || oneloopAliases[command.Name] != "" || unavailable[command.Name] != "" {
 			continue
 		}
 		taken[command.Name] = true
@@ -85,22 +106,30 @@ func commandOptions(info agent.ClaudeInfo) []commandOption {
 }
 
 // commandsHere tells whether the composer's slash commands apply: a local
-// Claude Code chat, not a message being edited.
+// Claude Code or Antigravity chat, not a message being edited.
 func (ui *desktopUI) commandsHere() bool {
-	return ui.server == nil && ui.cfg.Provider == "claudecode" && ui.editing == nil
+	return ui.server == nil && agent.CLIHarness(ui.cfg.Provider) && ui.editing == nil
 }
 
-// claudeConnection is the open chat's Claude Code connection.
+// harnessName is the open chat's harness, as the user knows it.
+func (ui *desktopUI) harnessName() string {
+	if ui.cfg.Provider == "antigravity" {
+		return "Antigravity"
+	}
+	return "Claude Code"
+}
+
+// claudeConnection is the open chat's Claude Code or Antigravity connection.
 func (ui *desktopUI) claudeConnection() agent.Connection {
 	for _, conn := range ui.connectionsList {
 		if conn.ID == ui.cfg.ConnectionID {
 			return conn
 		}
 	}
-	return agent.Connection{ID: ui.cfg.ConnectionID, Provider: "claudecode", Name: "Claude Code"}
+	return agent.Connection{ID: ui.cfg.ConnectionID, Provider: ui.cfg.Provider, Name: ui.harnessName()}
 }
 
-// commandDir is the folder Claude Code lists commands in: the project, so
+// commandDir is the folder the harness lists commands in: the project, so
 // its .claude/commands count, unless it is on an SSH machine.
 func (ui *desktopUI) commandDir() string {
 	if ui.cfg.MachineID != "" {
@@ -109,7 +138,7 @@ func (ui *desktopUI) commandDir() string {
 	return ui.cfg.Workspace
 }
 
-// loadClaudeInfo asks Claude Code for its commands and account in the
+// loadClaudeInfo asks the harness for its commands and account in the
 // background, then runs then on the interface's thread.
 func (ui *desktopUI) loadClaudeInfo(then func(agent.ClaudeInfo, error)) {
 	if ui.commandsLoading {
@@ -118,17 +147,25 @@ func (ui *desktopUI) loadClaudeInfo(then func(agent.ClaudeInfo, error)) {
 	ui.commandsLoading = true
 	conn, dir := ui.claudeConnection(), ui.commandDir()
 	go func() {
-		info, err := ui.backend.ClaudeInfo(ui.ctx, conn, dir)
+		info, err := ui.backend.HarnessCommands(ui.ctx, conn, dir)
 		fyne.Do(func() {
-			ui.commandsLoading = false
-			ui.commandsErr = err
+			ui.commandsAnswered(conn.Provider, err)
 			then(info, err)
 		})
 	}()
 }
 
-// slashCommand runs a slash command typed in a Claude Code chat. It returns
-// false when the prompt goes to Claude Code as it is.
+// commandsAnswered notes how provider's harness answered. The chat may have
+// gone to the other one meanwhile, which that does not concern.
+func (ui *desktopUI) commandsAnswered(provider string, err error) {
+	ui.commandsLoading = false
+	if provider == ui.cfg.Provider {
+		ui.commandsOf, ui.commandsErr = provider, err
+	}
+}
+
+// slashCommand runs a slash command typed in a Claude Code or Antigravity
+// chat. It returns false when the prompt goes to the harness as it is.
 func (ui *desktopUI) slashCommand(name, args string) bool {
 	if alias := oneloopAliases[name]; alias != "" {
 		name = alias
@@ -143,6 +180,9 @@ func (ui *desktopUI) slashCommand(name, args string) bool {
 		ui.modelCommand(args)
 		return true
 	case "login":
+		if ui.cfg.Provider == "antigravity" {
+			break
+		}
 		ui.prompt.clearSent()
 		ui.signInClaude(ui.claudeConnection(), func() {})
 		return true
@@ -152,22 +192,30 @@ func (ui *desktopUI) slashCommand(name, args string) bool {
 		return true
 	case "compact":
 		if ui.current != nil && ui.cfg.Session != "" {
-			return false // Claude Code compacts its own session
+			return false // Claude Code compacts its own session, 1loop Antigravity's
+		}
+		if ui.cfg.Provider == "antigravity" && ui.current != nil && len(ui.current.History) > 0 {
+			return false // it needs no session (agy_commands.go)
 		}
 		ui.prompt.clearSent()
-		ui.notice("Compact", "Claude Code has no session in this chat yet, so there is nothing to compact. Your next message starts one, with a summary of the earlier conversation.")
+		ui.notice("Compact", ui.harnessName()+" has no session in this chat yet, so there is nothing to compact. Your next message starts one, with a summary of the earlier conversation.")
 		return true
 	}
-	if reason := claudeUnavailable[name]; reason != "" {
+	if reason := unavailableCommands(ui.cfg.Provider)[name]; reason != "" {
 		ui.notice("/"+name, "/"+name+" isn't available in 1loop. "+reason)
 		return true
 	}
-	info, ok := ui.backend.CachedClaudeInfo(ui.claudeConnection(), ui.commandDir())
+	conn := ui.claudeConnection()
+	info, ok := ui.backend.CachedClaudeInfo(conn, ui.commandDir())
 	if !ok {
-		// Known once Claude Code has listed its commands: try again then.
+		// Known once the harness has listed its commands: try again then.
 		ui.loadClaudeInfo(func(_ agent.ClaudeInfo, err error) {
+			if conn.Provider != ui.cfg.Provider { // another harness's chat by now
+				ui.updateCommandMenu()
+				return
+			}
 			if err != nil {
-				ui.notice("Slash commands", "Claude Code did not list its commands: "+err.Error())
+				ui.notice("Slash commands", ui.harnessName()+" did not list its commands: "+err.Error())
 				return
 			}
 			if command, _, ok := agent.SlashCommand(ui.prompt.Text); ok && command == name {
@@ -179,7 +227,7 @@ func (ui *desktopUI) slashCommand(name, args string) bool {
 	if _, ok := info.Command(name); ok {
 		return false
 	}
-	ui.notice("Unknown command", fmt.Sprintf("/%s isn't a command Claude Code accepts here, so nothing was sent. Type / to see the available ones.", name))
+	ui.notice("Unknown command", fmt.Sprintf("/%s isn't a command %s accepts here, so nothing was sent. Type / to see the available ones.", name, ui.harnessName()))
 	return true
 }
 
@@ -221,21 +269,29 @@ func (ui *desktopUI) showClaudeStatus() {
 	}
 	account := textLine("Loading…", 13, colMuted)
 	version := textLine("", 13, colMuted)
-	usage := "Shown after the next turn. /usage gives Claude Code's full report."
-	if ui.plan != (agent.PlanUsage{}) {
+	usage := "Shown after the next turn. /usage gives " + ui.harnessName() + "'s full report."
+	if ui.cfg.Provider == "antigravity" {
+		usage = "/usage gives Antigravity's full report."
+	} else if ui.plan != (agent.PlanUsage{}) {
 		usage = fmt.Sprintf("%.0f%% of the 5-hour window · %.0f%% of the week", ui.plan.FiveHour*100, ui.plan.Week*100)
 	}
 	line := func(label string, value fyne.CanvasObject) fyne.CanvasObject {
 		return container.NewBorder(nil, nil, container.NewGridWrap(fyne.NewSize(110, 20), textLine(label, 13, colFaint)), nil, value)
 	}
-	body := container.New(layout.NewCustomPaddedVBoxLayout(6),
-		line("Connection", textLine(conn.Name, 13, colText)),
-		line("Account", account),
-		line("Model", textLine(model, 13, colText)),
-		line("Context", plainFlow(ui.describeContext(), 13, colText)),
-		line("Plan usage", plainFlow(usage, 13, colText)),
-		line("Claude Code", version))
+	body := container.New(layout.NewCustomPaddedVBoxLayout(6), line("Connection", textLine(conn.Name, 13, colText)))
+	if conn.Provider == "claudecode" { // agy does not tell its account
+		body.Add(line("Account", account))
+	}
+	body.Add(line("Model", textLine(model, 13, colText)))
+	body.Add(line("Context", plainFlow(ui.describeContext(), 13, colText)))
+	body.Add(line("Plan usage", plainFlow(usage, 13, colText)))
+	if conn.Provider == "claudecode" {
+		body.Add(line("Claude Code", version))
+	}
 	ui.modal("Status", body, 520, nil)
+	if conn.Provider != "claudecode" {
+		return
+	}
 	show := func(info agent.ClaudeInfo, err error) {
 		if err != nil {
 			account.Text = agent.FirstLine(err.Error())
@@ -311,11 +367,14 @@ func (ui *desktopUI) updateCommandMenu() {
 	}
 	ui.mentioning = false
 	ui.commandDismissed = ""
+	if ui.commandsOf != ui.cfg.Provider { // the other harness may well answer
+		ui.commandsOf, ui.commandsErr = ui.cfg.Provider, nil
+	}
 	info, fresh := ui.backend.CachedClaudeInfo(ui.claudeConnection(), ui.commandDir())
 	if !fresh && ui.commandsErr == nil {
 		ui.loadClaudeInfo(func(agent.ClaudeInfo, error) { ui.updateCommandMenu() })
 	}
-	matches := matchCommands(commandOptions(info), typed)
+	matches := matchCommands(commandOptions(ui.cfg.Provider, info), typed)
 	if len(matches) == 0 && !ui.commandsLoading && ui.commandsErr == nil {
 		ui.hideCommandMenu()
 		return
@@ -341,9 +400,9 @@ func (ui *desktopUI) renderCommandMenu() {
 			ui.commandList.Add(padded(4, 4, 10, 10, textLine("Loading…", 12.5, colFaint)))
 		}
 	} else if ui.commandsLoading {
-		ui.commandList.Add(padded(4, 4, 10, 10, textLine("Loading Claude Code's commands…", 12.5, colFaint)))
+		ui.commandList.Add(padded(4, 4, 10, 10, textLine("Loading "+ui.harnessName()+"'s commands…", 12.5, colFaint)))
 	} else if ui.commandsErr != nil {
-		ui.commandList.Add(padded(4, 4, 10, 10, textLine("Claude Code did not list its commands: "+agent.FirstLine(ui.commandsErr.Error()), 12.5, colFaint)))
+		ui.commandList.Add(padded(4, 4, 10, 10, textLine(ui.harnessName()+" did not list its commands: "+agent.FirstLine(ui.commandsErr.Error()), 12.5, colFaint)))
 	}
 	if !ui.commandTray.Visible() {
 		ui.commandTray.Show()

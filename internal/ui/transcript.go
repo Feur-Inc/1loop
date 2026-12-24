@@ -1609,6 +1609,12 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 			ui.cfg.InheritSession(currentTurn.chat.Config)
 		}
 		ui.save()
+	case "session_reset": // the next turn opens a new session
+		currentTurn.chat.Config.ResetSession()
+		if currentTurn.chat == ui.current {
+			ui.cfg.InheritSession(currentTurn.chat.Config)
+		}
+		ui.save()
 	case "session_synced": // the session has seen everything shown so far
 		currentTurn.chat.Config.SyncClaudeSession(len(currentTurn.chat.Items))
 		if currentTurn.chat == ui.current {

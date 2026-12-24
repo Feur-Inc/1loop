@@ -728,8 +728,3 @@ func agyTool(root, name string, input json.RawMessage) (tool, args string) {
 	}
 	return name, string(input)
 }
-
-// runAntigravity runs one task in agy over ACP (Agent Client Protocol).
-func (backend *App) runAntigravity(ctx context.Context, cfg Config, history []Message, inboxValue Inbox, emit emitter) error {
-	return backend.runAntigravityACP(ctx, cfg, history, inboxValue, emit)
-}

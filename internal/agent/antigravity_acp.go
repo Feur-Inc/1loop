@@ -75,6 +75,7 @@ type acpConn struct {
 	readDone  chan struct{}
 	readErr   error
 	procDone  chan struct{}
+	commands  chan []ClaudeCommand // the session's commands, as agy lists them
 }
 
 func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
@@ -95,6 +96,7 @@ func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
 		quit:     make(chan struct{}),
 		readDone: make(chan struct{}),
 		procDone: make(chan struct{}),
+		commands: make(chan []ClaudeCommand, 1),
 	}
 	cmd.Stderr = &conn.stderr
 	cmd.Cancel = func() error {
@@ -133,6 +135,12 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		if json.Unmarshal(raw, &msg) != nil {
 			platform.Devf("agy", "acp unreadable line: %s", platform.DevText(string(raw), 160))
 			continue
+		}
+		if listed, ok := agyListedCommands(msg); ok {
+			select {
+			case c.commands <- listed:
+			default: // nobody reads them in a turn
+			}
 		}
 		switch {
 		case msg.Method != "" && len(msg.ID) > 0:
@@ -277,11 +285,24 @@ func (c *acpConn) reply(id json.RawMessage, result any) {
 	_ = c.writeJSON(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+// acpPromptText puts what 1loop adds to a turn before the prompt, or after a
+// slash command: agy runs one only when it comes first.
+func acpPromptText(messageValue Message, preface string) string {
+	preface = quoteAgyCommands(preface)
+	if name, _ := agyCommand(messageValue); name == "" || preface == "" {
+		return preface + messageValue.Content
+	}
+	if agyAlone(messageValue) {
+		return strings.TrimSpace(messageValue.Content)
+	}
+	return strings.TrimSpace(messageValue.Content) + "\n\n" + strings.TrimSpace(preface)
+}
+
 // acpPromptBlocks converts a 1loop Message into ACP content blocks, using
 // native base64 image blocks when images are attached.
 func acpPromptBlocks(messageValue Message, preface string) []map[string]any {
 	var blocks []map[string]any
-	text := preface + messageValue.Content
+	text := acpPromptText(messageValue, preface)
 	if text == "" && len(messageValue.Images) == 0 {
 		text = " "
 	}
@@ -782,7 +803,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		if sessResp.SessionID != session {
 			session = sessResp.SessionID
-			emit("session", agySessionPrefix+session)
+			if !agyAlone(prompt) { // a new session that knows nothing of the chat is not kept
+				emit("session", agySessionPrefix+session)
+			}
 		}
 	} else {
 		emit("activity", Activity{State: "wait"})
@@ -813,14 +836,14 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			preface = "[Earlier conversation in this chat, for context]\n" + core.TruncateText(levelText(messages[:len(messages)-1], LevelEverything, ModelContextWindow(cfg)), budget) + "\n[End of the earlier conversation]\n\n"
 		} else if resumed && cfg.HandoffSummary != "" {
 			preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
-		} else if resumed && cfg.SessionMark > 0 && cfg.Recall != nil {
+		} else if resumed && HarnessMark(cfg) > 0 && cfg.Recall != nil {
 			if items, err := cfg.Recall(ctx); err == nil {
 				end := len(items)
 				if end > 0 && items[end-1].Kind == "user" {
 					end--
 				}
-				if cfg.SessionMark < end {
-					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.SessionMark:end]) + "\n[End of what happened meanwhile]\n\n"
+				if HarnessMark(cfg) < end {
+					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[HarnessMark(cfg):end]) + "\n[End of what happened meanwhile]\n\n"
 				}
 			}
 		}
@@ -865,7 +888,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	answered := false
 	defer func() {
 		emit("history", append([]Message(nil), messages...))
-		if answered && ctx.Err() == nil {
+		if answered && ctx.Err() == nil && !agyAlone(prompt) { // it does not take the context 1loop adds
 			emit("session_synced", nil)
 		}
 	}()
@@ -1281,7 +1304,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	if !answered && ctx.Err() == nil {
 		return fmt.Errorf("Antigravity stopped without answering")
 	}
-	if ctx.Err() == nil && answered && keep && session != "" {
+	if ctx.Err() == nil && answered && keep && session != "" && (resumed || !agyAlone(prompt)) {
 		parked = &agyParkedProcess{
 			key:                  processKey,
 			session:              session,

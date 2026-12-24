@@ -1281,6 +1281,8 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		chat.ContextUsage = &usage
 	case "session":
 		chat.Config.SetClaudeSession(value.(string))
+	case "session_reset": // the next turn opens a new session
+		chat.Config.ResetSession()
 	case "session_synced": // the session has seen everything shown so far
 		chat.Config.SyncClaudeSession(len(chat.Items))
 	case "notice":

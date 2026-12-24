@@ -66,6 +66,14 @@ func (record CompactionRecord) Label() string {
 	return fmt.Sprintf("~%d → ~%d tokens", record.Before, record.After)
 }
 
+// CompactedNote tells a /compact that ended, in the conversation.
+func CompactedNote(state *CompactionState) string {
+	if records := state.List(); len(records) > 0 {
+		return "Context compacted · asked by you · " + records[len(records)-1].Label() + ". Earlier details remain available through recall."
+	}
+	return "Context compacted: the earlier rounds were condensed"
+}
+
 func (state *CompactionState) snapshot() compactionData {
 	if state == nil {
 		return compactionData{}

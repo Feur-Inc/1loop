@@ -75,13 +75,17 @@ func (backend *App) ClaudeInfo(ctx context.Context, conn Connection, dir string)
 	if answer.Account != nil {
 		info.Email, info.Organization, info.Subscription = answer.Account.Email, answer.Account.Organization, answer.Account.Subscription
 	}
+	backend.keepClaudeInfo(conn, dir, info)
+	return info, nil
+}
+
+func (backend *App) keepClaudeInfo(conn Connection, dir string, info ClaudeInfo) {
 	backend.mu.Lock()
+	defer backend.mu.Unlock()
 	if backend.claudeInfo == nil {
 		backend.claudeInfo = map[string]ClaudeInfo{}
 	}
 	backend.claudeInfo[claudeInfoKey(conn, dir)] = info
-	backend.mu.Unlock()
-	return info, nil
 }
 
 // SlashCommand splits a prompt that is a slash command, "/compact keep the

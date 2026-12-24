@@ -105,6 +105,13 @@ func footnoteSource(list *east.FootnoteList, source []byte) string {
 			return ast.WalkContinue, nil
 		}
 		out.WriteString(node.Kind().String())
+		switch node := node.(type) { // what their lines do not say
+		case *mathBlock:
+			out.WriteString(node.formula())
+			out.WriteString(strconv.FormatBool(node.closed))
+		case *ast.FencedCodeBlock:
+			out.Write(node.Language(source))
+		}
 		out.WriteByte('\n')
 		if lines := node.Lines(); lines != nil {
 			for i := 0; i < lines.Len(); i++ {
@@ -141,6 +148,9 @@ func renderFootnotes(list *east.FootnoteList, source []byte, media *mdMedia) fyn
 		box.Add(entry)
 		last = entry
 		for ; child != nil; child = child.NextSibling() {
+			if child.Kind() == east.KindFootnoteBacklink { // a web page's way back to the text
+				continue
+			}
 			box.Add(padded(0, 0, entry.hang, 0, renderNode(child, source, colMuted, media)))
 		}
 	}

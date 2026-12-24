@@ -636,7 +636,8 @@ per stream. `total_bytes`, `retained_bytes` and `truncated` identify missing
 data; output beyond that bound cannot be recovered. The shell summary still
 includes the end of oversized output. Logs are not published or saved to disk.
 
-`search_files` uses ripgrep (`rg`, install it on the execution machine).
+`search_files` uses ripgrep (`rg`) when it is installed, and 1loop's own
+search otherwise; on a remote machine, install `rg` there.
 It respects ignore files, skips binary files and files larger than 1 MiB,
 and limits matches to 100 lines per file. Its `no_matches` result is distinct
 from `failed` (for example an invalid expression or a missing executable).

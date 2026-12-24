@@ -157,29 +157,27 @@ func TestCommandOutputRetentionAndIsolation(t *testing.T) {
 }
 
 func TestSearchEmptyAndError(t *testing.T) {
-	if _, err := exec.LookPath("rg"); err != nil {
-		t.Skip("ripgrep not installed")
-	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("needle\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	for _, tc := range []struct {
-		pattern, status string
-		failed          bool
-	}{{"needle", "matches", false}, {"absent", "no_matches", false}, {"[", "failed", true}} {
-		raw, _ := json.Marshal(map[string]any{"path": ".", "pattern": tc.pattern})
-		text, err := searchFiles(ctx, root, string(raw))
-		if (err != nil) != tc.failed || commandJSON(t, text)["status"] != tc.status {
-			t.Fatalf("%q %v %s", tc.pattern, err, text)
-		}
+	for _, engine := range []string{"rg", "native"} {
+		t.Run(engine, func(t *testing.T) {
+			if engine == "native" {
+				t.Setenv("PATH", t.TempDir())
+			} else if _, err := exec.LookPath("rg"); err != nil {
+				t.Skip("ripgrep not installed")
+			}
+			for _, tc := range []struct {
+				pattern, status string
+				failed          bool
+			}{{"needle", "matches", false}, {"absent", "no_matches", false}, {"[", "failed", true}} {
+				raw, _ := json.Marshal(map[string]any{"path": ".", "pattern": tc.pattern})
+				text, err := searchFiles(context.Background(), root, string(raw))
+				if (err != nil) != tc.failed || commandJSON(t, text)["status"] != tc.status {
+					t.Fatalf("%q %v %s", tc.pattern, err, text)
+				}
+			}
+		})
 	}
-	t.Setenv("PATH", t.TempDir())
-	raw, _ := json.Marshal(map[string]any{"path": ".", "pattern": "needle"})
-	text, err := searchFiles(ctx, root, string(raw))
-	if err == nil || commandJSON(t, text)["status"] != "failed" {
-		t.Fatal("missing rg was hidden", text, err)
-	}
-
 }

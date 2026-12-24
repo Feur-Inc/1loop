@@ -241,8 +241,18 @@ func repaint(changed recolour, fontsChanged bool) {
 	if recoloured != nil && !fontsChanged {
 		// Texts need nothing more: Fyne keeps their textures by colour.
 		recoloured(stale)
+		// The conversation's texts first: they wait to be laid out again
+		// (flowText.repaint), and refreshing a scroll around them lays out
+		// and checks the rows they are in (#857).
 		for _, w := range widgets {
-			w.Refresh()
+			if text, ok := w.(*flowText); ok {
+				text.Refresh()
+			}
+		}
+		for _, w := range widgets {
+			if _, done := w.(*flowText); !done {
+				w.Refresh()
+			}
 		}
 		return
 	}

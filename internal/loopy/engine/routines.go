@@ -222,14 +222,22 @@ func (e *Engine) start(routine loopy.Routine, why, what string) {
 		}
 	})
 	e.add(loopy.Message{From: "loopy", Note: "Routine: " + routine.Title})
+	asked := why == "test"
 	text := fmt.Sprintf("[Your routine %q, %s] %s", routine.Title, describeRoutine(routine), routine.Task)
-	if routine.Watch {
+	switch {
+	case asked:
+		note := "The user pressed the button that runs it now, to see it work: do it once, now, and tell them the result."
+		if routine.Trigger != "" {
+			note += " Nothing set it off: if it needs a mail, an issue or a call to work on, take the latest one."
+		}
+		text += "\n(" + note + ")"
+	case routine.Watch:
 		text += "\n(A watch: speak only if it breaks or changed; loopy_notify if it cannot wait.)"
 	}
 	if what != "" {
 		text += "\nWhat happened:\n" + what
 	}
-	e.enqueue(queued{text: text, why: "routine " + routine.Title, routine: routine.ID}, false)
+	e.enqueue(queued{text: text, why: "routine " + routine.Title, asked: asked, routine: routine.ID}, false)
 }
 
 // Hook runs the routine of a webhook.

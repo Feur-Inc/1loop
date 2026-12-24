@@ -130,7 +130,10 @@ func (e *Engine) prompt(r *run) string {
 		}
 		b.WriteString("- Your notes: " + strings.Join(names, ", ") + "\n")
 	}
-	if r.why != "" {
+	switch {
+	case r.asked:
+		b.WriteString("\nThis run is one of your own (" + r.why + ") that the user started with its button: it is no mistake, and the user waits for it. Do what it is for now, whatever its schedule, and tell them what came of it, even when there is nothing new.\n")
+	case r.why != "":
 		b.WriteString("\nThis run is your own (" + r.why + "): nobody is waiting. Speak only if something needs the user or is worth telling them; otherwise call loopy_quiet.\n")
 	}
 	return b.String()

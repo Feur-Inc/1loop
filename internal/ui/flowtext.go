@@ -53,6 +53,7 @@ type flowText struct {
 	marker  string  // a list item's bullet or number, drawn in the margin
 	hang    float32 // that margin
 	tail    string  // what follows the block in copied text
+	notice  bool    // 1loop's own words in an answer: neither selected nor copied
 
 	width, height float32
 	paintedWidth  float32 // differs from width after measuring hidden text
@@ -678,7 +679,12 @@ func (flow *flowText) kept(spans []span) (keep, from, at int) {
 }
 
 // selPieces gives the selection layer what is drawn and where.
-func (flow *flowText) selPieces() []selPiece { return flow.pieces }
+func (flow *flowText) selPieces() []selPiece {
+	if flow.notice {
+		return nil
+	}
+	return flow.pieces
+}
 
 // linkAt is the address of the link at a point of the block, if any.
 func (flow *flowText) linkAt(at fyne.Position) string {

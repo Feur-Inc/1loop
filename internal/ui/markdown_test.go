@@ -216,6 +216,11 @@ func TestMarkdownDetails(t *testing.T) {
 	if len(one) != 3 || one[0] != (span{text: "More", bold: true}) || !one[1].hard || one[2].text != "text" {
 		t.Fatalf("on one line: %+v", one)
 	}
+	// Without a blank line after the title, the text still starts under it.
+	tight := htmlSpans("<details>\n<summary>More</summary>\nHidden text.\nAnd more.\n</details>")
+	if len(tight) != 3 || tight[0] != (span{text: "More", bold: true}) || !tight[1].hard || tight[2].text != "Hidden text. And more." {
+		t.Fatalf("without a blank line: %+v", tight)
+	}
 }
 
 func TestPlainTextKeepsItsIndentation(t *testing.T) {
@@ -229,5 +234,39 @@ func TestPlainTextKeepsItsIndentation(t *testing.T) {
 	}
 	if got := text.String(); got != "  if ok {\n    return\n}\n\n" {
 		t.Fatalf("copied %q", got)
+	}
+}
+
+// How to see formulas drawn is told once in an answer, also while it is
+// written, and is not part of what is copied.
+func TestFormulaHintIsToldOnce(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
+	formulas.Lock()
+	had := formulas.tools
+	formulas.tools = -1 // as looked for, and not found
+	formulas.Unlock()
+	defer func() { formulas.Lock(); formulas.tools = had; formulas.Unlock() }()
+	if !formulasNeedTeX() {
+		t.Fatal("this test needs formulas not to be drawn")
+	}
+	answer := "One:\n\n$$\na\n$$\n\nTwo:\n\nand\n\n$$\nb\n$$\n\nThree:\n\n- item\n\n  $$\n  c\n  $$\n\nend\n"
+	hints := func(view *markdownView) (count, copied int) {
+		for _, flow := range flows(view.box) {
+			if len(flow.spans) > 0 && strings.HasPrefix(flow.spans[0].text, "Shown as LaTeX") {
+				count++
+				flow.Resize(fyne.NewSize(500, 40))
+				copied += len(flow.selPieces())
+			}
+		}
+		return count, copied
+	}
+	streamed := newMarkdownView("")
+	for n := 1; n <= len(answer); n++ {
+		streamed.ParseMarkdown(answer[:n])
+	}
+	for name, view := range map[string]*markdownView{"whole": newMarkdownView(answer), "streamed": streamed} {
+		if count, copied := hints(view); count != 1 || copied != 0 {
+			t.Errorf("%s: %d hints, %d pieces of them copied", name, count, copied)
+		}
 	}
 }

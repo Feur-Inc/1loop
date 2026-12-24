@@ -4,6 +4,7 @@ package ui
 
 import (
 	"image/color"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ type mdBlock struct {
 	kind string // "text", "code", "table", "math"
 	lang string // math: "open" while its end is not written yet
 	text string // its source
+	hint bool   // the first with a formula of its own line: it tells how to see them drawn
 }
 
 func newMarkdownView(text string) *markdownView {
@@ -80,6 +82,11 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 	source := []byte(text[base:])
 	nodes, fresh, starts := splitMarkdownAt(source)
 	blocks := append(view.blocks[:keep:keep], fresh...)
+	if slices.ContainsFunc(blocks[:keep], func(block mdBlock) bool { return block.hint }) {
+		for i := keep; i < len(blocks); i++ {
+			blocks[i].hint = false
+		}
+	}
 	for i := range starts {
 		starts[i] += base
 	}
@@ -122,6 +129,9 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 		}
 		delete(view.codes, i)
 		objs[i] = renderNode(nodes[i-keep], source, colText, view.media)
+		if block.hint && formulasNeedTeX() {
+			objs[i] = withTeXHint(objs[i])
+		}
 		reshaped = true
 	}
 	for i := range view.codes {
@@ -237,7 +247,7 @@ func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
 		}
 		starts[i] = max(starts[i], 0)
 	}
-	blocks := make([]mdBlock, len(nodes))
+	blocks, hinted := make([]mdBlock, len(nodes)), false
 	for i, node := range nodes {
 		block := mdBlock{kind: "text", text: strings.TrimRight(string(source[starts[i]:max(starts[i], starts[i+1])]), " \t\n")}
 		switch node := node.(type) {
@@ -250,6 +260,9 @@ func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
 			if !node.closed {
 				block.lang = "open"
 			}
+		}
+		if !hinted && hasFormula(node) {
+			block.hint, hinted = true, true
 		}
 		blocks[i] = block
 	}
@@ -331,25 +344,30 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 		}
 		formula := newFlowText([]span{{math: node.formula(), text: node.formula()}}, size, colText)
 		formula.center, formula.display = true, true
-		if firstFormula(node) && formulasNeedTeX() {
-			how := newFlowText([]span{{text: "Shown as LaTeX. Install latex and dvipng to see formulas drawn."}}, 12, colMuted)
-			how.center = true
-			return container.New(layout.NewCustomPaddedVBoxLayout(4), padded(4, 0, 0, 0, formula), how)
-		}
 		return padded(4, 4, 0, 0, formula)
 	}
 	return renderChildren(node, source, ink, media)
 }
 
-// firstFormula tells whether no other formula of its own line comes before
-// node among its neighbours.
-func firstFormula(node ast.Node) bool {
-	for before := node.PreviousSibling(); before != nil; before = before.PreviousSibling() {
-		if _, ok := before.(*mathBlock); ok {
-			return false
+// hasFormula tells whether a formula of its own line, whole, is in a block.
+func hasFormula(block ast.Node) bool {
+	found := false
+	ast.Walk(block, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if formula, ok := node.(*mathBlock); ok && formula.closed {
+			found = true
+			return ast.WalkStop, nil
 		}
-	}
-	return true
+		return ast.WalkContinue, nil
+	})
+	return found
+}
+
+// withTeXHint puts under an answer's first formula how to see it drawn. The
+// words are 1loop's: they are not copied with the answer.
+func withTeXHint(formula fyne.CanvasObject) fyne.CanvasObject {
+	how := newFlowText([]span{{text: "Shown as LaTeX. Install latex and dvipng to see formulas drawn."}}, 12, colMuted)
+	how.center, how.notice = true, true
+	return container.New(layout.NewCustomPaddedVBoxLayout(4), formula, how)
 }
 
 // renderChildren stacks a container block's blocks.

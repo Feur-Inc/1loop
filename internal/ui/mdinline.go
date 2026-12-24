@@ -238,7 +238,7 @@ func htmlSpans(source string) []span {
 	builder := &spanBuilder{}
 	style := span{} // bold between <summary> and </summary>: the title of a folded part
 	for i, line := range strings.Split(strings.TrimSpace(source), "\n") {
-		if i > 0 {
+		if n := len(builder.out); i > 0 && (n == 0 || !builder.out[n-1].hard) {
 			builder.text(" ", style)
 		}
 		for line != "" {
@@ -260,15 +260,21 @@ func htmlSpans(source string) []span {
 				style.bold = true
 			case "</summary>":
 				style.bold = false
-				if strings.TrimSpace(strings.TrimSuffix(line, "</details>")) != "" {
-					builder.out = append(builder.out, span{hard: true})
-				}
+				builder.out = append(builder.out, span{hard: true})
 			}
 			builder.html(tag, span{})
 		}
 	}
-	for len(builder.out) > 0 && !builder.out[0].hard && strings.TrimSpace(builder.out[0].text) == "" && builder.out[0].media == "" && builder.out[0].math == "" {
-		builder.out = builder.out[1:] // the line breaks between tags that show nothing
+	// The line breaks around tags that show nothing.
+	blank := func(s span) bool { return strings.TrimSpace(s.text) == "" && s.media == "" && s.math == "" }
+	for len(builder.out) > 0 && blank(builder.out[0]) && !builder.out[0].hard {
+		builder.out = builder.out[1:]
+	}
+	for len(builder.out) > 0 && blank(builder.out[len(builder.out)-1]) {
+		builder.out = builder.out[:len(builder.out)-1]
+	}
+	if n := len(builder.out); n > 0 && builder.out[n-1].media == "" {
+		builder.out[n-1].text = strings.TrimRight(builder.out[n-1].text, " ")
 	}
 	return builder.out
 }

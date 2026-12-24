@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"1loop/internal/core"
+	"1loop/internal/platform"
 )
 
 const scratchPrefix = "scratch-"
@@ -36,6 +37,7 @@ func NewScratchWorkspace(base string) (string, error) {
 	}
 	// Without git the folder still works; only the agent's commits need it.
 	cmd := exec.Command("git", "init", "-q")
+	platform.HideConsole(cmd)
 	cmd.Dir = path
 	_ = cmd.Run()
 	return ResolveWorkspace(path)
@@ -122,6 +124,7 @@ func CopyScratch(from, to string) (copied, left []string, err error) {
 
 func historyOf(folder string) bool {
 	cmd := exec.Command("git", "rev-parse", "--verify", "-q", "HEAD")
+	platform.HideConsole(cmd)
 	cmd.Dir = folder
 	return cmd.Run() == nil
 }

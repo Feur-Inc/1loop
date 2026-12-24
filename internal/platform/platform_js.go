@@ -20,6 +20,7 @@ func ShellCommand(ctx context.Context, command string) *exec.Cmd {
 }
 func PrepareProcess(*exec.Cmd)         {}
 func PrepareComputerProcess(*exec.Cmd) {}
+func HideConsole(*exec.Cmd)            {}
 func KillProcessTree(*exec.Cmd) error  { return errBrowser }
 func InterruptProcess(*exec.Cmd) error { return errBrowser }
 func RestartProcess(string) error      { return errBrowser }

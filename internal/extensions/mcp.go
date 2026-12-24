@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"1loop/internal/platform"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -72,6 +74,7 @@ func ConnectMCP(ctx context.Context, server MCPServer, dir string) (*MCPClient, 
 	switch server.Type {
 	case "stdio":
 		cmd := exec.Command(server.Command, server.Args...)
+		platform.HideConsole(cmd)
 		cmd.Dir = dir
 		cmd.Env = os.Environ()
 		for key, value := range server.Env {

@@ -26,6 +26,16 @@ func PrepareComputerProcess(command *exec.Cmd) {
 	// its console, leaving Windows Forms permission dialogs visible.
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
 }
+
+// HideConsole starts a command-line program without the black console window
+// Windows opens for it when 1loop, which has no console, starts it. Windows
+// the program opens itself stay visible.
+func HideConsole(command *exec.Cmd) {
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	command.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
+}
 func KillProcessTree(command *exec.Cmd) error {
 	kill := exec.Command("taskkill.exe", "/PID", strconv.Itoa(command.Process.Pid), "/T", "/F")
 	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}

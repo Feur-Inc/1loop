@@ -24,6 +24,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"1loop/internal/platform"
 )
 
 // Installed says whether 1loop's Chromium is in its folder: downloaded by
@@ -74,6 +76,7 @@ func chromiumStarts(ctx context.Context, path string, env []string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "--version")
+	platform.HideConsole(command)
 	command.Env = append(os.Environ(), env...)
 	output, err := command.CombinedOutput()
 	if err != nil {

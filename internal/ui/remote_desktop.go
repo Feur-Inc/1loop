@@ -567,6 +567,10 @@ func (remote *remoteDesktop) submit(mode string) {
 	ui := remote.parent
 	text := ui.prompt.Text
 	if strings.TrimSpace(text) == "" && len(remote.fileAttachments) == 0 {
+		// An empty Enter resumes a paused queue, as for this computer's chats.
+		if !remote.meta.Running && len(remote.meta.Queue) > 0 && ui.filesAttaching == 0 {
+			remote.queueAction(remoteapi.QueueAction{Action: "send_now", Index: 0})
+		}
 		return
 	}
 	if ui.filesAttaching > 0 {

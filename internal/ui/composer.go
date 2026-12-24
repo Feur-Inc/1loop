@@ -754,6 +754,7 @@ func (ui *desktopUI) moveQueued(index, delta int) {
 	}
 	queue[index], queue[to] = queue[to], queue[index]
 	ui.renderQueue()
+	ui.save()
 }
 
 func (ui *desktopUI) dropQueued(steer bool, index int) {
@@ -767,6 +768,7 @@ func (ui *desktopUI) dropQueued(steer bool, index int) {
 	}
 	*waiting = append((*waiting)[:index], (*waiting)[index+1:]...)
 	ui.renderQueue()
+	ui.save()
 }
 
 // sendQueuedNow steers a queued message into the running task, or sends it
@@ -785,6 +787,7 @@ func (ui *desktopUI) sendQueuedNow(index int) {
 	if chat.run != nil {
 		chat.steer = append(chat.steer, message)
 		ui.renderQueue()
+		ui.save()
 		return
 	}
 	ui.renderQueue()
@@ -798,6 +801,7 @@ func (ui *desktopUI) clearQueue() {
 	}
 	if ui.current != nil {
 		ui.current.queue, ui.current.steer = nil, nil
+		ui.save()
 	}
 	ui.renderQueue()
 }
@@ -1129,6 +1133,7 @@ func (ui *desktopUI) finishEdit(commit bool) {
 	ui.renderAttachments()
 	ui.editBar.Hide()
 	ui.renderQueue()
+	ui.save()
 }
 
 // ---------------------------------------------------------------------------

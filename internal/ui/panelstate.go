@@ -23,6 +23,10 @@ type panelState struct {
 	// The browser tab and terminal the model used last: what an empty ID
 	// means when the tab on show is of the other kind.
 	lastBrowser, lastTerminal string
+	// overBrowser is the browser tab the user had on show when the model
+	// opened or selected another one behind it: while they stay on it, a call
+	// with an empty ID is for the model's tab (browser_tools.go).
+	overBrowser string
 }
 
 // toolTab is the tab a browser or terminal call with an empty ID acts on:
@@ -42,6 +46,17 @@ func toolTab(tabs []panelTab, active int, last string, id func(panelTab) string)
 		}
 	}
 	return newest
+}
+
+// workingBrowser is the browser tab the model works in, -1 for none: where
+// no user chooses one (Loopy's), the tab on show says nothing of it.
+func (state *panelState) workingBrowser() int {
+	for i, tab := range state.tabs {
+		if id := browserID(tab); id != "" && id == state.lastBrowser {
+			return i
+		}
+	}
+	return toolTab(state.tabs, state.active, "", browserID)
 }
 
 func browserID(tab panelTab) string {

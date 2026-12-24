@@ -278,16 +278,10 @@ func (ui *desktopUI) loopyPage() *browser.Page {
 		return nil
 	}
 	state := ui.panel.stateOf(ui.loopyHome.chat)
-	var page *browser.Page
-	for i, tab := range state.tabs {
-		if tab.browser != nil {
-			page = tab.browser
-			if i == state.active {
-				break
-			}
-		}
+	if at := state.workingBrowser(); at >= 0 {
+		return state.tabs[at].browser
 	}
-	return page
+	return nil
 }
 
 // loopyBrowser is Loopy's own browser: another process and another profile

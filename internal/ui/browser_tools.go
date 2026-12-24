@@ -3,7 +3,8 @@
 package ui
 
 // Browser Use on the desktop: the model's browser tools act on the chat's
-// tabs in the side panel.
+// tabs in the side panel, behind the tab the user has on show: a tab the
+// model opens joins the strip, and the user looks at it when they want to.
 
 import (
 	"context"
@@ -46,19 +47,34 @@ func (ui *desktopUI) browserTools(chat *conversation) agent.PanelToolHandler {
 				}
 			}
 			if args.TabID == "" {
-				at = toolTab(tabs, active, state.lastBrowser, browserID)
+				shown := active
+				if shown >= 0 && shown < len(tabs) && browserID(tabs[shown]) != "" && browserID(tabs[shown]) == state.overBrowser {
+					shown = -1 // the model works on another tab, behind this one
+				}
+				at = toolTab(tabs, shown, state.lastBrowser, browserID)
 			}
 			update := func() {
-				state.tabs, state.active, state.open = tabs, active, true
-				chat.Panel = state.saved()
+				if active < 0 && len(tabs) > 0 {
+					active = len(tabs) - 1 // the panel had no tab
+				}
+				state.tabs, state.active = tabs, active
 				if chat == panel.owner {
+					state.open = panel.target > 0
 					panel.tabs, panel.active = tabs, active
 					panel.render()
-					if panel.target == 0 {
-						panel.unfold()
+				}
+				chat.Panel = state.saved()
+				ui.save()
+			}
+			// use makes a tab the model's, without showing it.
+			use := func(tab panelTab) {
+				page = tab.browser
+				state.lastBrowser, state.overBrowser = page.Snapshot().ID, ""
+				if active >= 0 && active < len(tabs) {
+					if id := browserID(tabs[active]); id != state.lastBrowser {
+						state.overBrowser = id
 					}
 				}
-				ui.save()
 			}
 			if name == "browser_tabs" {
 				switch args.Action {
@@ -72,9 +88,7 @@ func (ui *desktopUI) browserTools(chat *conversation) agent.PanelToolHandler {
 					}
 					tab := panel.browserTab(chat, browser.Info{URL: url, Adaptive: true}, tabs)
 					tabs = append(tabs, tab)
-					active = len(tabs) - 1
-					page = tab.browser
-					state.lastBrowser = page.Snapshot().ID
+					use(tab)
 					update()
 					return
 				case "close":
@@ -92,10 +106,7 @@ func (ui *desktopUI) browserTools(chat *conversation) agent.PanelToolHandler {
 						problem = fmt.Errorf("No browser tab with this ID in this chat")
 						return
 					}
-					active = at
-					page = tabs[at].browser
-					state.lastBrowser = page.Snapshot().ID
-					update()
+					use(tabs[at])
 					return
 				default:
 					problem = fmt.Errorf("Unknown browser tab action")
@@ -106,13 +117,7 @@ func (ui *desktopUI) browserTools(chat *conversation) agent.PanelToolHandler {
 				problem = fmt.Errorf("No browser tab in this chat; open one with browser_tabs first")
 				return
 			}
-			page = tabs[at].browser
-			state.lastBrowser = page.Snapshot().ID
-			if name == "browser_read" && args.Action != "screenshot" {
-				return // reading the page or its logs doesn't change the tab on show
-			}
-			active = at
-			update()
+			use(tabs[at])
 		})
 		if ctx.Err() != nil {
 			return agent.PanelToolResult{}, ctx.Err()

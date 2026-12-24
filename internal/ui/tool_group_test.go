@@ -260,3 +260,34 @@ func TestToolGroupsOfALongChat(t *testing.T) {
 	}
 	checkTranscript(t, ui, "a long group unfolded")
 }
+
+// What 1loop tells the agent of its TODO list is a call among the others: it
+// does not cut the card in two, and a click opens the tasks. Other notes keep
+// their own line.
+func TestTodoNotesAreCalls(t *testing.T) {
+	ui, chat := groupWindow(t)
+	addCall(ui, chat, "shell", `{"command":"ls"}`)
+	note := ui.addItem(chat, agent.ChatItem{Kind: "note", Text: agent.TodoReminderNote})
+	addCall(ui, chat, "update_todo", `{}`)
+	group := ui.lastToolGroup()
+	if group == nil || len(group.rows) != 3 || len(ui.transcript.Objects) != 2 {
+		t.Fatalf("a reminder between two calls: %v in %d rows", group, len(ui.transcript.Objects))
+	}
+	row, ok := ui.views[note].(*toolRow)
+	if !ok || row.group != group {
+		t.Fatalf("the reminder is a %T", ui.views[note])
+	}
+	row.Tapped(nil)
+	if panel := ui.panel.of(chat); panel.active < 0 || panel.tabs[panel.active].kind != "todo" {
+		t.Error("a click on the reminder does not open the tasks")
+	}
+	ui.addItem(chat, agent.ChatItem{Kind: "note", Text: "Context lightened"})
+	if ui.lastToolGroup() != nil {
+		t.Error("another note went in the card")
+	}
+	ui.addItem(chat, agent.ChatItem{Kind: "note", Text: agent.TodoCheckNote})
+	if group := ui.lastToolGroup(); group == nil || group.pose.card != 0 {
+		t.Error("a check alone is not a plain line")
+	}
+	checkTranscript(t, ui, "with reminders")
+}

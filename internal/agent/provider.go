@@ -1040,7 +1040,7 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 			// only comes once it is over (#433).
 			if reminder := todo.endReminder(cfg); reminder != "" && ctx.Err() == nil {
 				messages = append(messages, Message{Role: "user", Internal: true, Content: reminder})
-				emit("context_note", "TODO check · steps not completed")
+				emit("context_note", TodoCheckNote)
 				publish()
 				continue
 			}
@@ -1108,7 +1108,7 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 		}
 		if reminder := todo.reminder(cfg); reminder != "" {
 			messages = append(messages, Message{Role: "user", Internal: true, Content: reminder})
-			emit("context_note", "TODO reminder")
+			emit("context_note", TodoReminderNote)
 		}
 		publish()
 		// All sibling calls now have their results. No policy can split this

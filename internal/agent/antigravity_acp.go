@@ -1267,7 +1267,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				} else if reminder := todo.endReminder(cfg); reminder != "" {
 					message := Message{Role: "user", Internal: true, Content: reminder}
 					messages = append(messages, message)
-					emit("context_note", "TODO check · steps not completed")
+					emit("context_note", TodoCheckNote)
 					sendPrompt(message, "")
 				} else if inboxValue.Next != nil {
 					if next, ok := inboxValue.Next(); ok {

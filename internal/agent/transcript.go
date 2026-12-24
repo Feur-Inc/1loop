@@ -62,6 +62,12 @@ func ReadsImage(item ChatItem) bool {
 }
 
 func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) {
+	if TodoNote(item) {
+		if item.Text == TodoCheckNote {
+			return "Checked", "the task list · steps not completed", false
+		}
+		return "Reminded of", "the task list", false
+	}
 	if verb, target, mono, ok := describeAction(item, running); ok { // tool_summary.go
 		return verb, target, mono
 	}
@@ -236,6 +242,19 @@ func describeChatMessage(id string, pick func(done, doing string) string) (verb,
 		return pick("Asked", "Asking"), "the parent conversation", false
 	}
 	return pick("Messaged", "Messaging"), "chat " + id, false
+}
+
+// What the chat says when 1loop reminds the model of its TODO list
+// (todoWatch).
+const (
+	TodoReminderNote = "TODO reminder"
+	TodoCheckNote    = "TODO check · steps not completed"
+)
+
+// TodoNote tells whether an item is one of these: the desktop shows it as a
+// call, like the list's updates.
+func TodoNote(item ChatItem) bool {
+	return item.Kind == "note" && (item.Text == TodoReminderNote || item.Text == TodoCheckNote)
 }
 
 // TodoTool says whether a tool call updates the chat's task list: 1loop's

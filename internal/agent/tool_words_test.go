@@ -25,6 +25,8 @@ func TestSummarizeTools(t *testing.T) {
 			call("recall", `{}`), call("browser_read", `{"action":"screenshot"}`), call("browser_tabs", `{"action":"list"}`), call("mcp__kicad__help", `{}`), call("Grep", `{"pattern":"x"}`)},
 			"Used the browser 2 times, searched, 2 other actions"},
 		{"no count for the tasks", []ChatItem{call("update_todo", `{}`), call("update_todo", `{}`)}, "Updated the tasks"},
+		{"a reminder beside a call", []ChatItem{{Kind: "note", Text: TodoReminderNote}, call("shell", `{"command":"ls"}`)}, "Ran 1 command"},
+		{"reminders alone", []ChatItem{{Kind: "note", Text: TodoCheckNote}, {Kind: "note", Text: TodoReminderNote}}, "Reminded of the tasks"},
 	} {
 		if got := SummarizeTools(test.items); got != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)

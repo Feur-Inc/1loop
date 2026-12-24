@@ -57,6 +57,9 @@ func itemGlyph(item agent.ChatItem) fyne.Resource {
 	if agent.ReadsImage(item) {
 		return iconPicture
 	}
+	if agent.TodoNote(item) {
+		return iconCheck
+	}
 	return toolGlyph(item.Tool)
 }
 
@@ -429,6 +432,13 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		ui.place(container.NewVBox(padded(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
 			container.NewStack(text, newSelectLayer(ui, text))), ui.responseControls(chat, index)))
 	case "note":
+		if agent.TodoNote(item) { // as a call, like the list's updates
+			row := newToolRow(item, "done", func() { ui.openTasks(chat) })
+			row.chat, row.index = chat, index
+			ui.views[index] = row
+			ui.placeTool(row)
+			return
+		}
 		glyph := iconCompact
 		if strings.HasPrefix(item.Text, "Background task ") { // agent.WakeSummary
 			glyph = iconTaskEnded

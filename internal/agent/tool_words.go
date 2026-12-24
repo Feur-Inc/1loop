@@ -29,12 +29,15 @@ var (
 	usedComputer  = toolKind{"used the computer", "used the computer %d times"}
 	usedPhone     = toolKind{"used the phone", "used the phone %d times"}
 	updatedTasks  = toolKind{"updated the tasks", "updated the tasks"}
+	remindedTasks = toolKind{"reminded of the tasks", "reminded of the tasks"}
 	otherActions  = toolKind{"1 other action", "%d other actions"}
 )
 
 func toolKindOf(item ChatItem) toolKind {
 	item.Tool = strings.TrimPrefix(item.Tool, "mcp__1loop_todo__") // 1loop's own, through Claude Code
 	switch {
+	case TodoNote(item):
+		return remindedTasks
 	case ReadsImage(item):
 		return lookedAt
 	case TodoTool(item.Tool):
@@ -70,7 +73,8 @@ func toolKindOf(item ChatItem) toolKind {
 }
 
 // SummarizeTools says what the calls did, the first sort of them first. A
-// file edited or read several times counts once.
+// file edited or read several times counts once, and a reminder of the TODO
+// list is only told of when there is nothing else.
 func SummarizeTools(items []ChatItem) string {
 	var order []toolKind
 	counts := map[toolKind]int{}
@@ -79,7 +83,7 @@ func SummarizeTools(items []ChatItem) string {
 		kind := toolKindOf(item)
 		if _, met := counts[kind]; !met {
 			counts[kind] = 0
-			if kind != otherActions {
+			if kind != otherActions && kind != remindedTasks {
 				order = append(order, kind)
 			}
 		}
@@ -105,6 +109,9 @@ func SummarizeTools(items []ChatItem) string {
 	}
 	if counts[otherActions] > 0 { // last, whenever they were made
 		order = append(order, otherActions)
+	}
+	if len(order) == 0 && counts[remindedTasks] > 0 {
+		order = append(order, remindedTasks)
 	}
 	words := make([]string, len(order))
 	for i, kind := range order {

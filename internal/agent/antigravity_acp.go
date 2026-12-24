@@ -916,7 +916,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		messages = append(messages, Message{Role: "assistant", ToolCalls: []ToolCall{call}},
 			Message{Role: "tool", ToolCallID: p.outcome.ID, Content: inputToolOutput(cfg, p.outcome), Images: historyImgs})
 		messages = slimHistoryImages(messages, 4)
-		emit("tool_result", p.outcome)
+		status.toolDone(p.outcome)
 	}
 
 	type promptDone struct {

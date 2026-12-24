@@ -3,11 +3,20 @@
 package ui
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/png"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 
 	"1loop/internal/agent"
+	"1loop/internal/core"
+	"1loop/internal/remoteapi"
 )
 
 // A message is edited in its bubble: no window over the conversation. What
@@ -50,9 +59,24 @@ func TestEditMessageInPlace(t *testing.T) {
 	if !editing(0) || window.messageEdit.entry.Text != entry.Text {
 		t.Fatal("what was typed is lost when the conversation is drawn again")
 	}
+	if canvas.Focused() != fyne.Focusable(window.messageEdit.entry) {
+		t.Fatal("the keyboard does not go to the field on show")
+	}
+	canvas.Focused().TypedRune('!')
+	if text := window.messageEdit.text; len(text) != len("first\nline two\nthree\nfour\nfive\nsix!") {
+		t.Errorf("typed after it was drawn again: %q", text)
+	}
+	window.editMessage(chat, 0) // again, already being edited
+	if !editing(0) {
+		t.Errorf("edited twice: %d objects in the message", len(view(0).message.Objects))
+	}
 	window.openLocalChat(other)
-	if canvas.Focused() == fyne.Focusable(window.messageEdit.entry) {
-		t.Error("the keyboard still goes to a message of another chat")
+	if canvas.Focused() != fyne.Focusable(window.prompt) {
+		t.Errorf("in another chat, the keyboard goes to %T", canvas.Focused())
+	}
+	window.sendMessageEdit()
+	if window.messageEdit == nil || len(chat.Versions) != 0 {
+		t.Error("a message of a chat out of sight was sent")
 	}
 	window.openLocalChat(chat)
 	if !editing(0) || window.messageEdit.text != entry.Text {
@@ -87,5 +111,66 @@ func TestEditMessageSends(t *testing.T) {
 	window.sendMessageEdit()
 	if window.messageEdit == nil || window.messageEdit.text != "changed" {
 		t.Fatal("the text is lost when a response is in progress")
+	}
+}
+
+// A picture that comes while its message is edited joins the editor; an
+// edit closed from another chat leaves no trace of its height.
+func TestEditMessagePictureAndCachedView(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	chat, other := window.chatByID("root"), window.chatByID("other")
+	chat.Items = []agent.ChatItem{{ID: "u1", Kind: "user", Text: "first"}, {Kind: "assistant", Text: "An answer."}}
+	window.openLocalChat(chat)
+	window.editMessage(chat, 0)
+	var data bytes.Buffer
+	_ = png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 4, 4)))
+	chat.Items[0].Images = []core.ImagePart{{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(data.Bytes())}}
+	window.refreshItemImages(chat, 0)
+	if strip := window.messageEdit.pictures.pictures; !strip.Visible() || len(strip.Objects) != 1 {
+		t.Errorf("the editor shows %d pictures (%v)", len(strip.Objects), strip.Visible())
+	}
+	window.openLocalChat(other)
+	window.closeMessageEdit()
+	if window.cachedChat != nil {
+		for _, entry := range window.cachedChat.entries {
+			if entry.chat == chat {
+				t.Error("the conversation is kept with the editor's height")
+			}
+		}
+	}
+}
+
+// On a server, the edit goes only from the chat on screen.
+func TestEditServerMessage(t *testing.T) {
+	sent := make(chan string, 4)
+	ui, remote, _ := serverWindow(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/message") {
+			sent <- r.URL.Path
+		}
+		_, _ = w.Write([]byte("{}"))
+	})
+	openRead(remote, "c1", 1, remoteapi.Item{ID: "u1", Kind: "user", Text: "first"})
+	chat := remote.convs["c1"]
+	ui.editMessage(chat, 0)
+	ui.messageEdit.entry.SetText("changed")
+	openRead(remote, "c2", 2, remoteapi.Item{ID: "u2", Kind: "user", Text: "second"})
+	ui.sendMessageEdit()
+	select {
+	case path := <-sent:
+		t.Fatalf("sent to %s from another chat", path)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if ui.messageEdit == nil || ui.messageEdit.text != "changed" {
+		t.Fatal("the text is lost")
+	}
+	remote.openChat("c1")
+	ui.sendMessageEdit()
+	select {
+	case path := <-sent:
+		if path != "/api/chats/c1/message" {
+			t.Errorf("sent to %s", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("not sent from its own chat")
 	}
 }

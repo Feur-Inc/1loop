@@ -106,6 +106,9 @@ func (ui *desktopUI) refreshItemImages(chat *conversation, index int) {
 	switch view := ui.liveView(chat, index).(type) {
 	case *userImageView:
 		ui.setUserImages(view, chat.Items[index].Images)
+		if ui.messageEdit.is(chat, index) {
+			ui.setUserImages(ui.messageEdit.pictures, chat.Items[index].Images)
+		}
 		ui.items.changed(view.box)
 	case *toolRow:
 		view.update(chat.Items[index], runState(chat, index))

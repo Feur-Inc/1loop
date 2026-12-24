@@ -21,11 +21,13 @@ import (
 type messageEdit struct {
 	chat  *conversation
 	index int
-	was   string // the message's text
-	text  string // as edited so far
-	entry *chatEntry
+	was   string     // the message's text
+	text  string     // as edited so far
+	entry *chatEntry // the same one however often the message is drawn: it keeps the keyboard
 	view  *userImageView
 	row   fyne.CanvasObject // the editor, in the message's place
+	// the pictures beside the text, in the editor
+	pictures *userImageView
 }
 
 // is says whether chat.Items[index] is the message being edited.
@@ -39,6 +41,10 @@ func (ui *desktopUI) editMessage(chat *conversation, index int) {
 	}
 	view, ok := ui.liveView(chat, index).(*userImageView)
 	if !ok {
+		return
+	}
+	if ui.messageEdit.is(chat, index) && ui.messageEdit.view == view { // already
+		ui.window.Canvas().Focus(ui.messageEdit.entry)
 		return
 	}
 	if !ui.messageEdit.is(chat, index) {
@@ -58,16 +64,19 @@ func (ui *desktopUI) editMessage(chat *conversation, index int) {
 func (ui *desktopUI) drawMessageEdit(view *userImageView) {
 	edit := ui.messageEdit
 	item := edit.chat.Items[edit.index]
-	entry := newChatEntry()
-	entry.SetText(edit.text)
-	typing := entry.OnChanged
-	entry.OnChanged = func(text string) {
-		edit.text = text
-		typing(text)
+	entry := edit.entry
+	if entry == nil {
+		entry = newChatEntry()
+		entry.SetText(edit.text)
+		typing := entry.OnChanged
+		entry.OnChanged = func(text string) {
+			edit.text = text
+			typing(text)
+		}
+		entry.send, entry.steer, entry.escape = ui.sendMessageEdit, ui.sendMessageEdit, ui.closeMessageEdit
+		entry.shortcut = ui.runShortcut
+		entry.resized = func() { ui.messageResized(edit.view) }
 	}
-	entry.send, entry.steer, entry.escape = ui.sendMessageEdit, ui.sendMessageEdit, ui.closeMessageEdit
-	entry.shortcut = ui.runShortcut
-	entry.resized = func() { ui.messageResized(view) }
 
 	content := container.NewVBox()
 	pictures := &userImageView{pictures: newPictureStrip(4)}
@@ -79,7 +88,7 @@ func (ui *desktopUI) drawMessageEdit(view *userImageView) {
 	content.Add(entry)
 	cancel := newRow("Cancel", nil, styleOutline, ui.closeMessageEdit)
 	send := newRow("Save & send", nil, stylePrimary, ui.sendMessageEdit)
-	edit.entry, edit.view = entry, view
+	edit.entry, edit.view, edit.pictures = entry, view, pictures
 	edit.row = container.New(layout.NewCustomPaddedVBoxLayout(8), surface(content, colRaised, colAmber, 14, 2),
 		container.NewBorder(nil, nil, nil, container.New(layout.NewCustomPaddedHBoxLayout(8), cancel, send),
 			container.NewVBox(layout.NewSpacer(), textLine("Starts a new version: the arrows go back to this one.", 12, colMuted), layout.NewSpacer())))
@@ -111,13 +120,23 @@ func (ui *desktopUI) closeMessageEdit() {
 	}
 	if edit.chat == ui.current {
 		ui.messageResized(edit.view)
+	} else {
+		ui.dropChatView(edit.chat) // kept with the editor's height
+	}
+}
+
+// leaveMessageEdit gives the keyboard back to the prompt when another chat
+// comes on screen: the message's text waits there.
+func (ui *desktopUI) leaveMessageEdit(next *conversation) {
+	if edit := ui.messageEdit; edit != nil && edit.chat != next && ui.window.Canvas().Focused() == fyne.Focusable(edit.entry) {
+		ui.window.Canvas().Focus(ui.prompt)
 	}
 }
 
 // sendMessageEdit starts a new version of the conversation at the message.
 func (ui *desktopUI) sendMessageEdit() {
 	edit := ui.messageEdit
-	if edit == nil || !edit.is(edit.chat, edit.index) {
+	if edit == nil || edit.chat != ui.current || !edit.is(edit.chat, edit.index) {
 		return
 	}
 	item := edit.chat.Items[edit.index]
@@ -126,6 +145,9 @@ func (ui *desktopUI) sendMessageEdit() {
 		return
 	}
 	if chat := edit.chat; chat.server != nil {
+		if chat.server.current != chat.serverID {
+			return // what is known of the running response is another chat's
+		}
 		if chat.server.meta.Running { // the server would refuse it, and the text would be lost
 			ui.notice("Response in progress", "Stop the current response before editing or switching versions.")
 			return

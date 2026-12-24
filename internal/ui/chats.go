@@ -239,7 +239,8 @@ func (ui *desktopUI) appendChatMessage(chat *conversation, item agent.ChatItem) 
 }
 
 // fileChips are a message's attached files as the transcript shows them, a
-// chip with each name; nil when there is none but pictures, shown apart.
+// chip with each name, on as many lines as they need; nil when there is none
+// but pictures, shown apart.
 func fileChips(attached []agent.FileAttachment) *fyne.Container {
 	var files []fyne.CanvasObject
 	for _, file := range attached {
@@ -250,5 +251,5 @@ func fileChips(attached []agent.FileAttachment) *fyne.Container {
 	if len(files) == 0 {
 		return nil
 	}
-	return container.New(layout.NewCustomPaddedHBoxLayout(6), files...)
+	return container.New(&wrapLayout{gap: 6}, files...)
 }

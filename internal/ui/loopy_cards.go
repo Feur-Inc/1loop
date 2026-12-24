@@ -658,6 +658,18 @@ func (l *wrapLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	l.place(objects, size.Width, true)
 }
 
+// wrapWidth is the width a wrapLayout's objects take on one line.
+func wrapWidth(row *fyne.Container) float32 {
+	width, gap := float32(0), float32(0)
+	for _, object := range row.Objects {
+		if object.Visible() {
+			width += gap + object.MinSize().Width
+			gap = row.Layout.(*wrapLayout).gap
+		}
+	}
+	return width
+}
+
 // loopyPill is a small status label in its colour.
 func loopyPill(text string, ink color.Color) fyne.CanvasObject {
 	label := textLine(text, 11, ink)

@@ -314,7 +314,8 @@ func (renderer *toolRowRenderer) Destroy() {}
 type bubbleLayout struct {
 	text     *flowText       // nil for a message of images only
 	pictures *fyne.Container // its pictures (pictureStrip), nil without
-	picChrom float32         // the bubble's width around them
+	files    *fyne.Container // its other files (fileChips), nil without
+	picChrom float32         // the bubble's width around both
 	chrom    float32
 	natural  float32
 	known    bool
@@ -327,11 +328,14 @@ func (layoutSpec *bubbleLayout) width(available float32) float32 {
 			layoutSpec.natural, _ = layoutSpec.text.extent()
 		}
 	}
-	// As wide as its text or its pictures on one line: pictures wrap, and
-	// shrink, only when the bubble cannot be that wide (#435).
+	// As wide as its text, its pictures or its files on one line: these wrap,
+	// and pictures shrink, only when the bubble cannot be that wide (#435).
 	natural := layoutSpec.natural + layoutSpec.chrom + 2
 	if pictures := pictureStripWidth(layoutSpec.pictures); pictures > 0 {
 		natural = fyne.Max(natural, pictures+layoutSpec.picChrom)
+	}
+	if layoutSpec.files != nil {
+		natural = fyne.Max(natural, wrapWidth(layoutSpec.files)+layoutSpec.picChrom)
 	}
 	return fyne.Min(natural, available*0.78)
 }
@@ -393,7 +397,8 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		view := &userImageView{pictures: newPictureStrip(4)} // 4 inside the bubble's round corners
 		ui.setUserImages(view, item.Images)
 		content := container.NewVBox(view.pictures)
-		if chips := fileChips(item.Files); chips != nil {
+		chips := fileChips(item.Files)
+		if chips != nil {
 			content.Add(chips)
 		}
 		var text *flowText
@@ -405,7 +410,7 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 			content.Add(padded(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
 				container.NewStack(text, newSelectLayer(ui, text))))
 		}
-		bubble := container.New(&bubbleLayout{text: text, pictures: view.pictures, picChrom: 2 * 2, chrom: 2*theme.InnerPadding() + 4},
+		bubble := container.New(&bubbleLayout{text: text, pictures: view.pictures, files: chips, picChrom: 2 * 2, chrom: 2*theme.InnerPadding() + 4},
 			surface(content, colRaised, nil, 14, 2))
 		copyRow := container.NewHBox(layout.NewSpacer(), copyChip(func() string { return item.Text }),
 			newRow("Edit", iconPencil, styleChip, func() { ui.editMessage(chat, index) }), ui.versionControls(chat, item.ID))

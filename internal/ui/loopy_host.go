@@ -208,7 +208,7 @@ func (host loopyDesktop) config(settings loopy.Settings, workspace string) (agen
 				break
 			}
 		}
-		if !found && ui.modelsLoading { // not listed yet: as it was chosen
+		if !found && (ui.modelsLoading || ui.modelsPartial) { // not listed yet: as it was chosen
 			for _, conn := range ui.connectionsList {
 				if conn.ID == settings.Connection && conn.Enabled {
 					cfg = conn.Config(workspace)

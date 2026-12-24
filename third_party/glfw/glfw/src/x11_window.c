@@ -544,9 +544,10 @@ static void releaseCursor(void)
     XUngrabPointer(_glfw.x11.display, CurrentTime);
 }
 
-// Enable XI2 raw mouse motion events
+// Select the XI2 raw events. 1loop: the mouse's motion, and the buttons, to
+// know which device a scroll comes from
 //
-static void enableRawMouseMotion(_GLFWwindow* window)
+static void selectRawEvents(GLFWbool motion, GLFWbool buttons)
 {
     XIEventMask em;
     unsigned char mask[XIMaskLen(XI_RawMotion)] = { 0 };
@@ -554,23 +555,60 @@ static void enableRawMouseMotion(_GLFWwindow* window)
     em.deviceid = XIAllMasterDevices;
     em.mask_len = sizeof(mask);
     em.mask = mask;
-    XISetMask(mask, XI_RawMotion);
+    if (motion)
+        XISetMask(mask, XI_RawMotion);
+    if (buttons)
+        XISetMask(mask, XI_RawButtonPress);
 
     XISelectEvents(_glfw.x11.display, _glfw.x11.root, &em, 1);
+}
+
+// Enable XI2 raw mouse motion events
+//
+static void enableRawMouseMotion(_GLFWwindow* window)
+{
+    selectRawEvents(GLFW_TRUE, GLFW_TRUE);
 }
 
 // Disable XI2 raw mouse motion events
 //
 static void disableRawMouseMotion(_GLFWwindow* window)
 {
-    XIEventMask em;
-    unsigned char mask[] = { 0 };
+    selectRawEvents(GLFW_FALSE, GLFW_TRUE);
+}
 
-    em.deviceid = XIAllMasterDevices;
-    em.mask_len = sizeof(mask);
-    em.mask = mask;
+// 1loop: notes the device a scroll comes from. X11 gives a touchpad's scroll
+// as presses of a wheel's buttons, so only the device tells the two apart:
+// the drivers give touchpads settings of their own.
+//
+static void noteScrollDevice(int device)
+{
+    static const char* names[] = { "libinput Tapping Enabled", "Synaptics Off" };
 
-    XISelectEvents(_glfw.x11.display, _glfw.x11.root, &em, 1);
+    if (device == _glfw.x11.xi.scrollDevice || !_glfw.x11.xi.GetProperty)
+        return;
+
+    _glfw.x11.xi.scrollDevice = device;
+    _glfw.x11.xi.scrollTouchpad = GLFW_FALSE;
+    for (int i = 0;  i < 2;  i++)
+    {
+        const Atom property = XInternAtom(_glfw.x11.display, names[i], True);
+        Atom type = None;
+        int format;
+        unsigned long count, left;
+        unsigned char* data = NULL;
+
+        if (!property)
+            continue;
+        _glfwGrabErrorHandlerX11(); // the device may be gone
+        if (_glfw.x11.xi.GetProperty(_glfw.x11.display, device, property, 0, 1,
+                                     False, AnyPropertyType, &type, &format,
+                                     &count, &left, &data) == Success && type)
+            _glfw.x11.xi.scrollTouchpad = GLFW_TRUE;
+        _glfwReleaseErrorHandlerX11();
+        if (data)
+            XFree(data);
+    }
 }
 
 // Apply disabled cursor mode to a focused window
@@ -1230,10 +1268,20 @@ static void processEvent(XEvent *event)
         {
             _GLFWwindow* window = _glfw.x11.disabledCursorWindow;
 
+            const GLFWbool raw =
+                event->xcookie.extension == _glfw.x11.xi.majorOpcode &&
+                XGetEventData(_glfw.x11.display, &event->xcookie);
+
+            if (raw && event->xcookie.evtype == XI_RawButtonPress) // 1loop
+            {
+                const XIRawEvent* re = event->xcookie.data;
+                if (re->detail >= Button4 && re->detail <= Button7)
+                    noteScrollDevice(re->sourceid);
+            }
+
             if (window &&
                 window->rawMouseMotion &&
-                event->xcookie.extension == _glfw.x11.xi.majorOpcode &&
-                XGetEventData(_glfw.x11.display, &event->xcookie) &&
+                raw &&
                 event->xcookie.evtype == XI_RawMotion)
             {
                 XIRawEvent* re = event->xcookie.data;
@@ -1510,6 +1558,11 @@ static void processEvent(XEvent *event)
             if (window->cursorMode == GLFW_CURSOR_HIDDEN)
                 updateCursorImage(window);
 
+            // 1loop: only while the pointer is here, the buttons pressed
+            // elsewhere are not GLFW's business
+            if (_glfw.x11.xi.available && !_glfw.x11.disabledCursorWindow)
+                selectRawEvents(GLFW_FALSE, GLFW_TRUE);
+
             _glfwInputCursorEnter(window, GLFW_TRUE);
             _glfwInputCursorPos(window, x, y);
 
@@ -1520,6 +1573,9 @@ static void processEvent(XEvent *event)
 
         case LeaveNotify:
         {
+            if (_glfw.x11.xi.available && !_glfw.x11.disabledCursorWindow)
+                selectRawEvents(GLFW_FALSE, GLFW_FALSE);
+
             _glfwInputCursorEnter(window, GLFW_FALSE);
             return;
         }
@@ -3227,6 +3283,13 @@ GLFWAPI void glfwSetX11SelectionString(const char* string)
         _glfwInputError(GLFW_PLATFORM_ERROR,
                         "X11: Failed to become owner of primary selection");
     }
+}
+
+// 1loop: whether the device that last scrolled is a touchpad.
+GLFWAPI int glfwX11ScrollIsTouchpad(void)
+{
+    _GLFW_REQUIRE_INIT_OR_RETURN(GLFW_FALSE);
+    return _glfw.x11.xi.scrollTouchpad;
 }
 
 GLFWAPI const char* glfwGetX11SelectionString(void)

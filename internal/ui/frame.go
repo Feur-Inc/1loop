@@ -39,6 +39,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	fyneDriver "fyne.io/fyne/v2/driver"
+	"fyne.io/fyne/v2/scrollbar"
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/platform"
@@ -57,6 +58,7 @@ type frameHook struct {
 	redrawn time.Time  // when the window was last redrawn on principle
 	walked  *time.Time // Fyne's own record of its last redraw, nil when unavailable
 	seen    time.Time  // its value at the previous turn
+	drew    bool       // the last turn drew a frame
 	refresh int        // turns left before everything is refreshed, 0 when idle
 	asked   uint64     // driver.Refreshes at the last safety redraw
 
@@ -83,9 +85,22 @@ func (ui *desktopUI) startFrames() {
 	platform.Devf("frame", "frame hook on, redraw record %v", hook.walked != nil)
 	framePaceSetup(ui.window)
 	fyneDriver.TurnHook = hook.turn
+	fyneDriver.PaceHook = hook.pace
 	// With Animations off the caret stays solid instead of blinking.
 	widget.CaretBlinks = motionOn
+	scrollbar.WheelGlides = motionOn // nor does the content glide over a wheel's notch
 	ui.frames = hook
+}
+
+// pace waits for the last frame to be on screen, before the input of the
+// next one is read.
+func (hook *frameHook) pace() {
+	hook.drew = false
+	if hook.walked != nil {
+		hook.drew = !hook.walked.Equal(hook.seen)
+		hook.seen = *hook.walked
+	}
+	framePaceWait(hook.drew)
 }
 
 func (hook *frameHook) turn() {
@@ -94,14 +109,9 @@ func (hook *frameHook) turn() {
 	hook.at = now
 	platform.FrameBeat.Store(now.UnixNano())
 
-	painted := false
-	if hook.walked != nil {
-		painted = !hook.walked.Equal(hook.seen)
-		hook.seen = *hook.walked
-	}
 	if platform.Dev != nil {
 		hook.turns++
-		if painted {
+		if hook.drew {
 			hook.painted++
 		}
 		if gap > hook.worst {
@@ -117,7 +127,6 @@ func (hook *frameHook) turn() {
 		}
 	}
 
-	framePaceWait(painted)
 	kineticFrame(now, gap)
 
 	canvas := ui.window.Canvas()
@@ -176,5 +185,5 @@ func setDirty(canvas fyne.Canvas) {
 
 // stop takes the hook off the driver's loop.
 func (hook *frameHook) stop() {
-	fyneDriver.TurnHook = nil
+	fyneDriver.TurnHook, fyneDriver.PaceHook = nil, nil
 }

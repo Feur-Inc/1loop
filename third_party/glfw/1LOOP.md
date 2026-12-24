@@ -53,6 +53,19 @@ untouched upstream copy, so `git diff` against it shows every change.
   `glfwSetWaylandPrimarySelection` offers text as the primary selection
   (what a middle click pastes), with the serial of the last input. The
   offers of other programs are only released: nothing reads them.
+- `glfw/src/wl_window.c`, `wl_init.c`, `wl_platform.h`,
+  `include/GLFW/glfw3native.h`, `native_linbsd_wayland.go`: the seat is bound
+  up to version 8 (it was 4), so the pointer's events name their source and
+  count a wheel's notches. A scroll is reported at the end of its frame
+  (at once below version 5, which has no frames), and the native
+  `glfwGetWaylandScrollNotches` gives a wheel's notches during the
+  callback, and says no for a touchpad's. The keymap is
+  mapped privately, as `wl_keyboard` 7 requires.
+- `glfw/src/x11_window.c`, `x11_init.c`, `x11_platform.h`,
+  `include/GLFW/glfw3native.h`, `native_linbsd_x11.go`: while the pointer is
+  over the window, XInput 2's raw button presses tell which device scrolls,
+  and `glfwX11ScrollIsTouchpad` whether it is a touchpad (it has a setting
+  only their drivers give). X11 reports both as a wheel's buttons.
 - `glfw_tree_rebuild.go`: `upstreamTreeSHA` is the git tree of `glfw/` after
   the changes above, so that a build cache made before it compiles the C
   sources again (Go does not hash them).

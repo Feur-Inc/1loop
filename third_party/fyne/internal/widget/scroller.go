@@ -154,6 +154,7 @@ func (a *scrollBarArea) MouseOut() {
 
 // scrollTo moves the view to offset along the bar, within the content.
 func (a *scrollBarArea) scrollTo(offset float32) {
+	a.scroll.StopWheel() // 1loop: the bar is held, the wheel's motion is over
 	_, view, content, _ := a.metrics()
 	offset = fyne.Min(fyne.Max(0, offset), fyne.Max(0, content-view))
 	old := a.scroll.Offset
@@ -392,6 +393,8 @@ type Scroll struct {
 	//
 	// Since: 2.0
 	OnScrolled func(fyne.Position) `json:"-"`
+
+	wheel *wheelMotion // 1loop: what a mouse wheel set going (scroller_wheel.go)
 }
 
 // CreateRenderer is a private method to Fyne which links this widget to its renderer
@@ -493,6 +496,7 @@ func (s *Scroll) ScrollToOffset(p fyne.Position) {
 		return
 	}
 
+	s.StopWheel() // 1loop: what is left of it is not from here
 	s.Offset = p
 	s.refreshBars()
 }
@@ -503,7 +507,15 @@ func (s *Scroll) refreshWithoutOffsetUpdate() {
 
 // Scrolled is called when an input device triggers a scroll event
 func (s *Scroll) Scrolled(ev *fyne.ScrollEvent) {
-	if s.Direction != ScrollNone {
+	switch {
+	case s.Direction == ScrollNone:
+	case ev.Notches != fyne.Delta{}: // 1loop
+		s.turnWheel(ev.Notches)
+	case ev.Pixels != fyne.Delta{}: // 1loop
+		s.StopWheel()
+		s.scrollBy(ev.Pixels.DX, ev.Pixels.DY)
+	default:
+		s.StopWheel()
 		s.scrollBy(ev.Scrolled.DX, ev.Scrolled.DY)
 	}
 }

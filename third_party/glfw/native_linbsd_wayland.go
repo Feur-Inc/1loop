@@ -17,6 +17,15 @@ func GetWaylandDisplay() *C.struct_wl_display {
 	return ret
 }
 
+// GetWaylandScrollNotches tells, during the scroll callback, how many notches
+// of a mouse wheel the scroll is; ok is false for a touchpad (1loop).
+func GetWaylandScrollNotches() (x, y float64, ok bool) {
+	var cx, cy C.double
+	ok = C.glfwGetWaylandScrollNotches(&cx, &cy) != 0
+	panicError()
+	return float64(cx), float64(cy), ok
+}
+
 func (m *Monitor) GetWaylandMonitor() *C.struct_wl_output {
 	ret := C.glfwGetWaylandMonitor(m.data)
 	panicError()

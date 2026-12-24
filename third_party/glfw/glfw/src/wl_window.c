@@ -1612,12 +1612,78 @@ static void pointerHandleAxis(void* userData,
     if (!window)
         return;
 
+    // 1loop: a scroll waits for the end of its frame, where its source and
+    // its notches are known: they may come after its distance
+    if (wl_pointer_get_version(pointer) >= WL_POINTER_FRAME_SINCE_VERSION)
+    {
+        if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL)
+            _glfw.wl.scroll.x -= wl_fixed_to_double(value) / 10.0;
+        else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+            _glfw.wl.scroll.y -= wl_fixed_to_double(value) / 10.0;
+        _glfw.wl.scroll.moved = GLFW_TRUE;
+        return;
+    }
+
     // NOTE: 10 units of motion per mouse wheel step seems to be a common ratio
     if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL)
         _glfwInputScroll(window, -wl_fixed_to_double(value) / 10.0, 0.0);
     else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
         _glfwInputScroll(window, 0.0, -wl_fixed_to_double(value) / 10.0);
 }
+
+// 1loop: which scrolls are a wheel's, and by how many notches. A frame
+// groups the events of one scroll, in any order.
+static void pointerHandleFrame(void* userData, struct wl_pointer* pointer)
+{
+    if (_glfw.wl.scroll.moved && _glfw.wl.pointerFocus)
+    {
+        _glfw.wl.scroll.reporting = _glfw.wl.scroll.wheel;
+        _glfwInputScroll(_glfw.wl.pointerFocus,
+                         _glfw.wl.scroll.x, _glfw.wl.scroll.y);
+    }
+    memset(&_glfw.wl.scroll, 0, sizeof(_glfw.wl.scroll));
+}
+
+static void pointerHandleAxisSource(void* userData,
+                                    struct wl_pointer* pointer,
+                                    uint32_t source)
+{
+    // 3 is WL_POINTER_AXIS_SOURCE_WHEEL_TILT (version 6)
+    _glfw.wl.scroll.wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == 3;
+}
+
+static void pointerHandleAxisStop(void* userData,
+                                  struct wl_pointer* pointer,
+                                  uint32_t time,
+                                  uint32_t axis)
+{
+}
+
+static void addScrollSteps(uint32_t axis, int32_t steps)
+{
+    if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL)
+        _glfw.wl.scroll.stepX += steps;
+    else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+        _glfw.wl.scroll.stepY += steps;
+}
+
+static void pointerHandleAxisDiscrete(void* userData,
+                                      struct wl_pointer* pointer,
+                                      uint32_t axis,
+                                      int32_t notches)
+{
+    addScrollSteps(axis, notches * 120);
+}
+
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+static void pointerHandleAxisValue120(void* userData,
+                                      struct wl_pointer* pointer,
+                                      uint32_t axis,
+                                      int32_t steps)
+{
+    addScrollSteps(axis, steps);
+}
+#endif
 
 static const struct wl_pointer_listener pointerListener =
 {
@@ -1626,6 +1692,13 @@ static const struct wl_pointer_listener pointerListener =
     pointerHandleMotion,
     pointerHandleButton,
     pointerHandleAxis,
+    pointerHandleFrame,
+    pointerHandleAxisSource,
+    pointerHandleAxisStop,
+    pointerHandleAxisDiscrete,
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    pointerHandleAxisValue120,
+#endif
 };
 
 static void keyboardHandleKeymap(void* userData,
@@ -1647,7 +1720,7 @@ static void keyboardHandleKeymap(void* userData,
         return;
     }
 
-    mapStr = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+    mapStr = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0); // wl_keyboard 7 requires it
     if (mapStr == MAP_FAILED) {
         close(fd);
         return;
@@ -3160,6 +3233,19 @@ GLFWAPI struct wl_display* glfwGetWaylandDisplay(void)
 {
     _GLFW_REQUIRE_INIT_OR_RETURN(NULL);
     return _glfw.wl.display;
+}
+
+// 1loop: how many notches of a mouse wheel the scroll being reported is,
+// signed as the scroll callback's offsets; GLFW_FALSE when it is not a
+// wheel's (a touchpad) or the compositor does not say.
+GLFWAPI int glfwGetWaylandScrollNotches(double* x, double* y)
+{
+    _GLFW_REQUIRE_INIT_OR_RETURN(GLFW_FALSE);
+    if (!_glfw.wl.scroll.reporting)
+        return GLFW_FALSE;
+    *x = _glfw.wl.scroll.stepX ? -_glfw.wl.scroll.stepX / 120.0 : _glfw.wl.scroll.x;
+    *y = _glfw.wl.scroll.stepY ? -_glfw.wl.scroll.stepY / 120.0 : _glfw.wl.scroll.y;
+    return GLFW_TRUE;
 }
 
 // 1loop: the image type the clipboard can be read as (image/png when it is

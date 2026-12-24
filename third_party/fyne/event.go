@@ -27,6 +27,15 @@ type PointEvent struct {
 type ScrollEvent struct {
 	PointEvent
 	Scrolled Delta
+
+	// Notches is how far a mouse wheel turned, 1 for a notch, signed as
+	// Scrolled. It is zero for a touchpad and where the two cannot be told
+	// apart (1loop).
+	Notches Delta
+
+	// Pixels is how far a browser moves its page for the same event of a
+	// touchpad, zero for a mouse wheel and where that is not known (1loop).
+	Pixels Delta
 }
 
 // DragEvent defines the parameters of a pointer or other drag event.

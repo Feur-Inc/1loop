@@ -182,6 +182,9 @@ func (d *gLDriver) runGL() {
 				f.done <- struct{}{}
 			}
 		case <-eventTick.C:
+			if driver.PaceHook != nil {
+				driver.PaceHook()
+			}
 			cache.Tick(time.Now())
 			d.pollEvents()
 

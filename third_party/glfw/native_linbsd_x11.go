@@ -18,6 +18,14 @@ func GetX11Display() *C.Display {
 	return ret
 }
 
+// X11ScrollIsTouchpad tells whether the device that last scrolled is a
+// touchpad, whose scroll X11 reports as a mouse wheel's (1loop).
+func X11ScrollIsTouchpad() bool {
+	ret := C.glfwX11ScrollIsTouchpad() != 0
+	panicError()
+	return ret
+}
+
 // GetX11Adapter returns the RRCrtc of the monitor.
 func (m *Monitor) GetX11Adapter() C.RRCrtc {
 	ret := C.glfwGetX11Adapter(m.data)

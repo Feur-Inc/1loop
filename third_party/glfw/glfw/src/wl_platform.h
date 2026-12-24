@@ -369,6 +369,14 @@ typedef struct _GLFWwindowWayland
 
 // Wayland-specific global data
 //
+// 1loop: the wl_seat version GLFW asks for: 8 has the wheel's notches in
+// 120ths, 5 in whole notches
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+ #define _GLFW_WAYLAND_SEAT_VERSION 8
+#else
+ #define _GLFW_WAYLAND_SEAT_VERSION 5
+#endif
+
 typedef struct _GLFWlibraryWayland
 {
     struct wl_display*          display;
@@ -470,6 +478,16 @@ typedef struct _GLFWlibraryWayland
 
     _GLFWwindow*                pointerFocus;
     _GLFWwindow*                keyboardFocus;
+
+    // 1loop: what the pointer frame in progress says of a mouse wheel,
+    // reported at the frame's end (glfwGetWaylandScrollNotches)
+    struct {
+        GLFWbool                wheel;      // the frame's scroll is a wheel's
+        GLFWbool                moved;      // and has a distance to report
+        GLFWbool                reporting;  // the scroll callback is running
+        double                  x, y;       // as given to the callback
+        int32_t                 stepX, stepY; // 120 for a whole notch
+    } scroll;
 
     struct {
         void*                   handle;

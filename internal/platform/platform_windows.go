@@ -15,9 +15,18 @@ import (
 )
 
 func ShellDescription() string { return "Windows PowerShell" }
+
+// ShellCommand runs command in PowerShell. PowerShell ends with 1 whatever
+// code the last program gave: shellExit passes the program's own on.
 func ShellCommand(ctx context.Context, command string) *exec.Cmd {
-	return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+command)
+	return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+command+shellExit)
 }
+
+// shellExit runs after the command, on a line of its own (the command may
+// end with a comment, or with a backtick, which joins the next line). $? is
+// false when the last program or cmdlet failed; a cmdlet has no code.
+const shellExit = "\n\nif(-not $?){if($LASTEXITCODE){exit $LASTEXITCODE};exit 1}"
+
 func PrepareProcess(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 }

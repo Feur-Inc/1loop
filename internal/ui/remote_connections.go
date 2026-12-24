@@ -118,6 +118,9 @@ func connectionDetail(row serverConnection) string {
 	if row.Problem != "" {
 		parts = append(parts, row.Problem)
 	}
+	if len(row.Connection.Projects) > 0 {
+		parts = append(parts, projectsText(row.Connection.Projects, nil))
+	}
 	return strings.Join(parts, " · ")
 }
 
@@ -326,7 +329,8 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 		card(
 			settingRow("Name", "As it appears in the settings.", sized(340, name)),
 			settingRow("Type", "", sized(340, typePicker.row)),
-			settingRow("Enabled", "Its models are offered in the composer.", enabled)),
+			settingRow("Enabled", "Its models are offered in the composer.", enabled),
+			ui.connectionProjects(&draft, remote.projectChoices())),
 		sectionTitle("Access"),
 		container.NewStack(apiFields, harnessFields, chatGPTFields),
 		sectionTitle("Models"),
@@ -367,7 +371,7 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 			say("Enter the service's API base URL.")
 			return
 		}
-		body := map[string]any{"connection": cloneConnection(draft)}
+		body := map[string]any{"connection": cloneConnection(draft), "projects": append([]string{}, draft.Projects...)}
 		if key.Text != "" {
 			body["apiKey"] = key.Text
 		}

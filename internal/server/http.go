@@ -677,6 +677,7 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		if !scratch {
 			cfg = server.withProjectModelLocked(cfg) // the project's default model, if it has one
 		}
+		cfg = server.leaveLimitedModelLocked(cfg)
 		chat = server.panelHomes["home:"+workspace]
 		if chat == nil {
 			chat = &serverChat{Todo: &agent.TodoState{}, Cache: &agent.ContextCache{}}
@@ -1022,6 +1023,12 @@ func (server *headlessServer) setModel(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			core.Fail(w, 400, "Unknown model")
 			return
+		}
+		if chat != nil {
+			if err := choice.Connection.OutsideProjects(server.projectOfLocked(chat.Config)); err != nil {
+				core.Fail(w, 400, err.Error())
+				return
+			}
 		}
 		next = server.configFor(choice, next)
 	}

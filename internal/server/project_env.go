@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 
+	"1loop/internal/agent"
 	"1loop/internal/core"
 	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
@@ -118,5 +119,10 @@ func (server *headlessServer) moveProjectEnvLocked(path, destination string) {
 		if destination != "" {
 			server.projectModels[remoteapi.MovedProject(path, destination, project)] = model
 		}
+	}
+	if destination != "" { // and the connections limited to them (connection_projects.go)
+		agent.MoveProjects(server.connections, server.choices, func(project string) string {
+			return remoteapi.MovedProject(path, destination, project)
+		})
 	}
 }

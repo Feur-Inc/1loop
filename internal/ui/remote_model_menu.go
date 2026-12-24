@@ -35,9 +35,21 @@ func (remote *remoteDesktop) modelMenu() {
 		showMenu(ui.window, ui.model.row, []menuAction{{label: "The server has no model yet"}})
 		return
 	}
-	accounts := slices.Clone(remote.accounts)
+	project := remote.project()
+	elsewhere := map[string]bool{} // the accounts limited to other projects
+	var accounts []remoteapi.Account
+	for _, account := range remote.accounts {
+		if len(account.Projects) > 0 && !slices.Contains(account.Projects, project) {
+			elsewhere[account.ID] = true
+			continue
+		}
+		accounts = append(accounts, account)
+	}
 	catalog := map[string][]remoteapi.Model{}
 	for _, model := range remote.models {
+		if elsewhere[model.Account] {
+			continue
+		}
 		catalog[model.Account] = append(catalog[model.Account], model)
 		if !slices.ContainsFunc(accounts, func(account remoteapi.Account) bool { return account.ID == model.Account }) {
 			accounts = append(accounts, remoteapi.Account{ID: model.Account, Name: model.Detail})
@@ -50,6 +62,10 @@ func (remote *remoteDesktop) modelMenu() {
 			}
 		}
 		return remoteapi.Model{}, false
+	}
+	if len(accounts) == 0 {
+		showMenu(ui.window, ui.model.row, []menuAction{{label: "The server's accounts are limited to other projects"}})
+		return
 	}
 	lists := [3]*fyne.Container{}
 	scrolls := [2]*kineticScroll{}
@@ -262,11 +278,9 @@ func (remote *remoteDesktop) modelMenu() {
 			ui.model.setOpen(false)
 		}
 	}
-	initial := ""
-	if model, ok := selected(); ok {
+	initial := accounts[0].ID
+	if model, ok := selected(); ok && !elsewhere[model.Account] {
 		initial = model.Account
-	} else if len(accounts) > 0 {
-		initial = accounts[0].ID
 	}
 	update(initial)
 	ui.model.open = menu

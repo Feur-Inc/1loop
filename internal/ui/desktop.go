@@ -1782,6 +1782,9 @@ func (ui *desktopUI) notReady() string {
 	if ui.cfg.Model == "" {
 		return "Choose a connection and a model."
 	}
+	if problem := ui.outsideProjects(ui.cfg); problem != "" {
+		return problem
+	}
 	if ui.cfg.MachineID != "" { // the project is on the machine: it is checked there
 		if ui.machineFor(ui.cfg.MachineID) == nil {
 			return "This SSH machine is no longer in Settings → Remote."
@@ -2023,6 +2026,7 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 		if conn.ID == cfg.ConnectionID {
 			cfg.CompactAt = conn.ModelOptions[cfg.Model].CompactAt
 			cfg.ConnectionName = conn.Name
+			cfg.KeepToProjects(conn, ui.projectKeyOf(chat.Config))
 			break
 		}
 	}
@@ -2099,7 +2103,7 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 	cfg.ResumeModel = func(ctx context.Context, step agent.ResumeStep) (next agent.Config, err error) {
 		ui.onUI(ctx, func() {
 			err = fmt.Errorf("the selected model is no longer available")
-			for _, choice := range ui.choices {
+			for _, choice := range ui.choicesFor(chat.Config) {
 				if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
 					next = agent.ResumeConfig(ui.runConfig(chat), choice, ui.keys[choice.Connection.ID], step.Effort)
 					err = nil
@@ -2453,6 +2457,7 @@ func (ui *desktopUI) refreshModels() {
 			ui.model.SetSelected(selected)
 			ui.send.Enable()
 			ui.refreshContextUsage()
+			ui.leaveLimitedModel()
 		})
 	}()
 }

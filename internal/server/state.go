@@ -654,19 +654,11 @@ func (server *headlessServer) settingsLocked() map[string]any {
 		}
 		models = append(models, model)
 	}
-	slices.SortFunc(models, func(left, right remoteapi.Model) int {
-		if left.Account != right.Account {
-			return strings.Compare(left.Account, right.Account)
-		}
-		if order := agent.CompareModels(server.choices[left.Label], server.choices[right.Label]); order != 0 {
-			return order
-		}
-		return strings.Compare(left.Label, right.Label)
-	})
+	slices.SortFunc(models, func(left, right remoteapi.Model) int { return server.compareListedLocked(left.Label, right.Label) })
 	accounts := []remoteapi.Account{}
 	for _, connection := range server.connections {
 		if connection.Enabled {
-			accounts = append(accounts, remoteapi.Account{ID: connection.ID, Name: connection.Name, Provider: connection.Provider, Kind: agent.ProviderName(connection.Provider), Problem: server.modelProblems[connection.ID], DefaultModels: connection.DefaultModels})
+			accounts = append(accounts, remoteapi.Account{ID: connection.ID, Name: connection.Name, Provider: connection.Provider, Kind: agent.ProviderName(connection.Provider), Problem: server.modelProblems[connection.ID], DefaultModels: connection.DefaultModels, Projects: connection.Projects})
 		}
 	}
 	return map[string]any{
@@ -927,6 +919,7 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		cfg = agent.ResolveDefault(cfg, connection, server.choices)
 		cfg.CompactAt = connection.ModelOptions[cfg.Model].CompactAt
 		cfg.ConnectionName = connection.Name
+		cfg.KeepToProjects(connection, server.projectOfLocked(chat.Config))
 	}
 	cfg.APIKey = server.keys[cfg.ConnectionID]
 	if machine := server.machineLocked(cfg.MachineID); machine != nil {
@@ -1009,7 +1002,7 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		if ctx.Err() != nil {
 			return agent.Config{}, ctx.Err()
 		}
-		for _, choice := range server.choices {
+		for _, choice := range server.choicesForLocked(chat.Config) {
 			if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
 				return agent.ResumeConfig(server.runConfigLocked(chat, capabilities), choice, server.keys[choice.Connection.ID], step.Effort), nil
 			}

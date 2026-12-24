@@ -242,6 +242,7 @@ func (ui *desktopUI) changeProject(action string, args remoteapi.ProjectChange) 
 	reply := map[string]any{"workspace": destination, "previous": args.Path, "projects": projects}
 	if ui.remote != nil {
 		ui.remote.broadcast("projects", reply)
+		ui.remote.settingsChanged() // the accounts limited to it
 	}
 	return reply, nil
 }

@@ -1099,6 +1099,9 @@ func (ui *desktopUI) connectionRows() fyne.CanvasObject {
 		if ui.keyMissing(connectionValue.ID) && !ui.keysLoading {
 			detail += " · " + keyNeeded
 		}
+		if len(connectionValue.Projects) > 0 {
+			detail += " · " + projectsText(connectionValue.Projects, ui.projectChoices())
+		}
 		rows = append(rows, settingRow(connectionValue.Name, detail, container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
 	}
 	if len(rows) == 0 {
@@ -1519,7 +1522,8 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		card(
 			settingRow("Name", "", sized(340, name)),
 			settingRow("Type", "", sized(340, typePicker.row)),
-			settingRow("Enabled", "Its models are offered in the composer.", enabled)),
+			settingRow("Enabled", "Its models are offered in the composer.", enabled),
+			ui.connectionProjects(&draft, ui.projectChoices())),
 		sectionTitle("Access"),
 		access,
 		sectionTitle("Models"),

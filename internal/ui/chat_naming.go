@@ -36,7 +36,7 @@ func (ui *desktopUI) namingChoice() (agent.ModelChoice, bool) {
 // chat keeps the start of its prompt.
 func (ui *desktopUI) nameNewChat(chat *conversation, prompt agent.Message) {
 	choice, ok := ui.namingChoice()
-	if !ok || prompt.From != nil || prompt.Internal || agent.NamingPrompt(prompt).Content == "" {
+	if !ok || !choice.Connection.UsedIn(ui.projectKeyOf(chat.Config)) || prompt.From != nil || prompt.Internal || agent.NamingPrompt(prompt).Content == "" {
 		return
 	}
 	cfg := agent.ResumeConfig(chat.Config, choice, ui.keys[choice.Connection.ID], "")

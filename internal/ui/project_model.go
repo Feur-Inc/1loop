@@ -58,6 +58,11 @@ func (ui *desktopUI) keepProjectModel(target projectTarget, project string, mode
 // without one gets back the model the user chose last: a default never
 // becomes the next project's.
 func (ui *desktopUI) useProjectModel() {
+	ui.applyProjectModel()
+	ui.leaveLimitedModel()
+}
+
+func (ui *desktopUI) applyProjectModel() {
 	if ui.server != nil || ui.cfg.InScratch() || ui.cfg.Workspace == "" {
 		return // a server's new chats take theirs there
 	}
@@ -111,12 +116,12 @@ func (ui *desktopUI) projectModelChoice(target projectTarget, project string) (s
 	if !ok {
 		return "", agent.ModelChoice{}, false
 	}
-	for label, choice := range ui.choices {
+	for label, choice := range agent.ChoicesIn(ui.choices, projectEnvKey(target, project)) {
 		if choice.Connection.ID == model.Account && choice.ID == model.Model {
 			return label, choice, true
 		}
 	}
-	return "", agent.ModelChoice{}, false // the account or the model is gone: the usual choice
+	return "", agent.ModelChoice{}, false // the account or the model is gone, or limited to other projects: the usual choice
 }
 
 // selectChosen selects a model and, when it offers it, an effort, for the
@@ -152,6 +157,16 @@ func localModelOptions(choices map[string]agent.ModelChoice) []modelOption {
 	return options
 }
 
+// remoteModelsIn are the server's models that may be used in a project of
+// its own: an account may be limited to others.
+func remoteModelsIn(models []remoteapi.Model, accounts []remoteapi.Account, project string) []remoteapi.Model {
+	return slices.DeleteFunc(slices.Clone(models), func(model remoteapi.Model) bool {
+		return slices.ContainsFunc(accounts, func(account remoteapi.Account) bool {
+			return account.ID == model.Account && len(account.Projects) > 0 && !slices.Contains(account.Projects, project)
+		})
+	})
+}
+
 func remoteModelOptions(models []remoteapi.Model) []modelOption {
 	var options []modelOption
 	for _, model := range models {
@@ -171,7 +186,7 @@ func (ui *desktopUI) editProjectModel(target projectTarget, project string) {
 	title := "Default model · " + targetProjectName(target, project)
 	if target.kind != targetServer {
 		current, _ := ui.projectModelOf(target, project)
-		ui.projectModelEditor(title, localModelOptions(ui.choices), current, func(model remoteapi.ProjectModel) {
+		ui.projectModelEditor(title, localModelOptions(agent.ChoicesIn(ui.choices, projectEnvKey(target, project))), current, func(model remoteapi.ProjectModel) {
 			ui.keepProjectModel(target, project, model)
 		})
 		return
@@ -186,7 +201,10 @@ func (ui *desktopUI) editProjectModel(target projectTarget, project string) {
 		defer cancel()
 		var current remoteapi.ProjectModel
 		var state struct {
-			Settings struct{ Models []remoteapi.Model }
+			Settings struct {
+				Models   []remoteapi.Model
+				Accounts []remoteapi.Account
+			}
 		}
 		err := client.json(ctx, "GET", "/api/projects/model?path="+url.QueryEscape(project), nil, &current)
 		if err != nil {
@@ -199,7 +217,7 @@ func (ui *desktopUI) editProjectModel(target projectTarget, project string) {
 				ui.notice("Default model", err.Error())
 				return
 			}
-			ui.projectModelEditor(title, remoteModelOptions(state.Settings.Models), current, func(model remoteapi.ProjectModel) {
+			ui.projectModelEditor(title, remoteModelOptions(remoteModelsIn(state.Settings.Models, state.Settings.Accounts, project)), current, func(model remoteapi.ProjectModel) {
 				model.Path = project
 				go func() {
 					ctx, cancel := context.WithTimeout(ui.ctx, 30*time.Second)
@@ -325,12 +343,13 @@ func (server *remoteServer) saveProjectModel(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if args.Model != "" {
-			option := slices.IndexFunc(localModelOptions(server.ui.choices), func(o modelOption) bool { return o.account == args.Account && o.id == args.Model })
+			options := localModelOptions(agent.ChoicesIn(server.ui.choices, projectEnvKey(localTarget, args.Path)))
+			option := slices.IndexFunc(options, func(o modelOption) bool { return o.account == args.Account && o.id == args.Model })
 			if option < 0 {
 				problem = "Unknown model"
 				return
 			}
-			if args.Effort != "" && !agent.Contains(localModelOptions(server.ui.choices)[option].efforts, args.Effort) {
+			if args.Effort != "" && !agent.Contains(options[option].efforts, args.Effort) {
 				problem = "Unsupported reasoning level"
 				return
 			}

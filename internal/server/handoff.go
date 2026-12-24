@@ -24,7 +24,7 @@ func (server *headlessServer) previousChoiceLocked(chat *serverChat) (string, ag
 	if ran == nil {
 		return "", agent.ModelChoice{}, false
 	}
-	for label, choice := range server.choices {
+	for label, choice := range server.choicesForLocked(chat.Config) {
 		if choice.Connection.ID == ran.ConnectionID && (ran.Model == "" || choice.ID == ran.Model) {
 			return label, choice, true
 		}
@@ -66,13 +66,14 @@ func (server *headlessServer) handoffPlanLocked(chat *serverChat, cfg agent.Conf
 	}
 	items := append([]agent.ChatItem(nil), chat.Items...)
 	plan := agent.PlanHandoff(previous, cfg, history, items, from, server.modelLabelLocked(cfg))
-	labels := make([]string, 0, len(server.choices))
-	for label := range server.choices {
+	choices := server.choicesForLocked(cfg)
+	labels := make([]string, 0, len(choices))
+	for label := range choices {
 		labels = append(labels, label)
 	}
 	sort.Strings(labels)
 	for _, label := range labels {
-		choice := server.choices[label]
+		choice := choices[label]
 		if choice.IsDefaultPreset() {
 			continue
 		}

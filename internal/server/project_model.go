@@ -33,7 +33,7 @@ func (server *headlessServer) withProjectModelLocked(cfg agent.Config) agent.Con
 	if !ok {
 		return cfg
 	}
-	for _, choice := range server.choices {
+	for _, choice := range server.choicesForLocked(cfg) {
 		if choice.Connection.ID != model.Account || choice.ID != model.Model {
 			continue
 		}
@@ -45,7 +45,7 @@ func (server *headlessServer) withProjectModelLocked(cfg agent.Config) agent.Con
 		}
 		return next
 	}
-	return cfg // the account or the model is gone: the usual choice
+	return cfg // the account or the model is gone, or limited to other projects: the usual choice
 }
 
 // readProjectModel is GET /api/projects/model?path=.
@@ -77,7 +77,7 @@ func (server *headlessServer) saveProjectModel(w http.ResponseWriter, r *http.Re
 	}
 	if args.Model != "" {
 		found := false
-		for _, choice := range server.choices {
+		for _, choice := range agent.ChoicesIn(server.choices, path) {
 			if choice.Connection.ID == args.Account && choice.ID == args.Model {
 				found = true
 				if args.Effort != "" && !agent.Contains(choice.Efforts, args.Effort) {

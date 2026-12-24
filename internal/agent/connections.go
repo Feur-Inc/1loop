@@ -56,6 +56,7 @@ type Connection struct {
 	Parameters    map[string]any              `json:"parameters,omitempty"`
 	ModelOptions  map[string]ModelPreferences `json:"modelOptions,omitempty"`
 	DefaultModels map[string]string           `json:"defaultModels,omitempty"`
+	Projects      []string                    `json:"projects,omitempty"` // the only projects it is used in, none for everywhere (connection_projects.go)
 }
 
 type ModelChoice struct {

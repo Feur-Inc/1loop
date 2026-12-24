@@ -171,10 +171,15 @@ func (host loopyHost) Config(settings loopy.Settings, workspace string) (agent.C
 		cfg = connection.Config(workspace)
 		cfg.Model, cfg.Effort = choice.ID, choice.DefaultEffort
 	}
-	if settings.Effort != "" {
+	cfg.Workspace, cfg.MachineID, cfg.Scratch, cfg.RanWith = workspace, "", "", nil
+	moved := false
+	if settings.Model == "" { // the server's own, unless it is limited to some projects
+		cfg = server.leaveLimitedModelLocked(cfg)
+		moved = cfg.ConnectionID != server.cfg.ConnectionID
+	}
+	if settings.Effort != "" && !moved {
 		cfg.Effort = settings.Effort
 	}
-	cfg.Workspace, cfg.MachineID, cfg.Scratch, cfg.RanWith = workspace, "", "", nil
 	cfg.ClearSessions()
 	chat.Config = cfg
 	cfg = server.runConfigLocked(chat, nil)
@@ -211,7 +216,7 @@ func (host loopyHost) Models() []loopy.Model {
 func loopyModels(choices map[string]agent.ModelChoice, connections []agent.Connection) []loopy.Model {
 	enabled := map[string]bool{}
 	for _, connection := range connections {
-		enabled[connection.ID] = connection.Enabled
+		enabled[connection.ID] = connection.Enabled && len(connection.Projects) == 0 // Loopy works outside the projects
 	}
 	out := []loopy.Model{}
 	for label, choice := range choices {
@@ -276,6 +281,7 @@ func (host loopyHost) StartChat(project, title, brief string) (string, error) {
 	}
 	cfg := server.cfg
 	cfg.Workspace, cfg.Scratch, cfg.MachineID, cfg.RanWith = workspace, "", "", nil
+	cfg = server.leaveLimitedModelLocked(cfg)
 	cfg.ClearSessions()
 	name := []rune(strings.Join(strings.Fields(title), " "))
 	chat := &serverChat{ID: core.Identifier()[:16], Title: string(name[:min(50, len(name))]), Config: cfg, Todo: &agent.TodoState{}, Cache: &agent.ContextCache{}}

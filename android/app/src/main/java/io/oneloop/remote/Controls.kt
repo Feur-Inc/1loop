@@ -158,6 +158,15 @@ fun ModelChip(app: RemoteApp, onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
+/**
+ * The account whose models the sheet lists: the one tapped, else the current model's, else the first.
+ * One limited to other projects is not offered, even when the chat is on it. A computer older than
+ * this app may not list the model's account.
+ */
+internal fun shownAccount(picked: String?, current: String?, accounts: List<Account>, usable: List<Account>): String =
+    listOfNotNull(picked, current).firstOrNull { id -> usable.any { it.id == id } || accounts.none { it.id == id } }
+        ?: usable.firstOrNull()?.id.orEmpty()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
@@ -165,13 +174,14 @@ fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
     val model = app.chatModel
     // The account whose models show: the chosen model's, until another is tapped.
     var picked by remember { mutableStateOf<String?>(null) }
-    val shown = picked ?: model?.account ?: app.accounts.firstOrNull()?.id.orEmpty()
+    val usable = app.usableAccounts
+    val shown = shownAccount(picked, model?.account, app.accounts, usable)
     GlassBackdrop()
     ModalBottomSheet(onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            if (app.accounts.isNotEmpty()) {
+            if (usable.isNotEmpty()) {
                 SheetCaption("Account")
-                for (account in app.accounts) {
+                for (account in usable) {
                     AccountRow(account, app.limits[account.id], account.id == shown) {
                         picked = account.id
                         // Like the desktop: the same model in that account, or its first one.
@@ -192,6 +202,7 @@ fun ModelSheet(app: RemoteApp, onDone: () -> Unit) {
                     when {
                         app.modelsLoading -> "Loading models…"
                         problem.isNotEmpty() -> problem
+                        app.accounts.isNotEmpty() && usable.isEmpty() -> "Every account is limited to other projects."
                         app.accounts.isNotEmpty() -> "No models selected in settings."
                         else -> "No model available. Add a connection in 1loop's Settings."
                     },

@@ -1267,7 +1267,7 @@ func (ui *desktopUI) settingsForPhone() map[string]any {
 	accounts := []remoteapi.Account{}
 	for _, conn := range ui.connectionsList {
 		if conn.Enabled {
-			accounts = append(accounts, remoteapi.Account{ID: conn.ID, Name: conn.Name, Provider: conn.Provider, Kind: agent.ProviderName(conn.Provider), Problem: ui.modelUnavailable[conn.ID], DefaultModels: conn.DefaultModels})
+			accounts = append(accounts, remoteapi.Account{ID: conn.ID, Name: conn.Name, Provider: conn.Provider, Kind: agent.ProviderName(conn.Provider), Problem: ui.modelUnavailable[conn.ID], DefaultModels: conn.DefaultModels, Projects: localProjects(conn)})
 		}
 	}
 	return map[string]any{"defaultPresets": true, "autoResume": ui.autoResume, "userPreferences": ui.userInstructions, "preferencesEditable": true, "memory": !ui.memoryOff, "wrapUp": !ui.wrapUpOff, "dynamicCompaction": !ui.classicCompaction, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
@@ -1460,9 +1460,13 @@ func (ui *desktopUI) remoteModel(chatID, label, effort string, tier *string) str
 		ui.startNew()
 	}
 	if label != "" && label != ui.choiceLabel(ui.cfg) {
-		choice, ok := ui.choices[label]
+		choices := ui.choices // a new chat's project is known when it starts: it leaves a limited model then
+		if chatID != "" {
+			choices = ui.choicesFor(ui.cfg)
+		}
+		choice, ok := choices[label]
 		if !ok {
-			return "This model is no longer available"
+			return "This model is not available in this project"
 		}
 		ui.model.Selected = label
 		ui.selectModel(choice)

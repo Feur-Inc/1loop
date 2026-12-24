@@ -189,7 +189,7 @@ func (ui *desktopUI) modelCommand(wanted string) {
 	wanted = strings.ToLower(strings.TrimSpace(wanted))
 	if wanted != "" {
 		var found []agent.ModelChoice
-		for _, choice := range ui.choices {
+		for _, choice := range ui.choicesFor(ui.cfg) {
 			if choice.Connection.ID != ui.cfg.ConnectionID {
 				continue
 			}

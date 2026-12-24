@@ -96,6 +96,11 @@ type claudeEvent struct {
 	ModelUsage  map[string]struct {
 		ContextWindow int `json:"contextWindow"`
 	} `json:"modelUsage"`
+	// model_refusal_fallback and model_refusal_no_fallback (model_flag.go).
+	Scope         string `json:"scope"`
+	OriginalModel string `json:"original_model"`
+	FallbackModel string `json:"fallback_model"`
+	Category      string `json:"api_refusal_category"`
 }
 
 type claudeMessage struct {
@@ -887,6 +892,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	// Stop: interrupt, then kill what is still there after 3 seconds.
 	stopWatch := context.AfterFunc(ctx, func() { go process.end(true, 3*time.Second) })
 	defer stopWatch()
+	var flagged *ModelFlag // a request the safeguards flagged and no other model answered
 	var failure error
 	parked := false // the process waits for the chat's next turn
 	defer func() {
@@ -1176,6 +1182,13 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				case claudeEventValue.Status == "" && status.last.State == "compact":
 					status.set(Activity{State: "wait"}) // the compaction is over
 				}
+			case "model_refusal_fallback":
+				if flag := (ModelFlag{Model: claudeEventValue.OriginalModel, Fallback: claudeEventValue.FallbackModel,
+					Category: claudeEventValue.Category, Local: claudeEventValue.Scope == "local"}); flag.Fallback != "" {
+					emit("model_flag", ChatItem{Kind: "note", Text: flag.Notice(), Flag: &flag})
+				}
+			case "model_refusal_no_fallback":
+				flagged = &ModelFlag{Model: claudeEventValue.OriginalModel, Category: claudeEventValue.Category}
 			case "api_retry":
 				emit("notice", "Claude Code is retrying the request…")
 			}
@@ -1250,6 +1263,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			for _, claudeBlockValue := range blocks {
 				switch claudeBlockValue.Type {
 				case "text":
+					if _, refused := flaggedAnswer(claudeBlockValue.Text); refused && claudeEventValue.Message.Model == "<synthetic>" {
+						break // Claude Code's own words, not an answer: the turn's error says them
+					}
 					if !sawText && claudeBlockValue.Text != "" { // no partial messages: show it whole
 						emit("delta", claudeBlockValue.Text)
 					}
@@ -1393,6 +1409,19 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				if u.ContextWindow > 0 && (len(claudeEventValue.ModelUsage) == 1 || strings.Contains(model, cfg.Model)) {
 					learnWindow(cfg.ConnectionID, cfg.Model, u.ContextWindow)
 				}
+			}
+			flag, refused := flaggedAnswer(claudeEventValue.Result)
+			if !claudeEventValue.IsError || !refused && claudeEventValue.Result != "" {
+				flagged = nil // a subagent's: the turn was answered, or failed on something else
+			} else if refused && flagged == nil {
+				flagged = &flag
+			}
+			if flagged != nil && failure == nil {
+				text := strings.TrimPrefix(claudeEventValue.Result, "API Error: ")
+				if text == "" {
+					text = ModelName(flagged.Model) + "'s safeguards flagged this message."
+				}
+				failure = &FlaggedError{Flag: *flagged, Text: text}
 			}
 			if claudeEventValue.IsError && failure == nil {
 				text := claudeEventValue.Result

@@ -864,7 +864,7 @@ func (e *Engine) event(ctx context.Context, r *run, kind string, data any) {
 			tool = activity.Tool
 		}
 		e.setCallingFor(r, state, label, tool)
-	case "context_note", "wait_note":
+	case "context_note", "wait_note", "model_flag":
 		if item, ok := data.(agent.ChatItem); ok {
 			data = item.Text
 		}

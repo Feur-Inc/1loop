@@ -1991,13 +1991,13 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 				run.paused = true
 			} else if err != nil {
 				ended = "stopped"
-				text := err.Error()
+				item := agent.FailureItem(err)
 				if canceled {
-					text = agent.StoppedText
+					item = agent.ChatItem{Kind: "error", Text: agent.StoppedText}
 				} else {
 					ui.runFailed(chat)
 				}
-				ui.addItem(chat, agent.ChatItem{Kind: "error", Text: text})
+				ui.addItem(chat, item)
 			}
 			ui.runEnded(chat, ended)
 		})

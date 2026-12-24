@@ -7,6 +7,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -29,12 +30,23 @@ type ChatItem struct {
 	Failed    string           `json:"failed,omitempty"`    // tool rows: the error, when the call failed
 	From      *ChatSender      `json:"from,omitempty"`      // user and note rows: the chat that sent it (chats.go)
 	Until     int64            `json:"until,omitempty"`     // note rows: when the wait they tell of ends, in Unix ms (LiveNoteText)
+	Flag      *ModelFlag       `json:"flag,omitempty"`      // note and error rows: a request a model's safeguards flagged (model_flag.go)
 	Dismissed bool             `json:"dismissed,omitempty"` // wrap_up rows: the user closed the card without a reply, the model is told nothing (#869)
 }
 
 // StoppedText is the error row of a turn the user stopped, on every engine
 // (#687): a stop, not a failure, so the clients draw it muted.
 const StoppedText = "Response stopped."
+
+// FailureItem is the row of a turn that ended on err.
+func FailureItem(err error) ChatItem {
+	item := ChatItem{Kind: "error", Text: err.Error()}
+	var flagged *FlaggedError
+	if errors.As(err, &flagged) {
+		item.Flag = &flagged.Flag
+	}
+	return item
+}
 
 func ToolArgs(raw string) (path, command string, creates bool) {
 	var args struct {

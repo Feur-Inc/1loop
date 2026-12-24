@@ -1102,7 +1102,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             worktrees = stringMap(state.optJSONObject("worktrees"))
             machines = parseMachines(state.optJSONArray("machines"))
             projectMachines = stringMap(state.optJSONObject("projectMachines"))
-            serverInstalls = listOf("browser", "claudeCode").any { state.has(it) && !state.optBoolean(it) }
+            serverInstalls = serverLacksPrograms(state)
             workspace = state.optString("workspace")
             projectManagement = state.optBoolean("projectManagement")
             projectActions = state.optBoolean("projectActions")

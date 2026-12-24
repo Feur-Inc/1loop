@@ -872,6 +872,16 @@ fun UpdateDialog(app: RemoteApp, onDismiss: () -> Unit) {
     )
 }
 
+private fun namingModelId(account: String, model: String) = "$account\u0000$model"
+
+/** What can name new chats: none, the target's models, and the chosen one by its name when the target no longer offers it. */
+internal fun namingModelOptions(models: List<ModelOption>, chosen: String): List<Pair<String, String>> {
+    val options = listOf("" to "None") + models.filter { it.id.isNotEmpty() }
+        .map { namingModelId(it.account, it.id) to it.name + it.detail.takeIf(String::isNotEmpty)?.let { detail -> " · $detail" }.orEmpty() }
+    if (options.any { it.first == chosen }) return options
+    return options + (chosen to "${chosen.substringAfter('\u0000')} (unavailable)")
+}
+
 /** The model that names new chats (#695), as the desktop's: none, or one of the target's models. */
 @Composable
 private fun NamingModelSection(app: RemoteApp) {
@@ -883,10 +893,9 @@ private fun NamingModelSection(app: RemoteApp) {
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { notice = failure.message ?: "Could not change the naming model." }
     }
-    fun id(account: String, model: String) = "$account\u0000$model"
+    val chosen = current?.let { namingModelId(it.optString("connectionId"), it.optString("model")) }.orEmpty()
     SettingLine {
-        Choose(current?.let { id(it.optString("connectionId"), it.optString("model")) }.orEmpty(),
-            listOf("" to "None") + app.models.filter { it.id.isNotEmpty() }.map { id(it.account, it.id) to it.name + it.detail.takeIf(String::isNotEmpty)?.let { detail -> " · $detail" }.orEmpty() }) { picked ->
+        Choose(chosen, namingModelOptions(app.models, chosen)) { picked ->
             choose(if (picked.isEmpty()) null else JSONObject().put("connectionId", picked.substringBefore('\u0000')).put("model", picked.substringAfter('\u0000')))
         }
     }

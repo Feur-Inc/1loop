@@ -34,6 +34,10 @@ type updateState struct {
 // "dev" and opens its dialog in whatever test runs then.
 var checkRelease = update.Check
 
+// notifyUpdate tells of a new version; a click runs open on the window's
+// thread. Tests replace it.
+var notifyUpdate = sendClickableNotification
+
 // watchUpdates checks shortly after start, then every six hours.
 func (ui *desktopUI) watchUpdates() {
 	go func() {
@@ -72,17 +76,17 @@ func (ui *desktopUI) checkUpdates(done func()) {
 			if status.Available && ui.updates.notified != status.Latest {
 				ui.updates.notified = status.Latest
 				title, text := "1loop "+status.Latest+" is available", "Settings → Updates installs it and restarts 1loop."
-				if !sendClickableNotification(title, text, ui.openUpdates) {
+				var prompt *sheet
+				open := func() {
+					prompt.dismiss() // it would stay over the page
+					ui.openUpdates()
+				}
+				later := newRow("Later", nil, styleOutline, func() { prompt.dismiss() })
+				view := newRow("View update", nil, stylePrimary, open)
+				prompt = ui.modal("1loop "+status.Latest+" is available", note("Review the release notes, then install when ready. Chats are kept."), 520, nil, later, view)
+				if !notifyUpdate(title, text, open) {
 					fyne.CurrentApp().SendNotification(fyne.NewNotification(title, text))
 				}
-				var prompt *sheet
-				later := newRow("Later", nil, styleOutline, func() { prompt.dismiss() })
-				view := newRow("View update", nil, stylePrimary, func() {
-					prompt.dismiss()
-					ui.settings()
-					ui.prefs.show("Updates")
-				})
-				prompt = ui.modal("1loop "+status.Latest+" is available", note("Review the release notes, then install when ready. Chats are kept."), 520, nil, later, view)
 			}
 			ui.showUpdateRow()
 			if done != nil {

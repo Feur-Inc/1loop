@@ -367,6 +367,14 @@ func (panel *toolPanel) slide(to float32) {
 	panel.ui.save() // open or folded is part of what the chat remembers
 }
 
+// widened gives an open panel its new width.
+func (panel *toolPanel) widened() {
+	relayout(panel.ui.split)
+	for _, pane := range panel.ui.panesOf() {
+		pane.relayoutColumn()
+	}
+}
+
 func (panel *toolPanel) fold()   { panel.slide(0) }
 func (panel *toolPanel) unfold() { panel.slide(1) }
 
@@ -531,8 +539,12 @@ func (panel *toolPanel) render() {
 	panel.renderStrip()
 	if panel.empty && len(panel.tabs) > 0 { // it has something to show: it takes its width
 		panel.empty = false
-		if panel.shown > 0 && panel.ui.split != nil {
-			defer panel.slide(1)
+		if panel.target > 0 && panel.ui.split != nil { // not while it folds
+			if panel.shown < 1 {
+				defer panel.slide(1)
+			} else {
+				defer panel.widened()
+			}
 		}
 	}
 	panel.syncBrowsers()

@@ -370,7 +370,8 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 			return
 		}
 		if (draft.Provider == "compatible" || draft.Provider == "vllm") && draft.BaseURL == "" {
-			say("Enter the service's API base URL.")
+			say(noAddress)
+			baseMissing()
 			return
 		}
 		body := map[string]any{"connection": cloneConnection(draft)}

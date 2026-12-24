@@ -5,13 +5,17 @@
 package ui
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
+	"1loop/internal/update"
 )
 
 // Sending with no connection offers to add one, and leads to its page
@@ -46,8 +50,8 @@ func TestSendingWithoutConnection(t *testing.T) {
 			t.Fatal("no way to add a connection")
 		}
 		add.onTap()
-		if !contains(texts(ui.prefs.view), "New connection") {
-			t.Errorf("the settings show %q", texts(ui.prefs.view))
+		if !contains(shownPage(ui.prefs), "New connection") {
+			t.Errorf("the settings show %q", shownPage(ui.prefs))
 		}
 	})
 }
@@ -93,4 +97,84 @@ func TestEmptyPanelIsNarrow(t *testing.T) {
 			t.Errorf("a chosen width became %v", width)
 		}
 	})
+}
+
+// The first tab takes the panel's width at once when it is already open, and
+// does not open again one that folds.
+func TestFirstTabOfAPanel(t *testing.T) {
+	ui := settingsUI(t)
+	fyne.DoAndWait(func() {
+		panel := ui.panel
+		tab := panelTab{kind: "files", title: "Files", content: container.NewVBox()}
+		panel.anim, panel.shown, panel.target, panel.empty = nil, 1, 1, true
+		panel.tabs, panel.active = []panelTab{tab}, 0
+		panel.render()
+		if panel.empty || panel.anim != nil || panel.target != 1 {
+			t.Errorf("open: empty %v, sliding %v, target %v", panel.empty, panel.anim != nil, panel.target)
+		}
+		panel.shown, panel.target, panel.empty = 0.5, 0, true // folding
+		panel.render()
+		if panel.target != 0 {
+			t.Error("the panel that folds opened again")
+		}
+	})
+}
+
+// A click on the notification of a new version leads to its page, with
+// nothing left over it.
+func TestUpdateNotificationOpensItsPage(t *testing.T) {
+	check, notify := checkRelease, notifyUpdate
+	t.Cleanup(func() { checkRelease, notifyUpdate = check, notify })
+	checkRelease = func(context.Context, string) (update.Status, update.Manifest) {
+		return update.Status{Current: "1.0.0", Latest: "9.0.0", Available: true}, update.Manifest{}
+	}
+	var click func()
+	notifyUpdate = func(_, _ string, open func()) bool { click = open; return true }
+	ui := settingsUI(t)
+	fyne.DoAndWait(func() { ui.checkUpdates(nil) })
+	until(t, "the notification", func() bool { return click != nil })
+	fyne.DoAndWait(func() {
+		if ui.window.Canvas().Overlays().Top() == nil {
+			t.Fatal("no dialog tells of the version")
+		}
+		click()
+		if top := ui.window.Canvas().Overlays().Top(); top != nil || ui.prefs.page != "Updates" {
+			t.Errorf("over the page %v: %T", ui.prefs.page, top)
+		}
+	})
+}
+
+// Saving a server's connection without its address shows the field, as on
+// this computer.
+func TestServerConnectionWithoutAddress(t *testing.T) {
+	ui, remote, _ := serverWindow(t, nil)
+	ui.settings()
+	remote.connectionEditor(serverConnection{Connection: agent.Connection{ID: "c", Name: "Mine", Provider: "compatible", Enabled: true}})
+	var save *tapRow
+	var walk func(fyne.CanvasObject)
+	walk = func(object fyne.CanvasObject) {
+		switch object := object.(type) {
+		case *tapRow:
+			if object.text == "Save connection" {
+				save = object
+			}
+		case *fyne.Container:
+			for _, child := range object.Objects {
+				walk(child)
+			}
+		}
+	}
+	for _, action := range ui.prefs.barRow.Objects {
+		walk(action)
+	}
+	if save == nil {
+		t.Fatal("no Save")
+	}
+	save.onTap()
+	if !contains(texts(ui.prefs.barRow), noAddress) {
+		t.Errorf("beside Save it says %q", texts(ui.prefs.barRow))
+	}
+	if entry, ok := ui.window.Canvas().Focused().(*widget.Entry); !ok || entry.Text != "" {
+		t.Errorf("the focus is on %T", ui.window.Canvas().Focused())
+	}
 }

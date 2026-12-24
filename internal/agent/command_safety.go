@@ -120,7 +120,7 @@ func readsScript(call *syntax.CallExpr) bool {
 			return true
 		case word == "-o" || word == "+o" || word == "-O" || word == "+O":
 			i++ // its value
-		case strings.HasPrefix(word, "--"):
+		case strings.HasPrefix(word, "--"), strings.HasPrefix(word, "+"): // +e, +x: an option turned off
 		case strings.HasPrefix(word, "-"):
 			if strings.Contains(word, "s") {
 				return true
@@ -224,6 +224,11 @@ func unwrap(words []string) ([]string, bool) {
 		return nil, false
 	}
 	args := words[1:]
+	if program == "env" {
+		if script, rest, ok := envSplit(args); ok {
+			return append(strings.Fields(script), rest...), true
+		}
+	}
 	for len(args) > 0 && (strings.HasPrefix(args[0], "-") || program == "env" && strings.Contains(args[0], "=")) {
 		option := args[0]
 		args = args[1:]
@@ -238,6 +243,51 @@ func unwrap(words []string) ([]string, bool) {
 		args = args[1:] // the duration
 	}
 	return args, true
+}
+
+// envSplit finds the command env splits by itself (-S 'rm -rf x', -iS…,
+// -S'rm…', --split-string=…) among env's own options, and the arguments env
+// adds after it. What follows the program env starts is that program's.
+func envSplit(args []string) (script string, rest []string, ok bool) {
+	split := func(value string, rest []string) (string, []string, bool) {
+		if value == "" {
+			if len(rest) == 0 {
+				return "", nil, false
+			}
+			value, rest = rest[0], rest[1:]
+		}
+		return strings.ReplaceAll(value, `\_`, " "), rest, true // env's own way to write a space
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return "", nil, false
+		case strings.HasPrefix(arg, "--"):
+			name, value, _ := strings.Cut(arg, "=")
+			if strings.HasPrefix("--split-string", name) { // GNU takes --split too
+				return split(value, args[i+1:])
+			}
+			if name == arg && Contains(strings.Fields(wrappers["env"]), arg) {
+				i++ // its value
+			}
+		case strings.HasPrefix(arg, "-"):
+			for at, letter := range arg[1:] {
+				if letter == 'S' {
+					return split(arg[at+2:], args[i+1:])
+				}
+				if Contains(strings.Fields(wrappers["env"]), "-"+string(letter)) {
+					if at+2 == len(arg) {
+						i++ // its value is the next word
+					}
+					break
+				}
+			}
+		case !strings.Contains(arg, "="):
+			return "", nil, false // the program
+		}
+	}
+	return "", nil, false
 }
 
 func classifyCall(call *syntax.CallExpr, depth int) commandClass {
@@ -277,13 +327,15 @@ func classifyWords(words []string, depth int) commandClass {
 	// Wrappers: what they start decides.
 	if inner, ok := unwrap(words); ok {
 		if program == "env" {
-			for i, arg := range args { // env -S 'rm -rf x' splits its value into a command
-				if script, ok := strings.CutPrefix(arg, "--split-string="); ok {
-					return worst(commandOther, classifyScript(script, depth+1))
+			if script, rest, ok := envSplit(args); ok { // env -S 'rm -rf x' splits its value into a command
+				for _, arg := range rest {
+					quoted, err := syntax.Quote(arg, syntax.LangBash)
+					if err != nil {
+						return commandOther
+					}
+					script += " " + quoted
 				}
-				if (arg == "-S" || arg == "--split-string") && i+1 < len(args) {
-					return worst(commandOther, classifyScript(strings.Join(args[i+1:], " "), depth+1))
-				}
+				return worst(commandOther, classifyScript(script, depth+1))
 			}
 		}
 		if len(inner) == 0 {
@@ -293,6 +345,9 @@ func classifyWords(words []string, depth int) commandClass {
 	}
 	switch program {
 	case "eval":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
 		return worst(commandOther, classifyScript(strings.Join(args, " "), depth+1))
 	case "find":
 		// find … -exec sh -c 'rm …' ;
@@ -483,9 +538,12 @@ func safeCommand(program string, args []string) bool {
 		"basename", "dirname", "realpath", "du", "df", "printf", "test", "[":
 		return true
 	case "uniq": // a second file is written
-		files := 0
+		files, ended := 0, false
 		for _, arg := range args {
-			if !strings.HasPrefix(arg, "-") || arg == "-" {
+			switch {
+			case arg == "--" && !ended:
+				ended = true // what follows is a file, even -out
+			case ended || !strings.HasPrefix(arg, "-") || arg == "-":
 				files++
 			}
 		}

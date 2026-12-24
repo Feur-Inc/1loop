@@ -79,3 +79,61 @@ func TestMoveOutOfGitIsReviewed(t *testing.T) {
 		t.Fatal("moved without a review")
 	}
 }
+
+// A review that fails while its history starts over leaves the session as it
+// was: the next one starts over too.
+func TestReviewAfterAFailedRestartStartsOver(t *testing.T) {
+	fail, last := true, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Messages json.RawMessage }
+		json.NewDecoder(r.Body).Decode(&body)
+		last = string(body.Messages)
+		if fail {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":{"message":"bad"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"outcome\\\":\\\"allow\\\"}\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	chat := []Message{{Role: "system", Content: "s"}, {Role: "user", Content: "NEVER push to production"}, {Role: "user", Content: "go on"}}
+	long := []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: strings.Repeat("word ", 80000)}}
+	session := &ReviewSession{messages: long}
+	session.reviewed(chat[:2])
+	cfg := Config{Provider: "compatible", BaseURL: server.URL, Model: "m", Workspace: t.TempDir(), Review: session}
+	app := &App{Approvals: map[string]chan ApprovalAnswer{}}
+	if _, _, err := app.autoReview(context.Background(), cfg, chat, "Run command?", "x\n\n$ git push"); err == nil {
+		t.Fatal("the first review should fail")
+	}
+	if len(session.messages) != len(long) {
+		t.Fatalf("the failed review left %d messages, want the %d there were", len(session.messages), len(long))
+	}
+	fail = false
+	if _, _, err := app.autoReview(context.Background(), cfg, chat, "Run command?", "x\n\n$ git push"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(last, "NEVER push") {
+		t.Fatal("the next review did not see the chat from its start")
+	}
+}
+
+// What a tool obeys is reviewed when a command creates it too, whatever the
+// folder, the case or the link it goes through.
+func TestCreatingWhatAToolObeysIsReviewed(t *testing.T) {
+	root := t.TempDir()
+	for _, folder := range []string{"sub/.git/hooks", ".claude", "src"} {
+		os.MkdirAll(filepath.Join(root, folder), 0755)
+	}
+	os.WriteFile(filepath.Join(root, "tmp"), nil, 0644)
+	os.Symlink(".claude", filepath.Join(root, "link"))
+	for command, want := range map[string]bool{
+		"cp tmp src/b.go": true, "mkdir -p src/new && touch src/new/a.go": true, "mv tmp docs.md": true,
+		"cp tmp .claude/settings.json": false, "mkdir -p .cursor": false, "cp tmp AGENTS.md": false, "cp tmp .envrc": false,
+		"mv tmp sub/.git/hooks/pre-commit": false, "cp tmp .GIT/config": false, "cp tmp link/settings.json": false,
+	} {
+		if got := createsOnly(root, command); got != want {
+			t.Errorf("%s: %v, want %v", command, got, want)
+		}
+	}
+}

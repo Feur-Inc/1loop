@@ -155,9 +155,12 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 	}
 	// What the reviewer has not seen of the chat yet; all of it after a
 	// compaction, or when its own history grew too long.
+	// The new history is kept once the reviewer answered: a review that fails
+	// leaves the session as it was, to start over the same way.
 	excerpt, fresh := session.unseen(chat)
+	history := session.messages
 	if fresh {
-		session.messages = []Message{{Role: "system", Content: autoReviewInstructions()}}
+		history = []Message{{Role: "system", Content: autoReviewInstructions()}}
 	}
 	var prompt strings.Builder
 	next := "action"
@@ -170,7 +173,7 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 	}
 	fmt.Fprintf(&prompt, guardianAction, next, plannedAction(cfg, title, preview))
 	prompt.WriteString(guardianOutput)
-	messages := append(session.messages, Message{Role: "user", Content: prompt.String()})
+	messages := append(history[:len(history):len(history)], Message{Role: "user", Content: prompt.String()})
 	for round := 0; ; round++ {
 		answer, err := completion(ctx, review, messages, round < 3, func(string, any) {})
 		if err != nil && review.Model == AutoReviewModel && len(messages) <= 2 {
@@ -351,8 +354,9 @@ var createOptions = map[string]map[string]bool{
 }
 
 // createsInWorkspace says whether mkdir, touch, cp or mv stays inside the
-// workspace (every path relative, links resolved), out of .git, and, for cp
-// and mv, writes to a target that does not exist yet: nothing is overwritten.
+// workspace (every path relative, links resolved), out of what a tool obeys
+// (obeyed: .git, .claude, AGENTS.md…), and, for cp and mv, writes to a target
+// that does not exist yet: nothing is overwritten.
 func createsInWorkspace(root string, words []string) bool {
 	var paths []string
 	for _, word := range words[1:] {
@@ -370,7 +374,7 @@ func createsInWorkspace(root string, words []string) bool {
 	for _, path := range paths {
 		clean := filepath.Clean(path)
 		if filepath.IsAbs(path) || strings.ContainsAny(path, "~$*?[]{}'\"\\") || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
-			clean == "." || clean == ".git" || strings.HasPrefix(clean, ".git"+string(filepath.Separator)) {
+			clean == "." || obeyed(clean) {
 			return false
 		}
 		// The deepest part that exists, links resolved, must be in the
@@ -389,6 +393,11 @@ func createsInWorkspace(root string, words []string) bool {
 		}
 		if _, err := WorkspacePath(root, resolved); err != nil {
 			return false
+		}
+		if base, err := filepath.EvalSymlinks(root); err != nil {
+			return false
+		} else if inside, err := filepath.Rel(base, resolved); err != nil || obeyed(inside) {
+			return false // a link that leads to .git, .claude…
 		}
 	}
 	if words[0] == "cp" || words[0] == "mv" {

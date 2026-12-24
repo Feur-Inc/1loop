@@ -78,6 +78,7 @@ type panelTab struct {
 	cancel          func()
 	todoChat        *conversation
 	todoView        *fyne.Container
+	todoScroll      *kineticScroll // holds todoView
 	todoContext     *fyne.Container
 	todoContextText string
 	todoUsage       *contextUsageState // what the user opened in the context breakdown

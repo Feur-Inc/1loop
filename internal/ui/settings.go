@@ -1585,20 +1585,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 			}
 		}
 		draft.Dictation = draft.Dictation && draft.Provider == "openai"
-		found := false
-		for i, connectionValue := range ui.connectionsList {
-			if draft.Dictation { // one account dictates
-				ui.connectionsList[i].Dictation = false
-			}
-			if connectionValue.ID == draft.ID {
-				ui.connectionsList[i] = cloneConnection(draft)
-				found = true
-				break
-			}
-		}
-		if !found {
-			ui.connectionsList = append(ui.connectionsList, cloneConnection(draft))
-		}
+		ui.connectionsList = keepConnection(ui.connectionsList, draft)
 		if key.Text != typedKey {
 			ui.setKey(draft.ID, key.Text)
 		}

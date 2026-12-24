@@ -226,3 +226,68 @@ func TestJoinDictated(t *testing.T) {
 		}
 	}
 }
+
+// Whatever their order in the list, one account dictates.
+func TestOneAccountDictates(t *testing.T) {
+	list := func() []agent.Connection {
+		return []agent.Connection{{ID: "a", Provider: "openai"}, {ID: "b", Provider: "openai", Dictation: true}, {ID: "c", Provider: "openai"}}
+	}
+	for _, id := range []string{"a", "b", "c", "new"} {
+		kept, dictating := keepConnection(list(), agent.Connection{ID: id, Provider: "openai", Dictation: true}), []string{}
+		for _, conn := range kept {
+			if conn.Dictation {
+				dictating = append(dictating, conn.ID)
+			}
+		}
+		if len(dictating) != 1 || dictating[0] != id {
+			t.Errorf("turned on for %s: %v dictate", id, dictating)
+		}
+	}
+	if kept := keepConnection(list(), agent.Connection{ID: "a", Name: "Mine"}); !kept[1].Dictation || kept[0].Name != "Mine" || len(kept) != 3 {
+		t.Errorf("another change: %+v", kept)
+	}
+}
+
+// A new pane has the microphone at once.
+func TestDictationInANewPane(t *testing.T) {
+	ui, _, _ := dictationUI(t)
+	pane := ui.splitPane(nil, false)
+	if pane == nil || !pane.dictation.object.Visible() {
+		t.Fatal("no microphone in the new pane")
+	}
+}
+
+// Loopy's microphone follows the accounts from any pane or window, and stops
+// with its window.
+func TestDictationOfLoopyInAnotherWindow(t *testing.T) {
+	ui, mic, _ := dictationUI(t)
+	other := &desktopUI{desktopApp: ui.desktopApp, window: test.NewWindow(nil)}
+	ui.windows = append(ui.windows, other)
+	other.window.SetContent(other.build())
+	other.loopy = &loopyMode{ui: other, prompt: newChatEntry()}
+	other.loopy.dictation = newDictation(other, other.loopy.prompt, func() {})
+	loopy := other.loopy.dictation
+	if ui.syncDictation(); !loopy.object.Visible() {
+		t.Fatal("no microphone in Loopy's window")
+	}
+	test.Tap(loopy.mic)
+	eventually(t, "recording", func() bool { return loopy.state == dictationRecording })
+	other.releaseWindow()
+	if loopy.state != dictationIdle || ui.dictating != nil {
+		t.Errorf("the window closed: state %v", loopy.state)
+	}
+	mic().unplug()
+}
+
+// Esc closes a dictation that failed, as its tip says.
+func TestDictationEscapeClosesAFailure(t *testing.T) {
+	ui, _, answers := dictationUI(t)
+	record(t, ui)
+	answers <- written{err: errors.New("ChatGPT could not be reached")}
+	test.Tap(ui.dictation.done)
+	eventually(t, "the failure", func() bool { return ui.dictation.state == dictationFailed })
+	ui.prompt.TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
+	if ui.dictation.state != dictationIdle {
+		t.Error("the pill stays open")
+	}
+}

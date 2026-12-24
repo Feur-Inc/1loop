@@ -1074,6 +1074,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 			ui.controls.Refresh()
 		}
 	})
+	ui.dictation.sync() // a new window or pane: the connections are known already
 	submit := ui.dictation.before(ui.submit)
 	ui.prompt.send = submit
 	ui.prompt.steer = ui.dictation.before(ui.steerNow)
@@ -1085,7 +1086,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 		ui.updateCommandMenu()
 	}
 	ui.prompt.escape = func() {
-		if ui.dictation.active() {
+		if ui.dictation.state != dictationIdle { // one that failed too
 			ui.dictation.drop()
 			return
 		}

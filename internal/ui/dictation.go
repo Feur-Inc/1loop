@@ -197,9 +197,29 @@ func (ui *desktopUI) syncDictation() {
 	for _, view := range ui.allPanes() {
 		view.dictation.sync()
 	}
-	if ui.loopy != nil {
-		ui.loopy.dictation.sync()
+	for _, window := range ui.allWindows() {
+		if window.loopy != nil {
+			window.loopy.dictation.sync()
+		}
 	}
+}
+
+// keepConnection puts a connection's changes in the list, or adds it. One
+// account dictates: the others stop when it does.
+func keepConnection(list []agent.Connection, saved agent.Connection) []agent.Connection {
+	found := false
+	for i := range list {
+		if saved.Dictation {
+			list[i].Dictation = false
+		}
+		if list[i].ID == saved.ID {
+			list[i], found = cloneConnection(saved), true
+		}
+	}
+	if !found {
+		list = append(list, cloneConnection(saved))
+	}
+	return list
 }
 
 func (d *dictation) set(state dictationState) {

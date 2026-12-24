@@ -278,9 +278,9 @@ func (renderer *toolRowRenderer) Refresh() {
 	if row.selected {
 		renderer.bg.FillColor = mix(colSelected, overlay(0x18), row.hover)
 	}
-	if glyph := itemGlyph(item); glyph != renderer.glyph {
-		renderer.glyph = glyph
-		renderer.icon.Resource = tinted(glyph, colMuted)
+	renderer.target.Color = colText // these two follow the theme, for a row out of view when it changed
+	if icon := tinted(itemGlyph(item), colMuted); icon != renderer.icon.Resource {
+		renderer.icon.Resource = icon
 		renderer.icon.Refresh()
 	}
 	renderer.Layout(row.Size())

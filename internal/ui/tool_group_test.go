@@ -17,6 +17,8 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/palette"
+	"1loop/internal/remoteapi"
 )
 
 func groupPart(t *testing.T, w, h int, ink uint8) core.ImagePart {
@@ -290,4 +292,72 @@ func TestTodoNotesAreCalls(t *testing.T) {
 		t.Error("a check alone is not a plain line")
 	}
 	checkTranscript(t, ui, "with reminders")
+}
+
+// A server's chat opened while it works shows its last calls: they are drawn
+// before what the server says of its state.
+func TestToolGroupOfAWorkingServerChat(t *testing.T) {
+	ui, remote, _ := serverWindow(t, nil)
+	var items []remoteapi.Item
+	for i := range 5 {
+		items = append(items, remoteapi.Item{Kind: "tool", Tool: "shell", Args: fmt.Sprintf(`{"command":"%d"}`, i)})
+	}
+	read := func(tag string, running bool) *toolGroup {
+		remote.chatCache("c1").reading = true
+		remote.applyRead("c1", remoteChatRead{changed: true, tag: tag, seq: 1, items: items, meta: remoteapi.Meta{Chat: "c1", Running: running}})
+		return ui.lastToolGroup()
+	}
+	remote.openChat("c1")
+	if group := read(`"t1"`, true); group == nil || !group.live || group.target().body != toolGroupWindow*toolRowHeight() {
+		t.Fatalf("at work, the group is folded: %+v", group)
+	}
+	if group := read(`"t2"`, false); group == nil || group.live {
+		t.Errorf("once it stopped, the group is live")
+	}
+}
+
+// What is out of view when the theme changes comes back in its colours: the
+// calls of a folded group, and the "+3" of an unfolded one.
+func TestToolGroupAfterAThemeChange(t *testing.T) {
+	ui, chat := groupWindow(t)
+	defer setColours(palette.Dark, palette.AccentColor(""))
+	for i := range 12 {
+		index := addCall(ui, chat, "read_file", fmt.Sprintf(`{"path":"%d.png"}`, i))
+		endCall(ui, chat, index, func(item *agent.ChatItem) { item.Images = []core.ImagePart{groupPart(t, 320, 180, uint8(i))} })
+	}
+	ui.addItem(chat, agent.ChatItem{Kind: "assistant", Text: "Seen."})
+	group := ui.transcript.Objects[1].(*toolGroup)
+	test.WidgetRenderer(group)
+	switchTo := func(colours palette.Tokens) {
+		repaint(recolour(setColours(colours, palette.AccentColor(""))), false)
+	}
+	drawn := func(when string) {
+		t.Helper()
+		renderer := test.WidgetRenderer(group.rows[0]).(*toolRowRenderer)
+		if renderer.target.Color != colText || renderer.icon.Resource != tinted(itemGlyph(group.rows[0].item), colMuted) {
+			t.Errorf("%s, a call is drawn in %v, want %v", when, renderer.target.Color, colText)
+		}
+	}
+	group.toggle()
+	drawn("unfolded")
+	group.toggle()
+	if group.rows[0].Visible() {
+		t.Fatal("the folded group still draws its calls")
+	}
+	switchTo(palette.Light)
+	group.toggle()
+	drawn("after a change while folded")
+	switchTo(palette.Dark) // the "+3" is away now
+	group.toggle()
+	pictures := &group.pictures
+	if pictures.hidden == 0 || pictures.tile.FillColor != colRaised || pictures.count.Color != colMuted {
+		t.Errorf("after a change while unfolded, the +%d is %v on %v", pictures.hidden, pictures.count.Color, pictures.tile.FillColor)
+	}
+	for _, picture := range pictures.list {
+		if picture.cover != nil && slices.Contains(pictures.box().Objects, fyne.CanvasObject(picture.cover)) {
+			if got := picture.cover.FillColor.(color.NRGBA); got.A > 0 && (got.R != colRaised.R || got.B != colRaised.B) {
+				t.Errorf("a picture's tile is %v, want %v", got, colRaised)
+			}
+		}
+	}
 }

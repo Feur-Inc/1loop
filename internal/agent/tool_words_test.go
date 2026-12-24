@@ -21,6 +21,9 @@ func TestSummarizeTools(t *testing.T) {
 		{"a patch counts its files", []ChatItem{
 			call("apply_patch", `{"patch":"*** Begin Patch\n*** Update File: a.go\n*** Add File: b.go\n*** End Patch"}`)},
 			"Edited 2 files"},
+		{"a patch made through Claude Code", []ChatItem{
+			call("mcp__1loop_todo__apply_patch", `{"patch":"*** Begin Patch\n*** Update File: a.go\n*** Add File: b.go\n*** End Patch"}`)},
+			"Edited 2 files"},
 		{"the others last", []ChatItem{
 			call("recall", `{}`), call("browser_read", `{"action":"screenshot"}`), call("browser_tabs", `{"action":"list"}`), call("mcp__kicad__help", `{}`), call("Grep", `{"pattern":"x"}`)},
 			"Used the browser 2 times, searched, 2 other actions"},

@@ -33,8 +33,11 @@ var (
 	otherActions  = toolKind{"1 other action", "%d other actions"}
 )
 
+// loopTools begins the names of 1loop's own tools in Claude Code's calls.
+const loopTools = "mcp__1loop_todo__"
+
 func toolKindOf(item ChatItem) toolKind {
-	item.Tool = strings.TrimPrefix(item.Tool, "mcp__1loop_todo__") // 1loop's own, through Claude Code
+	item.Tool = strings.TrimPrefix(item.Tool, loopTools)
 	switch {
 	case TodoNote(item):
 		return remindedTasks
@@ -89,7 +92,7 @@ func SummarizeTools(items []ChatItem) string {
 		}
 		paths := []string{""}
 		if seen := files[kind]; seen != nil {
-			if item.Tool == "apply_patch" {
+			if strings.TrimPrefix(item.Tool, loopTools) == "apply_patch" {
 				paths = patchPaths(item.Args)
 			} else {
 				paths[0], _, _ = ToolArgs(item.Args)

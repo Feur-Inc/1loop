@@ -1474,8 +1474,8 @@ func (ui *desktopUI) syncRun() {
 		ui.settled.Stop()
 		ui.settled = nil
 	}
-	if group := ui.lastToolGroup(); group != nil && !group.chat.working() {
-		group.setLive(false)
+	if group := ui.lastToolGroup(); group != nil {
+		group.setLive(group.chat.working()) // a server's chat may be drawn before it is known to work
 	}
 	if ui.server != nil {
 		ui.server.syncRun()

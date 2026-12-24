@@ -44,8 +44,9 @@ type groupPictures struct {
 	film   float32 // how far the line slid left to show the last ones
 	hidden int     // the pictures before these
 	wraps  bool
-	more   *fyne.Container // the "+3"
-	count  *canvas.Text    // in it
+	more   *fyne.Container   // the "+3"
+	tile   *canvas.Rectangle // behind it
+	count  *canvas.Text      // in it
 	view   *fyne.Container
 }
 
@@ -131,19 +132,29 @@ func (pictures *groupPictures) arrange(group *toolGroup, width, film, top, botto
 		picture.tile.Resize(picture.size)
 		picture.cover.Move(at)
 		picture.cover.Resize(picture.size)
+		_, _, _, alpha := picture.cover.FillColor.RGBA()
+		if fill := withAlpha(colRaised, float32(alpha)/0xffff); picture.cover.FillColor != fill {
+			picture.cover.FillColor = fill
+			picture.cover.Refresh()
+		}
 		shown = append(shown, picture.tile, picture.cover)
 	}
 	if pictures.hidden > 0 {
 		if pictures.more == nil {
-			tile := canvas.NewRectangle(colRaised)
-			tile.CornerRadius = pictureCorner(fyne.NewSize(groupMoreWidth, groupPictureHeight))
+			pictures.tile = canvas.NewRectangle(colRaised)
+			pictures.tile.CornerRadius = pictureCorner(fyne.NewSize(groupMoreWidth, groupPictureHeight))
 			pictures.count = textLine("", 12.5, colMuted)
-			pictures.more = container.NewStack(tile, container.NewCenter(pictures.count), newTapArea(group.toggle))
+			pictures.more = container.NewStack(pictures.tile, container.NewCenter(pictures.count), newTapArea(group.toggle))
 		}
 		if text := fmt.Sprintf("+%d", pictures.hidden); text != pictures.count.Text {
 			pictures.count.Text = text
 			pictures.count.Refresh()
 			relayout(pictures.more)
+		}
+		if pictures.tile.FillColor != colRaised || pictures.count.Color != colMuted { // another theme since it was last in view
+			pictures.tile.FillColor, pictures.count.Color = colRaised, colMuted
+			pictures.tile.Refresh()
+			pictures.count.Refresh()
 		}
 		pictures.more.Move(fyne.NewPos(0, groupPictureGap))
 		pictures.more.Resize(fyne.NewSize(groupMoreWidth, groupPictureHeight))

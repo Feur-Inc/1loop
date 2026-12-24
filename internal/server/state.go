@@ -746,7 +746,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		Tier:    chat.Config.ServiceTier,
 		Window:  agent.ModelContextWindow(server.resolveModelLocked(chat.Config)),
 		Todo:    []remoteapi.Todo{},
-		Tasks:   append([]agent.BackgroundTaskInfo{}, chat.tasks.Snapshot()...),
+		Tasks:   append([]agent.BackgroundTaskInfo{}, chat.tasks.Shown()...),
 	}
 	meta.Provider = chat.Config.Provider
 	for _, m := range chat.queue {

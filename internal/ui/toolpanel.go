@@ -50,12 +50,11 @@ type toolPanel struct {
 	header *fyne.Container // the tabs and buttons on top: the panel toggle lies over its end
 
 	resizePending bool
-	openCommands  map[string]bool // the background commands shown in full in the Tasks tab, by task
 
-	// The Background tab (background_tab.go, #597): the command to bring
-	// into view, and whose output is open, by task.
+	// The background tasks at the end of the Tasks tab (background_tasks.go):
+	// those opened, by id, and the one to bring into view.
+	openTasks       openedTasks
 	backgroundFocus string
-	backgroundOpen  map[string]bool
 
 	// The strip's arrows and list (panel_strip.go, #596), and each tab's
 	// view in it, by tab.
@@ -88,16 +87,14 @@ type panelTab struct {
 	files           *fileBrowser
 	review          *reviewView // an edit waiting for approval (review.go)
 	ref             string      // github: the issue or pull request shown, owner/name#N
-
-	backgroundChat   *conversation // commands: the chat whose background commands it shows
-	backgroundView   *fyne.Container
-	backgroundScroll *kineticScroll
+	todoScroll      *kineticScroll
+	background      *backgroundList // the background tasks as drawn in the Tasks tab
 }
 
 const panelWidth = 840
 
 func newToolPanel(ui *desktopUI) *toolPanel {
-	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}, stop: make(chan struct{})}
+	panel := &toolPanel{ui: ui, active: -1, openTasks: openedTasks{}, stop: make(chan struct{})}
 	go func() {
 		timer := time.NewTicker(time.Second)
 		defer timer.Stop()
@@ -126,7 +123,6 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 			return
 		}
 		showMenu(ui.window, add, []menuAction{
-			{label: "Background", icon: toolGlyph("shell"), run: func() { panel.openBackground(ui.current, "") }},
 			{label: "Browser", icon: iconBrowser, run: panel.openBrowser},
 			{label: "Terminal", icon: toolGlyph("shell"), run: panel.openTerminal},
 			{label: "Git changes", icon: toolGlyph("edit_file"), run: panel.openChanges},

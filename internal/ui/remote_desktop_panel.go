@@ -42,7 +42,8 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 		remote.todoTimes = map[string]*canvas.Text{}
 		remote.todoSignature = ""
 		// The same frame as this computer's Tasks tab (todoTab).
-		return container.NewStack(container.NewBorder(nil, padded(12, 14, 18, 18, remote.todoFooter), nil, nil, newKineticVScroll(padded(16, 18, 18, 18, remote.todoTasks)))), cancel, func(bool) {}
+		remote.todoScroll = newKineticVScroll(padded(16, 18, 18, 18, remote.todoTasks))
+		return container.NewStack(container.NewBorder(nil, padded(12, 14, 18, 18, remote.todoFooter), nil, nil, remote.todoScroll)), cancel, func(bool) {}
 	case "browser":
 		screen := newRemoteBrowserScreen(remote, ctx, path)
 		address := widget.NewEntry()

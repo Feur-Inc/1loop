@@ -30,6 +30,11 @@ type BackgroundTaskInfo struct {
 	ExitCode int       `json:"exitCode"`
 	Started  time.Time `json:"started"`
 	Ended    time.Time `json:"ended,omitempty"`
+	// For a task the CLI harness runs itself (background_adopted.go): whether
+	// Command only describes it (a subagent, a monitor), and whether the
+	// harness gives neither its output while it runs nor a way to stop it.
+	Described bool `json:"described,omitempty"`
+	Silent    bool `json:"silent,omitempty"`
 }
 
 type backgroundTask struct {
@@ -41,13 +46,22 @@ type backgroundTask struct {
 	// waiters are background_task waits on it: a task that ends during one
 	// answers it, rather than waking the model with a message of its own.
 	waiters int
-	read    int // output bytes when the model last read it
+	read    int    // output bytes when the model last read it
+	adopted bool   // the harness's own
+	guessed bool   // ended with no word of how (AdoptedGone)
+	file    string // where the harness writes its output, while it runs
 }
 
 // lockedOutput is an outputBuffer the command writes while the model reads.
 type lockedOutput struct {
 	mu     sync.Mutex
 	buffer outputBuffer
+}
+
+func (out *lockedOutput) empty() bool {
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	return out.buffer.total == 0
 }
 
 func (out *lockedOutput) Write(p []byte) (int, error) {
@@ -78,6 +92,8 @@ type BackgroundTasks struct {
 	OnChange func()
 	logs     []savedCommandOutput
 	listed   bool // in everyTasks while a task runs
+	// shownFor is how long an ended task stays listed, 0 for EndedTaskShown.
+	shownFor time.Duration
 }
 
 // every registry with a running task, for StopEveryTask. A registry leaves
@@ -119,7 +135,7 @@ func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), 
 	tasks.mu.Lock()
 	running := 0
 	for _, task := range tasks.tasks {
-		if task.info.Running {
+		if task.info.Running && !task.adopted {
 			running++
 		}
 	}
@@ -158,7 +174,7 @@ func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), 
 		info := task.info
 		awaited := task.waiters > 0
 		tasks.forgetEndedLocked()
-		if tasks.listed && !slices.ContainsFunc(tasks.tasks, func(other *backgroundTask) bool { return other.info.Running }) {
+		if tasks.listed && !slices.ContainsFunc(tasks.tasks, func(other *backgroundTask) bool { return other.info.Running && !other.adopted }) {
 			tasks.listed = false
 			everyTasks.mu.Lock()
 			everyTasks.list = slices.DeleteFunc(everyTasks.list, func(other *BackgroundTasks) bool { return other == tasks })
@@ -167,6 +183,7 @@ func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), 
 		tasks.mu.Unlock()
 		close(task.done)
 		tasks.changed()
+		tasks.leaveLater(task)
 		if tasks.OnFinish != nil && !awaited {
 			tasks.OnFinish(info, WakeMessage(info, headAndTail(task.output.String(), 2000)))
 		}
@@ -178,12 +195,12 @@ func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), 
 func (tasks *BackgroundTasks) forgetEndedLocked() {
 	ended := 0
 	for _, task := range tasks.tasks {
-		if !task.info.Running {
+		if !task.info.Running && !task.adopted {
 			ended++
 		}
 	}
 	tasks.tasks = slices.DeleteFunc(tasks.tasks, func(task *backgroundTask) bool {
-		if ended <= maxEndedTasks || task.info.Running {
+		if ended <= maxEndedTasks || task.info.Running || task.adopted {
 			return false
 		}
 		ended--
@@ -221,7 +238,7 @@ func (tasks *BackgroundTasks) Stop(id string) bool {
 	}
 	tasks.mu.Lock()
 	task := tasks.find(id)
-	running := task != nil && task.info.Running
+	running := task != nil && task.info.Running && !task.info.Silent
 	if running {
 		task.info.Stopped = true
 	}
@@ -232,7 +249,9 @@ func (tasks *BackgroundTasks) Stop(id string) bool {
 		if task.kill != nil {
 			task.kill()
 		}
-		task.cancel()
+		if task.cancel != nil {
+			task.cancel()
+		}
 	}
 	return running
 }
@@ -304,7 +323,11 @@ func backgroundTool(ctx context.Context, tasks *BackgroundTasks, arguments strin
 	}
 	if args.Action == "list" {
 		var lines []string
+		adopted := tasks.adoptedIDs() // the harness's own: it has its own tool for them
 		for _, info := range tasks.Snapshot() {
+			if slices.Contains(adopted, info.ID) {
+				continue
+			}
 			lines = append(lines, describe(info))
 		}
 		if len(lines) == 0 {
@@ -455,7 +478,7 @@ func startMachineBackground(ctx context.Context, tasks *BackgroundTasks, machine
 }
 
 // Output is a task's state and the end of its output, at most limit bytes
-// cut at a line start, for the side panel's Background tab.
+// cut at a line start, for the side panel's Tasks tab.
 func (tasks *BackgroundTasks) Output(id string, limit int) (BackgroundTaskInfo, string, bool) {
 	if tasks == nil {
 		return BackgroundTaskInfo{}, "", false
@@ -467,21 +490,34 @@ func (tasks *BackgroundTasks) Output(id string, limit int) (BackgroundTaskInfo, 
 		return BackgroundTaskInfo{}, "", false
 	}
 	tasks.mu.Lock()
-	info := task.info
+	info, file := task.info, task.file
 	tasks.mu.Unlock()
+	if file != "" {
+		text := fileTail(file, int64(limit))
+		if len(text) >= limit {
+			text = fromLineStart(text)
+		}
+		return info, strings.ToValidUTF8(text, ""), true
+	}
 	task.output.mu.Lock()
 	text := ""
 	if task.output.buffer.total <= limit {
 		text = task.output.buffer.String()
 	} else {
-		text = task.output.buffer.last(limit) // without making the whole of it
-		if cut := strings.IndexByte(text, '\n'); cut >= 0 && cut < len(text)-1 {
-			text = text[cut+1:]
-		}
+		text = fromLineStart(task.output.buffer.last(limit)) // without making the whole of it
 	}
 	task.output.mu.Unlock()
 	text = strings.ToValidUTF8(text, "")
 	return info, text, true
+}
+
+// fromLineStart drops a cut text's first, partial line, unless it is all
+// there is.
+func fromLineStart(text string) string {
+	if cut := strings.IndexByte(text, '\n'); cut >= 0 && cut < len(text)-1 {
+		return text[cut+1:]
+	}
+	return text
 }
 
 // BackgroundTaskOf is the background task a tool call is about: the one a
@@ -496,10 +532,14 @@ func BackgroundTaskOf(tool, args, result string) string {
 		return ""
 	}
 	rest, ok := strings.CutPrefix(result, "Started background task ")
-	if !ok {
-		return ""
+	end := ":"
+	if !ok { // Claude Code's words
+		if rest, ok = strings.CutPrefix(result, "Command running in background with ID: "); !ok {
+			return ""
+		}
+		end = "."
 	}
-	id, _, ok := strings.Cut(rest, ":")
+	id, _, ok := strings.Cut(rest, end)
 	if !ok || id == "" || strings.ContainsAny(id, " \n") {
 		return ""
 	}

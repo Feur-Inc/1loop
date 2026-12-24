@@ -22,6 +22,7 @@ var PhoneRoutes = []string{
 	"GET /api/chats/{id}/panel/{key}",
 	"GET /api/chats/{id}/panel/{key}/screen",
 	"GET /api/chats/{id}/panel/{key}/stream",
+	"GET /api/chats/{id}/tasks/{task}",
 	"GET /api/devices",
 	"GET /api/extensions",
 	"GET /api/files",

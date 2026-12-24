@@ -459,28 +459,25 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		if id := startedSubchat(item); id != "" { // the subchat itself, rather than the call
 			row.onTap = func() { ui.openSubchat(chat, id) }
 		}
-		// A background command: the command in the Background tab, rather
-		// than the call, while 1loop still holds it (#597). Asked at the
-		// click: the row is made before the call's result says which task.
+		// A background command: the task in the Tasks tab, rather than the
+		// call, while it is listed there (#597). Asked at the click: the row
+		// is made before the call's result says which task.
 		if item.Tool == "shell" || item.Tool == "background_task" {
 			call := row.onTap
 			row.onTap = func() {
-				if id := agent.BackgroundTaskOf(row.item.Tool, row.item.Args, row.item.Text); id != "" {
-					if chat.server != nil {
-						for _, task := range chat.server.meta.Tasks {
-							if task.ID == id {
-								chat.server.openBackground()
-								return
-							}
-						}
-					} else if chat.tasks != nil {
-						if _, _, ok := chat.tasks.Output(id, 1); ok {
-							ui.panel.openBackground(chat, id)
-							return
-						}
-					}
+				tasks := chat.tasks.Shown()
+				if chat.server != nil {
+					tasks = chat.server.meta.Tasks
 				}
-				call()
+				id := agent.ListedTask(tasks, row.item.Tool, row.item.Args, row.item.Text)
+				switch {
+				case id == "":
+					call()
+				case chat.server != nil:
+					chat.server.openBackground(id)
+				default:
+					ui.panel.openBackground(chat, id)
+				}
 			}
 		}
 		if agent.TodoTool(item.Tool) { // the tasks it updated, rather than the call (#612)

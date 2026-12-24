@@ -208,8 +208,18 @@ func (e *Engine) start(routine loopy.Routine, why, what string) {
 	e.mu.Lock()
 	waiting := slices.ContainsFunc(e.queue, func(q queued) bool { return q.routine == routine.ID && what == "" })
 	e.mu.Unlock()
-	if waiting {
-		return // it waits already, and would do the same
+	if waiting { // it would do the same twice: this time counts as done with it
+		e.changeRoutine(routine.ID, func(r *loopy.Routine) {
+			r.LastRun = e.now()
+			if strings.HasPrefix(r.When, "once ") && why == "schedule" {
+				r.On = false
+			}
+		})
+		e.mu.Lock()
+		e.paused = false // it waited after Stop: its time has come again
+		e.mu.Unlock()
+		e.next()
+		return
 	}
 	e.changeRoutine(routine.ID, func(r *loopy.Routine) {
 		r.LastRun = e.now()

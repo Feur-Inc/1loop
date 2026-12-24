@@ -184,8 +184,14 @@ var later atomic.Int64 // the engines' clocks are ahead by this
 
 func wake(t *testing.T, dir string, reply func(messages []heard) any) (*Engine, *fakeHost) {
 	t.Helper()
+	return wakeIn(t, context.Background(), dir, reply)
+}
+
+// wakeIn is wake with the context 1loop gives, which it ends as it closes.
+func wakeIn(t *testing.T, ctx context.Context, dir string, reply func(messages []heard) any) (*Engine, *fakeHost) {
+	t.Helper()
 	host := &fakeHost{cfg: fakeModel(t, reply), backend: &agent.App{Approvals: map[string]chan agent.ApprovalAnswer{}}}
-	e, err := Open(context.Background(), dir, host)
+	e, err := Open(ctx, dir, host)
 	if err != nil {
 		t.Fatal(err)
 	}

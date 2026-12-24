@@ -566,17 +566,20 @@ func (e *Engine) Send(text string, files []string) (loopy.Message, error) {
 		}
 	}
 	e.mu.Lock()
-	if e.closed {
+	if e.closing() {
 		e.mu.Unlock()
 		return loopy.Message{}, errors.New("1loop is closing")
 	}
 	running := e.run
+	// It waits behind what runs, and behind a message kept from the last time
+	// 1loop closed that has not started yet.
+	waits := running != nil || len(e.queue) > 0 && e.queue[0].message != ""
 	// A run of Loopy's own (or one already stopping) does not absorb new
 	// user messages as steer: they queue for the next turn instead.
 	steer := running != nil && running.why == "" && !running.stopped
 	e.mu.Unlock()
 	e.closeAnsweredInChat()
-	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: running != nil})
+	message := e.add(loopy.Message{From: "me", Text: text, Files: files, Pending: waits})
 	if steer {
 		e.mu.Lock()
 		if e.run == running && !running.stopped {
@@ -607,10 +610,14 @@ func (e *Engine) enqueue(q queued, first bool) {
 	e.next()
 }
 
+// closing says whether 1loop closes: it ends the context it gave before it
+// calls Close, and what waits then is for the next start. Under e.mu.
+func (e *Engine) closing() bool { return e.closed || e.ctx.Err() != nil }
+
 // next starts the first thing queued, when nothing runs.
 func (e *Engine) next() {
 	e.mu.Lock()
-	if e.run != nil || len(e.queue) == 0 || e.paused || e.closed {
+	if e.run != nil || len(e.queue) == 0 || e.paused || e.closing() {
 		e.mu.Unlock()
 		return
 	}
@@ -1123,7 +1130,7 @@ func (e *Engine) finish(ctx context.Context, r *run, err error) {
 	e.mu.Lock()
 	cleared := e.generation != r.gen
 	if !cleared {
-		if stopped && !e.closed { // closing, they wait for the next start
+		if r.stopped { // not when 1loop closes: they wait for the next start
 			droppedSteer = r.steer
 			r.steer = nil
 		} else {

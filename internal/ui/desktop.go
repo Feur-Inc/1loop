@@ -2117,9 +2117,16 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 			identity := agent.IdentityOf(next)
 			chat.Config = agent.ResumeStoredConfig(next)
 			chat.Config.RanWith = &identity
+			if chat.run != nil && chat.run.turn != nil { // what it counts from now on
+				if chat.run.turn.cfg.Provider != next.Provider {
+					chat.run.turn.usage = 0
+				}
+				chat.run.turn.cfg = next
+			}
 			if chat == ui.current {
 				ui.cfg = chat.Config
 				ui.showChatModel()
+				ui.refreshContextUsage()
 			}
 			ui.save()
 			ui.remote.metaChanged(chat)

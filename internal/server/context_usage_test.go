@@ -50,3 +50,34 @@ func TestClaudeContextFollowsTheTurn(t *testing.T) {
 	chat.run = nil
 	server.mu.Unlock()
 }
+
+// A chat on an account's Default preset has the window of the model the
+// preset stands for, in its breakdown as in its total.
+func TestContextWindowOfDefaultPreset(t *testing.T) {
+	server, root, _ := testServer(t)
+	conn := agent.Connection{ID: "o", Name: "O", Provider: "antigravity", Enabled: true, DefaultModels: map[string]string{"medium": "gpt-4.1"}}
+	target := agent.ModelChoice{Connection: conn, ID: "gpt-4.1", Name: "gpt-4.1"}
+	server.mu.Lock()
+	server.connections = []agent.Connection{conn}
+	server.choices = map[string]agent.ModelChoice{"d": {Connection: conn, ID: "default", DefaultTargets: []agent.ModelChoice{target}}, "t": target}
+	chat := &serverChat{ID: "c", Config: agent.Config{Provider: "antigravity", ConnectionID: "o", Model: "default", DefaultPreset: true, Effort: "medium", Workspace: root}}
+	server.chats = append(server.chats, chat)
+	run := &serverRun{index: -1, calls: map[string]int{}, states: map[int]string{}}
+	chat.run = run
+	server.mu.Unlock()
+	check := func(when string) {
+		t.Helper()
+		server.mu.Lock()
+		meta := server.metaLocked(chat)
+		server.mu.Unlock()
+		if meta.Window != 1000000 || meta.ContextUsage == nil || meta.ContextUsage.Window != meta.Window {
+			t.Errorf("%s: window %d, breakdown %+v", when, meta.Window, meta.ContextUsage)
+		}
+	}
+	check("before a turn")
+	server.emit(chat, run, "usage", 300000)
+	check("counted")
+	server.mu.Lock()
+	chat.run = nil
+	server.mu.Unlock()
+}

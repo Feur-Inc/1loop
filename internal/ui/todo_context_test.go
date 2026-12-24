@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -100,8 +101,10 @@ func TestTodoContextAcrossHarnesses(t *testing.T) {
 	ui.panel.openTodo()
 	footer := func() string { return drawnText(ui.panel.tabs[ui.panel.active].todoContext) }
 
-	chat.Config = gemini
-	ui.refreshContextUsage()
+	ui.selectModel(agent.ModelChoice{Connection: agent.Connection{ID: "g", Provider: gemini.Provider, Enabled: true}, ID: gemini.Model})
+	if ui.contextUsed == 700000 || ui.contextWindow != window {
+		t.Errorf("the model chosen: %d of %d", ui.contextUsed, ui.contextWindow)
+	}
 	if text := footer(); strings.Contains(text, "Skills") || !strings.Contains(text, "0% used") || !strings.Contains(text, "Free space") {
 		t.Errorf("moved to Gemini: %q", text)
 	}
@@ -128,5 +131,27 @@ func TestTodoContextAcrossHarnesses(t *testing.T) {
 	}
 	if ui.contextUsed != agent.ModelContextWindow(claude)/4 {
 		t.Errorf("used %d", ui.contextUsed)
+	}
+}
+
+// Automatic resume goes on with another harness in the same turn: what that
+// one counts is its own.
+func TestContextAfterAutomaticSwitch(t *testing.T) {
+	ui, _ := twoWindows(t)
+	claude := agent.Config{Provider: "claudecode", Model: "opus"}
+	gemini := agent.Config{Provider: "antigravity", Model: "gemini-4-neon"}
+	chat := &conversation{ID: "a", Config: claude}
+	ui.chats = append(ui.chats, chat)
+	chat.run = &chatRun{turn: &turn{home: ui, chat: chat, cfg: claude}}
+	chat.run.turn.handle(uiEvent{"usage", 700000})
+	if err := ui.runConfig(chat).ResumeSwitched(context.Background(), gemini); err != nil {
+		t.Fatal(err)
+	}
+	if used := ui.contextUsedBy(chat); used == 700000 {
+		t.Error("Claude Code's count is taken for Gemini's")
+	}
+	chat.run.turn.handle(uiEvent{"usage", 5000})
+	if usage := ui.contextUsage(chat); usage == nil || usage.Used != 5000 || usage.Provider != "antigravity" || usage.Window != agent.ModelContextWindow(gemini) {
+		t.Errorf("Gemini counted: %+v", usage)
 	}
 }

@@ -766,7 +766,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		meta.Todo = append(meta.Todo, item)
 	}
 	meta.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
-	usage := agent.ChatContextUsage(chat.Config, chat.History, chat.ContextUsage, server.classic)
+	usage := agent.ChatContextUsage(server.resolveModelLocked(chat.Config), chat.History, chat.ContextUsage, server.classic)
 	if agent.CLIHarness(chat.Config.Provider) && usage != nil {
 		meta.Used = usage.Used // a CLI harness keeps its own history
 	} else {
@@ -1275,7 +1275,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = server.addLocked(chat, value.(agent.ChatItem))
 	case "usage":
 		run.used = value.(int)
-		chat.ContextUsage = chat.ContextUsage.Counted(chat.Config, run.used)
+		chat.ContextUsage = chat.ContextUsage.Counted(server.resolveModelLocked(chat.Config), run.used)
 	case "context_usage":
 		usage := value.(agent.ContextUsage)
 		chat.ContextUsage = &usage

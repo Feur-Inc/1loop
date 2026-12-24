@@ -63,6 +63,10 @@ func (remote *remoteDesktop) modelMenu() {
 		}
 		return remoteapi.Model{}, false
 	}
+	if len(accounts) == 0 {
+		showMenu(ui.window, ui.model.row, []menuAction{{label: "The server's accounts are limited to other projects"}})
+		return
+	}
 	lists := [3]*fyne.Container{}
 	scrolls := [2]*kineticScroll{}
 	columns := make([]fyne.CanvasObject, 3)
@@ -274,11 +278,9 @@ func (remote *remoteDesktop) modelMenu() {
 			ui.model.setOpen(false)
 		}
 	}
-	initial := ""
-	if model, ok := selected(); ok {
+	initial := accounts[0].ID
+	if model, ok := selected(); ok && !elsewhere[model.Account] {
 		initial = model.Account
-	} else if len(accounts) > 0 {
-		initial = accounts[0].ID
 	}
 	update(initial)
 	ui.model.open = menu

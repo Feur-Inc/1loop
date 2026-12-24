@@ -5,12 +5,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"1loop/internal/agent"
+	"1loop/internal/loopy"
 	"1loop/internal/remoteapi"
 )
 
@@ -129,5 +132,95 @@ func TestLimitedModelGivesWayToTheFirstListed(t *testing.T) {
 	}
 	if cfg.Model != listed || cfg.Model != "zeta" || cfg.Workspace != "/other" {
 		t.Errorf("the chat starts on %q in %q, the list begins with %q", cfg.Model, cfg.Workspace, listed)
+	}
+}
+
+// Loopy, which works outside the projects, and the chats it starts leave a
+// default model limited to a project; a project's default model is one that
+// may be used there (#613).
+func TestLimitedModelOfLoopyAndProjects(t *testing.T) {
+	server, call := pairedServer(t)
+	work, other := filepath.Join(server.root, "work"), filepath.Join(server.root, "other")
+	mkdir(t, work)
+	mkdir(t, other)
+	job := agent.Connection{ID: "job", Name: "Job", Provider: "vllm", BaseURL: "http://127.0.0.1:9/v1", Enabled: true, AllModels: true, Projects: []string{work}}
+	own := agent.Connection{ID: "own", Name: "Own", Provider: "vllm", BaseURL: "http://127.0.0.1:9/v1", Enabled: true, AllModels: true}
+	server.mu.Lock()
+	server.projects = []string{work, other}
+	server.connections = []agent.Connection{job, own}
+	server.cfg = agent.Config{Provider: "vllm", ConnectionID: "job", BaseURL: job.BaseURL, Model: "big", Workspace: work}
+	server.choices = map[string]agent.ModelChoice{"big · Job": {Connection: job, ID: "big"}, "small · Own": {Connection: own, ID: "small"}}
+	server.mu.Unlock()
+
+	host := loopyHost{server}
+	home := filepath.Join(server.loopyDir(), "home")
+	for _, effort := range []string{"", "high"} {
+		if cfg, err := host.Config(loopy.Settings{Effort: effort}, home); err != nil || cfg.Model != "small" || cfg.Workspace != home || cfg.Effort != "" {
+			t.Errorf("Loopy on the default model: %q in %q, effort %q, %v", cfg.Model, cfg.Workspace, cfg.Effort, err)
+		}
+	}
+	for folder, want := range map[string]string{work: "big", other: "small"} {
+		id, err := host.StartChat(folder, "Task", "Do it")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.mu.Lock()
+		chat := server.chatLocked(id)
+		if chat.Config.Model != want || chat.Config.Workspace != folder {
+			t.Errorf("a task in %s: %q in %q, want %q", folder, chat.Config.Model, chat.Config.Workspace, want)
+		}
+		server.mu.Unlock()
+		call("POST", "/api/stop", map[string]any{"chat": id}, true)
+		waitFor(t, server, "the run to end", func() bool { return chat.run == nil })
+	}
+
+	choose := map[string]any{"path": other, "account": "job", "model": "big"}
+	if code, body := call("POST", "/api/projects/model", choose, true); code != 400 {
+		t.Errorf("a default model limited to another project: %d %s", code, body)
+	}
+	choose["path"] = work
+	if code, body := call("POST", "/api/projects/model", choose, true); code != 200 {
+		t.Errorf("in its project: %d %s", code, body)
+	}
+	// One chosen before the limit came gives way to the usual model.
+	server.mu.Lock()
+	server.projectModels[other] = server.projectModels[work]
+	usual := agent.Config{Provider: "vllm", ConnectionID: "own", Model: "small", Workspace: other}
+	if cfg := server.withProjectModelLocked(usual); cfg.Model != "small" {
+		t.Errorf("a new chat of the other project starts on %q", cfg.Model)
+	}
+	server.mu.Unlock()
+}
+
+// The clients learn the new name of a project an account is limited to: it
+// is in the settings they were sent.
+func TestRenamedProjectReachesTheClients(t *testing.T) {
+	server, call := pairedServer(t)
+	work := filepath.Join(server.root, "work")
+	mkdir(t, work)
+	server.mu.Lock()
+	server.projects = []string{work}
+	server.connections = []agent.Connection{{ID: "job", Name: "Job", Provider: "vllm", Enabled: true, Projects: []string{work}}}
+	server.mu.Unlock()
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	settings := make(chan string, 8)
+	go server.hub.ServeFiltered(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/events", nil).WithContext(ctx), func(kind string, data []byte) bool {
+		if kind == "settings" {
+			settings <- string(data)
+		}
+		return false
+	})
+	waitFor(t, server, "a client", server.hub.Listening)
+	if code, body := call("POST", "/api/projects/rename", map[string]any{"path": work, "name": "renamed"}, true); code != 200 {
+		t.Fatalf("rename: %d %s", code, body)
+	}
+	select {
+	case sent := <-settings:
+		if !strings.Contains(sent, filepath.Join(server.root, "renamed")) || strings.Contains(sent, work+`"`) {
+			t.Errorf("the settings sent: %s", sent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no settings after the rename")
 	}
 }

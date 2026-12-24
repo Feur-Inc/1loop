@@ -220,10 +220,16 @@ func (host loopyDesktop) config(settings loopy.Settings, workspace string) (agen
 			return cfg, fmt.Errorf("The model you chose for me (%s) is not available here: choose another.", settings.Model)
 		}
 	}
-	if settings.Effort != "" {
+	cfg.Workspace, cfg.Scratch, cfg.MachineID, cfg.RanWith = workspace, "", "", nil
+	moved := false
+	if settings.Model == "" { // this computer's own, unless it is limited to some projects
+		own := cfg.ConnectionID
+		cfg = ui.allowedModel(cfg)
+		moved = cfg.ConnectionID != own
+	}
+	if settings.Effort != "" && !moved {
 		cfg.Effort = settings.Effort
 	}
-	cfg.Workspace, cfg.Scratch, cfg.MachineID, cfg.RanWith = workspace, "", "", nil
 	cfg.ClearSessions()
 	chat.Config = cfg
 	cfg = ui.runConfig(chat)
@@ -410,6 +416,7 @@ func (host loopyDesktop) StartChat(project, title, brief string) (id string, err
 			return
 		}
 		cfg.Workspace, cfg.Scratch, cfg.MachineID, cfg.RanWith = project, "", "", nil
+		cfg = ui.allowedModel(cfg)
 		cfg.ClearSessions()
 		name := []rune(title)
 		chat := &conversation{ID: core.Identifier()[:16], Title: string(name[:min(36, len(name))]), Config: cfg}

@@ -9,7 +9,9 @@ package ui
 // a server names its own by their folder.
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -74,6 +76,21 @@ func (ui *desktopUI) leaveLimitedModel() {
 		ui.chosenModel.applied = projectModelMark{label: ui.model.Selected, effort: ui.cfg.Effort}
 		return
 	}
+}
+
+// allowedModel is cfg on a model it may use where it works: the first one
+// offered there, when its connection is limited to other projects. What
+// Loopy runs on this computer's own model goes through it.
+func (ui *desktopUI) allowedModel(cfg agent.Config) agent.Config {
+	offered := ui.choicesFor(cfg)
+	if len(offered) == 0 || ui.outsideProjects(cfg) == "" {
+		return cfg // without any, the run says why
+	}
+	label := slices.MinFunc(slices.Collect(maps.Keys(offered)), func(left, right string) int {
+		a, b := offered[left], offered[right]
+		return cmp.Or(strings.Compare(a.Connection.ID, b.Connection.ID), agent.CompareModels(a, b), strings.Compare(left, right))
+	})
+	return configOn(offered[label], cfg)
 }
 
 // localProjects are the projects a connection is limited to as this
@@ -170,15 +187,21 @@ func (ui *desktopUI) connectionProjects(draft *agent.Connection, choices []proje
 	return settingRow("Projects", "Where its models can be used, by chats, subchats and automatic resumption.", button)
 }
 
+// folderOfKey is the folder in a project's name: after the computer it is on
+// (projectEnvKey), or the whole of a server's, which may have spaces.
+func folderOfKey(key string) string {
+	if target, folder, ok := strings.Cut(key, " "); ok && (target == localTarget.key() || strings.HasPrefix(target, sshTarget("").key())) {
+		return folder
+	}
+	return key
+}
+
 // chooseProjects is the sheet that chooses a connection's projects.
 func (ui *desktopUI) chooseProjects(current []string, choices []projectChoice, done func([]string)) {
 	chosen := slices.Clone(current)
 	for _, key := range current { // one no longer listed can still be turned off
 		if !slices.ContainsFunc(choices, func(choice projectChoice) bool { return choice.key == key }) {
-			_, folder, _ := strings.Cut(key, " ")
-			if folder == "" {
-				folder = key
-			}
+			folder := folderOfKey(key)
 			choices = append(slices.Clone(choices), projectChoice{key, targetProjectName(localTarget, folder), folder + " · no longer listed"})
 		}
 	}

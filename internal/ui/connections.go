@@ -94,16 +94,7 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 	// file (megabytes of chats) need not be written again.
 	before := savedConfigs(ui)
 	platform.Devf("ui", "model %s (%s)", choice.ID, choice.Display())
-	cfg := choice.Connection.Config(previous.Workspace)
-	cfg.MachineID = previous.MachineID // the project stays on its SSH machine
-	cfg.Model = choice.ID
-	cfg.DefaultPreset = choice.IsDefaultPreset()
-	cfg.ReasoningMode = choice.ReasoningMode
-	cfg.Effort = nearestModelEffort(choice, previous.Effort)
-	cfg.ServiceTier = agent.TierFor(choice, previous.ServiceTier)
-	options := choice.Connection.ModelOptions[choice.ID]
-	cfg.Routing = agent.MergeOptions(cfg.Routing, options.Provider)
-	cfg.Parameters = agent.MergeOptions(cfg.Parameters, options.Parameters)
+	cfg := configOn(choice, previous)
 	cfg.InheritSession(previous)   // the chat keeps its Claude Code session across model changes
 	cfg.RanWith = previous.RanWith // its next turn knows the model changed
 	if cfg.RanWith == nil && previous.Provider != "" && previous.Model != "" {
@@ -131,6 +122,21 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 	}
 	ui.remote.settingsChanged()
 	ui.remote.metaChanged(ui.current)
+}
+
+// configOn is previous on another model, where it works, without a session.
+func configOn(choice agent.ModelChoice, previous agent.Config) agent.Config {
+	cfg := choice.Connection.Config(previous.Workspace)
+	cfg.MachineID = previous.MachineID // the project stays on its SSH machine
+	cfg.Model = choice.ID
+	cfg.DefaultPreset = choice.IsDefaultPreset()
+	cfg.ReasoningMode = choice.ReasoningMode
+	cfg.Effort = nearestModelEffort(choice, previous.Effort)
+	cfg.ServiceTier = agent.TierFor(choice, previous.ServiceTier)
+	options := choice.Connection.ModelOptions[choice.ID]
+	cfg.Routing = agent.MergeOptions(cfg.Routing, options.Provider)
+	cfg.Parameters = agent.MergeOptions(cfg.Parameters, options.Parameters)
+	return cfg
 }
 
 // savedConfigs is the window's and the open chat's settings as the state

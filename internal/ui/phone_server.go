@@ -1460,7 +1460,11 @@ func (ui *desktopUI) remoteModel(chatID, label, effort string, tier *string) str
 		ui.startNew()
 	}
 	if label != "" && label != ui.choiceLabel(ui.cfg) {
-		choice, ok := ui.choicesFor(ui.cfg)[label]
+		choices := ui.choices // a new chat's project is known when it starts: it leaves a limited model then
+		if chatID != "" {
+			choices = ui.choicesFor(ui.cfg)
+		}
+		choice, ok := choices[label]
 		if !ok {
 			return "This model is not available in this project"
 		}

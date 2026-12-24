@@ -440,7 +440,7 @@ func newDayBars(limit usage.Limit) *dayBars {
 // dayAt is the day whose column is at a position, its hint over its value.
 func (bars *dayBars) dayAt(at fyne.Position) (int, fyne.Position, [][]tipRun) {
 	days := bars.limit.Days
-	if len(days) == 0 || len(bars.tops) != len(days) || at.X < 0 || at.Y < bars.plotTop {
+	if len(days) == 0 || len(bars.tops) != len(days) || bars.Size().Width <= 0 || at.X < 0 || at.Y < bars.plotTop {
 		return 0, fyne.Position{}, nil
 	}
 	slot := bars.Size().Width / float32(len(days))

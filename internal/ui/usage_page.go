@@ -224,6 +224,7 @@ func (page *usagePage) load() {
 				return
 			}
 			if err != nil {
+				page.leaveCharts()
 				page.body.Objects = []fyne.CanvasObject{note(serverUsageProblem(err))}
 				page.body.Refresh()
 				return
@@ -247,7 +248,16 @@ func (page *usagePage) change(edit func(query *usage.Query)) {
 	page.load()
 }
 
+// leaveCharts hides a chart's hint before the page is drawn again: the chart
+// under the pointer goes without the pointer leaving it.
+func (page *usagePage) leaveCharts() {
+	if page.ui.tips != nil {
+		page.ui.tips.hide()
+	}
+}
+
 func (page *usagePage) show(report usage.Report) {
+	page.leaveCharts()
 	page.body.Objects = nil
 	choose := func(connection string) {
 		page.ui.usageAccount = connection
@@ -636,8 +646,11 @@ func newDayChart(chart *dayChart) *dayChart {
 func (chart *dayChart) dayAt(at fyne.Position) (int, fyne.Position, [][]tipRun) {
 	size := chart.Size()
 	slot := (size.Width - dayAxis) / float32(max(1, len(chart.days)))
+	if slot <= 0 || at.X < dayAxis { // no room for the days, or over the axis
+		return 0, fyne.Position{}, nil
+	}
 	i := int((at.X - dayAxis) / slot)
-	if at.X < dayAxis || i >= len(chart.days) {
+	if i >= len(chart.days) {
 		return 0, fyne.Position{}, nil
 	}
 	day := chart.days[i]

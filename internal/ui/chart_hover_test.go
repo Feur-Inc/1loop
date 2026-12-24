@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 
 	"1loop/internal/usage"
@@ -80,6 +81,43 @@ func TestUsageChartHints(t *testing.T) {
 		if _, ok := chart.(desktop.Hoverable); !ok {
 			t.Errorf("the %s chart does not see the pointer", name)
 		}
+	}
+}
+
+// The pointer over a chart squeezed to its axis, or to nothing.
+func TestUsageChartHintsWithoutRoom(t *testing.T) {
+	perfWindow(t, 1)
+	spend := newDayChart(&dayChart{days: []chartDay{{}, {}}})
+	bars := newDayBars(usage.Limit{Days: []usage.LimitDay{{Date: "2026-12-20"}, {Date: "2026-12-21"}}})
+	bars.CreateRenderer().Layout(fyne.NewSize(400, 210))
+	for _, width := range []float32{0, dayAxis - 20, dayAxis} {
+		spend.Resize(fyne.NewSize(width, 150))
+		for _, x := range []float32{0, dayAxis, dayAxis + 10} {
+			if _, _, lines := spend.dayAt(fyne.NewPos(x, 60)); lines != nil {
+				t.Errorf("a chart %v wide has a hint at %v", width, x)
+			}
+		}
+	}
+	bars.Resize(fyne.NewSize(0, 210))
+	for _, x := range []float32{0, 10} {
+		if _, _, lines := bars.dayAt(fyne.NewPos(x, 120)); lines != nil {
+			t.Errorf("bars without width have a hint at %v", x)
+		}
+	}
+}
+
+// Drawing the page again takes the chart from under the pointer, which it
+// never leaves then: its hint goes too.
+func TestUsagePageHidesTheHint(t *testing.T) {
+	ui, _ := perfWindow(t, 1)
+	page := &usagePage{ui: ui, body: container.NewVBox()}
+	ui.tips.showAt(fyne.NewPos(10, 10), [][]tipRun{{{text: "Cost"}}})
+	if ui.tips.delay == nil {
+		t.Fatal("no hint on its way")
+	}
+	page.show(usage.Report{Query: usage.Query{Period: "all"}, Label: "All time"})
+	if ui.tips.delay != nil {
+		t.Error("the hint still comes")
 	}
 }
 

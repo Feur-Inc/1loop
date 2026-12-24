@@ -65,3 +65,9 @@ func GetX11SelectionString() string {
 	s := C.glfwGetX11SelectionString()
 	return C.GoString(s)
 }
+
+// OwnsX11Clipboard tells whether the clipboard holds a string set through
+// GLFW (1loop's addition). It must be called on the main thread.
+func OwnsX11Clipboard() bool {
+	return C.glfwOwnsX11Clipboard() == C.GLFW_TRUE
+}

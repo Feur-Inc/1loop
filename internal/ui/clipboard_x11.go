@@ -26,6 +26,9 @@ import (
 func clipboardReady() {}
 
 func imageClipboardData() ([]byte, error) {
+	if ownsClipboardText() {
+		return nil, errNoClipboardImage
+	}
 	data, err := libraryClipboardImage()
 	if err == nil || errors.Is(err, errNoClipboardImage) {
 		return data, err

@@ -416,6 +416,21 @@ GLFWAPI void glfwSetX11SelectionString(const char* string);
  *  @ingroup native
  */
 GLFWAPI const char* glfwGetX11SelectionString(void);
+
+/*! @brief Returns whether the clipboard holds a string this library was given
+ *  (1loop's addition).
+ *
+ *  Another connection of the same process that asks for it from the main
+ *  thread waits for an answer only that thread can give.
+ *
+ *  @return `GLFW_TRUE` if GLFW owns the clipboard, `GLFW_FALSE` if another
+ *  program does, nobody does or GLFW is not initialized.
+ *
+ *  @thread_safety This function must only be called from the main thread.
+ *
+ *  @ingroup native
+ */
+GLFWAPI int glfwOwnsX11Clipboard(void);
 #endif
 
 #if defined(GLFW_EXPOSE_NATIVE_GLX)

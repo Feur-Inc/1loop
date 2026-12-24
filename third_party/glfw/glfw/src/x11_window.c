@@ -970,6 +970,10 @@ static void handleSelectionRequest(XEvent* event)
 {
     const XSelectionRequestEvent* request = &event->xselectionrequest;
 
+    // 1loop: a program that no longer waits may have destroyed its window,
+    // and Xlib ends the process on an error nobody handles
+    _glfwGrabErrorHandlerX11();
+
     XEvent reply = { SelectionNotify };
     reply.xselection.property = writeTargetToProperty(request);
     reply.xselection.display = request->display;
@@ -979,6 +983,8 @@ static void handleSelectionRequest(XEvent* event)
     reply.xselection.time = request->time;
 
     XSendEvent(_glfw.x11.display, request->requestor, False, 0, &reply);
+
+    _glfwReleaseErrorHandlerX11();
 }
 
 static const char* getSelectionString(Atom selection)
@@ -3233,5 +3239,14 @@ GLFWAPI const char* glfwGetX11SelectionString(void)
 {
     _GLFW_REQUIRE_INIT_OR_RETURN(NULL);
     return getSelectionString(_glfw.x11.PRIMARY);
+}
+
+GLFWAPI int glfwOwnsX11Clipboard(void)
+{
+    if (!_glfw.initialized)
+        return GLFW_FALSE;
+
+    return XGetSelectionOwner(_glfw.x11.display, _glfw.x11.CLIPBOARD) ==
+           _glfw.x11.helperWindowHandle;
 }
 

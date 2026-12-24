@@ -370,15 +370,25 @@ func (ui *desktopUI) adoptModels(from *desktopUI) {
 		return
 	}
 	ui.model.Options, ui.model.Details = from.model.Options, from.model.Details
+	if ui.server != nil { // its models are the server's
+		ui.modelsLoading = false
+		ui.model.Enable()
+		ui.send.Enable()
+		return
+	}
 	loading := func() {
+		ui.modelsLoading = true // Enter waits too (notReady)
 		ui.model.Disable()
 		ui.model.placeholder = "Loading models…"
+		ui.model.ClearSelected()
+		ui.model.row.SetTrailing("")
 		ui.send.Disable()
 	}
 	if from.modelsLoading {
 		loading()
 		return
 	}
+	ui.modelsLoading = false
 	ui.model.Enable()
 	if len(ui.model.Options) == 0 {
 		ui.model.placeholder = "No model available"

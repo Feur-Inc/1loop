@@ -2339,12 +2339,17 @@ func (ui *desktopUI) refreshModels() {
 	ui.send.Disable()
 	results := make([]modelResult, len(connections)) // filled on the interface thread, one connection at a time
 	pending := 0
-	for i, conn := range connections {
+	for i, conn := range connections { // all counted before the first can answer
 		if !conn.Enabled || keyProblems[conn.ID] != "" { // no request bound to fail with a 401
 			results[i].done = true
 			continue
 		}
 		pending++
+	}
+	for i, conn := range connections {
+		if results[i].done {
+			continue
+		}
 		go func(i int, connectionValue agent.Connection) {
 			choices, err := ui.backend.ConnectionModels(ui.ctx, connectionValue, keys[connectionValue.ID])
 			var timeout net.Error
@@ -2397,9 +2402,13 @@ func chosenListed(cfg agent.Config, connections []agent.Connection, results []mo
 
 // listModels fills the model picker with what the connections have answered
 // so far, pending of them still working on it. It waits for all of them
-// unless the chosen model is already there.
+// unless the chosen model is already there. While a server is the target, the
+// list is kept for the return to this computer: the picker shows the server's.
 func (ui *desktopUI) listModels(connections []agent.Connection, results []modelResult, keyProblems map[string]string, pending int) {
-	previous := ui.cfg
+	previous := ui.cfg // not as it was when the loading began: the user may have opened another chat
+	if ui.server != nil {
+		previous = ui.localCfg
+	}
 	if ui.modelsLoading && pending > 0 && !chosenListed(previous, connections, results) {
 		return
 	}
@@ -2474,6 +2483,10 @@ func (ui *desktopUI) listModels(connections []agent.Connection, results []modelR
 	ui.model.Options = options
 	ui.remote.settingsChanged()
 	ui.model.Enable()
+	if ui.server != nil {
+		ui.send.Enable()
+		return
+	}
 	if len(options) == 0 {
 		ui.cfg.Model = ""
 		ui.model.placeholder = "No model available"
@@ -2497,8 +2510,7 @@ func (ui *desktopUI) listModels(connections []agent.Connection, results []modelR
 	if choose {
 		ui.model.SetSelected(selected)
 	} else { // the choice is made: only its place in the list may have changed
-		ui.model.Selected = selected
-		ui.model.refresh()
+		ui.showChatModel()
 	}
 	ui.send.Enable()
 	ui.refreshContextUsage()

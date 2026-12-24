@@ -822,6 +822,14 @@ func (server *headlessServer) editQueue(w http.ResponseWriter, r *http.Request) 
 	if args.Steer {
 		lane = &chat.steer
 	}
+	texts := make([]string, len(*lane))
+	for i, message := range *lane {
+		texts[i] = message.Typed()
+	}
+	if !args.Locate(texts) {
+		core.Fail(w, 409, "This message is no longer waiting")
+		return
+	}
 	switch args.Action {
 	case "move":
 		to := args.Index + args.Delta
@@ -947,8 +955,10 @@ func (server *headlessServer) setAutoResume(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	previous := server.autoResume
 	server.autoResume = &args.Policy
 	if err := server.saveSettingsLocked(); err != nil {
+		server.autoResume = previous
 		core.Fail(w, 500, "Unable to save resume settings")
 		return
 	}
@@ -977,11 +987,13 @@ func (server *headlessServer) setModelCompaction(w http.ResponseWriter, r *http.
 		if connection.ID != choice.Connection.ID {
 			continue
 		}
+		previous := maps.Clone(connection.ModelOptions)
 		if err := connection.SetCompactLimit(choice.ID, args.Limit); err != nil {
 			core.Fail(w, 400, err.Error())
 			return
 		}
 		if err := server.saveSettingsLocked(); err != nil {
+			connection.ModelOptions = previous
 			core.Fail(w, 500, "Unable to save context settings")
 			return
 		}
@@ -1041,9 +1053,11 @@ func (server *headlessServer) setModel(w http.ResponseWriter, r *http.Request) {
 		}
 		next.ServiceTier = *args.Tier
 	}
+	previous := *target
 	*target = next
 	if args.Chat == "" {
 		if err := server.saveSettingsLocked(); err != nil {
+			*target = previous
 			core.Fail(w, 500, "Unable to save model selection")
 			return
 		}
@@ -1063,10 +1077,20 @@ func (server *headlessServer) setApprovalMode(w http.ResponseWriter, r *http.Req
 	}
 	server.mu.Lock()
 	var closed []*serverTab
-	if args.Mode != server.approvalMode {
+	// Saved first: a mode that could not be must not stop runs and close
+	// terminals, nor hold until the server restarts.
+	previous := server.approvalMode
+	server.approvalMode = args.Mode
+	if err := server.saveSettingsLocked(); err != nil {
+		server.approvalMode = previous
+		server.mu.Unlock()
+		core.Fail(w, 500, "Unable to save permissions")
+		return
+	}
+	if args.Mode != previous {
 		server.terminalRevision++
 	}
-	if server.bridge != nil && (server.approvalMode == "yolo") != (args.Mode == "yolo") {
+	if server.bridge != nil && (previous == "yolo") != (args.Mode == "yolo") {
 		for _, chat := range server.panelContextsLocked() {
 			if chat.run != nil {
 				chat.run.cancel()
@@ -1079,18 +1103,10 @@ func (server *headlessServer) setApprovalMode(w http.ResponseWriter, r *http.Req
 		}
 		server.scheduleSaveLocked()
 	}
-	server.approvalMode = args.Mode
-	err := server.saveSettingsLocked()
-	if err == nil {
-		server.broadcastLocked("settings", server.settingsLocked())
-	}
+	server.broadcastLocked("settings", server.settingsLocked())
 	server.mu.Unlock()
 	for _, tab := range closed {
 		tab.close()
-	}
-	if err != nil {
-		core.Fail(w, 500, "Unable to save permissions")
-		return
 	}
 	core.WriteJSON(w, 200, map[string]bool{"ok": true})
 }

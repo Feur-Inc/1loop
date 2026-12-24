@@ -1058,7 +1058,7 @@ func (ui *desktopUI) editQueued(steer bool, index int) {
 			return
 		}
 		text := list[index]
-		ui.editing = &queueEdit{server: true, serverChat: ui.server.current, steer: steer, index: index, draft: ui.prompt.Text}
+		ui.editing = &queueEdit{server: true, serverChat: ui.server.current, steer: steer, index: index, original: agent.Message{Content: text}, draft: ui.prompt.Text}
 		ui.prompt.SetText(text)
 		lines := strings.Split(text, "\n")
 		ui.prompt.CursorRow, ui.prompt.CursorColumn = len(lines)-1, len([]rune(lines[len(lines)-1]))
@@ -1098,10 +1098,23 @@ func (ui *desktopUI) finishEdit(commit bool) {
 	if queueEdit.server {
 		ui.editing = nil
 		edited := strings.TrimSpace(ui.prompt.Text)
+		action := remoteapi.QueueAction{Action: "edit", Steer: queueEdit.steer, Index: queueEdit.index, Text: edited, Was: &queueEdit.original.Content}
+		commit = commit && ui.server != nil && ui.server.current == queueEdit.serverChat
+		if commit {
+			waiting := ui.server.meta.Queue
+			if queueEdit.steer {
+				waiting = ui.server.meta.Steer
+			}
+			if !action.Locate(waiting) { // read while it was being edited: the new text stays in the prompt
+				ui.editBar.Hide()
+				ui.renderQueue()
+				return
+			}
+		}
 		ui.prompt.SetText(queueEdit.draft)
 		ui.editBar.Hide()
-		if commit && ui.server != nil && ui.server.current == queueEdit.serverChat {
-			ui.server.queueAction(remoteapi.QueueAction{Action: "edit", Steer: queueEdit.steer, Index: queueEdit.index, Text: edited})
+		if commit {
+			ui.server.queueAction(action)
 		} else {
 			ui.renderQueue()
 		}

@@ -90,6 +90,12 @@ type serverRun struct {
 	limit        agent.Activity // a usage limit wait, counted down in label (countLimitDown)
 }
 
+// environmentKey is an API key given with -api-key-env, never written down.
+type environmentKey struct {
+	connection, value string
+	saved             string // the connection's key in the settings, which it replaces
+}
+
 type serverSettings struct {
 	Projects          []string           `json:"projects"`
 	Config            agent.Config       `json:"config"`
@@ -146,6 +152,7 @@ type headlessServer struct {
 	cfg                        agent.Config
 	connections                []agent.Connection
 	keys                       map[string]string
+	envKey                     environmentKey
 	instructions, approvalMode string
 	classic                    bool
 	memoryOff                  bool                   // the agent's memory tool turned off
@@ -540,6 +547,13 @@ func (server *headlessServer) loadModels() {
 	previous := server.choices
 	server.mu.Unlock()
 	choices := map[string]agent.ModelChoice{}
+	var first *agent.ModelChoice // the first connection's first model: a new server's default
+	keep := func(choice agent.ModelChoice, connection agent.Connection) {
+		choices[choice.ID+" · "+connection.Name] = choice
+		if first == nil {
+			first = &choice
+		}
+	}
 	problems := map[string]string{}
 	for _, connection := range connections {
 		if !connection.Enabled {
@@ -553,14 +567,14 @@ func (server *headlessServer) loadModels() {
 			for _, choice := range previous {
 				if choice.Connection.ID == connection.ID && connection.Includes(choice.ID) {
 					choice.Connection = connection
-					choices[choice.ID+" · "+connection.Name] = choice
+					keep(choice, connection)
 				}
 			}
 			continue
 		}
 		for _, choice := range rows {
 			if connection.Includes(choice.ID) {
-				choices[choice.ID+" · "+connection.Name] = choice
+				keep(choice, connection)
 			}
 		}
 	}
@@ -586,11 +600,8 @@ func (server *headlessServer) loadModels() {
 	}
 	server.modelProblems = problems
 	server.loading = false
-	if server.cfg.Model == "" {
-		for _, choice := range choices {
-			server.cfg = server.configFor(choice, server.cfg)
-			break
-		}
+	if server.cfg.Model == "" && first != nil {
+		server.cfg = server.configFor(*first, server.cfg)
 	}
 	server.broadcastLocked("settings", server.settingsLocked())
 	if server.bridge != nil {
@@ -1316,11 +1327,20 @@ func (server *headlessServer) countLimitDown(chat *serverChat, run *serverRun, w
 }
 
 func (server *headlessServer) saveSettingsLocked() error {
+	keys := server.keys
+	if env := server.envKey; env.value != "" && keys[env.connection] == env.value {
+		// The environment's key is this run's: the file keeps what it had.
+		keys = maps.Clone(keys)
+		delete(keys, env.connection)
+		if env.saved != "" {
+			keys[env.connection] = env.saved
+		}
+	}
 	return saveServerJSON(filepath.Join(server.dir, "config.json"), serverSettings{
 		Config:            server.cfg,
 		Projects:          server.projects,
 		Connections:       server.connections,
-		Keys:              server.keys,
+		Keys:              keys,
 		UserInstructions:  server.instructions,
 		ApprovalMode:      server.approvalMode,
 		ClassicCompaction: server.classic,

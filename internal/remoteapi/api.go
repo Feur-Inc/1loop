@@ -148,6 +148,28 @@ type QueueAction struct {
 	Index  int    `json:"index,omitempty"`
 	Delta  int    `json:"delta,omitempty"` // -1 or +1 for "move"
 	Text   string `json:"text,omitempty"`  // replacement text for "edit" (empty drops the message)
+	// Was is the message as the client shows it: the lane may have moved
+	// since. nil from a client that only gives an index.
+	Was *string `json:"was,omitempty"`
+}
+
+// Locate makes Index the place of the message the client meant in the lane
+// as it is now, whose messages read texts. False when it is gone.
+func (action *QueueAction) Locate(texts []string) bool {
+	if action.Was == nil || action.Action == "clear" {
+		return true
+	}
+	if action.Index >= 0 && action.Index < len(texts) && texts[action.Index] == *action.Was {
+		return true
+	}
+	// Turns take messages from the front: it can only have come nearer to it.
+	for i := min(action.Index, len(texts)) - 1; i >= 0; i-- {
+		if texts[i] == *action.Was {
+			action.Index = i
+			return true
+		}
+	}
+	return false
 }
 
 // Page is the part of a chat's items GET /api/chats/{id} returns: all of

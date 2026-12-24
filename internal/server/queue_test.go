@@ -97,3 +97,29 @@ func TestEditQueueEndpoint(t *testing.T) {
 		t.Fatalf("after clear: queue=%+v steer=%+v", chat.queue, chat.steer)
 	}
 }
+
+// Removing a message the agent has just taken must not remove the next one.
+func TestEditQueueNamesTheMessage(t *testing.T) {
+	server, root, call := testServer(t)
+	chat := &serverChat{ID: "c", Title: "Chat", Todo: &agent.TodoState{}, Cache: &agent.ContextCache{}, Config: agent.Config{Workspace: root},
+		queue: []agent.Message{{Role: "user", Content: "second"}, {Role: "user", Content: "third"}}}
+	server.mu.Lock()
+	server.chats = append(server.chats, chat)
+	server.mu.Unlock()
+	remove := func(index int, was string) int {
+		raw, _ := json.Marshal(map[string]any{"action": "remove", "index": index, "was": was})
+		code, _ := call("POST", "/api/chats/c/queue", bytes.NewReader(raw))
+		return code
+	}
+	if code := remove(0, "first"); code != 409 {
+		t.Fatalf("removing a message that is gone: %d", code)
+	}
+	if code := remove(2, "third"); code != 200 {
+		t.Fatalf("removing a message that moved up: %d", code)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(chat.queue) != 1 || chat.queue[0].Content != "second" {
+		t.Fatalf("queue %+v", chat.queue)
+	}
+}

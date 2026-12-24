@@ -471,6 +471,9 @@ func (backend *App) applyMachinePatch(ctx context.Context, machine Machine, root
 	}
 	var names []string
 	for _, change := range changes {
+		if change.targetRel != change.rel { // a move changes both places: both are named, and reviewed
+			names = append(names, change.rel)
+		}
 		names = append(names, change.targetRel)
 	}
 	diff := strings.Join(diffs, "\n")

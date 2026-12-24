@@ -83,7 +83,7 @@ func classifyScript(script string, depth int) commandClass {
 		case *syntax.BinaryCmd:
 			// Code piped into a shell is unknown code: `curl … | sh`.
 			if node.Op == syntax.Pipe || node.Op == syntax.PipeAll {
-				if call, ok := node.Y.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 && isShell(literal(call.Args[0])) && len(call.Args) == 1 {
+				if call, ok := node.Y.Cmd.(*syntax.CallExpr); ok && readsScript(call) {
 					class = worst(class, commandDangerous)
 				}
 			}
@@ -95,6 +95,44 @@ func classifyScript(script string, depth int) commandClass {
 		return true
 	})
 	return class
+}
+
+// readsScript says whether a command is a shell that runs what it is given
+// on its input: `sh`, `bash -s x`, `env bash -`, but not `sh build.sh`.
+func readsScript(call *syntax.CallExpr) bool {
+	words := make([]string, len(call.Args))
+	for i, arg := range call.Args {
+		words[i] = literal(arg)
+	}
+	for {
+		inner, ok := unwrap(words)
+		if !ok {
+			break
+		}
+		words = inner
+	}
+	if len(words) == 0 || !isShell(words[0]) {
+		return false
+	}
+	for i := 1; i < len(words); i++ {
+		switch word := words[i]; {
+		case word == "-" || word == "/dev/stdin" || word == "/proc/self/fd/0":
+			return true
+		case word == "-o" || word == "+o" || word == "-O" || word == "+O":
+			i++ // its value
+		case strings.HasPrefix(word, "--"), strings.HasPrefix(word, "+"): // +e, +x: an option turned off
+		case strings.HasPrefix(word, "-"):
+			if strings.Contains(word, "s") {
+				return true
+			}
+			if strings.Contains(word, "c") {
+				return false // the next word is the script
+			}
+		default:
+			return false // a file
+		}
+	}
+	return true
 }
 
 func worst(a, b commandClass) commandClass {
@@ -121,20 +159,135 @@ func literalParts(parts []syntax.WordPart) (string, bool) {
 	for _, part := range parts {
 		switch part := part.(type) {
 		case *syntax.Lit:
-			out.WriteString(part.Value)
+			out.WriteString(unescape(part.Value, ""))
 		case *syntax.SglQuoted:
+			if part.Dollar && strings.Contains(part.Value, "\\") {
+				return "", false // $'\x72m'
+			}
 			out.WriteString(part.Value)
 		case *syntax.DblQuoted:
-			inner, ok := literalParts(part.Parts)
-			if !ok {
-				return "", false
+			for _, inner := range part.Parts {
+				lit, ok := inner.(*syntax.Lit)
+				if !ok {
+					return "", false
+				}
+				out.WriteString(unescape(lit.Value, "$`\"\\\n"))
 			}
-			out.WriteString(inner)
 		default:
 			return "", false
 		}
 	}
 	return out.String(), true
+}
+
+// unescape reads the backslashes the shell takes away: `\rm` is rm. In
+// double quotes only some characters are escaped.
+func unescape(text, only string) string {
+	if !strings.Contains(text, "\\") {
+		return text
+	}
+	var out strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\\' && i+1 < len(text) && (only == "" || strings.IndexByte(only, text[i+1]) >= 0) {
+			i++
+			if text[i] == '\n' {
+				continue
+			}
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+// wrappers start the program their arguments name. The options listed take
+// the next word as their value.
+var wrappers = map[string]string{
+	"env":     "-u --unset -C --chdir -a --argv0",
+	"nice":    "-n --adjustment",
+	"ionice":  "-c --class -n --classdata",
+	"stdbuf":  "-i --input -o --output -e --error",
+	"timeout": "-s --signal -k --kill-after",
+	"time":    "-f --format -o --output",
+	"xargs":   "-n --max-args -I -L --max-lines -P --max-procs -s --max-chars -d --delimiter -a --arg-file -E",
+	"exec":    "-a",
+	"nohup":   "", "command": "", "builtin": "", "setsid": "", "busybox": "", "toybox": "",
+}
+
+// unwrap is the command a wrapper starts, and whether words is a wrapper.
+func unwrap(words []string) ([]string, bool) {
+	if len(words) == 0 {
+		return nil, false
+	}
+	program := path.Base(words[0])
+	valued, ok := wrappers[program]
+	if !ok {
+		return nil, false
+	}
+	args := words[1:]
+	if program == "env" {
+		if script, rest, ok := envSplit(args); ok {
+			return append(strings.Fields(script), rest...), true
+		}
+	}
+	for len(args) > 0 && (strings.HasPrefix(args[0], "-") || program == "env" && strings.Contains(args[0], "=")) {
+		option := args[0]
+		args = args[1:]
+		if option == "--" {
+			break
+		}
+		if len(args) > 0 && Contains(strings.Fields(valued), option) {
+			args = args[1:]
+		}
+	}
+	if program == "timeout" && len(args) > 0 {
+		args = args[1:] // the duration
+	}
+	return args, true
+}
+
+// envSplit finds the command env splits by itself (-S 'rm -rf x', -iS…,
+// -S'rm…', --split-string=…) among env's own options, and the arguments env
+// adds after it. What follows the program env starts is that program's.
+func envSplit(args []string) (script string, rest []string, ok bool) {
+	split := func(value string, rest []string) (string, []string, bool) {
+		if value == "" {
+			if len(rest) == 0 {
+				return "", nil, false
+			}
+			value, rest = rest[0], rest[1:]
+		}
+		return strings.ReplaceAll(value, `\_`, " "), rest, true // env's own way to write a space
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return "", nil, false
+		case strings.HasPrefix(arg, "--"):
+			name, value, _ := strings.Cut(arg, "=")
+			if strings.HasPrefix("--split-string", name) { // GNU takes --split too
+				return split(value, args[i+1:])
+			}
+			if name == arg && Contains(strings.Fields(wrappers["env"]), arg) {
+				i++ // its value
+			}
+		case strings.HasPrefix(arg, "-"):
+			for at, letter := range arg[1:] {
+				if letter == 'S' {
+					return split(arg[at+2:], args[i+1:])
+				}
+				if Contains(strings.Fields(wrappers["env"]), "-"+string(letter)) {
+					if at+2 == len(arg) {
+						i++ // its value is the next word
+					}
+					break
+				}
+			}
+		case !strings.Contains(arg, "="):
+			return "", nil, false // the program
+		}
+	}
+	return "", nil, false
 }
 
 func classifyCall(call *syntax.CallExpr, depth int) commandClass {
@@ -171,34 +324,38 @@ func classifyWords(words []string, depth int) commandClass {
 	}
 	program := path.Base(words[0])
 	args := words[1:]
-	switch program {
 	// Wrappers: what they start decides.
-	case "env":
-		for len(args) > 0 && (strings.Contains(args[0], "=") || strings.HasPrefix(args[0], "-")) {
+	if inner, ok := unwrap(words); ok {
+		if program == "env" {
+			if script, rest, ok := envSplit(args); ok { // env -S 'rm -rf x' splits its value into a command
+				for _, arg := range rest {
+					quoted, err := syntax.Quote(arg, syntax.LangBash)
+					if err != nil {
+						return commandOther
+					}
+					script += " " + quoted
+				}
+				return worst(commandOther, classifyScript(script, depth+1))
+			}
+		}
+		if len(inner) == 0 {
+			return commandOther
+		}
+		return worst(commandOther, classifyWords(inner, depth))
+	}
+	switch program {
+	case "eval":
+		if len(args) > 0 && args[0] == "--" {
 			args = args[1:]
 		}
-		return worst(commandOther, classifyWords(args, depth))
-	case "nice", "nohup", "time", "command", "stdbuf", "ionice", "exec":
-		for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-			args = args[1:]
+		return worst(commandOther, classifyScript(strings.Join(args, " "), depth+1))
+	case "find":
+		// find … -exec sh -c 'rm …' ;
+		for i, arg := range args {
+			if (arg == "-exec" || arg == "-execdir" || arg == "-ok" || arg == "-okdir") && depth < 3 && classifyWords(args[i+1:], depth+1) == commandDangerous {
+				return commandDangerous
+			}
 		}
-		return worst(commandOther, classifyWords(args, depth))
-	case "timeout":
-		for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-			args = args[1:]
-		}
-		if len(args) > 0 {
-			args = args[1:] // the duration
-		}
-		return worst(commandOther, classifyWords(args, depth))
-	case "xargs":
-		for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-			args = args[1:]
-		}
-		if len(args) == 0 {
-			return commandOther // xargs runs echo
-		}
-		return worst(commandOther, classifyWords(args, depth))
 	case "bash", "sh", "zsh", "dash":
 		for i, arg := range args {
 			if arg == "-c" || (strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.HasSuffix(arg, "c")) {
@@ -207,6 +364,11 @@ func classifyWords(words []string, depth int) commandClass {
 				}
 			}
 		}
+		return commandOther
+	}
+	// A program given by its path is only the one its name says in the
+	// system's folders: ./cat is anything.
+	if dir := path.Dir(words[0]); strings.Contains(words[0], "/") && dir != "/bin" && dir != "/usr/bin" {
 		return commandOther
 	}
 	if safeCommand(program, args) {
@@ -287,7 +449,7 @@ func dangerousWords(words []string) commandClass {
 // see. Global options (-C dir, -c key=value) come before the subcommand.
 func dangerousGit(args []string) commandClass {
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		if (args[0] == "-C" || args[0] == "-c") && len(args) > 1 {
+		if Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}, args[0]) && len(args) > 1 {
 			args = args[1:]
 		}
 		args = args[1:]
@@ -361,17 +523,39 @@ func safeCommand(program string, args []string) bool {
 		}
 		return false
 	}
+	// GNU tools read `-uo x`, `-ox` and `--outp=x` as `-o x` and `--output=x`.
+	option := func(short, long string) bool {
+		return has(func(arg string) bool {
+			if name, _, _ := strings.Cut(arg, "="); strings.HasPrefix(name, "--") {
+				return len(name) > 2 && strings.HasPrefix("--"+long, name)
+			}
+			return strings.HasPrefix(arg, "-") && strings.Contains(arg, short)
+		})
+	}
 	switch program {
 	case "cat", "cd", "cut", "echo", "expr", "false", "grep", "head", "id", "ls", "nl", "paste", "pwd", "rev",
-		"seq", "stat", "tail", "tr", "true", "uname", "uniq", "wc", "which", "whoami", "numfmt", "tac",
-		"basename", "dirname", "realpath", "file", "du", "df", "printf", "test", "[":
+		"seq", "stat", "tail", "tr", "true", "uname", "wc", "which", "whoami", "numfmt", "tac",
+		"basename", "dirname", "realpath", "du", "df", "printf", "test", "[":
 		return true
-	case "sort", "tree":
-		return !has(func(arg string) bool { return arg == "-o" || strings.HasPrefix(arg, "--output") })
+	case "uniq": // a second file is written
+		files, ended := 0, false
+		for _, arg := range args {
+			switch {
+			case arg == "--" && !ended:
+				ended = true // what follows is a file, even -out
+			case ended || !strings.HasPrefix(arg, "-") || arg == "-":
+				files++
+			}
+		}
+		return files < 2
+	case "file":
+		return !option("C", "compile")
+	case "sort":
+		return !option("o", "output") && !option("o", "compress-program")
+	case "tree", "base64":
+		return !option("o", "output")
 	case "date":
-		return !has(func(arg string) bool { return arg == "-s" || strings.HasPrefix(arg, "--set") })
-	case "base64":
-		return !has(func(arg string) bool { return arg == "-o" || strings.HasPrefix(arg, "--output") })
+		return !option("s", "set")
 	case "find":
 		return !has(func(arg string) bool {
 			switch arg {

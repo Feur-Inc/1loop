@@ -456,8 +456,6 @@ type tapRow struct {
 	pressAnim *fyne.Animation // its fade
 	sink      float32         // how far the row is pressed in, while the button is down
 	sinkAnim  *fyne.Animation
-	pop       float32 // how much bigger a springing icon is drawn (iconSprings)
-	popAnim   *fyne.Animation
 }
 
 func newRow(text string, icon fyne.Resource, style rowStyle, onTap func()) *tapRow {
@@ -563,7 +561,6 @@ func (row *tapRow) Cursor() desktop.Cursor {
 func (row *tapRow) MouseIn(*desktop.MouseEvent) {
 	if !row.disabled && row.onTap != nil {
 		row.setHover(1, true)
-		row.spring(true)
 	}
 	if row.onHover != nil {
 		row.onHover(true)
@@ -577,7 +574,6 @@ func (row *tapRow) MouseMoved(*desktop.MouseEvent) {}
 func (row *tapRow) MouseOut() {
 	row.setHover(0, true)
 	row.setSink(0)
-	row.spring(false)
 	if row.onHover != nil {
 		row.onHover(false)
 	}
@@ -842,54 +838,13 @@ var iconNudges = map[fyne.Resource]fyne.Position{
 	iconArrowTurn:    {X: 1.5, Y: 0},
 }
 
-// nudgeIcon moves a pointing icon a little its way as the row is hovered,
-// and grows a springing one about its centre.
+// nudgeIcon moves a pointing icon a little its way as the row is hovered. No
+// icon changes size: every button answers the pointer alike.
 func (renderer *tapRowRenderer) nudgeIcon() {
 	row := renderer.row
 	if nudge, ok := iconNudges[row.icon]; ok && row.hover > 0 && !row.disabled {
 		renderer.icon.Move(renderer.icon.Position().AddXY(nudge.X*row.hover, nudge.Y*row.hover))
 	}
-	if row.pop != 0 {
-		size := renderer.icon.Size()
-		grow := size.Width * row.pop
-		renderer.icon.Resize(size.AddWidthHeight(grow, grow))
-		renderer.icon.Move(renderer.icon.Position().SubtractXY(grow/2, grow/2))
-	}
-}
-
-// iconSprings are the icons that spring on hover, by how much bigger they
-// settle.
-var iconSprings = map[fyne.Resource]float32{iconPlus: 0.14}
-
-// springCurve rises past 1, dips just under it and settles on it at the
-// end: a damped spring (e^-5t, two and a half half-waves, so exactly 1 at t=1).
-func springCurve(t float32) float32 {
-	return 1 - float32(math.Exp(float64(-5*t))*math.Cos(float64(2.5*math.Pi*t)))
-}
-
-// spring pops a springing icon as the pointer comes in and lets it back
-// down as the pointer goes.
-func (row *tapRow) spring(in bool) {
-	amount, ok := iconSprings[row.icon]
-	if !ok {
-		return
-	}
-	stopMotion(&row.popAnim)
-	if in && !row.disabled {
-		row.popAnim = motion(200*time.Millisecond, fyne.AnimationLinear, func(p float32) {
-			row.pop = amount * springCurve(p)
-			row.Refresh()
-		})
-		return
-	}
-	if row.pop == 0 {
-		return
-	}
-	from := row.pop
-	row.popAnim = motion(130*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
-		row.pop = from * (1 - p)
-		row.Refresh()
-	})
 }
 
 func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRGBA) {

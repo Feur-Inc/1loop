@@ -4,6 +4,7 @@ package ui
 
 import (
 	"image/color"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ type mdBlock struct {
 	kind string // "text", "code", "table", "math"
 	lang string // math: "open" while its end is not written yet
 	text string // its source
+	hint bool   // the first with a formula of its own line: it tells how to see them drawn
 }
 
 func newMarkdownView(text string) *markdownView {
@@ -80,6 +82,11 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 	source := []byte(text[base:])
 	nodes, fresh, starts := splitMarkdownAt(source)
 	blocks := append(view.blocks[:keep:keep], fresh...)
+	if slices.ContainsFunc(blocks[:keep], func(block mdBlock) bool { return block.hint }) {
+		for i := keep; i < len(blocks); i++ {
+			blocks[i].hint = false
+		}
+	}
 	for i := range starts {
 		starts[i] += base
 	}
@@ -122,6 +129,9 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 		}
 		delete(view.codes, i)
 		objs[i] = renderNode(nodes[i-keep], source, colText, view.media)
+		if block.hint && formulasNeedTeX() {
+			objs[i] = withTeXHint(objs[i])
+		}
 		reshaped = true
 	}
 	for i := range view.codes {
@@ -237,7 +247,7 @@ func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
 		}
 		starts[i] = max(starts[i], 0)
 	}
-	blocks := make([]mdBlock, len(nodes))
+	blocks, hinted := make([]mdBlock, len(nodes)), false
 	for i, node := range nodes {
 		block := mdBlock{kind: "text", text: strings.TrimRight(string(source[starts[i]:max(starts[i], starts[i+1])]), " \t\n")}
 		switch node := node.(type) {
@@ -250,6 +260,9 @@ func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
 			if !node.closed {
 				block.lang = "open"
 			}
+		}
+		if !hinted && hasFormula(node) {
+			block.hint, hinted = true, true
 		}
 		blocks[i] = block
 	}
@@ -293,10 +306,16 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 			line := node.Lines().At(i)
 			raw.Write(line.Value(source))
 		}
-		if media != nil {
-			return media.paragraph(htmlSpans(raw.String()), size, ink)
+		spans := htmlSpans(raw.String())
+		if len(spans) == 0 { // only tags that show nothing themselves
+			nothing := container.NewWithoutLayout()
+			nothing.Hide()
+			return nothing
 		}
-		return newFlowText(htmlSpans(raw.String()), size, ink)
+		if media != nil {
+			return media.paragraph(spans, size, ink)
+		}
+		return newFlowText(spans, size, ink)
 	case *ast.ThematicBreak:
 		rule := canvas.NewRectangle(colBorder)
 		rule.SetMinSize(fyne.NewSize(0, 1))
@@ -318,16 +337,37 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 	case *ast.CodeBlock:
 		return markdownCode("", codeBlockText(node, source))
 	case *east.Table:
-		return newMarkdownTable(tableSpans(node, source), media)
+		return markdownTableBox(newMarkdownTable(tableSpans(node, source), node.Alignments, media))
 	case *mathBlock:
 		if !node.closed { // still being written: not worth composing yet
 			return markdownCode("latex", node.formula())
 		}
 		formula := newFlowText([]span{{math: node.formula(), text: node.formula()}}, size, colText)
-		formula.center = true
+		formula.center, formula.display = true, true
 		return padded(4, 4, 0, 0, formula)
 	}
 	return renderChildren(node, source, ink, media)
+}
+
+// hasFormula tells whether a formula of its own line, whole, is in a block.
+func hasFormula(block ast.Node) bool {
+	found := false
+	ast.Walk(block, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if formula, ok := node.(*mathBlock); ok && formula.closed {
+			found = true
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return found
+}
+
+// withTeXHint puts under an answer's first formula how to see it drawn. The
+// words are 1loop's: they are not copied with the answer.
+func withTeXHint(formula fyne.CanvasObject) fyne.CanvasObject {
+	how := newFlowText([]span{{text: "Shown as LaTeX. Install latex and dvipng to see formulas drawn."}}, 12, colMuted)
+	how.center, how.notice = true, true
+	return container.New(layout.NewCustomPaddedVBoxLayout(4), formula, how)
 }
 
 // renderChildren stacks a container block's blocks.
@@ -351,6 +391,12 @@ func renderList(list *ast.List, source []byte, level int, ink color.Color, last 
 	box := container.New(layout.NewCustomPaddedVBoxLayout(6))
 	indent := float32(level) * 20
 	number := list.Start
+	hang := float32(24)
+	if list.IsOrdered() { // every number has the room of the longest, so the texts line up
+		last := strconv.Itoa(list.Start+max(list.ChildCount()-1, 0)) + "."
+		width, _, _ := measureText(last, size, fyne.TextStyle{})
+		hang = fyne.Max(hang, width+10)
+	}
 	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
 		marker := [...]string{"•", "◦", "▪"}[min(level, 2)]
 		if list.IsOrdered() {
@@ -361,9 +407,9 @@ func renderList(list *ast.List, source []byte, level int, ink color.Color, last 
 		switch child.(type) {
 		case *ast.Paragraph, *ast.TextBlock:
 			if box, ok := child.FirstChild().(*east.TaskCheckBox); ok {
-				marker = "☐"
+				marker = taskOpen
 				if box.IsChecked {
-					marker = "☑"
+					marker = taskDone
 				}
 			}
 			spans := inlineSpans(child, source)
@@ -381,15 +427,12 @@ func renderList(list *ast.List, source []byte, level int, ink color.Color, last 
 			}
 			if len(spans) > 0 { // a bullet whose text is not written yet waits
 				entry := newFlowText(spans, size, ink)
-				entry.marker, entry.hang, entry.tail = marker, 24, "\n"
-				if w, _, _ := measureText(marker, size, fyne.TextStyle{}); w+10 > entry.hang {
-					entry.hang = w + 10 // a long number
-				}
+				entry.marker, entry.hang, entry.tail = marker, hang, "\n"
 				box.Add(padded(0, 0, indent, 0, entry))
 				*last = entry
 			}
 			if pictures != nil {
-				box.Add(padded(0, 0, indent+24, 0, pictures))
+				box.Add(padded(0, 0, indent+hang, 0, pictures))
 			}
 			child = child.NextSibling()
 		}
@@ -398,7 +441,7 @@ func renderList(list *ast.List, source []byte, level int, ink color.Color, last 
 				box.Add(renderList(sublist, source, level+1, ink, last, media))
 				continue
 			}
-			box.Add(padded(0, 0, indent+24, 0, renderNode(child, source, ink, media)))
+			box.Add(padded(0, 0, indent+hang, 0, renderNode(child, source, ink, media)))
 			*last = nil
 		}
 	}
@@ -519,7 +562,52 @@ func (table *markdownTable) linkAt(at fyne.Position) string {
 
 func (table *markdownTable) Tapped(e *fyne.PointEvent) { openLink(table.linkAt(e.Position)) }
 
-func newMarkdownTable(rows [][][]span, media *mdMedia) *markdownTable {
+// tableFrame gives a table its natural height and at least the width its
+// longest words need: past the chat's width, it scrolls sideways.
+type tableFrame struct {
+	table  *markdownTable
+	scroll *sideScroll
+	bar    *codeBar
+}
+
+const tableBarGap = 4
+
+func markdownTableBox(table *markdownTable) fyne.CanvasObject {
+	scroll := newSideScroll(table)
+	bar := newCodeBar(scroll, false)
+	// The scroll's own bars are hidden, as in a code block (code_scrollbar.go).
+	hidden := container.NewThemeOverride(scroll, chatScrollTheme{flatScrollTheme{loopTheme{theme.DefaultTheme()}}})
+	return container.New(&tableFrame{table: table, scroll: scroll, bar: bar}, hidden, bar)
+}
+
+func (frame *tableFrame) MinSize([]fyne.CanvasObject) fyne.Size {
+	height := frame.table.MinSize().Height
+	if frame.table.width > frame.scroll.Size().Width+1 {
+		height += tableBarGap + codeBarThickness
+	}
+	return fyne.NewSize(0, height)
+}
+
+func (frame *tableFrame) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	frame.table.width = fyne.Max(size.Width, frame.table.narrowest())
+	height := frame.table.MinSize().Height
+	objects[0].Move(fyne.NewPos(0, 0))
+	objects[0].Resize(fyne.NewSize(size.Width, height))
+	frame.bar.Move(fyne.NewPos(0, height+tableBarGap))
+	frame.bar.Resize(fyne.NewSize(size.Width, codeBarThickness))
+	frame.bar.Hidden = frame.table.width <= size.Width+1
+}
+
+// narrowest is the least width that breaks no word.
+func (table *markdownTable) narrowest() float32 {
+	width := float32(0)
+	for _, w := range table.minimum {
+		width += w + 2*cellPadX
+	}
+	return width
+}
+
+func newMarkdownTable(rows [][][]span, aligned []east.Alignment, media *mdMedia) *markdownTable {
 	table := &markdownTable{width: 600}
 	columns := len(rows[0])
 	table.weights = make([]float32, columns)
@@ -550,6 +638,10 @@ func newMarkdownTable(rows [][][]span, media *mdMedia) *markdownTable {
 			}
 			flow := newFlowText(cell, theme.TextSize(), colText)
 			flow.bold = r == 0 // the header row
+			if c < len(aligned) {
+				flow.center = aligned[c] == east.AlignCenter
+				flow.right = aligned[c] == east.AlignRight
+			}
 			flow.tail = "\t"
 			if c == columns-1 {
 				flow.tail = "\n"
@@ -618,12 +710,21 @@ func (renderer *tableRenderer) columns(width float32) []float32 {
 	}
 	widths := make([]float32, len(renderer.table.weights))
 	chrome := 2 * cellPadX
+	// Too wide: each column has its longest word, and what is left goes to
+	// those that would use it.
+	least := renderer.table.narrowest()
+	room, wanted := fyne.Max(width-least, 0), float32(0)
 	for i, w := range renderer.table.weights {
-		natural := w + chrome
+		wanted += fyne.Max(w-renderer.table.minimum[i], 0)
+	}
+	for i, w := range renderer.table.weights {
 		if total <= width {
-			widths[i] = natural
-		} else {
-			widths[i] = fyne.Max(width*natural/total, renderer.table.minimum[i]+chrome)
+			widths[i] = w + chrome
+			continue
+		}
+		widths[i] = renderer.table.minimum[i] + chrome
+		if wanted > 0 {
+			widths[i] += room * fyne.Max(w-renderer.table.minimum[i], 0) / wanted
 		}
 	}
 	return widths
@@ -647,7 +748,7 @@ func (renderer *tableRenderer) MinSize() fyne.Size {
 			renderer.height += h
 		}
 	}
-	return fyne.NewSize(0, renderer.height)
+	return fyne.NewSize(renderer.table.narrowest(), renderer.height)
 }
 
 func (renderer *tableRenderer) Layout(size fyne.Size) {

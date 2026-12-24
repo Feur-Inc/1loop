@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -122,5 +123,150 @@ func TestMarkdownView(t *testing.T) {
 	view.ParseMarkdown("> quoted\n> - with a list\n\n1. step")
 	if view.objs[0] != first {
 		t.Error("an unchanged block was built again")
+	}
+}
+
+// flows are the blocks of text under an object.
+func flows(object fyne.CanvasObject) []*flowText {
+	var found []*flowText
+	eachFlow(object, func(flow *flowText) { found = append(found, flow) })
+	return found
+}
+
+// tableFrameOf is the frame of an answer's first table, nil without one.
+func tableFrameOf(view *markdownView) *tableFrame {
+	for _, object := range view.box.Objects {
+		if box, ok := object.(*fyne.Container); ok {
+			if frame, ok := box.Layout.(*tableFrame); ok {
+				return frame
+			}
+		}
+	}
+	return nil
+}
+
+func firstTable(view *markdownView) *markdownTable {
+	if frame := tableFrameOf(view); frame != nil {
+		return frame.table
+	}
+	return nil
+}
+
+func TestMarkdownTableAlignsAndScrolls(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
+	view := newMarkdownView("| Left | Middle | Right |\n|:--|:-:|--:|\n| a | b | c |\n| longer cell | longer cell | longer cell |")
+	window := test.NewWindow(view.box)
+	defer window.Close()
+	window.Resize(fyne.NewSize(700, 300))
+	cells := flows(view.box)
+	start := func(cell *flowText) float32 { return cell.selPieces()[0].at.X }
+	end := func(cell *flowText) float32 {
+		piece := cell.selPieces()[0]
+		return cell.Size().Width - piece.at.X - piece.size.Width
+	}
+	if a := cells[3]; start(a) != 0 {
+		t.Errorf("left cell starts at %v", start(a))
+	}
+	if b := cells[4]; start(b) < 5 || abs(int(start(b)-end(b))) > 1 {
+		t.Errorf("middle cell: %v before, %v after", start(b), end(b))
+	}
+	if c := cells[5]; start(c) < 5 || end(c) > 1 {
+		t.Errorf("right cell: %v before, %v after", start(c), end(c))
+	}
+
+	frame := tableFrameOf(view)
+	if frame == nil {
+		t.Fatal("no table")
+	}
+	if !frame.bar.Hidden {
+		t.Error("a table that fits has a bar")
+	}
+	window.Resize(fyne.NewSize(120, 500))
+	if frame.bar.Hidden || frame.table.Size().Width <= frame.scroll.Size().Width || frame.scroll.Size().Width > 120 {
+		t.Errorf("narrow window: table %v in %v, bar hidden %v", frame.table.Size(), frame.scroll.Size(), frame.bar.Hidden)
+	}
+}
+
+func TestMarkdownListNumbersLineUp(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
+	var source strings.Builder
+	for i := 1; i <= 100; i++ {
+		fmt.Fprintf(&source, "%d. item\n", i)
+	}
+	items := flows(newMarkdownView(source.String()).box)
+	if len(items) != 100 || items[0].hang != items[99].hang {
+		t.Fatalf("%d items, margins %v and %v", len(items), items[0].hang, items[len(items)-1].hang)
+	}
+}
+
+func TestMarkdownDetails(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
+	view := newMarkdownView("<details>\n<summary>More</summary>\n\nHidden **text**.\n\n</details>")
+	var text strings.Builder
+	for _, flow := range flows(view.box) {
+		for _, span := range flow.spans {
+			text.WriteString(span.text)
+		}
+		text.WriteString("|")
+	}
+	if text.String() != "More|Hidden text.|" {
+		t.Fatalf("shown %q", text.String())
+	}
+	one := htmlSpans("<details><summary>More</summary>text</details>")
+	if len(one) != 3 || one[0] != (span{text: "More", bold: true}) || !one[1].hard || one[2].text != "text" {
+		t.Fatalf("on one line: %+v", one)
+	}
+	// Without a blank line after the title, the text still starts under it.
+	tight := htmlSpans("<details>\n<summary>More</summary>\nHidden text.\nAnd more.\n</details>")
+	if len(tight) != 3 || tight[0] != (span{text: "More", bold: true}) || !tight[1].hard || tight[2].text != "Hidden text. And more." {
+		t.Fatalf("without a blank line: %+v", tight)
+	}
+}
+
+func TestPlainTextKeepsItsIndentation(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
+	flow := newFlowText(plainSpans("  if ok {\n\treturn\n}"), 14, colText)
+	flow.Resize(fyne.NewSize(300, 100))
+	var text strings.Builder
+	for _, piece := range flow.selPieces() {
+		text.WriteString(string(piece.runes))
+		text.WriteString(piece.after)
+	}
+	if got := text.String(); got != "  if ok {\n    return\n}\n\n" {
+		t.Fatalf("copied %q", got)
+	}
+}
+
+// How to see formulas drawn is told once in an answer, also while it is
+// written, and is not part of what is copied.
+func TestFormulaHintIsToldOnce(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(loopTheme{theme.DefaultTheme()})
+	formulas.Lock()
+	had := formulas.tools
+	formulas.tools = -1 // as looked for, and not found
+	formulas.Unlock()
+	defer func() { formulas.Lock(); formulas.tools = had; formulas.Unlock() }()
+	if !formulasNeedTeX() {
+		t.Fatal("this test needs formulas not to be drawn")
+	}
+	answer := "One:\n\n$$\na\n$$\n\nTwo:\n\nand\n\n$$\nb\n$$\n\nThree:\n\n- item\n\n  $$\n  c\n  $$\n\nend\n"
+	hints := func(view *markdownView) (count, copied int) {
+		for _, flow := range flows(view.box) {
+			if len(flow.spans) > 0 && strings.HasPrefix(flow.spans[0].text, "Shown as LaTeX") {
+				count++
+				flow.Resize(fyne.NewSize(500, 40))
+				copied += len(flow.selPieces())
+			}
+		}
+		return count, copied
+	}
+	streamed := newMarkdownView("")
+	for n := 1; n <= len(answer); n++ {
+		streamed.ParseMarkdown(answer[:n])
+	}
+	for name, view := range map[string]*markdownView{"whole": newMarkdownView(answer), "streamed": streamed} {
+		if count, copied := hints(view); count != 1 || copied != 0 {
+			t.Errorf("%s: %d hints, %d pieces of them copied", name, count, copied)
+		}
 	}
 }

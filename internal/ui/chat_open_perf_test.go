@@ -26,13 +26,7 @@ func TestFlowTextExtentDoesNotAllocateDrawingObjects(t *testing.T) {
 func TestMarkdownTableMeasureAndRelease(t *testing.T) {
 	_ = test.NewTempApp(t)
 	view := newMarkdownView("| Col A | Col B |\n|---|---|\n| alpha | beta |\n")
-	var table *markdownTable
-	for _, obj := range view.box.Objects {
-		if tbl, ok := obj.(*markdownTable); ok {
-			table = tbl
-			break
-		}
-	}
+	table := firstTable(view)
 	if table == nil {
 		t.Fatal("expected markdownTable in rendered markdown")
 	}

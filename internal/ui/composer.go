@@ -1150,21 +1150,30 @@ func (ui *desktopUI) setContextUsage(used, window int) {
 	}
 }
 
-// refreshContextUsage recomputes the usage of the open conversation from its
-// history, so it is right after opening a chat or when nothing runs.
+// contextUsedBy is how many tokens a chat's context holds: what the last
+// call of its running turn used, or what is known when nothing runs.
+func (ui *desktopUI) contextUsedBy(chat *conversation) int {
+	if chat.run != nil && chat.run.turn != nil && chat.run.turn.usage > 0 {
+		return chat.run.turn.usage
+	}
+	if agent.CLIHarness(chat.Config.Provider) { // keeps its own history
+		if usage := ui.contextUsage(chat); usage != nil {
+			return usage.Used
+		}
+	}
+	used := 0
+	for _, message := range chat.History {
+		used = max(used, message.Usage)
+	}
+	return used
+}
+
+// refreshContextUsage recomputes the usage of the open conversation, so it
+// is right after opening a chat, one that runs too, or changing its model.
 func (ui *desktopUI) refreshContextUsage() {
 	if ui.current == nil {
 		ui.setContextUsage(0, agent.ModelContextWindow(ui.resolveModel(ui.cfg)))
 		return
 	}
-	usage := 0
-	for _, message := range ui.current.History {
-		if message.Usage > usage {
-			usage = message.Usage
-		}
-	}
-	if agent.CLIHarness(ui.current.Config.Provider) && ui.current.ContextUsage != nil {
-		usage = ui.current.ContextUsage.Used // CLI harnesses keep their own history
-	}
-	ui.setContextUsage(usage, agent.ModelContextWindow(ui.resolveModel(ui.current.Config)))
+	ui.setContextUsage(ui.contextUsedBy(ui.current), agent.ModelContextWindow(ui.resolveModel(ui.current.Config)))
 }

@@ -732,6 +732,17 @@ func claudeSessionArgs(cfg Config) (args []string, forked bool) {
 	return []string{"--resume", id, "--fork-session"}, true
 }
 
+// contextFollowEvery is how often a running turn asks for the window by
+// category; between two, each call's total moves it (ContextUsage.At).
+const contextFollowEvery = 30 * time.Second
+
+// claudeContextQuestion asks for the window by category. "summary": from the
+// last answer's usage and local estimates, without Claude Code's
+// per-category counting calls.
+func claudeContextQuestion(id string) string {
+	return `{"type":"control_request","request_id":"` + id + `","request":{"subtype":"get_context_usage","detail":"summary"}}`
+}
+
 // runClaudeCode runs one task in Claude Code: the last message of history
 // is the prompt, sent in the chat's Claude Code session (cfg.Session) when
 // it has one. Steered messages are written to Claude Code while it works,
@@ -1050,6 +1061,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	githubChanges := githubconnector.Default.Changes()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	var contextFollowed time.Time // when it was last asked during the turn
 	for failure == nil && !parked {
 		var line []byte
 		select {
@@ -1112,18 +1124,20 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		case "stream_event", "assistant", "user", "control_request":
 			idle = false // a turn is running
 		}
-		if claudeEventValue.Type == "control_response" && !contextAsked.IsZero() {
+		if claudeEventValue.Type == "control_response" {
 			var answer struct {
 				Response struct {
 					RequestID string             `json:"request_id"`
 					Response  claudeContextUsage `json:"response"`
 				} `json:"response"`
 			}
-			if json.Unmarshal(line, &answer) == nil && answer.Response.RequestID == "1loop-context" {
-				contextAsked = time.Time{}
+			if json.Unmarshal(line, &answer) == nil && strings.HasPrefix(answer.Response.RequestID, "1loop-context") {
+				if answer.Response.RequestID == "1loop-context" {
+					contextAsked = time.Time{}
+				}
 				if answer.Response.Response.MaxTokens > 0 {
 					usage := answer.Response.Response.usage()
-					usage.ClaudeTools = claudeTools
+					usage.ClaudeTools, usage.Provider = claudeTools, cfg.Provider
 					emit("context_usage", usage)
 				}
 				continue
@@ -1244,6 +1258,12 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			if n := claudeEventValue.Message.Usage.Input + claudeEventValue.Message.Usage.CacheCreation + claudeEventValue.Message.Usage.CacheRead; n > 0 {
 				usage = n
 				emit("usage", n)
+				// Not only when the turn ends: a long one, or one that is
+				// stopped, fails or is followed by another, has its categories.
+				if time.Since(contextFollowed) > contextFollowEvery {
+					contextFollowed = time.Now()
+					send(claudeContextQuestion("1loop-context-turn"))
+				}
 			}
 			var blocks []claudeBlock
 			_ = json.Unmarshal(claudeEventValue.Message.Content, &blocks)
@@ -1422,10 +1442,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			} else {
 				idle, idleSince = true, time.Now()
 				waitBackground()
-				// "summary": from the last answer's usage and local
-				// estimates, without Claude Code's per-category counting calls.
 				contextAsked = time.Now()
-				send(`{"type":"control_request","request_id":"1loop-context","request":{"subtype":"get_context_usage","detail":"summary"}}`)
+				send(claudeContextQuestion("1loop-context"))
 			}
 		}
 	}

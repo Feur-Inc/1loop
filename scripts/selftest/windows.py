@@ -100,6 +100,6 @@ class Machine:
         except Exception: pass
         try:
             # Only what this run made: its task and its folder.
-            self.ssh(f"Unregister-ScheduledTask -TaskName '{self.task}' -Confirm:$false -EA 0; Start-Sleep 2; if ('{self.stamp}' -like 'selftest-*') {{ Remove-Item -LiteralPath '{self.root}' -Recurse -Force }}")
+            self.ssh(f"Unregister-ScheduledTask -TaskName '{self.task}' -Confirm:$false -EA 0; Start-Sleep 2; if ('{self.stamp}' -like 'selftest-*' -and (Test-Path -LiteralPath '{self.root}')) {{ Remove-Item -LiteralPath '{self.root}' -Recurse -Force }}")
         finally:
             if self.tunnel: self.tunnel.terminate(); self.tunnel.wait(5)

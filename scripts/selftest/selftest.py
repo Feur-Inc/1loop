@@ -288,14 +288,20 @@ def consoles(t):
     if not t.windows: raise Skip("Windows only")
     before = len(t.m.consoles()); quit(t)
     t.m.write("cfg/1loop/extensions/extensions.json", json.dumps({"skills": [], "plugins": [], "mcp": [{"name": "selftest", "type": "stdio", "command": "ping.exe", "args": ["-n", "25", "127.0.0.1"], "enabled": True}]}).encode()); start(t)
+    seen, late = [], None
     try:
         t.model.scripts["consoles"] = ["finished consoles"]; t.m.key("Ctrl+N"); t.m.key("Ctrl+L"); t.m.type("[check:consoles]"); t.m.key("Enter")
-        end = time.time() + 12; seen = []
+        end = time.time() + 12
         while time.time() < end and len(seen) <= before: seen = t.m.consoles(); time.sleep(.2)
         if len(seen) > before: t.shot("consoles", screen=True)
-        ensure(len(seen) <= before, f"a console window is on screen: {seen}")
-    finally:
-        t.wait(lambda: t.model.sent("consoles"), "the model is asked", 60); quit(t); t.m.write("cfg/1loop/extensions/extensions.json", b"{}"); start(t)
+        try: t.wait(lambda: t.model.sent("consoles"), "the model is asked", 60)
+        except AssertionError as e: late = e
+    finally:  # the next checks run without that server, whatever happened
+        try: quit(t)
+        finally: t.m.write("cfg/1loop/extensions/extensions.json", b"{}")
+    start(t)
+    ensure(len(seen) <= before, f"a console window is on screen: {seen}")
+    if late: raise late
 
 
 @check
@@ -353,7 +359,9 @@ def play(machine, model, out, names):
             results.append({"on": machine.name, "check": function.__name__, "what": function.__doc__, "status": status, "detail": detail, "seconds": round(time.time() - begun, 1)})
             print(f"{machine.name:8} {status} {function.__name__:11} {results[-1]['seconds']:5.1f} s  {detail or function.__doc__}", flush=True)
     finally:
-        machine.close()
+        # What was left behind is said; it takes neither the results nor the first error away.
+        try: machine.close()
+        except Exception as e: print(f"{machine.name}: not cleaned up: {e}", file=sys.stderr, flush=True)
     return results
 
 

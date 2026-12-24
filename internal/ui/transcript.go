@@ -636,6 +636,9 @@ func (layoutSpec *transcriptLayout) reset() {
 	layoutSpec.todo, layoutSpec.swapped = layoutSpec.todo[:0], false
 	layoutSpec.stale, layoutSpec.shift = false, 0
 	layoutSpec.reported = nil
+	for _, card := range layoutSpec.cardSet {
+		card.Hide() // the last chat's
+	}
 	layoutSpec.settle()
 }
 

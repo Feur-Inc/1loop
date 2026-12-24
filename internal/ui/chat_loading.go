@@ -33,6 +33,7 @@ type conversationLoad struct {
 func (ui *desktopUI) beginChatLoad(chat *conversation) {
 	ui.loadingChat = &conversationLoad{chat: chat, started: time.Now(), first: true}
 	ui.transcript.Hide()
+	ui.column.Hide() // the last chat's activity, next step and waiting messages with it
 	ui.welcome.Hide()
 	// Show an empty scroll first, avoiding a recursive refresh of every
 	// completed row when the finished conversation becomes visible.
@@ -45,6 +46,9 @@ func (ui *desktopUI) beginChatLoad(chat *conversation) {
 
 func (ui *desktopUI) cancelChatLoad() {
 	ui.loadingChat = nil
+	if ui.column != nil {
+		ui.column.Show()
+	}
 	if ui.chatWait != nil {
 		ui.chatWait.setState("brand")
 	}

@@ -416,7 +416,7 @@ func connectionFailure(cfg Config, err error) error {
 		if message := refused.message(); message != "" {
 			detail = ": " + message
 		}
-		return fmt.Errorf("%s refused the API key (HTTP %d)%s. Check the connection's key in Settings → Connections", name, refused.Status, detail)
+		return fmt.Errorf("%s refused the API key (HTTP %d)%s. Check the connection's key in Settings → Models & accounts", name, refused.Status, detail)
 	}
 	return fmt.Errorf("%s: %w", name, err)
 }

@@ -72,16 +72,24 @@ func (view *settingsView) find(query string) {
 	view.scroll.ScrollToTop()
 }
 
+// settingPlace is where a setting is: its section, under Loopy when it is
+// Loopy's.
+func settingPlace(setting registry.Setting) string {
+	where := registry.SectionTitle(setting.Section)
+	if registry.SectionHead(setting.Section) == registry.HeadLoopy {
+		where = registry.HeadLoopy + " › " + where
+	}
+	return where
+}
+
 // result is a found setting: its title, where it is and what it does. A
 // server's is under its name.
 func (view *settingsView) result(found serverMatch) fyne.CanvasObject {
 	setting := found.match.Setting
-	where := registry.SectionTitle(setting.Section)
+	where := settingPlace(setting)
 	switch {
 	case found.address != "":
 		where = "Servers › " + view.ui.serverLabel(found.address) + " › " + found.page
-	case setting.Page == UsagePage: // an entry of the menu
-		where = setting.Page
 	case setting.Page != "":
 		where += " › " + setting.Page
 	}
@@ -129,7 +137,7 @@ func (view *settingsView) jump(key string) {
 		page = setting.Page
 	}
 	view.confirmLeave(0, func() {
-		if page == loopySettingsPage { // its tab's page of the sidebar's Loopy group
+		if registry.SectionHead(setting.Section) == registry.HeadLoopy {
 			page, view.ui.loopyLink = loopyPageOf(loopyTabOf(key)), ""
 		}
 		view.showNow(page)
@@ -232,7 +240,7 @@ func (ui *desktopUI) settingsAccess() *agent.SettingsAccess {
 					ui.setDynamicCompaction(on)
 				case registry.KeyAutoResume:
 					if err = ui.setAutoResume(on); err != nil {
-						err = errors.New("Automatic resumption has no steps yet: the user chooses them in Settings first")
+						err = errors.New("There is nothing to do at a usage limit yet: the user chooses it in Settings first")
 					}
 				case registry.KeyTheme:
 					ui.setTheme(value)

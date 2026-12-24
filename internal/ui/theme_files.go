@@ -349,7 +349,7 @@ func refreshRadii() {
 
 // themeFileControls offer New, Duplicate and Edit, and show the files that
 // could not be read and why: the end of the Theme row, inset as its text.
-func (ui *desktopUI) themeFileControls() fyne.CanvasObject {
+func (ui *desktopUI) themeFileControls(view *settingsView) fyne.CanvasObject {
 	actions := container.NewHBox(
 		newRow("New theme", nil, styleOutline, func() { ui.newThemeFile("my-theme", palette.ThemeTemplate("My theme")) }),
 		newRow("Duplicate", nil, styleOutline, ui.duplicateTheme),
@@ -369,14 +369,11 @@ func (ui *desktopUI) themeFileControls() fyne.CanvasObject {
 		os.MkdirAll(themesDir, 0o755)
 		ui.openThemePath(themesDir)
 	}))
-	// Read as the row's second line of explanation, not the faint grey of
-	// something disabled (#508).
-	where := plainFlow("Themes are read from "+themesDir+". Zip, folder or .toml each. Format: docs/THEMES.md.", 12.5, colMuted)
-	rows := container.New(layout.NewCustomPaddedVBoxLayout(8), where, actions)
+	rows := container.New(layout.NewCustomPaddedVBoxLayout(8), actions)
 	for _, failed := range themeFileErrors {
 		problem := note(failed.Error())
 		problem.Importance = widget.DangerImportance
 		rows.Add(problem)
 	}
-	return padded(0, 13, 16, 16, rows)
+	return view.mark("general.theme_files", settingStack("Make your own", "A theme is a file in "+themesDir+". Once there, it is in Theme above.", rows))
 }

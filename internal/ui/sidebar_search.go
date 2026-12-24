@@ -216,11 +216,13 @@ func (ui *desktopUI) search() {
 		for _, setting := range found.settings {
 			key := setting.Key
 			row := newRow(setting.Title, iconSliders, styleMenu, nil)
-			row.detail = registry.SectionTitle(setting.Section)
+			row.detail = settingPlace(setting)
 			if setting.Page != "" {
 				row.detail += " › " + setting.Page
 			}
-			row.detail += " · " + setting.Description
+			if setting.Description != "" {
+				row.detail += " · " + setting.Description
+			}
 			add(row, func() {
 				ui.settings()
 				ui.prefs.jump(key) // opens its page, its row glowing

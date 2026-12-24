@@ -83,15 +83,20 @@ private fun stateInk(link: LoopyLink): Color = when (link.state()) {
     else -> Palette.amber
 }
 
+internal const val LOOPY_MAIN = "Model, day & memory"
+
+/** Loopy's sections of the shared list, by id: the tabs of its settings. */
+internal val LOOPY_TABS = mapOf("loopy" to LOOPY_MAIN, "autolinks" to "AutoLinks", "vault" to "Password vault")
+
 @Composable
 internal fun LoopyTabs(tab: String, onPick: (String) -> Unit) = Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    for (name in listOf("General", "AutoLinks", "Vault")) Pill(name, primary = tab == name) { onPick(name) }
+    for (name in LOOPY_TABS.values) Pill(name, primary = tab == name) { onPick(name) }
 }
 
 @Composable
 internal fun AutoLinksTab(app: RemoteApp) {
     val loopy = app.loopy
-    Text("Scripts Loopy makes for itself, to reach a service or do a job in one step instead of driving the browser each time. You allow each one, with what it may reach and use. Ask Loopy for one: “make an AutoLink that reads my grades”.", style = Type.small)
+    Text("Small scripts Loopy writes and runs for you, only on the sites you allowed. Ask it for one: “make an AutoLink that reads my grades”.", style = Type.small)
     if (loopy.links.isEmpty()) Group("") { Line("No AutoLink yet.", "") }
     else Group("") {
         for (link in loopy.links) Column(Modifier.padding(vertical = 4.dp)) {
@@ -236,7 +241,7 @@ internal fun VaultTab(app: RemoteApp) {
     var showing by remember { mutableStateOf<JSONObject?>(null) }
     var removing by remember { mutableStateOf<JSONObject?>(null) }
     var find by remember { mutableStateOf("") }
-    Text("A password manager of your own, where Loopy lives. Loopy knows an entry is there, never its value: 1loop types it in the page, or hands it to an AutoLink you allowed.", style = Type.small)
+    Text("Your sign-ins and keys, kept encrypted. 1loop types them for you; Loopy never sees them.", style = Type.small)
     when (loopy.vaultState) {
         "none" -> Group("") {
             Line("No vault yet", "Choose a master password to make one.")

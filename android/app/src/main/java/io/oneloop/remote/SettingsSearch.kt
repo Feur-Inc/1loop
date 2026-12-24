@@ -10,7 +10,7 @@ import org.json.JSONObject
 // (a Go test keeps the copy in step); the search is settings/search.go's,
 // and SettingsSearchTest runs the same cases.
 
-data class SettingsSection(val id: String, val title: String, val intro: String)
+data class SettingsSection(val id: String, val head: String, val title: String, val intro: String)
 
 data class SettingEntry(
     val key: String,
@@ -20,7 +20,7 @@ data class SettingEntry(
     val keywords: List<String>,
     val values: List<String>, // the labels of a choice's values
     val where: String,
-    val group: String = "", // the part of its section's page it is in (Remote's), under a heading
+    val group: String = "", // the part of its section's page it is in, under a heading
 )
 
 class SettingsList(val sections: List<SettingsSection>, val settings: List<SettingEntry>) {
@@ -37,7 +37,7 @@ class SettingsList(val sections: List<SettingsSection>, val settings: List<Setti
             val sections = json.getJSONArray("sections").let { array ->
                 (0 until array.length()).map { i ->
                     val section = array.getJSONObject(i)
-                    SettingsSection(section.getString("id"), section.getString("title"), section.optString("intro"))
+                    SettingsSection(section.getString("id"), section.optString("head"), section.getString("title"), section.optString("intro"))
                 }
             }
             val settings = json.getJSONArray("settings").let { array ->

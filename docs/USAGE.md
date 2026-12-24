@@ -18,8 +18,10 @@ How to set up 1loop and what it can do. To install it first, see
 ## Getting started
 
 1. **Open a project.** Start 1loop in a folder (`./1loop -workspace ~/my-project`),
-   or add folders later from the sidebar.
-2. **Connect a model.** Open **Settings → Connections**:
+   or add folders later from the sidebar. **Add project** with only a name
+   creates its folder in the one chosen in **Settings → Projects**, else next to
+   your last project.
+2. **Connect a model.** Open **Settings → Models & accounts**:
    - **ChatGPT**: *Continue with ChatGPT*, then sign in in your browser
      (1loop listens on `localhost:1455` during sign-in).
    - **Claude Code**: offered automatically when `claude` is installed; 1loop
@@ -36,7 +38,7 @@ How to set up 1loop and what it can do. To install it first, see
    *Load / refresh models* fetches the catalog; tick the models to show.
 3. **Ask.** Type what you want and press Enter. The agent works in the folder;
    its tool calls, diffs and task list appear as it goes.
-4. **Pair your phone (optional).** Desktop: **Settings → Remote → Phone app →
+4. **Pair your phone (optional).** Desktop: **Settings → Devices & servers →
    Pair a phone** shows a QR code. Phone: install the app, choose **Remote desktop**,
    then **Scan QR code**.
 
@@ -89,7 +91,7 @@ sharing.
 
 ## Skills, plugins and MCP servers
 
-**Settings → Extensions** (also on the phone) has three tabs:
+**Settings → Tools → Extensions** (also on the phone) has three tabs:
 
   One interrupted (a stop, an error, 1loop closed) goes on where it stopped when
   it is next needed; **Compare**, beside its note, shows the context before and
@@ -147,7 +149,7 @@ the phone) switches between 1loop and Loopy.
   time**. It can watch something and wake Loopy, notify you, or start a
   coding agent. Settings → Loopy → **AutoLinks** lists them: turn one on or
   off, run it, read or change its script, see its history.
-- **The vault.** Settings → Loopy → **Vault**: a password manager behind a
+- **The vault.** Settings → Loopy → **Password vault**: a password manager behind a
   master password, kept where Loopy lives and nowhere else. Sign-ins (with
   two-step codes), keys and contact details. Loopy knows an entry is there,
   never its value: 1loop types it in the page, or hands it to an AutoLink
@@ -157,7 +159,7 @@ How it works, and how its memory was measured: [LOOPY.md](LOOPY.md).
 
 ## SSH machines
 
-**Settings → SSH machines** adds a computer the agent can work on over SSH:
+**Settings → Devices & servers → SSH machines** adds a computer the agent can work on over SSH:
 its host, port and user, a password, a private key (with its passphrase) or
 the SSH agent, and its **projects folder**. 1loop asks you to trust its host
 key the first time and refuses the connection if that key ever changes.
@@ -202,8 +204,8 @@ says which chat that state is about (click it to open the chat), starts a new
 chat and quits. Clicking the icon brings the window back.
 
 Closing the window hides it in the tray, so running tasks and the phone
-connection go on; 1loop says so the first time. **Settings → General → Close
-to tray** turns this off. It needs a tray host: KDE Plasma, Waybar and most
+connection go on; 1loop says so the first time. **Settings → Notifications &
+window → Keep running when closed** turns this off. It needs a tray host: KDE Plasma, Waybar and most
 panels have one, GNOME needs an AppIndicator extension. Without one, closing
 the window quits, as before. Notifications still arrive while the window is
 hidden, and clicking one opens its chat (on Linux).
@@ -217,10 +219,10 @@ while running. Android checks when the app opens and schedules background
 checks every six hours; Android may delay these to save battery.
 
 - **Desktop**: a notification, an automatic proposal and *Update available* in the sidebar.
-  **Settings → Updates → Update and restart** replaces 1loop's files (the
+  **Settings → About & updates → Update and restart** replaces 1loop's files (the
   previous ones stay beside them as `.old`) and restarts.
 - **Android**: an automatic proposal in the app and a notification when
-  notifications are allowed. **Settings → Updates → Check now** also checks
+  notifications are allowed. **Settings → About & updates → Check now** also checks
   manually. The update button downloads the APK and opens Android's installer;
   confirm the installation there. Your chats and settings stay. Android asks
   once to allow 1loop to install its updates.

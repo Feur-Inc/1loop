@@ -74,8 +74,7 @@ fun GitServersSection(app: RemoteApp) {
 
     LaunchedEffect(app.server) { refresh() }
 
-    Text("Git servers", style = Type.title)
-    Text("Connect Gitea, Forgejo, GitLab, GitHub Enterprise, or local/custom Git servers. The unified git_forge tool is exposed only while enabled with at least one active server.", style = Type.small)
+    Text("Your repositories on GitLab, Gitea, Forgejo or your own server.", style = Type.small)
     problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
     notice?.let { Text(it, style = Type.small) }
 

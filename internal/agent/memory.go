@@ -48,7 +48,7 @@ func memoryInstructions(cfg Config) string {
 // given: refused when they changed since before was read.
 func preferencesMemory(ctx context.Context, cfg Config) (read func() (string, error), write func(before, after string) error, err error) {
 	if cfg.Preferences == nil {
-		return nil, nil, fmt.Errorf("Memory is turned off in Settings → Agent & approvals")
+		return nil, nil, fmt.Errorf("Memory is turned off in Settings → Permissions & instructions")
 	}
 	read = func() (text string, err error) {
 		err = cfg.Preferences(ctx, func(current string) (string, error) { text = current; return current, nil })

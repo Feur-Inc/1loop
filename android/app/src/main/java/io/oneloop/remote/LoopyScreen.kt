@@ -163,7 +163,7 @@ fun LoopyScreen(app: RemoteApp) {
     val close: () -> Unit = { scope.launch { drawer.close() } }
     val page = app.loopyPage
     if (page != null) {
-        LoopyPage(app, page) { app.loopyPage = null }
+        LoopyPage(app, page) { app.closeLoopyPage() }
         return
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(Palette.background)) {
@@ -245,7 +245,7 @@ private fun LoopyPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) 
             NavRow("Start fresh", Icons.plus, selected = false) { clearing = true }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
-        NavRow("Loopy's settings", Icons.settings, selected = false) { app.loopyPage = "settings"; onPicked() }
+        NavRow("Loopy's settings", Icons.settings, selected = false) { app.loopyTab = LOOPY_MAIN; app.loopyPage = "settings"; onPicked() }
         Spacer(Modifier.height(8.dp))
     }
     if (clearing) ConfirmDialog("Start fresh?", "The conversation empties. What Loopy remembers, its folder and its routines stay.", "Start fresh", { clearing = false }) { clearing = false; loopy.post("clear", JSONObject()) { loopy.reload() }; onPicked() }

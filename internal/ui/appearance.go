@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/palette"
@@ -102,15 +101,22 @@ func (ui *desktopUI) themeChanged() {
 		ui.renderChats()
 	}
 	if view := ui.prefs; view != nil && view.at(view.page) {
-		offset := view.scroll.Offset // where the user was: the rows they just used
-		view.showNow(view.page)
-		view.scroll.Offset = offset
-		view.scroll.Refresh()
+		view.redraw()
 	}
 }
 
-// appearanceRows are the theme's and the accent's rows of the General page.
-func (ui *desktopUI) appearanceRows(view *settingsView) []fyne.CanvasObject {
+// redraw shows the page again from what is stored now, where it was
+// scrolled: the user is at the row they just used.
+func (view *settingsView) redraw() {
+	offset := view.scroll.Offset
+	view.showNow(view.page)
+	view.scroll.Offset = offset
+	view.scroll.Refresh()
+}
+
+// appearanceRows are the theme's and the accent's rows of the Appearance
+// page, and those of the user's own themes.
+func (ui *desktopUI) appearanceRows(view *settingsView) (look, custom []fyne.CanvasObject) {
 	themes, _ := registry.Lookup(registry.KeyTheme)
 	themePicker := newPicker(ui.window, themes.Title, styleField, nil)
 	choices := themeChoices(builtInThemes())
@@ -127,12 +133,7 @@ func (ui *desktopUI) appearanceRows(view *settingsView) []fyne.CanvasObject {
 			}
 		}
 	}
-	// The theme files' note and buttons are part of the Theme row, with its
-	// inset, and the card's divider comes after them (#508).
-	themeRow := view.mark(registry.KeyTheme, container.New(layout.NewCustomPaddedVBoxLayout(0),
-		settingRow(themes.Title, "", sized(180, themePicker.row)),
-		ui.themeFileControls()))
-	themeRows := []fyne.CanvasObject{themeRow}
+	look = []fyne.CanvasObject{view.row(registry.KeyTheme, sized(200, themePicker.row))}
 
 	accents, _ := registry.Lookup(registry.KeyAccent)
 	current := ui.theme.accentSetting()
@@ -152,33 +153,32 @@ func (ui *desktopUI) appearanceRows(view *settingsView) []fyne.CanvasObject {
 			swatches.Add(newSwatch(accent.Color, current == id, func() { ui.setAccent(id) }))
 		}
 	}
-	custom := widget.NewEntry()
-	custom.SetPlaceHolder("#rrggbb")
+	typed := widget.NewEntry()
+	typed.SetPlaceHolder("#rrggbb")
 	if current == "custom" {
-		custom.SetText(ui.theme.accent)
+		typed.SetText(ui.theme.accent)
 	}
-	custom.OnSubmitted = func(text string) {
+	typed.OnSubmitted = func(text string) {
 		if c, ok := palette.ParseHex(text); ok {
 			ui.setAccent(palette.Hex(c))
 		}
 	}
-	custom.Validator = func(text string) error {
+	typed.Validator = func(text string) error {
 		if _, ok := palette.ParseHex(text); !ok && strings.TrimSpace(text) != "" {
 			return errBadColour
 		}
 		return nil
 	}
 	customSwatch := newSwatch(palette.AccentColor(ui.theme.accent), current == "custom", func() {
-		if c, ok := palette.ParseHex(custom.Text); ok {
+		if c, ok := palette.ParseHex(typed.Text); ok {
 			ui.setAccent(palette.Hex(c))
 		} else {
-			ui.window.Canvas().Focus(custom)
+			ui.window.Canvas().Focus(typed)
 		}
 	})
 	customSwatch.blank = current != "custom" // no colour of the user's own yet
-	controls := container.NewHBox(swatches, padded(0, 0, 10, 0, container.NewCenter(customSwatch)), padded(0, 0, 6, 0, sized(110, custom)))
-	accentRow := view.mark(registry.KeyAccent, settingStack(accents.Title,
-		"Your own colour: type #rrggbb and press Enter.", controls))
+	controls := container.NewHBox(swatches, padded(0, 0, 10, 0, container.NewCenter(customSwatch)), padded(0, 0, 6, 0, sized(110, typed)))
+	look = append(look, view.mark(registry.KeyAccent, settingStack(accents.Title, "", controls)))
 	fpsSetting, _ := registry.Lookup(registry.KeyShaderFPS)
 	fps := newPicker(ui.window, fpsSetting.Title, styleField, nil)
 	for _, value := range fpsSetting.Values {
@@ -192,16 +192,14 @@ func (ui *desktopUI) appearanceRows(view *settingsView) []fyne.CanvasObject {
 			}
 		}
 	}
-	fpsRow := view.mark(registry.KeyShaderFPS, settingRow(fpsSetting.Title,
-		"For themes with a shader background. Pauses when hidden.", sized(180, fps.row)))
-	rows := append(themeRows, accentRow, fpsRow)
+	custom = []fyne.CanvasObject{ui.themeFileControls(view), view.row(registry.KeyShaderFPS, sized(200, fps.row))}
 	if shaderError != "" {
 		problem := note("The theme's shader did not compile, its plain colours are shown: " + shaderError)
 		problem.Importance = widget.DangerImportance
 		problem.Wrapping = fyne.TextWrapWord
-		rows = append(rows, problem)
+		custom = append(custom, padded(13, 13, 16, 16, problem))
 	}
-	return rows
+	return look, custom
 }
 
 type colourError string

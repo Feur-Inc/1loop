@@ -11,8 +11,8 @@ package ui
 //	Environment variables  None   [Edit]
 //	                       [Cancel] [Create]
 //
-// On this computer, with no folder, Create makes a folder of that name
-// beside the last project; with folders, each one is a project, and a
+// On this computer, with no folder, Create makes a folder of that name in
+// the folder for new projects (projects_folder.go); with folders, each one is a project, and a
 // checked Worktree makes a new worktree of it on the branch Name. On an
 // SSH machine or a server, Name is a folder of its projects folder, made
 // there unless it exists.
@@ -166,16 +166,6 @@ func (form *projectForm) local() bool {
 	return form.target.kind == targetLocal && len(form.folders) > 0
 }
 
-// newFolderBase is where Create makes a new folder of this computer: beside
-// the last project, else in the home folder.
-func (form *projectForm) newFolderBase() string {
-	home, _ := os.UserHomeDir()
-	if form.ui.localWorkspace == "" && len(form.ui.projects) == 0 {
-		return home
-	}
-	return filepath.Dir(form.ui.lastLocalWorkspace())
-}
-
 // refresh says what Create will do.
 func (form *projectForm) refresh() {
 	name := strings.TrimSpace(form.name.Text)
@@ -193,7 +183,7 @@ func (form *projectForm) refresh() {
 	case form.target.kind == targetServer:
 		hint = "Creates the folder " + name + " in the projects folder of " + serverName(form.target.id) + ", or opens it if it exists."
 	case len(form.folders) == 0:
-		hint = "Creates the folder " + filepath.Join(form.newFolderBase(), name) + ", or opens it if it exists. Or add existing folders."
+		hint = "Creates the folder " + filepath.Join(form.ui.newProjectsFolder(), name) + ", or opens it if it exists. Or add existing folders."
 	default:
 		hint = fmt.Sprintf("Adds %d folder(s) as projects.", len(form.folders))
 		if len(form.worktrees()) > 0 {
@@ -350,7 +340,7 @@ func (form *projectForm) maker(name string) (func(context.Context) (madeProject,
 	case targetSSH:
 		machine := ui.machineFor(form.target.id)
 		if machine == nil {
-			return nil, errors.New("This SSH machine is no longer in Settings → General")
+			return nil, errors.New("This SSH machine is no longer in Settings → Devices & servers")
 		}
 		return func(ctx context.Context) (madeProject, error) {
 			folder, err := machine.ProjectsFolder(ctx)
@@ -381,7 +371,7 @@ func (form *projectForm) maker(name string) (func(context.Context) (madeProject,
 		}, nil
 	}
 	if len(form.folders) == 0 {
-		folder := filepath.Join(form.newFolderBase(), name)
+		folder := filepath.Join(form.ui.newProjectsFolder(), name)
 		return func(context.Context) (madeProject, error) {
 			if err := os.MkdirAll(folder, 0o755); err != nil {
 				return madeProject{}, err

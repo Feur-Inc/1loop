@@ -60,7 +60,8 @@ fun MobileSettings(app: RemoteApp, onBack: () -> Unit) {
     var section by app::settingsSection
     var query by rememberSaveable { mutableStateOf("") }
     var reveal by app::settingsReveal // the setting a search opened the section on (the sidebar's too)
-    val leave = { if (section != null) { section = null; reveal = null } else onBack() }
+    var page by app::settingsPage // GitHub or Git servers, opened from Tools
+    val leave = { if (page != null) page = null else if (section != null) { section = null; reveal = null } else onBack() }
     val back = predictiveBack(onBack = leave)
     val local = app.server?.localPhone == true
     val adb = if (local) app.local.adb.collectAsState().value else null
@@ -70,10 +71,15 @@ fun MobileSettings(app: RemoteApp, onBack: () -> Unit) {
     Column(back.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundButton(Icons.back, Color.Transparent, Palette.muted, description = "Back", onClick = leave)
-            Text(open?.title ?: "Settings", style = Type.title, modifier = Modifier.padding(start = 12.dp))
+            Text(page ?: open?.title ?: "Settings", style = Type.title, modifier = Modifier.padding(start = 12.dp))
         }
         if (open == null) {
-            SettingsHome(app, list, shown, query, { query = it }) { id, key -> section = id; reveal = key }
+            SettingsHome(app, list, shown, query, { query = it }) { id, key -> if (!app.openLoopySettings(id)) { section = id; reveal = key } }
+        } else if (page != null) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (page == GITHUB_PAGE) GitHubConnectorSection(app) else GitServersSection(app)
+                Spacer(Modifier.height(24.dp))
+            }
         } else {
             SettingsSectionPage(app, open, shown.filter { it.section == open.id }, adb, reveal)
         }
@@ -94,11 +100,15 @@ fun phoneSettingsShown(app: RemoteApp, list: SettingsList, workProfile: Boolean)
             "agent.memory" -> app.memoryEnabled != null
             "agent.wrap_up" -> app.wrapUpEnabled != null
             "agent.dynamic_compaction" -> app.dynamicCompaction != null
-            "loopy.summary", "loopy.memory", "loopy.accounts", "loopy.vault" -> false // all under loopy.model's button
+            "server.max_subchats" -> app.server?.let { !it.localPhone && !it.desktop } == true && app.maxSubchats != null // #696
+            "server.installs" -> app.server?.localPhone == false && app.serverInstalls // #406
             else -> true
         }
     }
 }
+
+private const val GITHUB_PAGE = "GitHub"
+private const val GIT_SERVERS_PAGE = "Git servers"
 
 /** The home: the search field, then the sections with what each holds, or what matches the search. */
 @Composable
@@ -106,25 +116,27 @@ private fun SettingsHome(app: RemoteApp, list: SettingsList, shown: List<Setting
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Field(query, onQuery, "Search settings", KeyboardType.Text, Modifier.fillMaxWidth())
         if (query.isBlank()) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)) {
-                list.sections.filter { section -> shown.any { it.section == section.id } }.forEach { section ->
-                    val summary = if (section.id == "remote") app.server?.name?.let { "Now: $it" } ?: section.intro else section.intro
-                    SettingsRow(sectionIcon(section.id), section.title, summary) { onOpen(section.id, null) }
+            // Under the headings of the desktop's sidebar: App, Agent, Loopy.
+            list.sections.filter { section -> shown.any { it.section == section.id } }.groupBy { it.head }.forEach { (head, sections) ->
+                Text(head, style = Type.small.copy(color = Palette.faint), modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)) {
+                    sections.forEach { section -> SettingsRow(sectionIcon(section.id), section.title, section.intro) { onOpen(section.id, null) } }
                 }
             }
+            Spacer(Modifier.height(24.dp))
             return@Column
         }
         val results = SettingsSearch.search(list, shown, query)
         if (results.isEmpty()) {
             Column(Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(14.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("No setting matches “${query.trim()}”", style = Type.body)
-                Text("Try another word, such as server, model, phone or browser: its name, what it does, or a synonym.", style = Type.small)
+                Text("Try another word, such as server, model or phone.", style = Type.small)
             }
             return@Column
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)) {
             results.forEach { setting ->
-                SettingsRow(sectionIcon(setting.section), setting.title, "${list.sectionTitle(setting.section)} · ${setting.description}") { onOpen(setting.section, setting.key) }
+                SettingsRow(sectionIcon(setting.section), setting.title, listOf(list.sectionTitle(setting.section), setting.description).filter { it.isNotEmpty() }.joinToString(" · ")) { onOpen(setting.section, setting.key) }
             }
         }
     }
@@ -132,13 +144,17 @@ private fun SettingsHome(app: RemoteApp, list: SettingsList, shown: List<Setting
 
 /** The desktop's icon for each section (settings.go). */
 private fun sectionIcon(id: String) = when (id) {
-    "general" -> Icons.sliders
+    "appearance" -> Icons.sliders
+    "window" -> Icons.bell
+    "chats" -> Icons.chats
     "models" -> Icons.plug
     "agent" -> Icons.shield
     "remote" -> Icons.globe
     "tools" -> Icons.puzzle
+    "loopy" -> Icons.sliders
+    "autolinks" -> Icons.bolt
+    "vault" -> Icons.lock
     "updates" -> Icons.arrowTurn
-    "advanced" -> Icons.terminal
     else -> Icons.settings
 }
 
@@ -168,261 +184,214 @@ private fun SettingsSectionPage(app: RemoteApp, section: SettingsSection, settin
         val key = reveal ?: return@LaunchedEffect
         withFrameNanos { } // the page is laid out a frame later, with its places
         withFrameNanos { }
-        anchors.places[key]?.let { scroll.animateScrollTo((it - 12).coerceAtLeast(0)) }
+        anchors.places[key]?.let { scroll.animateScrollTo((it + (anchors.cards[settings.firstOrNull { it.key == key }?.group.orEmpty()] ?: 0) - 12).coerceAtLeast(0)) }
         anchors.glowing = key
         delay(2200)
         if (anchors.glowing == key) anchors.glowing = null
     }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(section.intro, style = Type.small, modifier = Modifier.padding(horizontal = 8.dp))
-        settings.forEachIndexed { i, setting ->
-            // Remote's parts (#443): a heading where a part starts.
-            if (setting.group.isNotEmpty() && setting.group != settings.getOrNull(i - 1)?.group) PartHeading(setting.group)
-            SettingBlock(setting.key, anchors) { SettingContent(app, setting.key, adb) }
+        // A card for each part of the section, as on the desktop.
+        settings.groupBy { it.group }.forEach { (part, inPart) ->
+            if (part.isNotEmpty()) PartHeading(part)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface).onGloballyPositioned { anchors.cards[part] = it.positionInParent().y.toInt() }) {
+                inPart.forEachIndexed { i, setting ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(Palette.borderSoft))
+                    SettingBlock(setting, anchors) { SettingContent(app, setting.key, adb) }
+                }
+            }
         }
         Spacer(Modifier.height(24.dp))
     }
 }
 
-/** The heading of a part of a section's page: Where the agent runs, Devices that control this 1loop, Phone app. */
+/** The heading of a part of a section's page. */
 @Composable
 private fun PartHeading(title: String) {
-    Text(title, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = Palette.muted), modifier = Modifier.padding(start = 8.dp, top = 14.dp))
+    Text(title, style = Type.body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 8.dp, top = 10.dp))
 }
 
 /** Where each setting is in the page, and the one glowing after a search. */
 private class SettingAnchors {
-    val places = mutableMapOf<String, Int>()
+    val cards = mutableMapOf<String, Int>() // by part
+    val places = mutableMapOf<String, Int>() // in their card
     var glowing by mutableStateOf<String?>(null)
 }
 
 @Composable
-private fun SettingBlock(key: String, anchors: SettingAnchors, content: @Composable ColumnScope.() -> Unit) {
+private fun SettingBlock(setting: SettingEntry, anchors: SettingAnchors, content: @Composable ColumnScope.() -> Unit) {
+    val key = setting.key
     val glow by animateColorAsState(if (anchors.glowing == key) Palette.amber.copy(alpha = 0.16f) else Color.Transparent, tween(450), label = "glow")
     Column(
         Modifier.fillMaxWidth().onGloballyPositioned { anchors.places[key] = it.positionInParent().y.toInt() }
-            .background(glow, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        content = content,
-    )
+            .background(glow).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) { CompositionLocalProvider(LocalSetting provides setting) { content() } }
+}
+
+private val LocalSetting = compositionLocalOf<SettingEntry?> { null }
+
+/** The title and explanation of the setting being drawn: the shared list's, the same as on the desktop. */
+@Composable
+internal fun SettingHead(modifier: Modifier = Modifier, title: String? = null, detail: String? = null) {
+    val setting = LocalSetting.current ?: return
+    val says = detail ?: setting.description
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title ?: setting.title, style = Type.body.copy(fontWeight = FontWeight.Medium))
+        if (says.isNotEmpty()) Text(says, style = Type.small)
+    }
+}
+
+/** The setting being drawn as one line, its control at the end, as the desktop's rows. */
+@Composable
+internal fun SettingLine(title: String? = null, detail: String? = null, control: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        SettingHead(Modifier.weight(1f).padding(end = 12.dp), title, detail)
+        control()
+    }
+}
+
+/** A switch that asks the target, and says when it could not. */
+@Composable
+private fun SettingSwitch(app: RemoteApp, on: Boolean, set: suspend (Boolean) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var problem by remember { mutableStateOf<String?>(null) }
+    SettingLine {
+        Toggle(on, enabled = app.connected) { value ->
+            scope.launch {
+                problem = try { set(value); null }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { failure.message ?: "Could not change this setting." }
+            }
+        }
+    }
+    problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
+}
+
+/** What a choice of Tool permissions does, in the desktop's words. */
+private fun permissionText(mode: String) = when (mode) {
+    "yolo" -> "The agent runs commands and edits files without asking you."
+    "auto" -> "Commands that only read run at once, the others in a sandbox."
+    else -> "The agent asks you before each command and each file edit."
 }
 
 /** A setting's title, explanation and controls, by its key in the shared list. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.SettingContent(app: RemoteApp, key: String, adb: LocalAdbState?) {
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     when (key) {
-        "general.target" -> {
-            // The phone links several targets (#380): the menu lists every one's projects.
-            var forgetting by remember { mutableStateOf<Server?>(null) }
-            var unlinking by remember { mutableStateOf<LinkedTarget?>(null) }
-            Text("Linked targets", style = Type.title)
-            Text("Where the agent works: each project runs on its own target. The menu lists the projects of every target linked here; Settings apply to the one open now.", style = Type.small)
-            for (linked in app.linked) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(when (linked.kind) { TargetKind.Phone -> Icons.phone; TargetKind.Desktop -> Icons.computer; TargetKind.Server -> Icons.server }, null, tint = Palette.muted, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    val open = linked.key == app.server?.key
-                    val state = when {
-                        open -> "open now"
-                        app.reaches[linked.key] == Reach.Offline -> offlineMark(linked.kind)
-                        else -> null
-                    }
-                    Text(linked.name + (state?.let { " · $it" } ?: ""), style = Type.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    val paired = app.servers.firstOrNull { it.key == linked.key }
-                    if (paired != null) Pill("Forget") { forgetting = paired } // #428: unpairs this phone there too
-                    else if (!open) Pill("Unlink") { unlinking = linked } // #443: asks first
-                }
-            }
-            Pill("Link a target") { app.linkTarget() }
-            forgetting?.let { ForgetServerDialog(app, it) { forgetting = null } }
-            unlinking?.let { target ->
-                ConfirmDialog("Unlink ${target.name}?", unlinkText(target), "Unlink", { unlinking = null }) { app.unlink(target.key) }
-            }
-            // The paired phones moved to their own setting, phone.pairing (#443).
-            if (app.server?.localPhone == false) ServerInstallSection(app) // Install Chromium / Claude Code (#406)
-            if (app.server?.let { !it.localPhone && !it.desktop } == true && app.maxSubchats != null) SubchatLimitSection(app) // #696
+        "general.theme" -> SettingLine {
+            Choose(ThemeChoice.theme, listOf("dark" to "Dark", "light" to "Light", "system" to "System") + ThemeFiles.themes.map { ThemeFiles.PREFIX + it.id to it.name }) { ThemeChoice.set(context, theme = it) }
         }
-        "phone.pairing" -> ServerDevicesSection(app)
-        "models.connections" -> {
-            Text("Connections", style = Type.title)
-            Text(if (app.server?.localPhone == false) "The services and accounts ${app.server?.name}'s agent takes its models from, kept on the server." else "The services and accounts this phone's agent takes its models from.", style = Type.small)
-            Pill("Accounts and models", onClick = { app.connectionsOpen = true })
+        "general.accent" -> AccentSection()
+        "general.animations" -> SettingLine { Toggle(Motion.enabled, enabled = true) { Motion.set(context, it) } }
+        "general.theme_files" -> ThemeFilesSection()
+        "general.worktree_sort" -> SettingLine {
+            Choose(app.worktreeSort, listOf("recent" to "Latest commit", "name" to "Name", "pull" to "Pull requests first")) { app.chooseWorktreeSort(it) }
         }
+        "general.notifications" -> {
+            var on by remember { mutableStateOf(Notifier.chatsOn(context)) }
+            SettingLine { Toggle(on, enabled = true) { on = it; Notifier.setChats(context, it) } }
+        }
+        "phone.status" -> RunStatusSection()
+        "updates.check" -> UpdatesSection(app)
+        "advanced.crash_reports" -> {
+            var on by remember { mutableStateOf(CrashReports.enabled(context)) }
+            SettingLine { Toggle(on, enabled = true) { on = it; CrashReports.setEnabled(context, it) } }
+        }
+        "models.connections" -> SettingLine { Link("Open") { app.connectionsOpen = true } }
         "models.default_preset" -> DefaultModelsSection(app)
-        "models.context" -> ModelCompactionSection(app)
         "models.auto_resume" -> AutoResumeSection(app)
-        "agent.approval_mode" -> {
-            Text("Tool permissions", style = Type.title)
-            Text("Ask before each command and edit, approve the safe ones on their own (Auto), or run everything (YOLO).", style = Type.small)
-            ApprovalChip(app)
+        "agent.approval_mode" -> SettingLine(detail = permissionText(app.approvalMode)) {
+            Choose(app.approvalMode, listOfNotNull("approval" to "Approval required", "yolo" to "YOLO mode", ("auto" to "Auto mode").takeIf { app.autoMode })) { app.chooseApprovalMode(it) }
         }
         "agent.preferences" -> PreferencesSection(app)
-        "agent.memory" -> app.memoryEnabled?.let { enabled ->
-            var notice by remember { mutableStateOf<String?>(null) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Memory", style = Type.title)
-                    Text("The agent adds what it learns about you to your preferences, each change shown to you for approval. Off: it is not offered the memory tool.", style = Type.small)
-                }
-                Toggle(enabled, enabled = app.connected) { on ->
-                    scope.launch {
-                        try { app.setMemory(on); notice = null }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { notice = failure.message ?: "Could not change memory." }
-                    }
-                }
-            }
-            notice?.let { Text(it, style = Type.small) }
-        }
-        "agent.wrap_up" -> app.wrapUpEnabled?.let { enabled ->
-            var notice by remember { mutableStateOf<String?>(null) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Next-step card", style = Type.title)
-                    Text("At the end of a turn that did work, the agent sums it up in a card and, when the next move is yours, asks with one or two reply buttons. Off: it is not offered the wrap_up tool.", style = Type.small)
-                }
-                Toggle(enabled, enabled = app.connected) { on ->
-                    scope.launch {
-                        try { app.setWrapUp(on); notice = null }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { notice = failure.message ?: "Could not change the next-step card." }
-                    }
-                }
-            }
-            notice?.let { Text(it, style = Type.small) }
-        }
-        "agent.project_memory" -> {
-            Text("Project memory", style = Type.title)
-            Text("Each project's AGENTS.md, read by every agent. Edit it from the project's … menu.", style = Type.small)
-        }
-        "loopy.model" -> {
-            Text("Loopy", style = Type.title)
-            Text("The personal agent you reach from the logo at the top of the menu: where it lives, its model, its summary, memory, accounts and vault.", style = Type.small)
-            Pill("Loopy's settings", enabled = app.connected) { app.settingsOpen = false; app.openLoopy(); app.loopyPage = "settings" }
-        }
+        "agent.memory" -> SettingSwitch(app, app.memoryEnabled == true) { app.setMemory(it) }
+        "server.max_subchats" -> SubchatLimitSection(app)
+        "advanced.hooks" -> HooksSection(app)
+        "agent.wrap_up" -> SettingSwitch(app, app.wrapUpEnabled == true) { app.setWrapUp(it) }
+        "agent.dynamic_compaction" -> SettingSwitch(app, app.dynamicCompaction == true) { app.setDynamicCompaction(it) }
+        "models.context" -> ModelCompactionSection(app)
         "models.naming_model" -> NamingModelSection(app)
-        "general.worktree_sort" -> {
-            Text("Worktree order", style = Type.title)
-            Text("How a project's worktrees are listed, the main one first.", style = Type.small)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((id, label) in listOf("recent" to "Latest commit", "name" to "Name", "pull" to "Pull requests first")) {
-                    Pill(label, primary = app.worktreeSort == id) { app.chooseWorktreeSort(id) }
-                }
-            }
-        }
-        "agent.dynamic_compaction" -> app.dynamicCompaction?.let { enabled ->
-            var notice by remember { mutableStateOf<String?>(null) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Dynamic compaction", style = Type.title)
-                    Text("Compacts at natural breaks in the work, not when nearly full.", style = Type.small)
-                }
-                Toggle(enabled, enabled = app.connected) { on ->
-                    scope.launch {
-                        try { app.setDynamicCompaction(on); notice = null }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { notice = failure.message ?: "Could not change dynamic compaction." }
-                    }
-                }
-            }
-            notice?.let { Text(it, style = Type.small) }
-        }
-        "tools.extensions" -> {
-            Text("Skills, plugins and MCP servers", style = Type.title)
-            Text("Skills and plugins from GitHub, and the MCP servers the agent uses.", style = Type.small)
-            Pill("Open extensions", enabled = app.connected) { app.extensionsOpen = true }
-        }
-        "tools.github" -> GitHubConnectorSection(app)
-        "tools.git_servers" -> GitServersSection(app)
-        "general.usage" -> {
-            Text("Usage & spend", style = Type.title)
-            Text("Where the tokens and the money went, by model, connection, project, branch and chat.", style = Type.small)
-            Pill("Open usage", enabled = app.connected) { app.usageOpen = true }
-        }
+        "tools.extensions" -> SettingLine { Link("Open") { app.extensionsOpen = true } }
+        "tools.github" -> SettingLine { Link("Open") { app.settingsPage = GITHUB_PAGE } }
+        "tools.git_servers" -> SettingLine { Link("Open") { app.settingsPage = GIT_SERVERS_PAGE } }
+        "server.installs" -> ServerInstallSection(app)
         "tools.browser_data" -> BrowserDataSection(app)
-        "tools.linux" -> {
-            Text("Linux", style = Type.title)
-            Text("The Debian the local agent works in: storage, packages, a terminal and a reset.", style = Type.small)
-            Pill("Manage Linux", icon = Icons.terminal) { app.linuxOpen = true }
-        }
-        "general.theme" -> ThemeSection()
-        "general.accent" -> AccentSection()
-        "phone.status" -> RunStatusSection()
-        "general.notifications" -> {
-            val context = LocalContext.current
-            var on by remember { mutableStateOf(Notifier.chatsOn(context)) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Notifications", style = Type.title)
-                    Text("A notification when a chat finishes or waits for you while 1loop is in the background. Never while it is on screen. New versions, devices asking to pair and the status of a running model are not concerned.", style = Type.small)
-                }
-                Toggle(on, enabled = true) { on = it; Notifier.setChats(context, it) }
-            }
-        }
-        "general.animations" -> {
-            val context = LocalContext.current
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Animations", style = Type.title)
-                    Text("Short animations as you tap, as menus open, as messages arrive and the chats change. Off, every change shows at once. They are off too while the system's Remove animations is on.", style = Type.small)
-                }
-                Toggle(Motion.enabled, enabled = true) { Motion.set(context, it) }
-            }
-        }
-        "phone.adb" -> if (adb != null) {
-            Text("Phone access", style = Type.title)
-            LocalAdbSection(adb, app::setAdbAllowed, app.local::openShizuku, manualApproval = app.approvalMode == "approval")
-        }
-        "phone.work_profile" -> if (adb != null) WorkProfileSection(app.local, adb)
-        "phone.background" -> BackgroundExecutionSection(adb?.installed == true)
+        "tools.linux" -> SettingLine { Link("Open") { app.linuxOpen = true } }
+        "general.target" -> TargetsSection(app)
+        "phone.pairing" -> ServerDevicesSection(app)
         "phone.sharing" -> {
             LaunchedEffect(Unit) { runCatching { app.refreshSharing() } }
             SharingSection(app)
         }
-        "updates.check" -> UpdatesSection(app)
-        "advanced.hooks" -> HooksSection(app)
-        "advanced.crash_reports" -> CrashReportsSection()
+        "phone.adb" -> if (adb != null) LocalAdbSection(adb, app::setAdbAllowed, app.local::openShizuku, manualApproval = app.approvalMode == "approval")
+        "phone.work_profile" -> if (adb != null) WorkProfileSection(app.local, adb)
+        "phone.background" -> BackgroundExecutionSection(adb?.installed == true)
     }
 }
 
-// Your preferences: added to 1loop's base instructions on this target.
+/** The computers, servers and phones linked here (#380): the menu lists every one's projects. */
+@Composable
+private fun TargetsSection(app: RemoteApp) {
+    var forgetting by remember { mutableStateOf<Server?>(null) }
+    var unlinking by remember { mutableStateOf<LinkedTarget?>(null) }
+    SettingLine { Link("Add…") { app.linkTarget() } }
+    for (linked in app.linked) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(when (linked.kind) { TargetKind.Phone -> Icons.phone; TargetKind.Desktop -> Icons.computer; TargetKind.Server -> Icons.server }, null, tint = Palette.muted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            val open = linked.key == app.server?.key
+            val state = when {
+                open -> "open now"
+                app.reaches[linked.key] == Reach.Offline -> offlineMark(linked.kind)
+                else -> null
+            }
+            Text(linked.name + (state?.let { " · $it" } ?: ""), style = Type.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            val paired = app.servers.firstOrNull { it.key == linked.key }
+            if (paired != null) Link("Forget") { forgetting = paired } // #428: unpairs this phone there too
+            else if (!open) Link("Unlink") { unlinking = linked } // #443: asks first
+        }
+    }
+    forgetting?.let { ForgetServerDialog(app, it) { forgetting = null } }
+    unlinking?.let { target ->
+        ConfirmDialog("Unlink ${target.name}?", unlinkText(target), "Unlink", { unlinking = null }) { app.unlink(target.key) }
+    }
+}
+
+// Your instructions: added to 1loop's base instructions on this target.
 @Composable
 private fun PreferencesSection(app: RemoteApp) {
     val scope = rememberCoroutineScope()
     var preferences by remember(app.server) { mutableStateOf(app.userPreferences) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    Text("Your preferences", style = Type.title)
-    Text("Added to 1loop's base instructions. They never replace its system prompt or tool rules. They apply to subsequent turns on this execution target.", style = Type.small)
+    SettingHead()
     if (app.preferencesEditable) {
         BasicTextField(
             preferences, { if (it.length <= 65536) { preferences = it; notice = null } },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp).background(Palette.surface, RoundedCornerShape(12.dp))
+            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp).background(Palette.code, RoundedCornerShape(12.dp))
                 .border(1.dp, Palette.borderSoft, RoundedCornerShape(12.dp)).padding(14.dp),
             textStyle = Type.body, minLines = 8,
             decorationBox = { inner ->
                 Box { if (preferences.isEmpty()) Text("Language, tone, coding conventions, level of detail…", style = Type.small); inner() }
             },
         )
-        Pill(if (saving) "Saving…" else "Save preferences", primary = true, enabled = app.connected && !saving) {
+        if (saving || preferences != app.userPreferences) Pill(if (saving) "Saving…" else "Save", primary = true, enabled = app.connected && !saving) {
             saving = true
             scope.launch {
                 try { app.savePreferences(preferences); notice = "Saved" }
                 catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { notice = failure.message ?: "Could not save preferences." }
+                catch (failure: Exception) { notice = failure.message ?: "Could not save your instructions." }
                 finally { saving = false }
             }
         }
-    } else Text("Update the connected desktop or server to edit preferences here.", style = Type.small)
+    } else Text("Update the connected desktop or server to edit them here.", style = Type.small)
     notice?.let { Text(it, style = Type.small) }
 }
 
-// The theme: dark (1loop's own), light, or Android's dark theme as it changes.
-@OptIn(ExperimentalLayoutApi::class)
+// The user's own themes: a file added, or the one in use removed.
 @Composable
-private fun ThemeSection() {
+private fun ThemeFilesSection() {
     val context = LocalContext.current
     var notice by remember { mutableStateOf<String?>(null) }
     // A theme file from the phone's files: its .toml, or the .zip it was shared as (#704).
@@ -438,21 +407,13 @@ private fun ThemeSection() {
             "$name: ${failure.message ?: "this theme can't be read."}"
         }
     }
-    Text("Theme", style = Type.title)
-    Text("Dark is 1loop's own look. System follows the phone's dark theme, and changes with it. A theme file brings its colours and accents; its shader or picture, fonts, blur and roundness are the desktop's.", style = Type.small)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((id, label) in listOf("dark" to "Dark", "light" to "Light", "system" to "System") + ThemeFiles.themes.map { ThemeFiles.PREFIX + it.id to it.name }) {
-            Pill(label, primary = ThemeChoice.theme == id) { ThemeChoice.set(context, theme = id) }
+    val chosen = ThemeChoice.theme.takeIf { it.startsWith(ThemeFiles.PREFIX) }
+    SettingLine {
+        if (chosen != null) Link("Remove") {
+            ThemeChoice.set(context, theme = "dark")
+            ThemeFiles.remove(context, chosen.removePrefix(ThemeFiles.PREFIX))
         }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Pill("Add a theme file", icon = Icons.plus) { pick.launch(arrayOf("*/*")) }
-        ThemeChoice.theme.takeIf { it.startsWith(ThemeFiles.PREFIX) }?.let { chosen ->
-            Pill("Remove") {
-                ThemeChoice.set(context, theme = "dark")
-                ThemeFiles.remove(context, chosen.removePrefix(ThemeFiles.PREFIX))
-            }
-        }
+        Link("Add…") { pick.launch(arrayOf("*/*")) }
     }
     notice?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
 }
@@ -463,8 +424,7 @@ private fun ThemeSection() {
 private fun AccentSection() {
     val context = LocalContext.current
     var custom by remember { mutableStateOf(if (ThemeChoice.accentSetting == "custom") ThemeChoice.accent else "") }
-    Text("Accent colour", style = Type.title)
-    Text("Buttons, links and highlights. On the light theme it is darkened until it reads on white.", style = Type.small)
+    SettingHead()
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // A theme file's accents replace the presets, as on the desktop.
         val own = ThemeChoice.themeAccents
@@ -500,7 +460,6 @@ private fun Swatch(color: Color, label: String, selected: Boolean, onClick: () -
 
 // While a model runs and 1loop is not on screen: the floating badge (it needs
 // "Display over other apps"), the Live Update in the status bar, or nothing.
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RunStatusSection() {
     val context = LocalContext.current
@@ -513,39 +472,27 @@ private fun RunStatusSection() {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    Text("While a model runs", style = Type.title)
-    Text("Shows what the agent does over your other apps, with a button to stop it. It stays small and never covers the screen.", style = Type.small)
-    // Wraps: the three choices are wider than a phone.
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (option in StatusStyle.entries) {
-            Pill(option.title, primary = style == option) { style = option; AgentStatus.setStyle(context, option) }
-        }
-    }
-    // Always there: to allow it, or to take it back.
-    Text(
-        if (overlay) "Display over other apps: allowed." else "Display over other apps: not allowed.",
-        style = Type.body,
-    )
+    SettingLine { Choose(style.key, StatusStyle.entries.map { it.key to it.title }) { key -> style = StatusStyle.entries.first { it.key == key }; AgentStatus.setStyle(context, style) } }
     if (style == StatusStyle.Badge && !overlay) {
-        Text("The badge needs it. Until you allow it, the status shows in the status bar instead.", style = Type.small)
-    }
-    Pill(if (overlay) "Display over other apps settings" else "Allow display over other apps", primary = style == StatusStyle.Badge && !overlay) {
-        runCatching {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()))
+        Text("Android must allow the badge over other apps. Until then, the status shows in the status bar.", style = Type.small)
+        Pill("Allow", primary = true) {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()))
+            }
         }
     }
     // The Live Update (status bar chip, Samsung's Now Bar): Android 16 promotes it, but the
     // user decides per app, and Samsung shows it in the Now Bar only once "Live notifications"
     // is on for 1loop, in its notification settings, where this page leads on One UI.
-    if (Build.VERSION.SDK_INT >= 36 && style != StatusStyle.Off) {
+    if (Build.VERSION.SDK_INT >= 36 && style == StatusStyle.LiveUpdate) {
         Text(
             if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
                 // One UI lists only its own and partner apps there: the rest needs this option.
-                "Live Update in the status bar and the Now Bar: on Samsung, turn on Developer options → Live notifications for all apps, and keep 1loop's notifications allowed on the lock screen."
-            } else "Live Update in the status bar: in 1loop's notification settings, allow live notifications.",
+                "On Samsung, turn on Developer options → Live notifications for all apps, and allow 1loop's notifications on the lock screen."
+            } else "Allow live notifications in 1loop's notification settings.",
             style = Type.small,
         )
-        Pill("Live notifications settings") {
+        Pill("Notification settings") {
             runCatching {
                 context.startActivity(
                     Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
@@ -571,16 +518,27 @@ private fun AutoResumeSection(app: RemoteApp) {
     var search by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    Text("Automatic resumption", style = Type.title)
-    Text("When a rate limit interrupts a conversation, 1loop tries these options in order, for every conversation. Stop cancels a wait. Changes apply to the next run.", style = Type.small)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Enabled", style = Type.body, modifier = Modifier.weight(1f))
-        Toggle(enabled, enabled = app.connected) { enabled = it }
+    var editing by remember(app.server) { mutableStateOf(false) }
+    fun save(on: Boolean) {
+        if (on && steps.isEmpty()) { editing = true; notice = "Choose what to do first."; return }
+        saving = true
+        val policy = JSONObject().put("enabled", on).put("steps", org.json.JSONArray(steps.toList()))
+        scope.launch {
+            try { app.saveAutoResume(policy); enabled = on; notice = null; editing = false }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { notice = failure.message ?: "Could not save it." }
+            finally { saving = false }
+        }
     }
+    SettingLine {
+        Link("Set up…") { editing = !editing }
+        Toggle(enabled, enabled = app.connected && !saving) { save(it) }
+    }
+    if (!editing) { notice?.let { Text(it, style = Type.small) }; return }
     steps.forEachIndexed { index, step ->
         val action = step.optString("action")
         val choice = app.models.firstOrNull { it.account == step.optString("connectionId") && it.id == step.optString("model") }
-        Column(Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(10.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().background(Palette.raised, RoundedCornerShape(10.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${index + 1}. " + if (action == "wait") "Wait for the limit to reset" else choice?.name ?: step.optString("model"), style = Type.body)
             if (action == "switch") {
                 if (choice != null && choice.efforts.isNotEmpty()) {
@@ -610,10 +568,10 @@ private fun AutoResumeSection(app: RemoteApp) {
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Pill("Add wait", enabled = steps.size < 16) { steps.add(JSONObject().put("action", "wait")) }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pill("Wait for the reset", enabled = steps.size < 16) { steps.add(JSONObject().put("action", "wait")) }
         Box {
-            Pill("Add model", enabled = steps.size < 16 && app.models.any { it.id.isNotEmpty() }) { expanded = true }
+            Pill("Switch to a model", enabled = steps.size < 16 && app.models.any { it.id.isNotEmpty() }) { expanded = true }
             if (expanded) GlassMenuOpen()
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = Color.Transparent, modifier = Modifier.glassMenu(Palette.popover), border = GlassEdge, shape = GlassMenuShape) {
                 Field(search, { search = it }, "Search models…", androidx.compose.ui.text.input.KeyboardType.Text, Modifier.width(260.dp))
@@ -626,18 +584,7 @@ private fun AutoResumeSection(app: RemoteApp) {
             }
         }
     }
-    Pill(if (saving) "Saving…" else "Save resumption", primary = true, enabled = app.connected && !saving) {
-        if (enabled && steps.isEmpty()) { notice = "Add at least one option." } else {
-            saving = true
-            val policy = JSONObject().put("enabled", enabled).put("steps", org.json.JSONArray(steps.toList()))
-            scope.launch {
-                try { app.saveAutoResume(policy); notice = "Saved" }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { notice = failure.message ?: "Could not save resumption settings." }
-                finally { saving = false }
-            }
-        }
-    }
+    Pill(if (saving) "Saving…" else "Save", primary = true, enabled = app.connected && !saving) { save(true) }
     notice?.let { Text(it, style = Type.small) }
 }
 
@@ -650,8 +597,7 @@ private fun ModelCompactionSection(app: RemoteApp) {
     var notice by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val model = app.models.firstOrNull { it.label == selected } ?: app.chatModel
-    Text("Model context", style = Type.title)
-    Text("When 1loop compacts a conversation, for each model: choose a model, then its target in tokens.", style = Type.small)
+    SettingHead()
     Box {
         Pill(model?.name ?: "Choose a model", enabled = app.models.isNotEmpty()) { expanded = true }
         if (expanded) GlassMenuOpen()
@@ -672,7 +618,7 @@ private fun ModelCompactionSection(app: RemoteApp) {
         val placeholder = if (model.compactDefault > 0) "Default · " + "%,d".format(java.util.Locale.US, model.compactDefault) else "Default · the model's window"
         Field(value, { value = it; notice = null }, placeholder, KeyboardType.Number)
         Text(model.compactHelp.ifEmpty { "Optional, for this model only. Leave it empty for the default." }, style = Type.small)
-        Pill(if (saving) "Saving…" else "Save context target", enabled = app.connected && !saving) {
+        Pill(if (saving) "Saving…" else "Save", enabled = app.connected && !saving) {
             val limit = value.trim().toIntOrNull()
             if (value.isNotBlank() && (limit == null || limit !in 1..1000000)) {
                 notice = "Enter 1–1,000,000 tokens or leave the field empty."
@@ -681,7 +627,7 @@ private fun ModelCompactionSection(app: RemoteApp) {
                 scope.launch {
                     try { app.setModelCompaction(model.label, limit ?: 0); notice = "Saved" }
                     catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { notice = failure.message ?: "Could not save the context target." }
+                    catch (failure: Exception) { notice = failure.message ?: "Could not save it." }
                     finally { saving = false }
                 }
             }
@@ -700,13 +646,7 @@ private fun BrowserDataSection(app: RemoteApp) {
     var asking by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember(app.server) { mutableStateOf<String?>(null) }
-    Text("Browsing data", style = Type.title)
-    Text(
-        if (app.server?.localPhone == true) "The agent's browser on this phone keeps its cookies and logins, cache and site data. Clear erases all of it."
-        else "The agent's browser on ${app.server?.name ?: "the computer"} keeps its cookies and logins, cache, site data and history. Clear erases all of it.",
-        style = Type.small,
-    )
-    Pill(if (busy) "Clearing…" else "Clear browsing data", enabled = app.connected && !busy) { asking = true }
+    SettingLine { if (busy) Text("Clearing…", style = Type.small) else Link("Clear…") { asking = app.connected } }
     status?.let { Text(it, style = Type.small.copy(color = if (it.startsWith("Cleared")) Palette.added else Palette.danger)) }
     if (asking) GlassBackdrop()
     if (asking) AlertDialog(
@@ -738,11 +678,10 @@ private fun HooksSection(app: RemoteApp) {
     var hooks by remember(app.server) { mutableStateOf<String?>(null) }
     var status by remember(app.server) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    Text("Hook commands", style = Type.title)
-    Text("Commands run before or after the agent's tools (PreToolUse, PostToolUse), when you send a message (UserPromptSubmit) or when it stops (Stop). Exit code 2 from a PreToolUse blocks the tool.", style = Type.small)
     val text = hooks
-    if (text == null) {
-        Pill(if (busy) "Loading…" else "Edit hooks", enabled = app.connected && !busy) {
+    SettingLine {
+        if (text == null) Link(if (busy) "Loading…" else "Edit") {
+            if (busy || !app.connected) return@Link
             busy = true
             scope.launch {
                 try { hooks = app.loadHooks(); status = null }
@@ -751,7 +690,8 @@ private fun HooksSection(app: RemoteApp) {
                 finally { busy = false }
             }
         }
-    } else {
+    }
+    if (text != null) {
         BasicTextField(
             text, { hooks = it; status = null },
             modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp).background(Palette.code, RoundedCornerShape(12.dp))
@@ -759,7 +699,7 @@ private fun HooksSection(app: RemoteApp) {
             textStyle = Type.mono, minLines = 10,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill(if (busy) "Saving…" else "Save hooks", primary = true, enabled = app.connected && !busy) {
+            Pill(if (busy) "Saving…" else "Save", primary = true, enabled = app.connected && !busy) {
                 busy = true
                 scope.launch {
                     try { app.saveHooks(text); status = "Saved" }
@@ -808,33 +748,15 @@ private fun BackgroundExecutionSection(shizukuInstalled: Boolean) {
         }
     }
 
-    Text("Background execution", style = Type.title)
-    Text(
-        if (exempt) {
-            "1loop is exempt from Android battery optimization."
-        } else {
-            "Android battery optimization is enabled for 1loop."
-        },
-        style = Type.body,
-    )
-    if (!exempt) Text(
-        "For long Local phone tasks, open 1loop's battery settings and choose Unrestricted, " +
-            "or exclude 1loop from battery optimization. This can increase battery use. " +
-            "Android and the phone manufacturer may still stop background work.",
-        style = Type.small,
-    )
-    // Both buttons lead to granting the exemption: once it is granted, neither shows.
+    SettingHead(detail = if (exempt) "Allowed: Android lets 1loop work in the background." else null)
     if (!exempt) {
-        Pill("1loop battery settings") {
+        Pill("Allow…") {
             open(
                 Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:${context.packageName}"),
                 ),
             )
-        }
-        Pill("Battery optimization list") {
-            open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
 
@@ -854,8 +776,7 @@ private fun BackgroundExecutionSection(shizukuInstalled: Boolean) {
 
     if (shizukuInstalled) {
         Text(
-            "If Phone Use disconnects in the background, also allow Shizuku to run in the background " +
-                "in its battery settings. Shizuku still needs to be started again after a phone reboot.",
+            "Allow Shizuku too, or the agent loses this phone in the background.",
             style = Type.small,
         )
         Pill("Shizuku battery settings") {
@@ -870,8 +791,7 @@ private fun BackgroundExecutionSection(shizukuInstalled: Boolean) {
 
     if (powerSaving) {
         Text(
-            "System power saving is on. It can limit background work even with app exceptions. " +
-                "1loop does not change this phone-wide setting.",
+            "Power saving is on: Android may still limit 1loop.",
             style = Type.small,
         )
     }
@@ -880,14 +800,14 @@ private fun BackgroundExecutionSection(shizukuInstalled: Boolean) {
     }
 }
 
-// Settings → Updates: this app's version and the release page's, the update
+// Settings → About & updates: this app's version and the release page's, the update
 // of the app, and of the server it is connected to (Updates.kt).
 @Composable
 private fun UpdatesSection(app: RemoteApp) {
     val scope = rememberCoroutineScope()
     var serverStatus by remember(app.server) { mutableStateOf<String?>(null) }
     var serverBusy by remember { mutableStateOf(false) }
-    Text("1loop updates", style = Type.title)
+    SettingHead()
     UpdateActions(app)
     app.serverUpdate?.let { status ->
         val name = app.server?.name ?: "The server"
@@ -924,7 +844,6 @@ fun UpdateActions(app: RemoteApp) {
         style = Type.body,
     )
     if (updates.available && latest != null && latest.notes.isNotBlank()) Markdown(latest.notes)
-    Text("1loop checks its release page every six hours and notifies you of a new version. Updating keeps your chats and settings: Android's installer replaces this version after you confirm.", style = Type.small)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Pill(if (checking) "Checking…" else "Check now", enabled = !checking && !updates.busy) {
             checking = true
@@ -953,8 +872,17 @@ fun UpdateDialog(app: RemoteApp, onDismiss: () -> Unit) {
     )
 }
 
-/** The model that names new chats (#695), as the desktop's Chat naming model: none, or one of the target's models. */
-@OptIn(ExperimentalLayoutApi::class)
+private fun namingModelId(account: String, model: String) = "$account\u0000$model"
+
+/** What can name new chats: none, the target's models, and the chosen one by its name when the target no longer offers it. */
+internal fun namingModelOptions(models: List<ModelOption>, chosen: String): List<Pair<String, String>> {
+    val options = listOf("" to "None") + models.filter { it.id.isNotEmpty() }
+        .map { namingModelId(it.account, it.id) to it.name + it.detail.takeIf(String::isNotEmpty)?.let { detail -> " · $detail" }.orEmpty() }
+    if (options.any { it.first == chosen }) return options
+    return options + (chosen to "${chosen.substringAfter('\u0000')} (unavailable)")
+}
+
+/** The model that names new chats (#695), as the desktop's: none, or one of the target's models. */
 @Composable
 private fun NamingModelSection(app: RemoteApp) {
     val scope = rememberCoroutineScope()
@@ -965,15 +893,10 @@ private fun NamingModelSection(app: RemoteApp) {
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { notice = failure.message ?: "Could not change the naming model." }
     }
-    Text("Chat naming model", style = Type.title)
-    Text("A model that names new chats. None: a chat takes the first words of its message.", style = Type.small)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Pill("None", primary = current == null, enabled = app.connected) { choose(null) }
-        for (model in app.models.filter { it.id.isNotEmpty() }) {
-            val chosen = current != null && current.optString("connectionId") == model.account && current.optString("model") == model.id
-            Pill(model.name + model.detail.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(), primary = chosen, enabled = app.connected) {
-                choose(JSONObject().put("connectionId", model.account).put("model", model.id))
-            }
+    val chosen = current?.let { namingModelId(it.optString("connectionId"), it.optString("model")) }.orEmpty()
+    SettingLine {
+        Choose(chosen, namingModelOptions(app.models, chosen)) { picked ->
+            choose(if (picked.isEmpty()) null else JSONObject().put("connectionId", picked.substringBefore('\u0000')).put("model", picked.substringAfter('\u0000')))
         }
     }
     if (current != null && app.models.none { it.account == current.optString("connectionId") && it.id == current.optString("model") }) {
@@ -983,22 +906,16 @@ private fun NamingModelSection(app: RemoteApp) {
 }
 
 /** A headless server's subchats at once (#696), as on the desktop's Servers page: more wait in a queue. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubchatLimitSection(app: RemoteApp) {
     val scope = rememberCoroutineScope()
     var notice by remember { mutableStateOf<String?>(null) }
-    Text("Subchats at once", style = Type.title)
-    Text("Extra subchats wait in a queue when this limit is reached or memory is low.", style = Type.small)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (count in 0..8) { // agent.MaxSubchatsSettingLimit
-            val label = if (count == 0) "Auto (${app.defaultMaxSubchats.takeIf { it > 0 } ?: 4})" else "$count"
-            Pill(label, primary = app.maxSubchats == count, enabled = app.connected) {
-                scope.launch {
-                    try { app.setMaxSubchats(count); notice = null }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { notice = failure.message ?: "Could not change the limit." }
-                }
+    SettingLine {
+        Choose("${app.maxSubchats ?: 0}", (0..8).map { "$it" to if (it == 0) "Auto (${app.defaultMaxSubchats.takeIf { auto -> auto > 0 } ?: 4})" else "$it" }) { count -> // agent.MaxSubchatsSettingLimit
+            scope.launch {
+                try { app.setMaxSubchats(count.toInt()); notice = null }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { notice = failure.message ?: "Could not change the limit." }
             }
         }
     }

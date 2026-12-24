@@ -50,7 +50,7 @@ func (remote *remoteDesktop) connectionSettings(head serverHead) fyne.CanvasObje
 	})
 	add.Hide()
 	page := container.NewVBox(head(container.NewCenter(add)),
-		padded(0, 10, 2, 0, plainFlow("Their models are offered. Keys stay on the server.", 13, colMuted)),
+		padded(0, 10, 2, 0, plainFlow("API keys stay on the server.", 13, colMuted)),
 		content)
 	go func() {
 		ctx, cancel := context.WithTimeout(remote.ctx, 20*time.Second)
@@ -88,14 +88,14 @@ func (remote *remoteDesktop) connectionList(connections []serverConnection) fyne
 		})
 		edit := newRow("Edit", iconChevronRight, styleChip, func() { remote.connectionEditor(row) })
 		edit.iconAfter = true
-		rows = append(rows, settingRow(row.Connection.Name, connectionDetail(row), container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
+		rows = append(rows, settingRow(row.Connection.Name, detailBeside(row.Connection.Name, connectionDetail(row)), container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(enabled), edit)))
 	}
 	if len(rows) == 0 {
 		rows = append(rows, settingRow("No connection yet", "Add one to get started.", nil))
 	}
 	box := container.NewVBox(card(rows...))
 	if remote.defaultPresets && len(remote.accounts) > 0 {
-		box.Add(sectionTitle("Default presets"))
+		box.Add(sectionTitle("Default model presets"))
 		for _, row := range remote.presetRows() {
 			box.Add(row)
 		}
@@ -137,7 +137,7 @@ func (remote *remoteDesktop) saveConnection(body map[string]any, done func(error
 			if err != nil {
 				remote.parent.notice("Connections", err.Error())
 			}
-			remote.parent.prefs.show(remote.settingsPage("Connections"))
+			remote.parent.prefs.show(remote.settingsPage(pageModels))
 		})
 	}()
 }
@@ -322,7 +322,7 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 		title = "New connection"
 	}
 	page := container.NewVBox(
-		settings.pageTitle(title, "Connections", nil),
+		settings.pageTitle(title, pageModels, nil),
 		card(
 			settingRow("Name", "As it appears in the settings.", sized(340, name)),
 			settingRow("Type", "", sized(340, typePicker.row)),

@@ -2,10 +2,10 @@
 
 package settings
 
-// The keyboard shortcuts of the desktop: one setting each, on the General
-// section's "Keyboard shortcuts" page, so the page, the search and the
-// model's settings tool all know them. A value is a key with its modifiers
-// in internal/keys' names ("Ctrl+Shift+F"), or "off" for none.
+// The keyboard shortcuts of the desktop: one setting each, in a section of
+// their own, so the page, the search and the model's settings tool all know
+// them. A value is a key with its modifiers in internal/keys' names
+// ("Ctrl+Shift+F"), or "off" for none.
 
 import (
 	"fmt"
@@ -15,7 +15,7 @@ import (
 	"1loop/internal/keys"
 )
 
-// ShortcutsPage is the desktop page that lists the shortcuts.
+// ShortcutsPage is the desktop section that lists the shortcuts.
 const ShortcutsPage = "Keyboard shortcuts"
 
 // ShortcutOff is the value of a shortcut with no key.
@@ -49,7 +49,7 @@ const (
 )
 
 func shortcut(key, title, chord, description string, words ...string) Setting {
-	return Setting{Key: key, Section: General, Page: ShortcutsPage, Title: title, Description: description, Where: OnDesktop, Kind: Shortcut, Default: chord,
+	return Setting{Key: key, Section: Keyboard, Title: title, Description: description, Where: OnDesktop, Kind: Shortcut, Default: chord,
 		Keywords: append([]string{"shortcut", "keyboard", "hotkey", "keybinding", "keybind", "key"}, words...)}
 }
 

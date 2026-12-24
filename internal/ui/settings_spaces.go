@@ -3,8 +3,8 @@
 package ui
 
 // The settings of the two spaces, 1loop and Loopy, in one place: the
-// sidebar lists 1loop's sections under "1loop" and Loopy's pages under
-// "Loopy". The logo at the top says, and switches, which space's settings
+// sidebar lists 1loop's sections under "App" and "Agent", and Loopy's pages
+// under "Loopy". The logo at the top says, and switches, which space's settings
 // are shown, the header says it too ("Settings · Loopy"), and closing goes
 // back to the space the settings were opened from. Before, Loopy's settings
 // were a sub-page of Agent & approvals with tabs of their own, opening them
@@ -13,23 +13,11 @@ package ui
 
 import (
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 )
 
-// settingsGroup is the heading of a space's pages in the settings' sidebar:
-// the space's icon and name.
-func settingsGroup(loopySpace bool) fyne.CanvasObject {
-	name := "1loop"
-	if loopySpace {
-		name = "Loopy"
-	}
-	icon := canvas.NewImageFromResource(spaceIcon(loopySpace))
-	icon.SetMinSize(fyne.NewSquareSize(16))
-	label := textLine(name, 12.5, colMuted)
-	label.TextStyle = fyne.TextStyle{Bold: true}
-	return padded(12, 4, 10, 0, container.New(layout.NewCustomPaddedHBoxLayout(7), container.NewCenter(icon), container.NewCenter(label)))
+// settingsHead is a heading of the settings' sidebar: App, Agent, Loopy.
+func settingsHead(name string) fyne.CanvasObject {
+	return padded(14, 6, 12, 0, textLine(name, 13, colFaint))
 }
 
 // loopyShown tells whether the page shown is one of Loopy's.
@@ -97,5 +85,5 @@ func (view *settingsView) lastOneloop() string {
 	if view.oneloopPage != "" {
 		return view.oneloopPage
 	}
-	return "General"
+	return firstPage()
 }

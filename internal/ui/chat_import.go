@@ -2,7 +2,7 @@
 
 package ui
 
-// Import from Claude Code and Codex (Settings → General): their sessions on
+// Import from Claude Code and Codex (Settings → Chats): their sessions on
 // this computer, grouped by the folder they worked in, copied into 1loop as
 // chats of that folder's project. A whole project or single chats can be
 // chosen; a chat imported once is marked and not imported twice.
@@ -23,12 +23,6 @@ import (
 
 	"1loop/internal/agent"
 )
-
-func (ui *desktopUI) importRow() fyne.CanvasObject {
-	return settingRow("Claude Code and Codex chats",
-		"Copies your Claude Code and Codex chats into 1loop.",
-		newRow("Import…", nil, styleOutline, ui.importChats))
-}
 
 // importedChatID is the 1loop chat a session becomes: always the same, so
 // a second import finds it.
@@ -79,7 +73,7 @@ func (ui *desktopUI) importChats() {
 	importButton := newRow("Import", nil, stylePrimary, nil)
 	importButton.disabled = true
 	page := container.NewVBox(
-		settings.pageTitle("Import chats", "General", nil),
+		settings.pageTitle("Import chats", pageChats, nil),
 		note("Chats on this computer, by project. Pick whole projects or chats."),
 		list,
 	)

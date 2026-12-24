@@ -369,7 +369,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         val latest = status.optString("latest")
         if (status.optBoolean("available") && prefs.getString("server-update:${target.key}", null) != latest) {
             prefs.edit { putString("server-update:${target.key}", latest) }
-            notifier.show("server-update", "${target.name} can update to $latest", "Open 1loop → Settings → Updates to update the server.")
+            notifier.show("server-update", "${target.name} can update to $latest", "Open 1loop → Settings → About & updates to update the server.")
         }
     }
 
@@ -544,6 +544,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var namingModel by mutableStateOf<JSONObject?>(null)
     /** A server's subchats at once: 0 automatic (defaultMaxSubchats); null when the target has no such setting (#696). */
     var maxSubchats by mutableStateOf<Int?>(null)
+    var serverInstalls by mutableStateOf(false) // Chromium or Claude Code can be installed on the server (ServerInstall.kt)
     var defaultMaxSubchats by mutableStateOf(0)
     /** Dynamic compaction on the target; null for one too old to say (#705). */
     var dynamicCompaction by mutableStateOf<Boolean?>(null)
@@ -575,9 +576,10 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var settingsOpen by mutableStateOf(false)
     var settingsReveal by mutableStateOf<String?>(null) // the setting a search opened Settings on (its key)
     var settingsSection by mutableStateOf<String?>(null) // the section open in Settings (its id): kept while Extensions or Linux covers it
-    var extensionsOpen by mutableStateOf(false) // Settings → Extensions (Extensions.kt)
+    var settingsPage by mutableStateOf<String?>(null) // GitHub or Git servers, over the section open in Settings
+    var extensionsOpen by mutableStateOf(false) // Settings → Tools → Extensions (Extensions.kt)
     var linuxOpen by mutableStateOf(false) // Settings → Linux (LinuxScreen.kt)
-    var usageOpen by mutableStateOf(false) // Settings → Usage (Usage.kt)
+    var usageOpen by mutableStateOf(false) // the menu's Usage (Usage.kt)
     // Its work outlives the screen: a reset stops the agent, which leaves the chat screen.
     var linuxBusy by mutableStateOf<String?>(null)
     var linuxNotice by mutableStateOf<Pair<String, Boolean>?>(null) // text, failed
@@ -952,6 +954,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         settingsOpen = false
         settingsSection = null
         settingsReveal = null
+        settingsPage = null
         searchOpen = false
         extensionsOpen = false
         linuxOpen = false
@@ -990,6 +993,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         wrapUpEnabled = null
         namingModel = null
         maxSubchats = null
+        serverInstalls = false
         dynamicCompaction = null
         userPreferences = ""
         running.clear()
@@ -1098,6 +1102,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             worktrees = stringMap(state.optJSONObject("worktrees"))
             machines = parseMachines(state.optJSONArray("machines"))
             projectMachines = stringMap(state.optJSONObject("projectMachines"))
+            serverInstalls = serverLacksPrograms(state)
             workspace = state.optString("workspace")
             projectManagement = state.optBoolean("projectManagement")
             projectActions = state.optBoolean("projectActions")
@@ -2055,7 +2060,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var loopyOpen by mutableStateOf(prefs.getBoolean("loopyOpen", false))
         private set
     var loopyPage by mutableStateOf<String?>(null) // "memory", "files", "settings", "routine:<id>"
-    var loopyTab by mutableStateOf("General") // of its settings
+    var loopyTab by mutableStateOf(LOOPY_MAIN) // of its settings
     var loopyShow by mutableStateOf<String?>(null) // the message to bring on screen
     var loopyDraft by mutableStateOf<String?>(null) // a text shared to Loopy
     var loopySpeak by mutableStateOf(false) // asked aloud: answered aloud
@@ -2070,6 +2075,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** Loopy's space: on the target it lives on, opened first when it is another one. */
     fun openLoopy(show: String? = null) {
+        loopyFromSettings = false
         showLoopy(true)
         loopyPage = null
         loopyShow = show
@@ -2079,6 +2085,26 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     fun closeLoopy() = showLoopy(false)
+
+    /** Settings opened one of Loopy's sections: its page opens, and closing it comes back to Settings. */
+    var loopyFromSettings by mutableStateOf(false)
+
+    fun openLoopySettings(section: String): Boolean {
+        loopyTab = LOOPY_TABS[section] ?: return false
+        settingsOpen = false
+        openLoopy()
+        loopyPage = "settings"
+        loopyFromSettings = true
+        return true
+    }
+
+    fun closeLoopyPage() {
+        loopyPage = null
+        if (!loopyFromSettings) return
+        loopyFromSettings = false
+        closeLoopy()
+        settingsOpen = true
+    }
 
     private fun showLoopy(on: Boolean) {
         loopyOpen = on

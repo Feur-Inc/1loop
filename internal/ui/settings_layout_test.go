@@ -17,7 +17,7 @@ func TestSettingsEmptyScopeDoesNotPushContentDown(t *testing.T) {
 	body := canvas.NewRectangle(colText)
 	body.SetMinSize(fyne.NewSize(100, 40))
 
-	box := container.NewVBox(top, view.scope(), view.intro("nonexistent"), body)
+	box := container.NewVBox(top, view.scope(), emptyRow(), body)
 	box.Resize(fyne.NewSize(400, 1000))
 
 	if body.Position().Y > 80 {

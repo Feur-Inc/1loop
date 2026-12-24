@@ -63,16 +63,16 @@ func topSheet(t *testing.T, ui *desktopUI) *sheet {
 }
 
 // The pages of earlier versions open Remote, where their settings went
-// (#443), and Remote holds every remote setting in its three parts.
+// (#443), and Remote holds every remote setting of a computer.
 func TestRemotePageHoldsTheOldPages(t *testing.T) {
 	ui := remoteSettingsUI(t)
 	for _, old := range []string{"Phone", "Phone remote", "SSH machines", "Remote server", "Remote"} {
 		ui.prefs.showNow(old)
-		if ui.prefs.page != "Remote" || ui.prefs.section != "Remote" {
+		if ui.prefs.page != pageRemote || ui.prefs.section != pageRemote {
 			t.Errorf("%q opens %s / %s, want Remote", old, ui.prefs.section, ui.prefs.page)
 		}
 	}
-	for _, key := range []string{"general.target", "general.ssh", "general.remote_server", "phone.pairing", "phone.remote"} {
+	for _, key := range []string{"general.ssh", "general.remote_server", "phone.pairing", "phone.remote"} {
 		if ui.prefs.anchors[key] == nil {
 			t.Errorf("%s is not on the Remote page", key)
 		}
@@ -80,12 +80,12 @@ func TestRemotePageHoldsTheOldPages(t *testing.T) {
 	if _, ok := ui.prefs.rows["Phone"]; ok {
 		t.Error("the sidebar still has a Phone section")
 	}
-	if _, ok := ui.prefs.rows["Remote"]; !ok {
+	if _, ok := ui.prefs.rows[pageRemote]; !ok {
 		t.Error("the sidebar has no Remote section")
 	}
 	// The search opens Remote on the paired devices.
 	ui.prefs.jump("phone.pairing")
-	if ui.prefs.page != "Remote" || ui.prefs.anchors["phone.pairing"] == nil {
+	if ui.prefs.page != pageRemote || ui.prefs.anchors["phone.pairing"] == nil {
 		t.Errorf("the search opened %s", ui.prefs.page)
 	}
 }
@@ -97,7 +97,7 @@ func TestForgetPhoneAsksFirst(t *testing.T) {
 	pixel := remoteapi.PairedDevice{Name: "Pixel", TokenHash: "aa", Added: time.Now()}
 	tablet := remoteapi.PairedDevice{Name: "Tablet", TokenHash: "bb", Added: time.Now()}
 	ui.devices = []remoteapi.PairedDevice{pixel, tablet}
-	ui.prefs.showNow("Remote")
+	ui.prefs.showNow(pageRemote)
 	page := ui.prefs.frames[0].content
 
 	tapText(t, page, "Forget") // Pixel's

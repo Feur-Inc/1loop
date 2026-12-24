@@ -63,7 +63,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-// Local phone's connections, as the desktop's Settings → Connections: the
+// Local phone's connections, as the desktop's Settings → Models & accounts: the
 // accounts and APIs this phone's agent uses. Each target keeps its own; a
 // key is sent once and never read back. A headless server's are managed
 // here too, as from the desktop's server window (#691): the same editor on

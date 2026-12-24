@@ -33,8 +33,7 @@ fun DefaultModelsSection(app: RemoteApp) {
     var saving by remember { mutableStateOf(false) }
     var notice by remember(account?.id) { mutableStateOf<String?>(null) }
     val models = app.models.filter { it.account == account?.id && it.id != "default" }
-    Text("Default model preset", style = Type.title)
-    Text("Optional, for each account. Choose a model per level, then select Default in the composer. Only configured levels appear. Accounts never switch.", style = Type.small)
+    SettingHead()
     Box {
         Pill(account?.name ?: "No account", enabled = !saving && app.accounts.isNotEmpty()) { expanded = true }
         if (expanded) GlassMenuOpen()
@@ -46,7 +45,7 @@ fun DefaultModelsSection(app: RemoteApp) {
     }
     if (account == null) return
     val levels = listOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "Extra high", "max" to "Max")
-    Column(Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(12.dp))) {
+    Column(Modifier.fillMaxWidth().background(Palette.raised, RoundedCornerShape(12.dp))) {
         levels.forEach { (level, label) ->
             val id = draft[level]
             val model = models.firstOrNull { it.id == id }
@@ -60,8 +59,7 @@ fun DefaultModelsSection(app: RemoteApp) {
             }
         }
     }
-    Text("Each model keeps its context settings. If it does not support a level, its default reasoning is used. Leaving all levels unconfigured keeps the provider's usual behavior.", style = Type.small)
-    Pill(if (saving) "Saving…" else "Save Default preset", primary = true, enabled = app.connected && !saving && draft.toMap() != account.defaultModels) {
+    if (saving || draft.toMap() != account.defaultModels) Pill(if (saving) "Saving…" else "Save", primary = true, enabled = app.connected && !saving) {
         saving = true
         val accountID = account.id
         val values = draft.toMap()

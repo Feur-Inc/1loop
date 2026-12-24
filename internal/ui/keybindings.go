@@ -350,7 +350,7 @@ func (ui *desktopUI) stepChat(step int) {
 	ui.renderChats()
 }
 
-// shortcutSettings is the page Settings › General › Keyboard shortcuts.
+// shortcutSettings is the page Settings › Keyboard shortcuts.
 func (ui *desktopUI) shortcutSettings() fyne.CanvasObject {
 	view := ui.prefs
 	reset := newRow("Reset all", nil, styleOutline, func() {
@@ -390,8 +390,8 @@ func (ui *desktopUI) shortcutSettings() fyne.CanvasObject {
 		rows = append(rows, view.mark(setting.Key, settingRow(setting.Title, setting.Description, controls)))
 	}
 	return container.NewVBox(
-		view.pageTitle(registry.ShortcutsPage, "General", container.NewCenter(reset)),
-		padded(0, 4, 2, 0, plainFlow("Click a key to change it. Text boxes keep their own Ctrl keys.", 13, colMuted)),
+		view.pageTitle(registry.ShortcutsPage, "", container.NewCenter(reset)),
+		padded(0, 4, 2, 0, plainFlow("Click a key to change it.", 13, colMuted)),
 		card(rows...),
 	)
 }

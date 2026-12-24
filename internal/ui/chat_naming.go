@@ -12,9 +12,10 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/platform"
+	registry "1loop/internal/settings"
 )
 
-// namingChoice is the chat naming model (Settings → Models & accounts),
+// namingChoice is the chat naming model (Settings → Chats),
 // when one is chosen and still offered by an enabled connection.
 func (ui *desktopUI) namingChoice() (agent.ModelChoice, bool) {
 	model := ui.namingModel
@@ -64,8 +65,6 @@ type namingOption struct {
 
 const namingNone = "None"
 
-const namingDetail = ""
-
 // namingPicker chooses the chat naming model among options; set saves a
 // choice (nil for None), and calls failed on the interface thread when it
 // could not, which puts the previous choice back.
@@ -84,7 +83,7 @@ func namingPicker(window fyne.Window, options []namingOption, current *agent.Nam
 			options = append(options, namingOption{label: selected, model: current})
 		}
 	}
-	control := newPicker(window, "Chat naming model", styleField, nil)
+	control := newPicker(window, "Name new chats with", styleField, nil)
 	for _, option := range options {
 		control.Options = append(control.Options, option.label)
 	}
@@ -126,13 +125,13 @@ func (ui *desktopUI) namingOptions() []namingOption {
 	return options
 }
 
-// namingSetting is the Chat naming model row of Models & accounts.
+// namingSetting is the Chat naming model row of Chats.
 func (ui *desktopUI) namingSetting() fyne.CanvasObject {
 	control := namingPicker(ui.window, ui.namingOptions(), ui.namingModel, func(model *agent.NamingModel, _ func(error)) {
 		ui.namingModel = model
 		ui.save()
 	})
-	return settingRow("Chat naming model", namingDetail, sized(260, control.row))
+	return settingOf(registry.KeyNamingModel, registryText(registry.KeyNamingModel), sized(260, control.row))
 }
 
 // namingSetting is the server's Chat naming model, for its chats.
@@ -159,5 +158,5 @@ func (remote *remoteDesktop) namingSetting() fyne.CanvasObject {
 			})
 		}()
 	})
-	return settingRow("Chat naming model", namingDetail, sized(260, control.row))
+	return settingOf(registry.KeyNamingModel, registryText(registry.KeyNamingModel), sized(260, control.row))
 }

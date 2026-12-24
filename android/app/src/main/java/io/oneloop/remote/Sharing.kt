@@ -69,10 +69,7 @@ fun SharingSection(app: RemoteApp) {
     val state = app.sharing
     var problem by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<Pair<Int, PairedDevice>?>(null) }
-    Text("Share this phone", style = Type.title)
-    Text("Lets the 1loop desktop or another phone on this network use this phone's agent: there, add a Remote server with the address and fingerprint below, then type here the code it shows. Off each time the engine starts.", style = Type.small)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (state?.enabled == true) "Shared on the network" else "Not shared", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+    SettingLine {
         Toggle(state?.enabled == true, enabled = app.connected) { on ->
             scope.launch {
                 try { app.setSharing(on); problem = null }
@@ -82,6 +79,7 @@ fun SharingSection(app: RemoteApp) {
         }
     }
     if (state?.enabled == true) {
+        Text("On the other device, connect a server with this address and fingerprint, then type here the code it shows.", style = Type.small)
         val addresses = remember(state.port) { localAddresses(context).map { "https://$it:${state.port}" } }
         addresses.forEach { address -> Row(verticalAlignment = Alignment.CenterVertically) { Text(address, style = Type.mono, modifier = Modifier.weight(1f)); CopyChip { address } } }
         if (addresses.isEmpty()) Text("No network: connect this phone to Wi-Fi.", style = Type.small.copy(color = Palette.danger))
@@ -93,7 +91,7 @@ fun SharingSection(app: RemoteApp) {
         state.devices.forEachIndexed { index, device ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(device.name, style = Type.body, modifier = Modifier.weight(1f))
-                Pill("Remove") { removing = index to device }
+                Link("Remove") { removing = index to device }
             }
         }
     }

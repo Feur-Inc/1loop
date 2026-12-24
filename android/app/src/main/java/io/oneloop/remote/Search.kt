@@ -99,8 +99,9 @@ fun SearchScreen(app: RemoteApp, onBack: () -> Unit) {
                 SearchHeading("Settings")
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface)) {
                     for (setting in shownSettings) {
-                        SearchRow(Icons.settings, setting.title, "${list.sectionTitle(setting.section)} · ${setting.description}") {
+                        SearchRow(Icons.settings, setting.title, listOf(list.sectionTitle(setting.section), setting.description).filter { it.isNotEmpty() }.joinToString(" · ")) {
                             app.searchOpen = false
+                            if (app.openLoopySettings(setting.section)) return@SearchRow
                             app.settingsSection = setting.section
                             app.settingsReveal = setting.key
                             app.settingsOpen = true

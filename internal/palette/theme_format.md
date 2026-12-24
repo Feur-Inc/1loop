@@ -19,6 +19,6 @@ danger = "#bf616a"
 
 Other colours: popover, raised, field, code, border, border_soft, border_hot, border_hover, pop_border, text_soft, muted, placeholder, faint, track, knob_off, close, close_hot, added, diff_added, diff_removed, code_ink, overlay, hover, selected, menu_hover, pressed, scroll_bar, code_chip, code_edge, glass_edge.
 
-Shader: only the body of a GLSL fragment shader, no `#version`, GLSL 1.10 / ES 1.00 (`gl_FragColor`, no `in`/`out`) with a `void main()`. These uniforms are already declared; do not declare them: `vec2 u_resolution`, `vec2 u_origin` (uv = (gl_FragCoord.xy - u_origin) / u_resolution), `float u_time`, `vec4 u_background`, `u_surface`, `u_text`, `u_accent`, `float u_state` (STATE_IDLE, STATE_WORKING, STATE_WAITING, STATE_ERROR), `float u_state_time`. A shader that fails to compile is not drawn and the error shows in Settings → General.
+Shader: only the body of a GLSL fragment shader, no `#version`, GLSL 1.10 / ES 1.00 (`gl_FragColor`, no `in`/`out`) with a `void main()`. These uniforms are already declared; do not declare them: `vec2 u_resolution`, `vec2 u_origin` (uv = (gl_FragCoord.xy - u_origin) / u_resolution), `float u_time`, `vec4 u_background`, `u_surface`, `u_text`, `u_accent`, `float u_state` (STATE_IDLE, STATE_WORKING, STATE_WAITING, STATE_ERROR), `float u_state_time`. A shader that fails to compile is not drawn and the error shows in Settings → Appearance.
 
 Applying: after theme_write, set `general.theme` to `file:<name>`. A theme per project is the user's choice (the project's menu → Theme…).

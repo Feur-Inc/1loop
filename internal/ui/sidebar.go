@@ -642,7 +642,7 @@ func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	divider := canvas.NewRectangle(colBorderSoft)
 	divider.SetMinSize(fyne.NewSize(0, 1))
 	// A new version shows above Settings until it is installed.
-	ui.updateRow = newRow("", iconArrowTurn, styleNav, func() { ui.settings(); ui.prefs.show("Updates") })
+	ui.updateRow = newRow("", iconArrowTurn, styleNav, func() { ui.settings(); ui.prefs.show(pageUpdates) })
 	ui.updateRow.Hide()
 	ui.usageRow = newRow("Usage", iconUsage, styleNav, ui.showUsage)
 	bottom := container.NewVBox(divider, padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))

@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"errors"
 	"image/color"
 	"strconv"
 
@@ -21,12 +22,123 @@ var (
 	iconGrip  = lineIcon("grip", `<path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" stroke-width="2.4"/>`)
 )
 
+// resumeSource is where Automatic resumption is read and saved: this
+// computer (resumeHere), or a server (resumeSettings of remoteDesktop).
+type resumeSource struct {
+	policy  func() *agent.AutoResume // nil until it is first saved
+	models  func() []resumeModel     // the ones a step may switch to, in the picker's order
+	account func(id string) string   // a connection's name, "" when it is gone
+	save    func(policy agent.AutoResume, done func(error))
+}
+
+// resumeModel is a model a step may switch to.
+type resumeModel struct {
+	label, name string // in the picker, and on the step's card
+	account, id string
+	efforts     []string
+}
+
+// resumeHere is this computer's Automatic resumption.
+func (ui *desktopUI) resumeHere() resumeSource {
+	return resumeSource{
+		policy: func() *agent.AutoResume { return ui.autoResume },
+		models: func() []resumeModel {
+			var models []resumeModel
+			for _, label := range ui.model.Options {
+				if choice, ok := ui.choices[label]; ok {
+					models = append(models, resumeModel{label: label, name: choice.Display(), account: choice.Connection.ID, id: choice.ID, efforts: choice.Efforts})
+				}
+			}
+			return models
+		},
+		account: func(id string) string {
+			for _, choice := range ui.choices {
+				if choice.Connection.ID == id {
+					return choice.Connection.Name
+				}
+			}
+			return ""
+		},
+		save: func(policy agent.AutoResume, done func(error)) {
+			ui.autoResume = &policy
+			ui.save()
+			ui.remote.settingsChanged()
+			done(nil)
+		},
+	}
+}
+
+// resumeSettings is the server's Automatic resumption: its own models and
+// accounts, saved on it.
+func (remote *remoteDesktop) resumeSettings() resumeSource {
+	return resumeSource{
+		policy: func() *agent.AutoResume { return remote.autoResume },
+		models: func() []resumeModel {
+			var models []resumeModel
+			for _, model := range remote.models {
+				item := resumeModel{label: model.Label, name: model.Name, account: model.Account, id: model.ID}
+				for _, effort := range model.Efforts {
+					item.efforts = append(item.efforts, effort.Value)
+				}
+				models = append(models, item)
+			}
+			return models
+		},
+		account: func(id string) string {
+			for _, account := range remote.accounts {
+				if account.ID == id {
+					return account.Name
+				}
+			}
+			return ""
+		},
+		save: func(policy agent.AutoResume, done func(error)) {
+			sent := remote.act("/api/auto-resume", map[string]any{"policy": policy}, remoteAction{key: "auto-resume", done: func(err error) {
+				if err == nil {
+					remote.autoResume = &policy
+				}
+				done(err)
+			}})
+			if !sent {
+				done(errors.New("The server is still saving the last change."))
+			}
+		},
+	}
+}
+
+// resumeRow is the Automatic resumption row of source's settings.
+func (ui *desktopUI) resumeRow(source resumeSource) fyne.CanvasObject {
+	enabled := func() bool { policy := source.policy(); return policy != nil && policy.Enabled }
+	toggle := newToggle(enabled(), nil)
+	configure := func() { ui.configureAutoResume(source, func() { toggle.set(enabled()) }) }
+	toggle.onChange = func(on bool) {
+		var policy agent.AutoResume
+		if current := source.policy(); current != nil {
+			policy = *current
+		}
+		if on && len(policy.Steps) == 0 {
+			toggle.set(false)
+			configure() // no steps yet: they are chosen there
+			return
+		}
+		policy.Enabled = on
+		source.save(policy, func(err error) {
+			toggle.set(enabled())
+			if err != nil {
+				ui.notice("Automatic resumption", err.Error())
+			}
+		})
+	}
+	return settingRow("Automatic resumption", "Waits for the reset, or switches model in your order.",
+		container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(toggle), newRow("Configure…", nil, styleOutline, configure)))
+}
+
 // configureAutoResume edits what a rate limit does to a run, for every
-// conversation: steps tried in order (wait for the reset, or go on with
-// another account's model, the conversation sent as is or summarized),
-// reordered by dragging them.
-func (ui *desktopUI) configureAutoResume() {
-	current := ui.autoResume
+// conversation of source: steps tried in order (wait for the reset, or go
+// on with another account's model, the conversation sent as is or
+// summarized), reordered by dragging them. saved runs once it is saved.
+func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
+	current := source.policy()
 	policy := agent.AutoResume{}
 	if current != nil {
 		policy.Enabled, policy.Steps = current.Enabled, append([]agent.ResumeStep(nil), current.Steps...)
@@ -44,7 +156,7 @@ func (ui *desktopUI) configureAutoResume() {
 		steps.box.Objects = nil
 		for index, step := range policy.Steps {
 			index := index
-			row := newStepRow(steps, index, ui.resumeStepTitle(step), ui.resumeStepDetail(step), step.Action == "switch", func() {
+			row := newStepRow(steps, index, source.stepTitle(step), source.stepDetail(step), step.Action == "switch", func() {
 				policy.Steps = append(policy.Steps[:index], policy.Steps[index+1:]...)
 				render()
 			})
@@ -95,25 +207,33 @@ func (ui *desktopUI) configureAutoResume() {
 		if full() {
 			return
 		}
-		if len(ui.model.Options) == 0 {
+		models := source.models()
+		if len(models) == 0 {
 			say("No model is available.")
 			return
 		}
-		ui.addResumeModel(add)
+		ui.addResumeModel(models, add)
 	})
 	var dialog *sheet
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
-	save := newRow("Save", nil, stylePrimary, func() {
+	save := newRow("Save", nil, stylePrimary, nil)
+	save.onTap = func() {
 		if err := policy.Validate(); err != nil {
 			say(err.Error())
 			return
 		}
-		copy := policy
-		ui.autoResume = &copy
-		ui.save()
-		ui.remote.settingsChanged()
-		dialog.dismiss()
-	})
+		next := agent.AutoResume{Enabled: policy.Enabled, Steps: append([]agent.ResumeStep(nil), policy.Steps...)}
+		save.Disable() // a server takes a moment to answer
+		source.save(next, func(err error) {
+			save.Enable()
+			if err != nil {
+				say(err.Error())
+				return
+			}
+			dialog.dismiss()
+			saved()
+		})
+	}
 	enabled := card(settingRow("Resume automatically",
 		"At a rate limit, 1loop tries these steps in order.",
 		newToggle(policy.Enabled, func(on bool) { policy.Enabled = on })))
@@ -123,29 +243,26 @@ func (ui *desktopUI) configureAutoResume() {
 	dialog = ui.modal("Automatic resumption", body, 620, nil, cancel, save)
 }
 
-// resumeStepTitle and resumeStepDetail describe a step on its card.
-func (ui *desktopUI) resumeStepTitle(step agent.ResumeStep) string {
+// stepTitle and stepDetail describe a step on its card.
+func (source resumeSource) stepTitle(step agent.ResumeStep) string {
 	if step.Action != "switch" {
 		return "Wait for the limit to reset"
 	}
-	for _, choice := range ui.choices {
-		if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model {
-			return "Switch to " + choice.Display()
+	for _, model := range source.models() {
+		if model.account == step.ConnectionID && model.id == step.Model {
+			return "Switch to " + model.name
 		}
 	}
 	return "Switch to " + step.Model
 }
 
-func (ui *desktopUI) resumeStepDetail(step agent.ResumeStep) string {
+func (source resumeSource) stepDetail(step agent.ResumeStep) string {
 	if step.Action != "switch" {
 		return "Resumes the same model when its quota comes back"
 	}
-	detail := step.ConnectionID
-	for _, choice := range ui.choices {
-		if choice.Connection.ID == step.ConnectionID {
-			detail = choice.Connection.Name
-			break
-		}
+	detail := source.account(step.ConnectionID)
+	if detail == "" {
+		detail = step.ConnectionID
 	}
 	if step.Handoff == "summary" {
 		detail += " · conversation summarized"
@@ -332,11 +449,15 @@ func (row *stepRow) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(container.NewStack(row.back, row.content))
 }
 
-// addResumeModel asks which model a step switches to, and how it receives
-// the conversation.
-func (ui *desktopUI) addResumeModel(added func(agent.ResumeStep)) {
+// addResumeModel asks which of the models a step switches to, and how it
+// receives the conversation.
+func (ui *desktopUI) addResumeModel(offered []resumeModel, added func(agent.ResumeStep)) {
 	models := newPicker(ui.window, "Model", styleField, nil)
-	models.Options = append([]string(nil), ui.model.Options...)
+	choices := map[string]resumeModel{}
+	for _, model := range offered {
+		models.Options = append(models.Options, model.label)
+		choices[model.label] = model
+	}
 	models.SetSelected(models.Options[0])
 	transfer := newPicker(ui.window, "Context", styleField, nil)
 	transfer.Options = []string{"Send conversation as is", "Summarize with the new model"}
@@ -354,8 +475,7 @@ func (ui *desktopUI) addResumeModel(added func(agent.ResumeStep)) {
 	}
 	effort := newPicker(ui.window, "Reasoning", styleField, nil)
 	updateEffort := func(label string) {
-		choice := ui.choices[label]
-		effort.Options = append([]string{"Default"}, choice.Efforts...)
+		effort.Options = append([]string{"Default"}, choices[label].efforts...)
 		effort.SetSelected("Default")
 	}
 	models.onChanged = updateEffort
@@ -363,11 +483,11 @@ func (ui *desktopUI) addResumeModel(added func(agent.ResumeStep)) {
 	var dialog *sheet
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
 	accept := newRow("Add", nil, stylePrimary, func() {
-		choice, ok := ui.choices[models.Selected]
+		choice, ok := choices[models.Selected]
 		if !ok {
 			return
 		}
-		step := agent.ResumeStep{Action: "switch", ConnectionID: choice.Connection.ID, Model: choice.ID, Handoff: "as_is"}
+		step := agent.ResumeStep{Action: "switch", ConnectionID: choice.account, Model: choice.id, Handoff: "as_is"}
 		if effort.Selected != "Default" {
 			step.Effort = effort.Selected
 		}

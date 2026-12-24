@@ -3,8 +3,6 @@
 package server
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +48,7 @@ func TestSaveDoesNotHoldTheLock(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(server.dir, "state.json"))
+	data, err := server.db.Document("server")
 	if err != nil || strings.Contains(string(data), "old phone") {
 		t.Fatalf("saved state: %v %s", err, data)
 	}

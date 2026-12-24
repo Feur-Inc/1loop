@@ -141,19 +141,13 @@ func Open(ctx context.Context, dir string, host Host) (*Engine, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	store, problem := loopy.Open(filepath.Join(dir, "loopy.json"))
-	if problem != nil {
-		// Put aside, never overwritten.
-		aside := filepath.Join(dir, "loopy.json.unreadable-"+time.Now().Format("20060102-150405"))
-		if err := os.Rename(filepath.Join(dir, "loopy.json"), aside); err != nil {
-			return nil, problem
-		}
-		if store, problem = loopy.Open(filepath.Join(dir, "loopy.json")); problem != nil {
-			return nil, problem
-		}
-	}
-	mem, err := memory.Open(filepath.Join(dir, "memory"))
+	store, err := loopy.Open(dir)
 	if err != nil {
+		return nil, err
+	}
+	mem, err := memory.Open(filepath.Join(dir, "memory"), store.DB)
+	if err != nil {
+		store.DB.Close()
 		return nil, err
 	}
 	home, err := openFolder(filepath.Join(dir, "home"))
@@ -218,6 +212,7 @@ func (e *Engine) Close() {
 	e.wait.Wait()
 	e.memory.Save()
 	e.store.Save()
+	e.store.DB.Close()
 	e.folder.root.Close()
 }
 

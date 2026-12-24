@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -29,6 +28,7 @@ import (
 	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 	"1loop/internal/sshmachine"
+	"1loop/internal/store"
 	"1loop/internal/usage"
 )
 
@@ -176,6 +176,8 @@ type headlessServer struct {
 	phoneAvailable             atomic.Bool
 	saveTimer                  *time.Timer
 	saveLock                   sync.Mutex // one state write at a time, the newest last
+	db                         *store.DB  // the chats and paired devices (state_store.go)
+	stateMoved                 bool       // state.json is put aside (under saveLock)
 	saveCount, saveDone        int        // states taken (under mu), the newest written (under saveLock)
 	// Local phone mode: the phone app's token hash, apart from the paired
 	// network devices, and the network listener while the phone is shared.
@@ -210,8 +212,6 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		name:             host,
 		root:             root,
 		dir:              dir,
-		usage:            usage.Open(filepath.Join(dir, "usage.jsonl")),
-		prices:           usage.OpenPrices(filepath.Join(dir, "usage-prices.json")),
 		backend:          &agent.App{Approvals: map[string]chan agent.ApprovalAnswer{}},
 		keys:             map[string]string{},
 		pairing:          &remoteapi.PairingBook{Slots: maxPendingPairings, PerClient: pairingsPerAddress, Approval: true},
@@ -225,8 +225,14 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		subchatQueuePoll: defaultSubchatQueuePoll,
 	}
 	var err error
-	if server.chats, server.devices, err = readServerState(filepath.Join(dir, "state.json")); err != nil && !os.IsNotExist(err) {
+	if server.chats, server.devices, err = server.openState(); err != nil {
 		return nil, err
+	}
+	if server.usage, err = usage.OpenIn(server.db, dir, time.Now()); err != nil {
+		return nil, fmt.Errorf("the usage could not be read: %w", err)
+	}
+	if server.prices, err = usage.OpenPricesIn(server.db, dir); err != nil {
+		return nil, fmt.Errorf("the prices could not be read: %w", err)
 	}
 	customConfig := configPath != ""
 	if configPath == "" {
@@ -376,7 +382,7 @@ func (server *headlessServer) stateLocked() (write func() error) {
 	}
 	devices := append([]remoteapi.PairedDevice{}, server.devices...)
 	server.saveCount++
-	count, path := server.saveCount, filepath.Join(server.dir, "state.json")
+	count := server.saveCount
 	return func() error {
 		server.saveLock.Lock()
 		defer server.saveLock.Unlock()
@@ -384,34 +390,12 @@ func (server *headlessServer) stateLocked() (write func() error) {
 			return nil // a newer state is already on disk
 		}
 		server.saveDone = count
-		blobs := core.NewBlobStore(filepath.Join(filepath.Dir(path), "blobs")).BeginPass()
-		err := core.WriteFileStreamed(path, 0600, false, func(w io.Writer) error { return writeServerState(w, chats, devices, blobs) })
-		if err == nil {
-			blobs.Prune()
-		}
-		return err
+		return server.writeState(chats, devices)
 	}
 }
 
-// writeServerState writes the state, message by message (agent.WriteChatJSON):
-// encoded whole, it took several times its size in memory at every save.
-func writeServerState(w io.Writer, chats []*serverChat, devices []remoteapi.PairedDevice, blobs *core.BlobPass) error {
-	writer := core.NewJSONWriter(w)
-	writer.SetBlobs(blobs)
-	writer.Raw([]byte(`{"chats":`))
-	core.WriteJSONList(writer, chats, func(chat **serverChat) {
-		copied := **chat
-		copied.Versions = agent.CompactVersions(copied.Versions, copied.History, copied.Items)
-		agent.WriteChatJSON(writer, &copied, &copied.History, &copied.Items, &copied.Versions)
-	})
-	writer.Raw([]byte(`,"devices":`))
-	writer.Value(devices)
-	writer.Raw([]byte{'}'})
-	return writer.Err()
-}
-
-// readServerState reads it the same way; what is found several times (a
-// picture, a tool's output) is kept once.
+// readServerState reads the state.json of an earlier version; what is found
+// several times (a picture, a tool's output) is kept once.
 func readServerState(path string) (chats []*serverChat, devices []remoteapi.PairedDevice, err error) {
 	type savedServer struct {
 		Chats   []*serverChat
@@ -514,6 +498,9 @@ func (server *headlessServer) close() {
 	for _, tab := range tabs {
 		tab.close()
 	}
+	server.saveLock.Lock()
+	server.db.Close()
+	server.saveLock.Unlock()
 	server.engine.Cancel()
 	server.engine.WaitClosed()
 }

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"1loop/internal/agent"
+	"1loop/internal/store"
 )
 
 // memoryEngine is a Local engine with its chats in memory, in one folder.
@@ -87,7 +88,7 @@ func TestCopyBackAndForth(t *testing.T) {
 	write(t, desktop.root, "docs/notes.md", "notes\n")
 	write(t, desktop.root, "node_modules/big/index.js", "heavy")
 	desktop.chats["c1"] = Chat{ID: "c1", Title: "Fix main", Items: []agent.ChatItem{{Kind: "user", Text: "fix"}}}
-	bases := &BaseStore{Path: filepath.Join(t.TempDir(), "bases.json")}
+	bases := testBases(t)
 
 	// First copy: everything but the heavy folder.
 	report, err := Copy(ctx, desktop, "proj", phone, "proj", bases, false)
@@ -194,7 +195,7 @@ func TestCopyOverHTTPS(t *testing.T) {
 	defer server.Close()
 	sum := sha256.Sum256(server.Certificate().Raw)
 	peer := &Peer{URL: server.URL, Token: "t", Fingerprint: hex.EncodeToString(sum[:])}
-	bases := &BaseStore{Path: filepath.Join(t.TempDir(), "bases.json")}
+	bases := testBases(t)
 	if _, err := Copy(context.Background(), peer, "proj", phone, "proj", bases, false); err != nil {
 		t.Fatal(err)
 	}
@@ -276,4 +277,13 @@ func TestImportRefusesHugeChats(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "larger than") || added != 0 {
 		t.Fatalf("refused: err %v, %d added", err, added)
 	}
+}
+
+func testBases(t *testing.T) *BaseStore {
+	db, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return &BaseStore{DB: db, Path: filepath.Join(t.TempDir(), "sync-bases.json")}
 }

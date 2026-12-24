@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"1loop/internal/store"
 )
 
 // State is what Loopy keeps besides its memory and its folder.
@@ -36,62 +38,82 @@ type State struct {
 	} `json:"memory,omitempty"`
 }
 
-// Store keeps the state in a file.
+// Store keeps the state in Loopy's own database, in its folder.
 type Store struct {
-	mu      sync.Mutex
-	saving  sync.Mutex // one save at a time: they share the temporary file
-	path    string
-	blocked bool // the file could not be read: never write over it
+	mu     sync.Mutex
+	saving sync.Mutex // one save at a time, the newest state last
+	DB     *store.DB  // its memory is there too
 	State
 }
 
-// Open reads Loopy's state at path; a missing file is a fresh Loopy.
-func Open(path string) (*Store, error) {
-	store := &Store{path: path}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) || path == "" {
-		return store, nil
+// FileName is Loopy's database, in its folder; earlier versions kept its
+// state in oldFile.
+const FileName, oldFile = "loopy.db", "loopy.json"
+
+// Lives says whether a Loopy was woken in dir before.
+func Lives(dir string) bool {
+	for _, name := range []string{FileName, oldFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
 	}
-	if err == nil {
-		err = json.Unmarshal(data, &store.State)
+	return false
+}
+
+// Open reads the state of the Loopy that lives in dir; nothing there is a
+// fresh Loopy. What cannot be read is put aside, never overwritten.
+func Open(dir string) (*Store, error) {
+	path := filepath.Join(dir, FileName)
+	db, err := store.Open(path)
+	if store.Damaged(err) {
+		if _, err := store.SetBrokenAside(path); err != nil {
+			return nil, err
+		}
+		db, err = store.Open(path)
 	}
 	if err != nil {
-		store.blocked = true
-		return store, fmt.Errorf("Loopy's conversation could not be read: %w", err)
+		return nil, fmt.Errorf("Loopy's conversation could not be read: %w", err)
 	}
-	return store, nil
+	kept, old := &Store{DB: db}, filepath.Join(dir, oldFile)
+	data, err := db.Adopt("loopy", old)
+	if err == nil && data != nil {
+		err = json.Unmarshal(data, &kept.State)
+	}
+	var broken *json.SyntaxError
+	if errors.As(err, &broken) { // a loopy.json that is not whole
+		kept.State = State{}
+		err = os.Rename(old, old+".unreadable-"+time.Now().Format("20060102-150405"))
+	}
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("Loopy's conversation could not be read: %w", err)
+	}
+	return kept, nil
 }
 
 // Keep is how many messages the conversation keeps; the memory keeps every
 // exchange.
 const Keep = 2000
 
-// Save writes the state, whole or not at all.
-func (store *Store) Save() error {
-	store.saving.Lock()
-	defer store.saving.Unlock()
-	store.mu.Lock()
-	if n := len(store.Messages); n > Keep {
-		store.Messages = append([]Message(nil), store.Messages[n-Keep:]...)
+// Save writes what changed of the state, whole or not at all.
+func (kept *Store) Save() error {
+	kept.saving.Lock()
+	defer kept.saving.Unlock()
+	kept.mu.Lock()
+	if n := len(kept.Messages); n > Keep {
+		kept.Messages = append([]Message(nil), kept.Messages[n-Keep:]...)
 	}
-	data, err := json.Marshal(store.State)
-	path, blocked := store.path, store.blocked
-	store.mu.Unlock()
-	if err != nil || path == "" || blocked {
+	data, err := json.Marshal(kept.State)
+	kept.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return kept.DB.SetDocument("loopy", json.RawMessage(data))
 }
 
 // Lock and Unlock guard the state.
-func (store *Store) Lock()   { store.mu.Lock() }
-func (store *Store) Unlock() { store.mu.Unlock() }
+func (kept *Store) Lock()   { kept.mu.Lock() }
+func (kept *Store) Unlock() { kept.mu.Unlock() }
 
 // NewID is a short random identifier.
 func NewID() string {

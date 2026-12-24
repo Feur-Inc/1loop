@@ -477,6 +477,12 @@ or re-enabling the existing connection keeps the same connection.
 | Logs, caches | `~/.cache/1loop/` | `%LocalAppData%\1loop\` |
 | Server | `~/.config/1loop-server/` | `%AppData%\1loop-server\` |
 
+The conversations, settings, drafts and usage are in `1loop.db`, an SQLite
+database, in the first of these folders (the server's too; Loopy has its own,
+`loopy/loopy.db`). To copy it, close 1loop first. At its first start, 1loop
+moves there what earlier versions kept in `state.json`, and keeps that file
+beside it as `state.json.before-database` for a month.
+
 The Flatpak keeps its conversations, settings and caches in
 `~/.var/app/io.github.Feur_Inc.OneLoop/` (`config/1loop`, `cache/1loop`)
 instead.

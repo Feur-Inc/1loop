@@ -51,7 +51,7 @@ func (server *headlessServer) loopyEngine() (*engine.Engine, error) {
 
 // wakeLoopy wakes a Loopy that has something to do by itself.
 func (server *headlessServer) wakeLoopy() {
-	if _, err := os.Stat(filepath.Join(server.loopyDir(), "loopy.json")); err != nil {
+	if !loopy.Lives(server.loopyDir()) {
 		return
 	}
 	if _, err := server.loopyEngine(); err != nil {

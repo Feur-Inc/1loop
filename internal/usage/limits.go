@@ -4,18 +4,18 @@ package usage
 
 // Subscription limits over time: how much of each usage window (a week,
 // 5 hours…) the provider says is left, noted each time 1loop reads it
-// (agent.ConnectionLimits), in usage-limits.jsonl beside the ledger. From
+// (agent.ConnectionLimits), in the database beside the ledger. From
 // those notes the Usage page draws the window as it went, the even pace
 // that would last exactly until the reset, and where the current pace
 // leads: when the window runs out, or what is left at the reset.
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -23,6 +23,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"1loop/internal/platform"
+	"1loop/internal/store"
 )
 
 // LimitWindow is one usage window of a subscription, as its provider
@@ -34,7 +37,7 @@ type LimitWindow struct {
 	Reset time.Time
 }
 
-// limitNote is one reading of one window, a line of the file.
+// limitNote is one reading of one window.
 type limitNote struct {
 	Time       time.Time `json:"t"`
 	Connection string    `json:"conn"`
@@ -45,14 +48,15 @@ type limitNote struct {
 
 // limitLog is the notes, read once and added to.
 type limitLog struct {
-	mu    sync.Mutex
-	path  string
-	notes []limitNote // by time
-	read  map[string]time.Time
+	mu     sync.Mutex
+	db     *store.DB   // nil: in memory only
+	notes  []limitNote // by time
+	lastAt map[string]time.Time
 }
 
+// openLimits reads the notes an earlier version kept at path.
 func openLimits(path string) *limitLog {
-	log := &limitLog{path: path, read: map[string]time.Time{}}
+	log := &limitLog{lastAt: map[string]time.Time{}}
 	file, err := os.Open(path)
 	if err != nil {
 		return log
@@ -65,11 +69,58 @@ func openLimits(path string) *limitLog {
 			log.notes = append(log.notes, note)
 		}
 	}
+	log.arrange()
+	return log
+}
+
+func (log *limitLog) arrange() {
 	sort.SliceStable(log.notes, func(i, j int) bool { return log.notes[i].Time.Before(log.notes[j].Time) })
 	for _, note := range log.notes {
-		log.read[note.Connection] = note.Time
+		log.lastAt[note.Connection] = note.Time
 	}
-	return log
+}
+
+// limitDays is how long notes are kept: longer than the longest window.
+const limitDays = 62
+
+// read takes the notes from the database, without those too old to be of a
+// window still shown; the last one of each window stays.
+func (log *limitLog) read(now time.Time) error {
+	old := now.AddDate(0, 0, -limitDays).UnixMilli()
+	err := log.db.Write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM usage_limits WHERE at < ? AND id NOT IN (
+			SELECT max(id) FROM usage_limits GROUP BY json_extract(value, '$.conn'), json_extract(value, '$.window'))`, old)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	err = log.db.Read(func(rows *sql.Rows) error {
+		var value []byte
+		if err := rows.Scan(&value); err != nil {
+			return err
+		}
+		var note limitNote
+		if json.Unmarshal(value, &note) == nil {
+			log.notes = append(log.notes, note)
+		}
+		return nil
+	}, "SELECT value FROM usage_limits ORDER BY at")
+	log.arrange()
+	return err
+}
+
+func insertNotes(tx *sql.Tx, notes []limitNote) error {
+	for _, note := range notes {
+		value, err := store.Encode(note)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO usage_limits (at, value) VALUES (?, ?)", note.Time.UnixMilli(), string(value)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // NoteLimits keeps a connection's windows as read at at. A window with no
@@ -84,8 +135,8 @@ func (ledger *Ledger) NoteLimits(connection string, windows []LimitWindow, at ti
 	at = at.UTC().Truncate(time.Second)
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	log.read[connection] = at
-	var lines []byte
+	log.lastAt[connection] = at
+	var added []limitNote
 	for _, window := range windows {
 		if window.Reset.IsZero() || windowHours(window.Label) <= 0 {
 			continue
@@ -94,16 +145,13 @@ func (ledger *Ledger) NoteLimits(connection string, windows []LimitWindow, at ti
 		if last, ok := log.last(connection, window.Label); ok && last.Left == note.Left && sameReset(last.Reset, note.Reset) && at.Sub(last.Time) < time.Hour {
 			continue
 		}
-		log.notes = append(log.notes, note)
-		if line, err := json.Marshal(note); err == nil {
-			lines = append(append(lines, line...), '\n')
-		}
+		log.notes, added = append(log.notes, note), append(added, note)
 	}
-	if len(lines) > 0 && log.path != "" && os.MkdirAll(filepath.Dir(log.path), 0700) == nil {
-		if file, err := os.OpenFile(log.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
-			file.Write(lines)
-			file.Close()
-		}
+	if len(added) == 0 {
+		return
+	}
+	if err := log.db.Write(func(tx *sql.Tx) error { return insertNotes(tx, added) }); err != nil {
+		platform.Devf("usage", "a limit was not kept: %v", err)
 	}
 }
 
@@ -115,7 +163,7 @@ func (ledger *Ledger) LimitsDue(connection string, every time.Duration, now time
 	}
 	ledger.limits.mu.Lock()
 	defer ledger.limits.mu.Unlock()
-	return now.Sub(ledger.limits.read[connection]) >= every
+	return now.Sub(ledger.limits.lastAt[connection]) >= every
 }
 
 func (log *limitLog) last(connection, window string) (limitNote, bool) {

@@ -26,9 +26,7 @@ Everything is in one folder, `loopy` beside the app's or the server's state:
 
 | File | What |
 | --- | --- |
-| `loopy.json` | Conversation, tasks, routines, rules, settings. Written whole or not at all; one that cannot be read is put aside, never overwritten. |
-| `memory/records.jsonl` | Every exchange as it was said, dated. Appended; rewritten only to erase. |
-| `memory/facts.json` | Facts, habits, what was forgotten. |
+| `loopy.db` | An SQLite database: the conversation, tasks, routines, rules and settings, every exchange as it was said, the facts, the habits and what was forgotten. Written whole or not at all; one that cannot be read is put aside, never overwritten. |
 | `home/` | Loopy's folder: `notes`, `inbox`, `work`. |
 | `vault.safe` | The user's vault, behind their master password. |
 | `vault`, `vault.key` | The mail and calendar accounts' passwords, encrypted, which Loopy reads with nobody there. |

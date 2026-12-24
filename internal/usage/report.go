@@ -35,7 +35,7 @@ type Totals struct {
 }
 
 func (totals *Totals) add(prices *Prices, record Record) {
-	totals.Calls++
+	totals.Calls += max(record.Calls, 1)
 	totals.Tokens.add(record.Tokens)
 	cost, ok := prices.Cost(record)
 	if !ok {
@@ -283,6 +283,9 @@ func groupKey(group string, record Record) string {
 	case "chat":
 		return record.Chat
 	case "turn":
+		if record.Calls > 0 { // a day kept as a whole
+			return record.Time.In(time.Local).Format("2006-01-02")
+		}
 		return record.Turn
 	case "day":
 		return record.Time.In(time.Local).Format("2006-01-02")
@@ -359,6 +362,9 @@ func rowLabel(group string, record Record, names Names, prices *Prices, now time
 			label = "Today " + local.Format("15:04")
 		} else {
 			label = local.Format("Mon 2 Jan 15:04")
+		}
+		if record.Calls > 0 {
+			label = local.Format("Mon 2 Jan 2006")
 		}
 		detail = record.Model
 	default:

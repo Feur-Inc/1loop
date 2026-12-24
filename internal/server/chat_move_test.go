@@ -17,6 +17,7 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/projectsync"
+	"1loop/internal/store"
 )
 
 // moveModel writes a.txt, then b.txt, then answers, whoever asks.
@@ -83,7 +84,7 @@ func TestMoveRunningChat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	here, there := first.syncEngine(), second.syncEngine()
-	bases := &projectsync.BaseStore{Path: filepath.Join(t.TempDir(), "bases.json")}
+	bases := testBases(t)
 	report, err := projectsync.Move(ctx, here, "first", root, there, "second", "moved-project", "chat1", bases, func(string) {})
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +143,7 @@ func TestMoveGoesBack(t *testing.T) {
 	first.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	bases := &projectsync.BaseStore{Path: filepath.Join(t.TempDir(), "bases.json")}
+	bases := testBases(t)
 	_, err := projectsync.Move(ctx, first.syncEngine(), "first", root, second.syncEngine(), "second", "moved-project", "chat1", bases, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "Configure a provider") {
 		t.Fatalf("moved: %v", err)
@@ -156,4 +157,13 @@ func TestMoveGoesBack(t *testing.T) {
 	if chat.moving {
 		t.Error("still moving")
 	}
+}
+
+func testBases(t *testing.T) *projectsync.BaseStore {
+	db, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return &projectsync.BaseStore{DB: db, Path: filepath.Join(t.TempDir(), "sync-bases.json")}
 }

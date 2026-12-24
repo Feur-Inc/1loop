@@ -42,7 +42,7 @@ func (ui *desktopUI) syncEngine() *projectsync.Local {
 		Device:    device,
 		PauseChat: ui.pauseChat, ResumeChat: ui.resumeMoved, MovedChat: ui.movedChat,
 		Identity: identity,
-		Bases:    &projectsync.BaseStore{Path: filepath.Join(filepath.Dir(ui.statePath), "sync-bases.json")},
+		Bases:    &projectsync.BaseStore{DB: ui.db, Path: filepath.Join(filepath.Dir(ui.statePath), "sync-bases.json")},
 		Resolve: func(project string, create bool) (string, error) {
 			var found string
 			var problem error
@@ -177,7 +177,7 @@ func (remote *remoteDesktop) copyProject() {
 		serverProject = filepath.Base(ui.cfg.Workspace) // the server's project of the same name
 	}
 	localProject := ui.cfg.Workspace
-	bases := &projectsync.BaseStore{Path: filepath.Join(filepath.Dir(ui.statePath), "sync-bases.json")}
+	bases := &projectsync.BaseStore{DB: ui.db, Path: filepath.Join(filepath.Dir(ui.statePath), "sync-bases.json")}
 	status := note("")
 	var dialog *sheet
 	var run func(pull, planOnly bool)

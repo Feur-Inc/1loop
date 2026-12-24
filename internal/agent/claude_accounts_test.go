@@ -252,7 +252,7 @@ func TestClaudeSessionSurvivesLoginSwitch(t *testing.T) {
 	a, b := Config{}, Config{ClaudeHome: filepath.Join("accounts", "bbbb")}
 	cfg := Config{}
 	cfg.SetClaudeSession("sess-a")
-	cfg.SyncClaudeSession(4)
+	cfg.SyncClaudeSession("sess-a", 4)
 	if a.ClaudeSession() != "" || cfg.ClaudeSession() != "sess-a" || cfg.ClaudeMark() != 4 {
 		t.Fatalf("login A: session %q mark %d", cfg.ClaudeSession(), cfg.ClaudeMark())
 	}
@@ -262,7 +262,7 @@ func TestClaudeSessionSurvivesLoginSwitch(t *testing.T) {
 		t.Fatalf("login B resumed %q", cfg.ClaudeSession())
 	}
 	cfg.SetClaudeSession("sess-b@bbbb")
-	cfg.SyncClaudeSession(9)
+	cfg.SyncClaudeSession("sess-b@bbbb", 9)
 	if cfg.ClaudeSession() != "sess-b" || cfg.ClaudeMark() != 9 {
 		t.Fatalf("login B: session %q mark %d", cfg.ClaudeSession(), cfg.ClaudeMark())
 	}
@@ -271,7 +271,7 @@ func TestClaudeSessionSurvivesLoginSwitch(t *testing.T) {
 	if cfg.ClaudeSession() != "sess-a" || cfg.ClaudeMark() != 4 {
 		t.Fatalf("back on A: session %q mark %d", cfg.ClaudeSession(), cfg.ClaudeMark())
 	}
-	cfg.SyncClaudeSession(12) // A runs again and has seen more
+	cfg.SyncClaudeSession("sess-a", 12) // A runs again and has seen more
 	cfg.SetClaudeSession("sess-a")
 	cfg.ClaudeHome = b.ClaudeHome
 	if cfg.ClaudeSession() != "sess-b" || cfg.ClaudeMark() != 9 {

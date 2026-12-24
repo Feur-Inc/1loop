@@ -491,7 +491,8 @@ func (mode *loopyMode) buildSidebar() {
 	divider.SetMinSize(fyne.NewSize(0, 1))
 	settings := newRow("Settings", theme.SettingsIcon(), styleNav, func() { mode.openSettings() })
 	bottom := container.NewVBox(divider, padded(6, 8, 0, 0, settings))
-	content := padded(0, 0, 12, 12, container.NewBorder(brand, bottom, nil, nil, newKineticVScroll(mode.sideList)))
+	clear := func(object fyne.CanvasObject) fyne.CanvasObject { return padded(0, 0, 0, sidebarMargin, object) }
+	content := padded(0, 0, sidebarMargin, 0, container.NewBorder(clear(brand), clear(bottom), nil, nil, newKineticVScroll(clear(mode.sideList))))
 	mode.sidebar = container.NewStack(blurBehind("sidebar", canvas.NewRectangle(colSidebar), &colSidebar), content)
 }
 

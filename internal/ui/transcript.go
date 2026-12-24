@@ -423,7 +423,8 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		}
 		text := newFlowText(plainSpans(item.Text), theme.TextSize(), ink)
 		text.tail, text.tight = "", true
-		ui.place(container.NewVBox(padded(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
+		// In line with the answers around it.
+		ui.place(container.NewVBox(padded(theme.InnerPadding()/2, 0, 0, theme.InnerPadding(),
 			container.NewStack(text, newSelectLayer(ui, text))), ui.responseControls(chat, index)))
 	case "note":
 		glyph := iconCompact

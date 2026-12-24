@@ -76,7 +76,7 @@ func newGlow(tint color.NRGBA, strength float32) *shadow {
 // setOpacity fades the whole shadow, from 0 (not drawn at all) to 1.
 func (dropShadow *shadow) setOpacity(o float32) {
 	if !themeTokens.Dark && dropShadow.tint == shadowInk {
-		o *= 0.4 // a shadow, not a glow: on white a dark one reads as a grey band
+		o *= 0.15 // a shadow, not a glow: on white a dark one reads as a grey band
 	}
 	o = fyne.Min(1, fyne.Max(0, o))
 	dropShadow.raster.Translucency = float64(1 - o)

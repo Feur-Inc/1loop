@@ -74,11 +74,40 @@ func (ui *desktopUI) buildFind() fyne.CanvasObject {
 	icon.SetMinSize(fyne.NewSquareSize(15))
 	bar := surface(container.NewBorder(nil, nil, padded(0, 0, 6, 2, container.NewCenter(icon)),
 		container.New(layout.NewCustomPaddedHBoxLayout(2), container.NewCenter(find.count), up, down, closeRow),
-		sized(220, find.field)), colRaised, colBorder, 10, 3)
-	find.view = container.NewVBox(padded(8, 0, 0, 16, container.NewHBox(layout.NewSpacer(), bar)))
+		container.New(findFieldLayout{}, find.field)), colRaised, colBorder, 10, 3)
+	find.view = container.New(findBarLayout{ui}, bar)
 	find.view.Hide()
 	ui.find = find
 	return find.view
+}
+
+// The width of the bar's field: with room, and at the least.
+const findFieldWidth, findFieldLeast = 220, 60
+
+// findFieldLayout gives the field the width the bar has left.
+type findFieldLayout struct{}
+
+func (findFieldLayout) MinSize(o []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(findFieldLeast, o[0].MinSize().Height)
+}
+func (findFieldLayout) Layout(o []fyne.CanvasObject, size fyne.Size) { o[0].Resize(size) }
+
+// findBarLayout puts the bar at the chat's top right, beside the folded side
+// panel's button, narrower where the chat is.
+type findBarLayout struct{ ui *desktopUI }
+
+const findBarTop, findBarEdge = 8, 16
+
+func (findBarLayout) MinSize(o []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(0, o[0].MinSize().Height+findBarTop)
+}
+
+func (layoutSpec findBarLayout) Layout(o []fyne.CanvasObject, size fyne.Size) {
+	least := o[0].MinSize()
+	right := fyne.Max(findBarEdge, layoutSpec.ui.panelToggleInset())
+	width := fyne.Max(least.Width, fyne.Min(least.Width+findFieldWidth-findFieldLeast, size.Width-right-findBarEdge))
+	o[0].Resize(fyne.NewSize(width, least.Height))
+	o[0].Move(fyne.NewPos(size.Width-right-width, findBarTop))
 }
 
 // findInChat opens the bar, or selects what it holds when it is open.
@@ -89,6 +118,7 @@ func (ui *desktopUI) findInChat() {
 	}
 	if !find.view.Visible() {
 		find.view.Show()
+		find.view.Refresh() // laid out before the window had its size
 		if find.field.Text != "" {
 			find.search(true)
 		}

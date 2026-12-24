@@ -72,7 +72,11 @@ func (layoutSpec limitGaugeLayout) Layout(objects []fyne.CanvasObject, size fyne
 }
 
 func modelLimitsStrip(conn agent.Connection, limits agent.AccountLimits, problem string) fyne.CanvasObject {
-	icon := canvas.NewImageFromResource(modelAccountBadge(conn.Provider))
+	badge := modelAccountBadge(conn.Provider)
+	if badge == iconPlug { // a line icon, not a logo: it takes the text's colour
+		badge = tinted(badge, colText)
+	}
+	icon := canvas.NewImageFromResource(badge)
 	icon.FillMode = canvas.ImageFillContain
 	name := textLine(conn.Name, 12, colText)
 	name.TextStyle = fyne.TextStyle{Bold: true}

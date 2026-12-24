@@ -317,7 +317,11 @@ func (layoutSpec *composerControlsLayout) Layout(o []fyne.CanvasObject, size fyn
 		if spec, ok := actions.Layout.(composerActionsLayout); ok {
 			natural, least := spec.natural(actions.Objects), float32(0)
 			if settings, ok := o[0].(*fyne.Container); ok && len(settings.Objects) > 0 {
-				least = settings.Objects[0].MinSize().Width + composerSettingsGap + composerModelLeast
+				first := settings.Objects[0].MinSize().Width
+				if spec, ok := settings.Layout.(composerSettingsLayout); ok {
+					first = spec.approvalWidth(settings.Objects[0])
+				}
+				least = first + composerSettingsGap + composerModelLeast
 			}
 			if size.Width-natural-8 >= least {
 				right.Width = natural
@@ -350,27 +354,44 @@ func (layoutSpec *haloLayout) Layout(o []fyne.CanvasObject, size fyne.Size) {
 // composerSettingsLayout lines up the approval mode and the model. Its
 // minimum is their natural width, which decides whether
 // the controls take two lines; given less, the model's name is cut short so
-// that nothing leaves the card.
-type composerSettingsLayout struct{ model *tapRow }
+// that nothing leaves the card. Before the model goes under
+// composerModelEasy, the approval mode keeps only its icon.
+type composerSettingsLayout struct {
+	model    *tapRow
+	approval *tapRow // the first object, when it can be shown as its icon
+}
 
 const composerSettingsGap = 4
 
 // composerModelLeast is the narrowest the model's name is cut to.
 const composerModelLeast = 56
 
-func (layoutSpec composerSettingsLayout) natural() float32 {
-	layoutSpec.model.truncate = false
-	defer func() { layoutSpec.model.truncate = true }()
-	return layoutSpec.model.MinSize().Width
+// composerModelEasy is the width the model's name keeps while the approval
+// mode can still give up its text.
+const composerModelEasy = 120
+
+func (layoutSpec composerSettingsLayout) natural() float32 { return layoutSpec.model.widthWith(true) }
+
+// approvalWidth is the approval mode's width with its text.
+func (layoutSpec composerSettingsLayout) approvalWidth(o fyne.CanvasObject) float32 {
+	if layoutSpec.approval == nil {
+		return o.MinSize().Width
+	}
+	return layoutSpec.approval.widthWith(true)
 }
 
 func (layoutSpec composerSettingsLayout) MinSize(o []fyne.CanvasObject) fyne.Size {
-	width := o[0].MinSize().Width + layoutSpec.natural() + composerSettingsGap
+	width := layoutSpec.approvalWidth(o[0]) + layoutSpec.natural() + composerSettingsGap
 	return fyne.NewSize(width, fyne.Max(o[0].MinSize().Height, o[1].MinSize().Height))
 }
 
 func (layoutSpec composerSettingsLayout) Layout(o []fyne.CanvasObject, size fyne.Size) {
 	approval := o[0].MinSize()
+	if layoutSpec.approval != nil {
+		left := size.Width - layoutSpec.approvalWidth(o[0]) - composerSettingsGap
+		layoutSpec.approval.bare = left < fyne.Min(layoutSpec.natural(), composerModelEasy)
+		approval.Width = layoutSpec.approval.widthWith(!layoutSpec.approval.bare)
+	}
 	// The model's name is cut short where there is no room for all of it.
 	model := fyne.Min(layoutSpec.natural(), size.Width-approval.Width-composerSettingsGap)
 	if model < composerModelLeast-1 { // not even its start: out of sight

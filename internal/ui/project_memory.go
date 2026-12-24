@@ -77,10 +77,7 @@ func (ui *desktopUI) projectMemoryFile(target projectTarget, project string) (me
 			},
 		}, nil
 	}
-	shown := filepath.Join(project, "AGENTS.md")
-	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(shown, home+string(filepath.Separator)) {
-		shown = "~" + strings.TrimPrefix(shown, home)
-	}
+	shown := underHome(filepath.Join(project, "AGENTS.md"))
 	return memoryFile{
 		path: shown,
 		read: func(context.Context) (string, bool, error) {
@@ -162,4 +159,12 @@ func (ui *desktopUI) projectMemoryDialog(project string, file memoryFile, saved 
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
 	dialog = ui.modal("Project memory · "+ui.projectName(project), container.NewVBox(note(about), entry, status), 680, nil, cancel, save)
 	ui.window.Canvas().Focus(entry)
+}
+
+// underHome is a path as shown: "~" for the home folder.
+func underHome(path string) string {
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, home+string(filepath.Separator)) {
+		return "~" + strings.TrimPrefix(path, home)
+	}
+	return path
 }

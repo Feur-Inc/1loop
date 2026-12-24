@@ -29,7 +29,7 @@ const (
 
 // loopyPageInfo is one of Loopy's settings pages: the tab it shows, and the
 // name and icon of its row under the group's "Loopy", the name and note of
-// its title.
+// its title (AutoLinks and Vault say theirs over their rows).
 type loopyPageInfo struct {
 	page, tab, label string
 	icon             fyne.Resource
@@ -38,8 +38,8 @@ type loopyPageInfo struct {
 
 var loopyPages = []loopyPageInfo{
 	{loopySettingsPage, loopyTabGeneral, "General", iconSliders, "Loopy is the personal agent you reach from the logo at the top of the sidebar: one conversation apart from your projects, for mail, errands, routines and the coding tasks it hands to an agent in a project."},
-	{loopyLinksPage, loopyTabLinks, "AutoLinks", iconBolt, "The small programs Loopy runs for you on the sites you allowed: when they run, what they may reach, their script."},
-	{loopyVaultPage, loopyTabVault, "Vault", iconShield, "The sign-ins and keys Loopy uses for you, kept encrypted on this computer: Loopy never sees what they hold."},
+	{loopyLinksPage, loopyTabLinks, "AutoLinks", iconBolt, ""},
+	{loopyVaultPage, loopyTabVault, "Vault", iconShield, ""},
 }
 
 // loopyPage tells whether a settings page is one of Loopy's.
@@ -78,7 +78,12 @@ func (ui *desktopUI) loopySettings(page string) fyne.CanvasObject {
 	ui.loopySettingsShown = draw
 	draw()
 	mode.reload()
-	return container.NewVBox(view.pageTitle(info.label, "", nil), note(info.about), rows)
+	content := container.NewVBox(view.pageTitle(info.label, "", nil))
+	if info.about != "" {
+		content.Add(padded(0, 4, 2, 0, plainFlow(info.about, 13, colMuted)))
+	}
+	content.Add(rows)
+	return content
 }
 
 // choice is a row whose control picks one of the values.

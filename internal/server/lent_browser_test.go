@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -283,7 +285,16 @@ func TestLentBrowserRunsTools(t *testing.T) {
 	// Another client lends its browser: the tabs open again in it.
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
-	go browser.Lending{URL: address, Token: token}.Run(ctx)
+	last := make(chan error, 1)
+	go func() { last <- browser.Lending{URL: address, Token: token}.Run(ctx) }()
+	// Chromium's processes write their profile until they are gone: it is
+	// removed here first, or the test's own cleanup finds it not empty.
+	t.Cleanup(func() {
+		cancel()
+		<-last
+		profile := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "1loop", "lent-browser")
+		waitUntil(t, "Chromium to leave its profile", func() bool { return os.RemoveAll(profile) == nil })
+	})
 	waitUntil(t, "the client to attach again", func() bool { return server.lenders.current() != nil })
 	if text, err := run("browser_read", `{"action":"snapshot"}`); err != nil || !strings.Contains(text, "Press me") {
 		t.Fatalf("snapshot in the next lent browser: %s %v", text, err)

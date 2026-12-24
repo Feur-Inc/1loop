@@ -9,11 +9,12 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/widget"
+	"fyne.io/fyne/v2/layout"
 
 	"1loop/internal/platform"
 	registry "1loop/internal/settings"
@@ -114,8 +115,13 @@ func (ui *desktopUI) drawUpdateRow() {
 
 // updateSettings is Settings → Updates.
 func (ui *desktopUI) updateSettings() fyne.CanvasObject {
-	status := widget.NewLabel("")
-	status.Wrapping = fyne.TextWrapWord
+	status := container.New(layout.NewCustomPaddedVBoxLayout(3))
+	say := func(text string) {
+		status.RemoveAll()
+		for _, line := range strings.Split(text, "\n") {
+			status.Add(plainFlow(line, 13, colText))
+		}
+	}
 	notes := newMarkdownView("")
 	box := container.NewVBox()
 	var render func()
@@ -140,7 +146,7 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 		if !ui.updates.checked.IsZero() {
 			text += "\nLast checked " + ui.updates.checked.Format("15:04") + "."
 		}
-		status.SetText(text)
+		say(text)
 		notes.ParseMarkdown(state.Notes)
 		if state.CanUpdate && !ui.updates.installer {
 			install.Show()
@@ -156,7 +162,7 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 	check.onTap = func() { ui.checkUpdates(render); render() }
 	install.onTap = func() {
 		ui.updates.installer = true
-		status.SetText("Downloading and checking 1loop " + ui.updates.status.Latest + "…")
+		say("Downloading and checking 1loop " + ui.updates.status.Latest + "…")
 		render()
 		manifest := ui.updates.manifest
 		go func() {
@@ -175,7 +181,7 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 		}()
 	}
 	box.Add(ui.prefs.pageTitle("Updates", "", nil))
-	box.Add(ui.prefs.intro(registry.Updates))
+	box.Add(padded(0, 8, 0, 0, ui.prefs.intro(registry.Updates)))
 	box.Add(card(ui.prefs.mark("updates.check", settingStack("1loop updates", "Checks the release page every six hours. Verified by signature.",
 		container.NewVBox(status, container.NewHBox(check, install))))))
 	box.Add(notes.box)

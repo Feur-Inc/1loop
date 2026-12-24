@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -403,7 +404,30 @@ func (failure *httpError) message() string {
 			return strings.TrimSpace(body.Detail)
 		}
 	}
-	return FirstLine(core.TruncateText(strings.TrimSpace(failure.Body), 300))
+	return FirstLine(core.TruncateText(pageText(failure.Body), 300))
+}
+
+var (
+	pageStart  = regexp.MustCompile(`(?i)^\s*(<!doctype html|<html|<head|<body)`)
+	pageTitle  = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	pageHidden = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	pageTag    = regexp.MustCompile(`(?s)<[^>]*>`)
+)
+
+// pageText is what a web page sent in place of an answer says (a proxy's
+// "502 Bad Gateway"): its title, else its text. Another body is returned as is.
+func pageText(body string) string {
+	if !pageStart.MatchString(body) {
+		return strings.TrimSpace(body)
+	}
+	text := ""
+	if title := pageTitle.FindStringSubmatch(body); title != nil {
+		text = title[1]
+	}
+	if strings.TrimSpace(text) == "" {
+		text = pageTag.ReplaceAllString(pageHidden.ReplaceAllString(body, " "), " ")
+	}
+	return strings.Join(strings.Fields(html.UnescapeString(text)), " ")
 }
 
 // connectionFailure names the connection the way the user knows it, and

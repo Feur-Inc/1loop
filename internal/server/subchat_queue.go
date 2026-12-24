@@ -148,13 +148,3 @@ func (server *headlessServer) cancelQueuedSubchatNoDrainLocked(sub *serverChat) 
 	server.turnEndedLocked(sub, agent.SubchatStopped)
 	server.scheduleSaveLocked()
 }
-
-// cancelQueuedSubchatLocked removes a queued subchat from the queue, marks it
-// stopped, and drains the remaining queue.
-func (server *headlessServer) cancelQueuedSubchatLocked(sub *serverChat) {
-	if sub.QueuedSubchat == nil {
-		return
-	}
-	server.cancelQueuedSubchatNoDrainLocked(sub)
-	server.drainSubchatQueueLocked()
-}

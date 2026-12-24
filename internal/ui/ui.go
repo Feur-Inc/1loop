@@ -1983,6 +1983,10 @@ func tipLines(text string) [][]tipRun {
 // coloured lines: the hint sits above it.
 func (tooltip *tipLayer) showAt(at fyne.Position, lines [][]tipRun) {
 	if tooltip.layer.Visible() && tooltip.anchor == nil { // already up: change its text at once
+		if tooltip.delay != nil { // a flash would hide it when its moment ends
+			tooltip.delay.Stop()
+			tooltip.delay = nil
+		}
 		tooltip.placeAt(at, fyne.NewSize(1, 14), lines)
 		return
 	}

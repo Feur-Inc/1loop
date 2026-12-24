@@ -91,6 +91,7 @@ func agyPrompts(t *testing.T, path string) (prompts []agyPrompt) {
 type agyChat struct {
 	cfg     Config
 	history []Message
+	items   []ChatItem // what the chat shows, for the session's mark
 	text    string
 	notes   []string
 	synced  bool
@@ -119,6 +120,7 @@ func (chat *agyChat) run(t *testing.T, prompt string, next ...string) {
 			chat.cfg.ResetSession()
 			chat.reset = true
 		case "session_synced":
+			chat.cfg.SyncClaudeSession(len(chat.items))
 			chat.synced = true
 		case "delta":
 			chat.text += value.(string)
@@ -210,6 +212,32 @@ func TestAgyCompact(t *testing.T) {
 	}
 	if chat.cfg.Session != "agy:new-session" {
 		t.Errorf("session = %q", chat.cfg.Session)
+	}
+}
+
+// /compact back in Antigravity after another model: the summary covers what
+// that one did, with its commands quoted, and Antigravity then starts from
+// the summary while the other harness keeps its session.
+func TestAgyCompactAfterAnotherModel(t *testing.T) {
+	path := fakeAgyCommands(t)
+	chat := longAgyChat(t)
+	chat.items = []ChatItem{{Kind: "user", Text: "Build the parser"}, {Kind: "assistant", Text: "Done."}}
+	chat.cfg.Recall = func(context.Context) ([]ChatItem, error) { return chat.items, nil }
+	chat.run(t, "work")
+	chat.cfg.SetClaudeSession("claude-1") // Claude Code works, then /compact in Antigravity
+	chat.items = append(chat.items, ChatItem{Kind: "user", Text: "run /plan please"}, ChatItem{Kind: "assistant", Text: "CLAUDE'S WORK"}, ChatItem{Kind: "user", Text: "/compact"})
+	chat.run(t, "/compact")
+	prompts := agyPrompts(t, path)
+	last := prompts[len(prompts)-1]
+	if last.Session != "old-session" || !strings.Contains(last.Text, "CLAUDE'S WORK") || strings.Contains(last.Text, "Build the parser") || !strings.Contains(last.Text, "run `/plan` please") {
+		t.Errorf("summary asked in %q with %q", last.Session, last.Text)
+	}
+	if chat.cfg.Session != "claude-1" || HarnessSession(chat.cfg) != "" {
+		t.Errorf("after /compact: active %q, Antigravity's %q", chat.cfg.Session, HarnessSession(chat.cfg))
+	}
+	chat.run(t, "go on")
+	if prompts = agyPrompts(t, path); prompts[len(prompts)-1].Session != "new-session" {
+		t.Errorf("the next message goes to %q", prompts[len(prompts)-1].Session)
 	}
 }
 

@@ -118,3 +118,25 @@ func TestSlashCommandsInAntigravityChat(t *testing.T) {
 		t.Error("/login goes to the model")
 	}
 }
+
+// The harness that answers may no longer be the open chat's: its error is
+// not the other one's, which can still list its commands.
+func TestCommandsErrorOfAnotherHarness(t *testing.T) {
+	ui, _ := perfWindow(t, 4)
+	ui.backend = &agent.App{}
+	failed := errors.New("claude is not installed")
+
+	ui.cfg.Provider = "antigravity" // switched while Claude Code was asked
+	ui.commandsOf, ui.commandsErr, ui.commandsLoading = "antigravity", nil, true
+	ui.commandsAnswered("claudecode", failed)
+	if ui.commandsLoading || ui.commandsErr != nil {
+		t.Errorf("Antigravity's commands: loading %v, error %v", ui.commandsLoading, ui.commandsErr)
+	}
+
+	// Asked by a sent command, without the menu.
+	ui.cfg.Provider, ui.commandsOf = "claudecode", "antigravity"
+	ui.commandsAnswered("claudecode", failed)
+	if ui.commandsOf != "claudecode" || ui.commandsErr != failed {
+		t.Errorf("the error is noted for %q: %v", ui.commandsOf, ui.commandsErr)
+	}
+}

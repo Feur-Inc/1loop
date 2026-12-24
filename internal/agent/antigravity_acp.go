@@ -836,14 +836,14 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			preface = "[Earlier conversation in this chat, for context]\n" + core.TruncateText(levelText(messages[:len(messages)-1], LevelEverything, ModelContextWindow(cfg)), budget) + "\n[End of the earlier conversation]\n\n"
 		} else if resumed && cfg.HandoffSummary != "" {
 			preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
-		} else if resumed && cfg.SessionMark > 0 && cfg.Recall != nil {
+		} else if resumed && HarnessMark(cfg) > 0 && cfg.Recall != nil {
 			if items, err := cfg.Recall(ctx); err == nil {
 				end := len(items)
 				if end > 0 && items[end-1].Kind == "user" {
 					end--
 				}
-				if cfg.SessionMark < end {
-					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.SessionMark:end]) + "\n[End of what happened meanwhile]\n\n"
+				if HarnessMark(cfg) < end {
+					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[HarnessMark(cfg):end]) + "\n[End of what happened meanwhile]\n\n"
 				}
 			}
 		}

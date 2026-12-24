@@ -189,6 +189,15 @@ func sessionLogin(ref string) string {
 	return key
 }
 
+// harnessLogin is the login the configuration's own sessions belong to, as
+// sessionLogin names it.
+func (cfg Config) harnessLogin() string {
+	if cfg.Provider == "antigravity" {
+		return "agy"
+	}
+	return cfg.claudeLogin()
+}
+
 func (cfg Config) claudeLogin() string {
 	if cfg.ClaudeHome == "" {
 		return ""
@@ -259,7 +268,7 @@ func (cfg *Config) SetClaudeSession(ref string) {
 // SyncClaudeSession records that the configuration's login session has seen
 // the first n items of the chat.
 func (cfg *Config) SyncClaudeSession(n int) {
-	login := cfg.claudeLogin()
+	login := cfg.harnessLogin()
 	if cfg.Session != "" && sessionLogin(cfg.Session) == login {
 		cfg.SessionMark = n
 	} else if kept, ok := cfg.OtherSessions[login]; ok {
@@ -269,9 +278,18 @@ func (cfg *Config) SyncClaudeSession(n int) {
 	}
 }
 
-// ResetSession forgets the active session, not those of other logins: the
-// next turn opens a new one.
-func (cfg *Config) ResetSession() { cfg.Session, cfg.SessionMark = "", 0 }
+// ResetSession forgets the session of the configuration's login, active or
+// kept aside, not those of other logins: the next turn opens a new one.
+func (cfg *Config) ResetSession() {
+	login := cfg.harnessLogin()
+	if cfg.Session != "" && sessionLogin(cfg.Session) == login {
+		cfg.Session, cfg.SessionMark = "", 0
+	}
+	if _, ok := cfg.OtherSessions[login]; ok {
+		cfg.OtherSessions = cloneSessions(cfg.OtherSessions) // as in SyncClaudeSession
+		delete(cfg.OtherSessions, login)
+	}
+}
 
 // InheritSession takes the chat's Claude Code sessions from another
 // configuration of the same chat.

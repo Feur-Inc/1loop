@@ -124,14 +124,14 @@ func (backend *App) compactAgy(ctx context.Context, cfg Config, history []Messag
 // for what another model did since; without one, it reads rounds.
 func agySummary(ctx context.Context, cfg Config, rounds []Message, prompt string) (string, error) {
 	if HarnessSession(cfg) == "" {
-		prompt += "\n\nConversation:\n" + levelText(rounds, LevelEverything, ModelContextWindow(cfg))
+		prompt += "\n\nConversation:\n" + quoteAgyCommands(levelText(rounds, LevelEverything, ModelContextWindow(cfg)))
 	} else if cfg.Recall != nil {
 		items, err := cfg.Recall(ctx)
 		if err != nil {
 			return "", err
 		}
 		if end := len(items) - 1; HarnessMark(cfg) > 0 && HarnessMark(cfg) < end { // the last one is /compact itself
-			prompt += "\n\nExchanges since your last turn:\n" + itemsText(items[HarnessMark(cfg):end])
+			prompt += "\n\nExchanges since your last turn:\n" + quoteAgyCommands(itemsText(items[HarnessMark(cfg):end]))
 		}
 	}
 	return agyHandoffNote(ctx, cfg, prompt)

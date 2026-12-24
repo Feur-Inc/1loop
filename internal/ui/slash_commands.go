@@ -149,11 +149,19 @@ func (ui *desktopUI) loadClaudeInfo(then func(agent.ClaudeInfo, error)) {
 	go func() {
 		info, err := ui.backend.HarnessCommands(ui.ctx, conn, dir)
 		fyne.Do(func() {
-			ui.commandsLoading = false
-			ui.commandsErr = err
+			ui.commandsAnswered(conn.Provider, err)
 			then(info, err)
 		})
 	}()
+}
+
+// commandsAnswered notes how provider's harness answered. The chat may have
+// gone to the other one meanwhile, which that does not concern.
+func (ui *desktopUI) commandsAnswered(provider string, err error) {
+	ui.commandsLoading = false
+	if provider == ui.cfg.Provider {
+		ui.commandsOf, ui.commandsErr = provider, err
+	}
 }
 
 // slashCommand runs a slash command typed in a Claude Code or Antigravity
@@ -197,10 +205,15 @@ func (ui *desktopUI) slashCommand(name, args string) bool {
 		ui.notice("/"+name, "/"+name+" isn't available in 1loop. "+reason)
 		return true
 	}
-	info, ok := ui.backend.CachedClaudeInfo(ui.claudeConnection(), ui.commandDir())
+	conn := ui.claudeConnection()
+	info, ok := ui.backend.CachedClaudeInfo(conn, ui.commandDir())
 	if !ok {
 		// Known once the harness has listed its commands: try again then.
 		ui.loadClaudeInfo(func(_ agent.ClaudeInfo, err error) {
+			if conn.Provider != ui.cfg.Provider { // another harness's chat by now
+				ui.updateCommandMenu()
+				return
+			}
 			if err != nil {
 				ui.notice("Slash commands", ui.harnessName()+" did not list its commands: "+err.Error())
 				return

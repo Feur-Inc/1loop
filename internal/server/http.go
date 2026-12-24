@@ -436,7 +436,7 @@ func (server *headlessServer) removeChat(id string) error {
 		server.mu.Unlock()
 		return errors.New("it is gone already")
 	}
-	_, err := server.deleteChatsLocked(append([]*serverChat{chat}, server.subtreeLocked(chat)...))
+	_, err := server.deleteChatsLocked(server.subchatTreeLocked().With(chat))
 	return err
 }
 
@@ -455,15 +455,13 @@ func (server *headlessServer) deleteChat(w http.ResponseWriter, r *http.Request)
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	gone := append([]*serverChat{chat}, server.subtreeLocked(chat)...)
+	gone := server.subchatTreeLocked().With(chat)
 	var worktrees []string
 	projects := map[string]string{}
 	if args.Worktree {
-		for _, member := range gone {
-			if folder := server.ownWorktreeLocked(member, gone); folder != "" && !slices.Contains(worktrees, folder) {
-				worktrees = append(worktrees, folder)
-				projects[folder] = server.worktrees[folder]
-			}
+		worktrees = server.treeWorktreesLocked(gone)
+		for _, folder := range worktrees {
+			projects[folder] = server.worktrees[folder]
 		}
 	}
 	deleted, err := server.deleteChatsLocked(gone)
@@ -769,7 +767,7 @@ func (server *headlessServer) stop(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	if chat := server.chatLocked(args.Chat); chat != nil && chat.Subchat != nil { // a subchat stops with the subchats under it
-		server.stopTreeLocked(chat, 0)
+		server.stopTreeLocked(chat)
 		chat.queue, chat.steer = nil, nil
 	} else if chat != nil && chat.run != nil {
 		chat.run.cancel()

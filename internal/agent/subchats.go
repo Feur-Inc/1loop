@@ -716,6 +716,10 @@ func (backend *App) subchatTool(ctx context.Context, arguments string, begin fun
 	return "", fmt.Errorf("Unknown action %q", args.Action)
 }
 
+// NoMachineWorktree says why a subchat of an SSH machine's project has no
+// worktree of its own.
+const NoMachineWorktree = "No worktrees on SSH machines yet: the subchat shares this folder."
+
 // SubchatWorktree makes the worktree of subchat id: a new branch named
 // after its title, from the commit folder is on. A folder outside Git, or
 // without a commit yet, is shared instead: the note says so.

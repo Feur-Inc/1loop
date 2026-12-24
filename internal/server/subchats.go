@@ -17,21 +17,25 @@ import (
 	"1loop/internal/gitrepo"
 )
 
-func (server *headlessServer) subchatsLocked(parent *serverChat) []*serverChat {
-	var out []*serverChat
-	for _, chat := range server.chats {
-		if chat.Subchat != nil && chat.Subchat.Parent == parent.ID {
-			out = append(out, chat)
-		}
+// subchatTreeLocked is the tree of the server's chats
+// (agent/subchat_tree.go).
+func (server *headlessServer) subchatTreeLocked() agent.SubchatTree[*serverChat] {
+	return agent.SubchatTree[*serverChat]{
+		Chats: server.chats,
+		Node: func(chat *serverChat) agent.SubchatNode {
+			return agent.SubchatNode{ID: chat.ID, Link: chat.Subchat, Folder: chat.Config.Workspace, Machine: chat.Config.MachineID,
+				Working: chat.run != nil || chat.QueuedSubchat != nil}
+		},
+		Worktree: func(folder string) bool { return server.worktrees[folder] != "" },
 	}
-	return out
+}
+
+func (server *headlessServer) subchatsLocked(parent *serverChat) []*serverChat {
+	return server.subchatTreeLocked().Subchats(parent)
 }
 
 func (server *headlessServer) parentLocked(chat *serverChat) *serverChat {
-	if chat.Subchat == nil {
-		return nil
-	}
-	return server.chatLocked(chat.Subchat.Parent)
+	return server.subchatTreeLocked().Parent(chat)
 }
 
 func (server *headlessServer) subchatInfoLocked(chat *serverChat) agent.SubchatInfo {
@@ -52,39 +56,15 @@ func (server *headlessServer) subchatInfoLocked(chat *serverChat) agent.SubchatI
 // subchatWorktreeLocked is the worktree a subchat was given, "" when it
 // shares a folder or another chat works there too.
 func (server *headlessServer) subchatWorktreeLocked(chat *serverChat) string {
-	return server.ownWorktreeLocked(chat, []*serverChat{chat})
+	if own := server.treeWorktreesLocked([]*serverChat{chat}); len(own) > 0 {
+		return own[0]
+	}
+	return ""
 }
 
-// ownWorktreeLocked is chat's worktree when no chat but those of group
-// works there, "" otherwise.
-func (server *headlessServer) ownWorktreeLocked(chat *serverChat, group []*serverChat) string {
-	if chat.Subchat == nil || chat.Subchat.Branch == "" { // a branch: it was given a worktree
-		return ""
-	}
-	for _, other := range server.chats {
-		if !slices.Contains(group, other) && other.Config.Workspace == chat.Config.Workspace {
-			return ""
-		}
-	}
-	return chat.Config.Workspace
-}
-
-// subtreeLocked are the chats under chat, at every level, parents first.
-func (server *headlessServer) subtreeLocked(chat *serverChat) []*serverChat {
-	parents := map[string]string{}
-	for _, other := range server.chats {
-		parents[other.ID] = ""
-		if other.Subchat != nil {
-			parents[other.ID] = other.Subchat.Parent
-		}
-	}
-	var out []*serverChat
-	for _, id := range agent.SubchatSubtree(chat.ID, parents) {
-		if found := server.chatLocked(id); found != nil {
-			out = append(out, found)
-		}
-	}
-	return out
+// treeWorktreesLocked are the worktrees that go with the chats of group.
+func (server *headlessServer) treeWorktreesLocked(group []*serverChat) []string {
+	return server.subchatTreeLocked().Worktrees(group)
 }
 
 // wakeLocked gives chat a message that is not its user's: a task's end,
@@ -107,107 +87,37 @@ func (server *headlessServer) wakeLocked(chat *serverChat, message agent.Message
 	server.runLocked(chat, message)
 }
 
-// subchatDepthLocked is a chat's level: 0 for a chat a user started, 1 for
-// its subchat, 2 for theirs (agent.MaxSubchatDepth).
-func (server *headlessServer) subchatDepthLocked(chat *serverChat) int {
-	return agent.SubchatDepth(chat.ID, func(id string) string {
-		if found := server.chatLocked(id); found != nil && found.Subchat != nil && server.chatLocked(found.Subchat.Parent) != nil {
-			return found.Subchat.Parent
-		}
-		return ""
-	})
-}
-
 // stopTreeLocked stops a chat's turn, and those of the subchats under it.
-func (server *headlessServer) stopTreeLocked(chat *serverChat, depth int) {
-	server.stopTreeNoDrainLocked(chat, depth)
-	if depth == 0 {
-		server.drainSubchatQueueLocked()
-	}
-}
-
-func (server *headlessServer) stopTreeNoDrainLocked(chat *serverChat, depth int) {
-	if chat.QueuedSubchat != nil {
-		server.cancelQueuedSubchatNoDrainLocked(chat)
-	}
-	if chat.run != nil {
-		chat.run.cancel()
-	}
-	if depth > agent.MaxSubchatDepth { // a loop of links: stop there
-		return
-	}
-	for _, sub := range server.subchatsLocked(chat) {
-		server.stopTreeNoDrainLocked(sub, depth+1)
-	}
-}
-
-// treeWorkingLocked says whether a subchat under chat, at any depth, works.
-func (server *headlessServer) treeWorkingLocked(chat *serverChat, depth int) bool {
-	for _, sub := range server.subchatsLocked(chat) {
-		if sub.run != nil || sub.QueuedSubchat != nil || depth < agent.MaxSubchatDepth && server.treeWorkingLocked(sub, depth+1) {
-			return true
+func (server *headlessServer) stopTreeLocked(chat *serverChat) {
+	for _, member := range server.subchatTreeLocked().With(chat) {
+		if member.QueuedSubchat != nil {
+			server.cancelQueuedSubchatNoDrainLocked(member)
+		}
+		if member.run != nil {
+			member.run.cancel()
 		}
 	}
-	return false
+	server.drainSubchatQueueLocked()
 }
 
-// subchatAccess is what the chat's subchat tool reaches: its subchats, and
-// in a subchat its parent's title.
+// subchatAccess is what the chat's subchat tool reaches.
 func (server *headlessServer) subchatAccess(chat *serverChat) *agent.SubchatAccess {
-	access := &agent.SubchatAccess{
-		MaxSubchats: server.effectiveMaxSubchatsLocked(),
-		List: func(context.Context) (list []agent.SubchatInfo) {
+	return agent.SubchatHost[*serverChat]{
+		Do: func(_ context.Context, f func()) {
 			server.mu.Lock()
 			defer server.mu.Unlock()
-			for _, sub := range server.subchatsLocked(chat) {
-				list = append(list, server.subchatInfoLocked(sub))
-			}
-			return list
+			f()
 		},
-		Stop: func(_ context.Context, id string) error {
-			server.mu.Lock()
-			defer server.mu.Unlock()
-			sub := server.chatLocked(id)
-			if sub == nil || sub.Subchat == nil || sub.Subchat.Parent != chat.ID {
-				return fmt.Errorf("No subchat %s here", id)
-			}
-			if sub.run == nil && sub.QueuedSubchat == nil && !server.treeWorkingLocked(sub, 0) {
-				return agent.SubchatNotWorking(server.subchatInfoLocked(sub))
-			}
-			server.stopTreeLocked(sub, 0)
-			return nil
-		},
-	}
-	if chat.Subchat != nil {
-		access.ParentTitle = "(deleted)"
-		if parent := server.parentLocked(chat); parent != nil {
-			access.ParentTitle = parent.Title
-		}
-		access.Depth = server.subchatDepthLocked(chat)
-	}
-	if agent.SubchatLimit(access.Depth) != "" { // the deepest level: no subchat of its own
-		return access
-	}
-	access.Start = func(ctx context.Context, request agent.SubchatRequest) (agent.SubchatInfo, error) {
-		return server.startSubchat(ctx, chat, request)
-	}
-	access.ForkSize = func(context.Context) int {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		return agent.ContextUsed(chat.History)
-	}
-	access.Model = func(_ context.Context, name string) (string, error) {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		found, err := agent.ChooseSubchatModel(server.choices, name, chat.Config)
-		return found.Display(), err
-	}
-	access.Effort = func(_ context.Context, model, effort string) (string, error) {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		return agent.ResolveSubchatEffort(server.choices, model, effort, chat.Config)
-	}
-	return access
+		Tree:    server.subchatTreeLocked,
+		Info:    server.subchatInfoLocked,
+		Title:   func(chat *serverChat) string { return chat.Title },
+		Config:  func(chat *serverChat) agent.Config { return chat.Config },
+		History: func(chat *serverChat) []agent.Message { return chat.History },
+		Choices: func() map[string]agent.ModelChoice { return server.choices },
+		Stop:    server.stopTreeLocked,
+		Start:   server.startSubchat,
+		Most:    server.effectiveMaxSubchatsLocked(),
+	}.Access(chat)
 }
 
 // startSubchat makes and starts a subchat of parent, in a worktree of the
@@ -250,13 +160,15 @@ func (server *headlessServer) startSubchat(ctx context.Context, parent *serverCh
 	id := core.Identifier()[:16]
 	var created gitrepo.Created
 	note := ""
-	if request.Isolation == "worktree" {
+	if request.Isolation == "worktree" && cfg.MachineID != "" {
+		note = agent.NoMachineWorktree
+	} else if request.Isolation == "worktree" {
 		var err error
 		if created, note, err = agent.SubchatWorktree(ctx, gitrepo.Local, cfg.Workspace, request.Title, id); err != nil {
 			return agent.SubchatInfo{}, fmt.Errorf("Could not make the subchat's worktree: %v", err)
 		}
 		if created.Path != "" {
-			gitTarget{server}.Opened(project, created.Path)
+			server.listWorktree(project, created.Path)
 			cfg.Workspace = created.Path
 		}
 	}
@@ -316,7 +228,7 @@ func (server *headlessServer) subchatCommandLocked(parent *serverChat, brief str
 		return fmt.Errorf("Write what the subchat should do after /subchat: the task, the files and what done means")
 	case parent == nil:
 		return fmt.Errorf("Open the conversation to start the subchat from first")
-	case agent.SubchatLimit(server.subchatDepthLocked(parent)) != "":
+	case agent.SubchatLimit(server.subchatTreeLocked().Depth(parent)) != "":
 		return fmt.Errorf("This subchat is %d levels down, the most: start it from its parent", agent.MaxSubchatDepth)
 	}
 	running := 0

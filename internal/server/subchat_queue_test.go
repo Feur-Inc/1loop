@@ -325,7 +325,7 @@ func TestSubchatStopParentDoesNotStartQueuedSibling(t *testing.T) {
 	server.readMemory = func() platform.MemoryStatus {
 		return platform.MemoryStatus{TotalBytes: 8 << 30, AvailableBytes: 4 << 30}
 	}
-	server.stopTreeLocked(parent, 0)
+	server.stopTreeLocked(parent)
 	s1, s2 := server.chatLocked(q1.ID), server.chatLocked(q2.ID)
 	if s1.QueuedSubchat != nil || s2.QueuedSubchat != nil || s1.Subchat.Ended != agent.SubchatStopped || s2.Subchat.Ended != agent.SubchatStopped {
 		t.Fatalf("expected both queued siblings stopped: s1=%+v s2=%+v", s1.Subchat, s2.Subchat)

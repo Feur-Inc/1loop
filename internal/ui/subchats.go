@@ -25,23 +25,28 @@ import (
 
 var iconSubchat = lineIcon("subchat", `<path d="M3 3.5h7.5a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5H7l-2.5 2v-2H3A1.5 1.5 0 0 1 1.5 8V5A1.5 1.5 0 0 1 3 3.5z"/><path d="M9 12.5h2.5l2 1.5v-1.5h.5a1 1 0 0 0 1-1v-2"/>`)
 
+// subchatTree is the tree of this computer's chats (agent/subchat_tree.go).
+func (ui *desktopUI) subchatTree() agent.SubchatTree[*conversation] {
+	return agent.SubchatTree[*conversation]{
+		Chats: ui.chats,
+		Node: func(chat *conversation) agent.SubchatNode {
+			return agent.SubchatNode{ID: chat.ID, Link: chat.Subchat, Folder: chat.Config.Workspace, Machine: chat.Config.MachineID, Working: chat.run != nil}
+		},
+		Worktree: func(folder string) bool { return ui.worktrees[folder] != "" },
+	}
+}
+
 // subchatsOf are a chat's subchats, the newest first.
 func (ui *desktopUI) subchatsOf(parent *conversation) []*conversation {
-	var out []*conversation
-	for _, chat := range ui.chats {
-		if chat.Subchat != nil && chat.Subchat.Parent == parent.ID {
-			out = append(out, chat)
-		}
-	}
-	return out
+	return ui.subchatTree().Subchats(parent)
 }
 
 // parentOf is a subchat's parent, nil for another chat or a deleted parent.
 func (ui *desktopUI) parentOf(chat *conversation) *conversation {
-	if chat == nil || chat.Subchat == nil {
+	if chat == nil {
 		return nil
 	}
-	return ui.chatByID(chat.Subchat.Parent)
+	return ui.subchatTree().Parent(chat)
 }
 
 func (ui *desktopUI) subchatInfo(chat *conversation) agent.SubchatInfo {
@@ -56,78 +61,19 @@ func (ui *desktopUI) subchatInfo(chat *conversation) agent.SubchatInfo {
 		Used: used, Last: agent.LastAnswer(chat.Items), Provider: chat.Config.Provider}
 }
 
-// subchatDepth is a chat's level: 0 for a chat the user started, 1 for
-// its subchat, 2 for theirs (agent.MaxSubchatDepth).
-func (ui *desktopUI) subchatDepth(chat *conversation) int {
-	return agent.SubchatDepth(chat.ID, func(id string) string {
-		if found := ui.chatByID(id); found != nil && found.Subchat != nil && ui.chatByID(found.Subchat.Parent) != nil {
-			return found.Subchat.Parent
-		}
-		return ""
-	})
-}
-
-// subchatAccess is what the chat's subchat tool reaches: its subchats, and
-// in a subchat its parent's title.
+// subchatAccess is what the chat's subchat tool reaches.
 func (ui *desktopUI) subchatAccess(chat *conversation) *agent.SubchatAccess {
-	access := &agent.SubchatAccess{
-		List: func(ctx context.Context) (list []agent.SubchatInfo) {
-			ui.onUI(ctx, func() {
-				for _, sub := range ui.subchatsOf(chat) {
-					list = append(list, ui.subchatInfo(sub))
-				}
-			})
-			return list
-		},
-		Stop: func(ctx context.Context, id string) (err error) {
-			ui.onUI(ctx, func() {
-				sub := ui.chatByID(id)
-				if sub == nil || sub.Subchat == nil || sub.Subchat.Parent != chat.ID {
-					err = fmt.Errorf("No subchat %s here", id)
-					return
-				}
-				if sub.run == nil && !ui.treeWorking(sub) {
-					err = agent.SubchatNotWorking(ui.subchatInfo(sub))
-					return
-				}
-				ui.stopSubchat(sub)
-			})
-			return err
-		},
-	}
-	if chat.Subchat != nil {
-		access.ParentTitle = "(deleted)"
-		if parent := ui.parentOf(chat); parent != nil {
-			access.ParentTitle = parent.Title
-		}
-		access.Depth = ui.subchatDepth(chat)
-	}
-	if agent.SubchatLimit(access.Depth) != "" { // the deepest level: no subchat of its own
-		return access
-	}
-	access.Start = func(ctx context.Context, request agent.SubchatRequest) (agent.SubchatInfo, error) {
-		return ui.startSubchat(ctx, chat, request)
-	}
-	access.ForkSize = func(ctx context.Context) (size int) {
-		ui.onUI(ctx, func() { size = agent.ContextUsed(chat.History) })
-		return size
-	}
-	access.Model = func(ctx context.Context, name string) (display string, err error) {
-		ui.onUI(ctx, func() {
-			var found agent.ModelChoice
-			if found, err = agent.ChooseSubchatModel(ui.choices, name, chat.Config); err == nil {
-				display = found.Display()
-			}
-		})
-		return display, err
-	}
-	access.Effort = func(ctx context.Context, model, effort string) (resolved string, err error) {
-		ui.onUI(ctx, func() {
-			resolved, err = agent.ResolveSubchatEffort(ui.choices, model, effort, chat.Config)
-		})
-		return resolved, err
-	}
-	return access
+	return agent.SubchatHost[*conversation]{
+		Do:      ui.onUI,
+		Tree:    ui.subchatTree,
+		Info:    ui.subchatInfo,
+		Title:   func(chat *conversation) string { return chat.Title },
+		Config:  func(chat *conversation) agent.Config { return chat.Config },
+		History: func(chat *conversation) []agent.Message { return chat.History },
+		Choices: func() map[string]agent.ModelChoice { return ui.choices },
+		Stop:    ui.stopSubchat,
+		Start:   ui.startSubchat,
+	}.Access(chat)
 }
 
 // startSubchat makes and starts a subchat of parent. It runs off the UI
@@ -175,7 +121,7 @@ func (ui *desktopUI) startSubchat(ctx context.Context, parent *conversation, req
 	note := ""
 	if request.Isolation == "worktree" {
 		if cfg.MachineID != "" {
-			note = "No worktrees on SSH machines yet: the subchat shares this folder."
+			note = agent.NoMachineWorktree
 		} else if created, note, err = agent.SubchatWorktree(ctx, gitrepo.Local, cfg.Workspace, request.Title, id); err != nil {
 			return info, fmt.Errorf("Could not make the subchat's worktree: %v", err)
 		}
@@ -228,70 +174,27 @@ func (ui *desktopUI) startSubchat(ctx context.Context, parent *conversation, req
 
 // stopSubchat stops a subchat's turn, and those of the subchats under it.
 func (ui *desktopUI) stopSubchat(sub *conversation) {
-	ui.stopTree(sub, 0)
-}
-
-func (ui *desktopUI) stopTree(chat *conversation, depth int) {
-	if chat.run != nil {
-		chat.run.cancel()
-	}
-	if depth > agent.MaxSubchatDepth { // a loop of links: stop there
-		return
-	}
-	for _, sub := range ui.subchatsOf(chat) {
-		ui.stopTree(sub, depth+1)
+	for _, chat := range ui.subchatTree().With(sub) {
+		if chat.run != nil {
+			chat.run.cancel()
+		}
 	}
 }
 
 // subchatWorktree is the worktree a subchat of this computer was given,
 // "" when it shares a folder or another chat works there too.
 func (ui *desktopUI) subchatWorktree(chat *conversation) string {
-	return ui.ownWorktree(chat, []*conversation{chat})
-}
-
-// ownWorktree is chat's worktree when no chat but those of group works
-// there, "" otherwise.
-func (ui *desktopUI) ownWorktree(chat *conversation, group []*conversation) string {
-	if chat.Subchat == nil || chat.Subchat.Branch == "" || chat.Config.MachineID != "" || ui.worktrees[chat.Config.Workspace] == "" {
-		return ""
+	if own := ui.subchatTree().Worktrees([]*conversation{chat}); len(own) > 0 {
+		return own[0]
 	}
-	for _, other := range ui.chats {
-		if !slices.Contains(group, other) && other.Config.Workspace == chat.Config.Workspace && other.Config.MachineID == "" {
-			return ""
-		}
-	}
-	return chat.Config.Workspace
-}
-
-// subtreeOf are the chats under chat, at every level, parents first.
-func (ui *desktopUI) subtreeOf(chat *conversation) []*conversation {
-	parents := map[string]string{}
-	for _, other := range ui.chats {
-		parents[other.ID] = ""
-		if other.Subchat != nil {
-			parents[other.ID] = other.Subchat.Parent
-		}
-	}
-	var out []*conversation
-	for _, id := range agent.SubchatSubtree(chat.ID, parents) {
-		if found := ui.chatByID(id); found != nil {
-			out = append(out, found)
-		}
-	}
-	return out
+	return ""
 }
 
 // treeWorktrees are the worktrees deleting chat and its subchats leaves
 // unused: those subchats were given and no other chat works in.
 func (ui *desktopUI) treeWorktrees(chat *conversation) []string {
-	group := append([]*conversation{chat}, ui.subtreeOf(chat)...)
-	var out []string
-	for _, member := range group {
-		if folder := ui.ownWorktree(member, group); folder != "" && !slices.Contains(out, folder) {
-			out = append(out, folder)
-		}
-	}
-	return out
+	tree := ui.subchatTree()
+	return tree.Worktrees(tree.With(chat))
 }
 
 // confirmDeleteSubchat asks before deleting a chat whose subchats (or
@@ -372,7 +275,7 @@ func (ui *desktopUI) splitOff(parent *conversation, brief string) string {
 		return "Write the task for the subchat: its files and what done means."
 	case parent == nil:
 		return "Open the conversation to start the subchat from first."
-	case agent.SubchatLimit(ui.subchatDepth(parent)) != "":
+	case agent.SubchatLimit(ui.subchatTree().Depth(parent)) != "":
 		return fmt.Sprintf("This subchat is %d levels down, the most: start it from “%s”.", agent.MaxSubchatDepth, parentTitle(ui, parent))
 	}
 	running := 0
@@ -395,24 +298,6 @@ func (ui *desktopUI) splitOff(parent *conversation, brief string) string {
 		}
 	}()
 	return ""
-}
-
-// treeWorking says whether a subchat under chat, at any depth, is working.
-func (ui *desktopUI) treeWorking(chat *conversation) bool {
-	working := false
-	var walk func(*conversation, int)
-	walk = func(parent *conversation, depth int) {
-		for _, sub := range ui.subchatsOf(parent) {
-			if sub.run != nil {
-				working = true
-			}
-			if depth < agent.MaxSubchatDepth {
-				walk(sub, depth+1)
-			}
-		}
-	}
-	walk(chat, 0)
-	return working
 }
 
 func parentTitle(ui *desktopUI, chat *conversation) string {

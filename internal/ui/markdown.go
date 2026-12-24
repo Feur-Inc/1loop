@@ -44,9 +44,10 @@ type codeView struct {
 // mdBlock identifies a top-level block: while an answer streams, a block
 // whose source did not change keeps its widgets.
 type mdBlock struct {
-	kind string // "text", "code", "table", "math"
+	kind string // "text", "code", "table", "math", "notes"
 	lang string // math: "open" while its end is not written yet
 	text string // its source
+	refs string // the footnotes it refers to: their numbers come with the definitions, later
 }
 
 func newMarkdownView(text string) *markdownView {
@@ -234,12 +235,15 @@ func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
 		starts[i] = blockStart(node)
 		if i > 0 && starts[i] < starts[i-1] {
 			starts[i] = starts[i-1] // unknown: right after the previous block
+			if _, ok := node.(*east.FootnoteList); ok {
+				starts[i] = len(source) // defined higher up, shown after everything
+			}
 		}
 		starts[i] = max(starts[i], 0)
 	}
 	blocks := make([]mdBlock, len(nodes))
 	for i, node := range nodes {
-		block := mdBlock{kind: "text", text: strings.TrimRight(string(source[starts[i]:max(starts[i], starts[i+1])]), " \t\n")}
+		block := mdBlock{kind: "text", text: strings.TrimRight(string(source[starts[i]:max(starts[i], starts[i+1])]), " \t\n"), refs: footnoteRefs(node, source)}
 		switch node := node.(type) {
 		case *ast.FencedCodeBlock, *ast.CodeBlock:
 			block.kind = "code"
@@ -250,6 +254,8 @@ func splitMarkdownAt(source []byte) ([]ast.Node, []mdBlock, []int) {
 			if !node.closed {
 				block.lang = "open"
 			}
+		case *east.FootnoteList:
+			block.kind, block.text = "notes", footnoteSource(node, source)
 		}
 		blocks[i] = block
 	}
@@ -319,6 +325,8 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 		return markdownCode("", codeBlockText(node, source))
 	case *east.Table:
 		return newMarkdownTable(tableSpans(node, source), media)
+	case *east.FootnoteList:
+		return renderFootnotes(node, source, media)
 	case *mathBlock:
 		if !node.closed { // still being written: not worth composing yet
 			return markdownCode("latex", node.formula())

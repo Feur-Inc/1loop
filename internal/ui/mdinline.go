@@ -51,6 +51,7 @@ var markdownParser = goldmark.New(
 			util.Prioritized(mathInlineParser{}, 90), // before code spans and escapes
 			util.Prioritized(strikeParser{}, 500),
 		),
+		footnotes(), // footnotes.go
 	),
 ).Parser()
 
@@ -146,6 +147,13 @@ func (builder *spanBuilder) walk(parent ast.Node, style span) {
 			builder.html(rawHTML(node, builder.source), style)
 		case *mathInline:
 			builder.out = append(builder.out, span{math: node.formula, text: node.source})
+		case *east.FootnoteLink:
+			mark := footnoteMark(node.Index)
+			if _, ok := node.PreviousSibling().(*east.FootnoteLink); ok {
+				mark = footnoteGap + mark // notes 1 and 2 are not note 12
+			}
+			builder.text(mark, style)
+		case *east.FootnoteBacklink: // a web page's way back to the text
 		case *east.TaskCheckBox: // the list item's marker shows it
 		default:
 			builder.walk(node, style)

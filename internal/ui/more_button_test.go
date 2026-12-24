@@ -8,6 +8,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/test"
 )
 
 // The pointer crossing several rows quickly shows one ⋯, the last row's:
@@ -41,9 +42,21 @@ func TestOneMoreButtonAtATime(t *testing.T) {
 	// From the row to its own button: it stays.
 	rows[2].MouseOut()
 	buttons[2].MouseIn(nil)
-	time.Sleep(150 * time.Millisecond)
-	if !buttons[2].Visible() {
+	graceOver := func() {
+		time.Sleep(150 * time.Millisecond)
+		test.Drain() // what the timers handed to the UI thread
+	}
+	graceOver()
+	if shown() != 1 || !buttons[2].Visible() {
 		t.Error("the button went away under the pointer")
+	}
+	buttons[2].MouseOut()
+	if !buttons[2].Visible() {
+		t.Error("no grace period")
+	}
+	graceOver()
+	if shown() != 0 {
+		t.Error("the button stays once the pointer has left")
 	}
 }
 

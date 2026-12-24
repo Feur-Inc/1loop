@@ -2212,6 +2212,19 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         scope.launch { runCatching { onConnection(target, generation) { it.post("/api/stop", JSONObject().put("chat", id)) } } }
     }
 
+    /** Sends or removes a message waiting in the open chat's queue; the target tells the new queue. */
+    fun editQueue(action: String, index: Int) {
+        val generation = connectionGeneration
+        val target = server ?: return
+        val id = current ?: return
+        problem = null
+        scope.launch {
+            runCatching {
+                onConnection(target, generation) { it.post("/api/chats/${android.net.Uri.encode(id)}/queue", JSONObject().put("action", action).put("index", index)) }
+            }.onFailure { if (generation == connectionGeneration && current == id) problem = it.message ?: "The queue could not be changed" }
+        }
+    }
+
     // -- the chat's side panel ------------------------------------------------
 
     internal fun panelPath(context: String, suffix: String = ""): String =

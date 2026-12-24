@@ -92,6 +92,9 @@ type conversation struct {
 	handoff *pendingHandoff // how the next turn's new model receives the chat
 	queue   []agent.Message // Enter while it runs: the next turns
 	steer   []agent.Message // Ctrl+Enter while it runs: joins at the next step
+	// Waiting is steer then queue, in the state file only: what the user
+	// wrote and no turn has read yet outlives 1loop.
+	Waiting []agent.Message `json:"waiting,omitempty"`
 
 	// A server's chat (remote_desktop.go): its server, its ID there, its tool
 	// calls' states, and the user pictures being fetched.
@@ -1716,6 +1719,7 @@ func (ui *desktopUI) submit() {
 		if message, ok := ui.promptMessage(); ok {
 			chat.queue = append(chat.queue, message)
 			ui.renderQueue()
+			ui.save()
 		}
 		return
 	}
@@ -1762,6 +1766,7 @@ func (ui *desktopUI) steerNow() {
 	if message, ok := ui.promptMessage(); ok {
 		chat.steer = append(chat.steer, message)
 		ui.renderQueue()
+		ui.save()
 	}
 }
 
@@ -2632,7 +2637,8 @@ func (ui *desktopUI) persist(wait bool) {
 		chats[i] = &conversation{ID: chat.ID, Title: chat.Title, Config: chat.Config, Panel: chat.Panel,
 			History: append([]agent.Message{}, chat.History...), Items: append([]agent.ChatItem{}, chat.Items...), Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(),
 			Version: chat.Version, Versions: copyVersions(chat.Versions), ContextUsage: chat.ContextUsage,
-			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
+			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...), // its parent: forgetting it detached every subchat on restart (#356)
+			Waiting: slices.Concat(chat.steer, chat.queue)}
 	}
 	ui.saveCount++
 	count, path := ui.saveCount, ui.statePath
@@ -2843,7 +2849,8 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 		chat.Items = upgradeItems(chat.Items)
 		chat.Versions = agent.ExpandVersions(chat.Versions, chat.History, chat.Items)
 		chat.todoCount = len(chat.Todo.Snapshot())
-		if len(chat.ReportTo) > 0 { // its turn was to report when 1loop closed: cut off (#584)
+		chat.queue, chat.Waiting = chat.Waiting, nil // paused, as after Stop: the user sends them
+		if len(chat.ReportTo) > 0 {                  // its turn was to report when 1loop closed: cut off (#584)
 			item := agent.CutOffTurn(chat.Config, "1loop closed", false, false).Item
 			item.ID = core.Identifier()[:16]
 			chat.Items = append(chat.Items, item)

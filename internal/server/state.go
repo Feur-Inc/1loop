@@ -61,13 +61,16 @@ type serverChat struct {
 	Working bool `json:"working,omitempty"`
 	// Resumed: 1loop resumed the chat after a restart cut its turn off,
 	// and that turn has not ended yet: cut off again, it waits for a message.
-	Resumed       bool `json:"resumed,omitempty"`
-	hops          int  // messages between chats since the user last wrote (agent.TurnHops)
-	run           *serverRun
-	moving        bool // paused to move to another device: it starts nothing (chat_move.go)
-	tabs          []*serverTab
-	session       *browser.Session
-	queue, steer  []agent.Message
+	Resumed      bool `json:"resumed,omitempty"`
+	hops         int  // messages between chats since the user last wrote (agent.TurnHops)
+	run          *serverRun
+	moving       bool // paused to move to another device: it starts nothing (chat_move.go)
+	tabs         []*serverTab
+	session      *browser.Session
+	queue, steer []agent.Message
+	// Waiting is steer then queue, in the state file only: what a client sent
+	// and no turn has read yet outlives the server.
+	Waiting       []agent.Message `json:"waiting,omitempty"`
 	QueuedSubchat *agent.Message  `json:"queuedSubchat,omitempty"` // initial brief waiting in server.subchatQueue (#649)
 	QueuedReason  string          `json:"queuedReason,omitempty"`  // why QueuedSubchat is waiting (#649)
 	handoff       *pendingHandoff // how the next turn's new model receives the chat
@@ -291,6 +294,7 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 	server.lenders = &browserLenders{changed: server.lentBrowserChanged}
 	server.engine.Remote = server.lenders
 	for _, chat := range server.chats {
+		chat.queue, chat.Waiting = chat.Waiting, nil // paused, as after Stop: the user sends them
 		if chat.Config.Workspace == "" {
 			chat.Config.Workspace = root
 		}
@@ -372,7 +376,8 @@ func (server *headlessServer) stateLocked() (write func() error) {
 			Items: append([]agent.ChatItem{}, chat.Items...), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions),
 			Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(), ContextUsage: chat.ContextUsage, Browsers: append([]browser.Info{}, chat.Browsers...),
 			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...), // its parent: forgetting it detached every subchat on restart (#356)
-			Working: chat.Working, Resumed: chat.Resumed, QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
+			Working: chat.Working, Resumed: chat.Resumed, QueuedSubchat: queued, QueuedReason: chat.QueuedReason,
+			Waiting: slices.Concat(chat.steer, chat.queue)}
 	}
 	devices := append([]remoteapi.PairedDevice{}, server.devices...)
 	server.saveCount++

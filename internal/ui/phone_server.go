@@ -1060,6 +1060,7 @@ func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue age
 		}
 		ui.renderQueue()
 		ui.remote.metaChanged(chat)
+		ui.save()
 		return chat.ID, ""
 	}
 	if problem := ui.notReady(); problem != "" {
@@ -1187,6 +1188,7 @@ func (server *remoteServer) editQueue(writer http.ResponseWriter, req *http.Requ
 		} else {
 			server.metaChanged(chat)
 		}
+		server.ui.save()
 	})
 	if problem != "" {
 		core.Fail(writer, status, problem)

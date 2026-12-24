@@ -5,6 +5,7 @@ package ui
 import (
 	"testing"
 
+	"1loop/internal/agent"
 	"1loop/internal/remoteapi"
 )
 
@@ -79,5 +80,52 @@ func TestServerChatUsesSameQueueTrayAsLocal(t *testing.T) {
 	window.clearQueue()
 	if window.queueTray.Visible() || len(window.pendingBox.Objects) != 0 {
 		t.Fatalf("after clearQueue: tray visible=%v pending=%d", window.queueTray.Visible(), len(window.pendingBox.Objects))
+	}
+}
+
+// Enter on an empty composer resumes a server's paused queue, as it does for
+// this computer's chats; while the chat works, it does nothing.
+func TestEmptyEnterResumesAServersQueue(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	window.server = &remoteDesktop{parent: window, current: "srv-chat", meta: remoteapi.Meta{Chat: "srv-chat", Running: true, Queue: []string{"first", "second"}}}
+	window.prompt.SetText("")
+	window.submit()
+	if len(window.server.meta.Queue) != 2 {
+		t.Fatalf("queue = %v while the chat works", window.server.meta.Queue)
+	}
+	window.server.meta.Running = false
+	window.submit()
+	if queue := window.server.meta.Queue; len(queue) != 1 || queue[0] != "second" {
+		t.Fatalf("queue = %v, want the first sent", queue)
+	}
+}
+
+// Each change of the queue is saved: a crash brings back what was on screen.
+func TestQueueChangesAreSaved(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	chat := window.chatByID("a1") // running
+	window.openLocalChat(chat)
+	message := func(text string) agent.Message { return agent.Message{Role: "user", Content: text} }
+	for _, change := range []struct {
+		name string
+		do   func()
+	}{
+		{"move", func() { window.moveQueued(0, 1) }},
+		{"send now", func() { window.sendQueuedNow(0) }},
+		{"remove", func() { window.dropQueued(false, 0) }},
+		{"edit", func() { window.editQueued(false, 0); window.prompt.SetText("edited"); window.finishEdit(true) }},
+		{"clear", window.clearQueue},
+	} {
+		chat.queue, chat.steer = []agent.Message{message("one"), message("two"), message("three")}, nil
+		if window.saveTimer != nil {
+			window.saveTimer.Stop()
+		}
+		window.saveTimer = nil
+		change.do()
+		if window.saveTimer == nil {
+			t.Errorf("%s: not saved", change.name)
+		} else {
+			window.saveTimer.Stop()
+		}
 	}
 }

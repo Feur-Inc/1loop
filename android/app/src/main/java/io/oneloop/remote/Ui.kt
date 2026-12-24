@@ -1173,7 +1173,7 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                 }
             }
         }
-        if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
+        if (meta != null && meta.queue.isNotEmpty()) QueueTray(app, meta)
         // The chat's question waits here, above the composer; Answer opens its sheet.
         app.current?.let { app.questions[it] }?.takeIf { it.id !in app.questionsOpen }?.let { request ->
             QuestionTray(request) { app.questionsOpen.add(request.id) }
@@ -1355,14 +1355,19 @@ private fun TargetChip(app: RemoteApp) {
 }
 
 @Composable
-private fun QueueTray(meta: Meta) {
+private fun QueueTray(app: RemoteApp, meta: Meta) {
     Column(
         Modifier.widthIn(max = 728.dp).fillMaxWidth().background(Palette.popover, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
             .border(1.dp, Palette.borderSoft, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("${meta.queue.size} queued for the next turn", style = Type.caption.copy(color = Palette.muted))
-        meta.queue.forEachIndexed { i, q -> QueueLine(q, i + 1) }
+        Text(queueTitle(meta), style = Type.caption.copy(color = Palette.muted))
+        meta.queue.forEachIndexed { i, q ->
+            QueueLine(q, i + 1) {
+                RoundButton(Icons.send, Color.Transparent, Palette.muted, size = 32.dp, iconSize = 16.dp, description = if (meta.running) "Steer: send at the next step" else "Send now") { app.editQueue("send_now", i) }
+                RoundButton(Icons.close, Color.Transparent, Palette.muted, size = 32.dp, iconSize = 16.dp, description = "Remove from the queue") { app.editQueue("remove", i) }
+            }
+        }
     }
 }
 
@@ -1383,16 +1388,21 @@ private fun QuestionTray(request: Questions, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun QueueLine(text: String, number: Int?) {
+private fun QueueLine(text: String, number: Int?, actions: @Composable () -> Unit = {}) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(20.dp).clip(CircleShape).background(if (number == null) Color.Transparent else Palette.border), contentAlignment = Alignment.Center) {
             if (number == null) Icon(Icons.arrowTurn, null, tint = Palette.amber, modifier = Modifier.size(15.dp))
             else Text("$number", style = Type.caption.copy(fontSize = 11.sp, color = Palette.muted))
         }
         Spacer(Modifier.width(10.dp))
-        Text(text.replace('\n', ' '), style = Type.body.copy(fontSize = 14.sp, color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text.replace('\n', ' '), style = Type.body.copy(fontSize = 14.sp, color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        actions()
     }
 }
+
+/** What waits, and whether it goes by itself: after a stop or a restart it waits for the user. */
+internal fun queueTitle(meta: Meta): String =
+    if (meta.running) "${meta.queue.size} queued for the next turn" else "Queue paused · ${meta.queue.size} waiting"
 
 // ---------------------------------------------------------------------------
 // Sheets

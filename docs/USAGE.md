@@ -76,6 +76,12 @@ sharing.
 
 - Every conversation keeps its own **draft**: what you type survives a crash,
   closing 1loop or switching chats, with Ctrl+Z / Ctrl+Y.
+- **Dictate** your messages, whatever model answers them: turn on *Dictate
+  messages* in a ChatGPT connection's settings, and the message box gets a
+  microphone. Click it and speak: ✓ writes the text at the cursor, Enter
+  writes it and sends the message, Esc cancels. The recording (10 minutes at
+  most) goes to ChatGPT with that account; 1loop does not save it. Linux
+  only for now, with `parec`, `pw-record` or `arecord` installed.
 - Changing **provider, account or model** mid-conversation asks how the new
   model receives it: as it is, or summarized (by the previous model, which
   still has it cached, or by the new one), with 1loop's recommendation.

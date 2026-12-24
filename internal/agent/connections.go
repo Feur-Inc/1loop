@@ -50,6 +50,7 @@ type Connection struct {
 	AuthProfile   string                      `json:"authProfile,omitempty"`
 	ClaudeLogin   string                      `json:"claudeLogin,omitempty"` // Claude Code: "" the system login, ClaudeOwnLogin its own folder (claude_accounts.go)
 	Enabled       bool                        `json:"enabled"`
+	Dictation     bool                        `json:"dictation,omitempty"` // ChatGPT: the composer's microphone uses this account (dictation.go)
 	AllModels     bool                        `json:"allModels"`
 	Models        []string                    `json:"models,omitempty"`
 	Routing       map[string]any              `json:"routing,omitempty"`

@@ -4,12 +4,15 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+
+	"1loop/internal/agent"
 )
 
 // Over a picture or shader, each run of the agent's rows (an answer, its
@@ -63,5 +66,47 @@ func TestTurnCards(t *testing.T) {
 		if card.Visible() {
 			t.Fatal("a card over the plain background")
 		}
+	}
+}
+
+// Nothing of the last chat stays behind a long one that loads: neither its
+// cards, nor what follows its messages (the placeholder paints nothing).
+func TestNothingBehindALoadingChat(t *testing.T) {
+	saved := shaderBehind
+	t.Cleanup(func() { shaderBehind = saved })
+	window, _ := deleteTreeWindow(t)
+	shaderBehind = true
+	chat, long := window.chatByID("root"), window.chatByID("other")
+	chat.Items = []agent.ChatItem{{Kind: "user", Text: "hello"}, {Kind: "assistant", Text: "An answer."}}
+	for range chatLoadThreshold + 1 {
+		long.Items = append(long.Items, agent.ChatItem{Kind: "note", Text: "x"})
+	}
+	cards := func() (n int) {
+		for _, card := range window.items.cards.Objects {
+			if card.Visible() {
+				n++
+			}
+		}
+		return
+	}
+	window.openLocalChat(chat)
+	if cards() == 0 {
+		t.Fatal("no card behind the answer")
+	}
+	window.openLocalChat(long)
+	if window.loadingChat == nil || cards() != 0 || window.column.Visible() {
+		t.Errorf("loading %v, with %d cards, the last chat's column shown: %v", window.loadingChat != nil, cards(), window.column.Visible())
+	}
+	for deadline := time.Now().Add(10 * time.Second); window.loadingChat != nil && time.Now().Before(deadline); {
+		window.advanceChatLoad()
+	}
+	if window.loadingChat != nil || !window.column.Visible() || !window.transcript.Visible() {
+		t.Error("the chat does not show once loaded")
+	}
+	window.openLocalChat(chat)
+	window.openLocalChat(&conversation{ID: "long2", Items: long.Items})
+	window.openLocalChat(chat) // before it was loaded
+	if !window.column.Visible() || cards() == 0 {
+		t.Error("the chat does not come back after a load cut short")
 	}
 }

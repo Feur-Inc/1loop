@@ -968,7 +968,8 @@ func (ui *desktopUI) buildChat() {
 	// (footerGlass).
 	scroll := container.NewThemeOverride(ui.scroll, chatScrollTheme{flatScrollTheme{loopTheme{theme.DefaultTheme()}}})
 	ui.chatWait = newLoopMark(56)
-	ui.chatWaitView = container.NewStack(canvas.NewRectangle(colBackground), container.NewCenter(container.NewVBox(
+	// Nothing is painted behind it: the theme's background stays whole.
+	ui.chatWaitView = container.NewStack(container.NewCenter(container.NewVBox(
 		container.NewCenter(ui.chatWait.image), spacer(0, 12),
 		container.NewCenter(textLine("Loading conversation…", 14, colMuted)))))
 	ui.chatWaitView.Hide()

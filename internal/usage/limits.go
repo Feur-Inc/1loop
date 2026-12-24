@@ -193,6 +193,9 @@ type Limit struct {
 	// Days are the window's calendar days: what each used, and from now
 	// on the most each can use for the window to last.
 	Days []LimitDay `json:"days"`
+	// history is every reading of the window, its earlier runs' too
+	// (limits_all.go).
+	history []limitNote
 }
 
 // LimitDay is one calendar day of a window. Percents are of the window's
@@ -257,11 +260,13 @@ func (ledger *Ledger) Limits(names Names, now time.Time) []Limit {
 			limit.Checked = limit.Reset.Add(-window)
 		}
 		limit.Start = limit.Reset.Add(-window)
-		if !limit.Renewed {
-			for _, note := range notes {
-				if note.Connection == k.connection && note.Window == k.window && sameReset(note.Reset, last.Reset) && !note.Time.Before(limit.Start) {
-					limit.Points = append(limit.Points, LimitPoint{Time: note.Time, Left: note.Left})
-				}
+		for _, note := range notes {
+			if note.Connection != k.connection || note.Window != k.window {
+				continue
+			}
+			limit.history = append(limit.history, note)
+			if !limit.Renewed && sameReset(note.Reset, last.Reset) && !note.Time.Before(limit.Start) {
+				limit.Points = append(limit.Points, LimitPoint{Time: note.Time, Left: note.Left})
 			}
 		}
 		limit.pace(now)
@@ -280,9 +285,11 @@ func (ledger *Ledger) Limits(names Names, now time.Time) []Limit {
 
 // HideLimits takes the windows of the connections hidden says out of the
 // report: a disabled account's last readings stay in the file but are not
-// read again, so they say nothing of now. What it spent stays.
-func (report *Report) HideLimits(hidden func(connection string) bool) {
+// read again, so they say nothing of now. What it spent stays. The accounts
+// left are then added together.
+func (report *Report) HideLimits(hidden func(connection string) bool, now time.Time) {
 	report.Limits = slices.DeleteFunc(report.Limits, func(limit Limit) bool { return hidden(limit.Connection) })
+	report.AllLimits = AllLimits(report.Limits, now)
 }
 
 // pace works the window's pace out from its readings.

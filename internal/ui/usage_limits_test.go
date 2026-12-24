@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -105,12 +106,22 @@ func TestLimitsByAccount(t *testing.T) {
 	if len(accounts) != 3 || accounts[0].name != "Claude Code" || len(accounts[0].windows) != 2 || accounts[2].name != "Subscription" {
 		t.Fatalf("accounts %+v", accounts)
 	}
-	if limitsSection(nil, "", nil) != nil {
+	if limitsSection(nil, nil, "", nil) != nil {
 		t.Fatal("a section without limits")
 	}
 	test.NewApp()
-	// The account chosen; the first when the one chosen is gone.
-	for chosen, want := range map[string]string{"b": "Work", "a": "Claude Code", "gone": "Claude Code"} {
+	all := usage.AllLimits(limits, time.Now())
+	// The account chosen; the first when the one chosen is gone. All of them
+	// together first, unless a server is too old to add them.
+	for _, one := range []struct {
+		all          []usage.AllLimit
+		chosen, want string
+	}{{all, "", "All"}, {all, "all", "All"}, {all, "b", "Work"}, {all, "a", "Claude Code"}, {all, "gone", "Claude Code"}, {nil, "", "Claude Code"}, {nil, "all", "Claude Code"}} {
+		chosen, want := one.chosen, one.want
+		wantTabs := 3
+		if one.all != nil {
+			wantTabs = 4
+		}
 		var selected []string
 		var tabs int
 		var walk func(object fyne.CanvasObject)
@@ -125,7 +136,7 @@ func TestLimitsByAccount(t *testing.T) {
 			case *container.ThemeOverride: // a strip of tabs (stripScroll)
 				walk(object.Content)
 			case *tapRow:
-				if object.text == "Claude Code" || object.text == "Work" || object.text == "Subscription" {
+				if object.text == "All" || object.text == "Claude Code" || object.text == "Work" || object.text == "Subscription" {
 					tabs++
 					if object.selected {
 						selected = append(selected, object.text)
@@ -133,8 +144,8 @@ func TestLimitsByAccount(t *testing.T) {
 				}
 			}
 		}
-		walk(limitsSection(limits, chosen, func(string) {}))
-		if tabs != 3 || len(selected) != 1 || selected[0] != want {
+		walk(limitsSection(limits, one.all, chosen, func(string) {}))
+		if tabs != wantTabs || len(selected) != 1 || selected[0] != want {
 			t.Errorf("%s chosen: %d tabs, selected %v, want %s", chosen, tabs, selected, want)
 		}
 	}

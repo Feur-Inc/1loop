@@ -49,10 +49,14 @@ func limitAccounts(limits []usage.Limit) []limitAccount {
 	return accounts
 }
 
+// allAccounts is the tab of every account's limits added together.
+const allAccounts = "all"
+
 // limitsSection is the windows of one account, with a tab per account when
-// there are several (#415): chosen is the connection shown, the first one
-// when it is not (any more) among them, and choose shows another.
-func limitsSection(limits []usage.Limit, chosen string, choose func(connection string)) fyne.CanvasObject {
+// there are several (#415), and one for all of them together: chosen is the
+// connection shown, the first one when it is not (any more) among them,
+// allAccounts or "" for them all; choose shows another.
+func limitsSection(limits []usage.Limit, all []usage.AllLimit, chosen string, choose func(connection string)) fyne.CanvasObject {
 	accounts := limitAccounts(limits)
 	if len(accounts) == 0 {
 		return nil
@@ -65,14 +69,24 @@ func limitsSection(limits []usage.Limit, chosen string, choose func(connection s
 			shown = account
 		}
 	}
+	together := len(all) > 0 && (chosen == "" || chosen == allAccounts)
 	if len(accounts) > 1 {
 		tabs := container.New(layout.NewCustomPaddedHBoxLayout(4))
+		if len(all) > 0 { // not from a server too old to add them
+			tab := newRow("All", nil, styleChip, func() { choose(allAccounts) })
+			tab.SetSelected(together)
+			tabs.Add(tab)
+		}
 		for _, account := range accounts {
 			tab := newRow(account.name, nil, styleChip, func() { choose(account.connection) })
-			tab.SetSelected(account.connection == shown.connection)
+			tab.SetSelected(!together && account.connection == shown.connection)
 			tabs.Add(tab)
 		}
 		section.Add(padded(0, 8, 0, 0, strip(tabs)))
+	}
+	if together {
+		section.Add(padded(0, 12, 0, 0, allLimitsCard(all)))
+		return section
 	}
 	title := textLine(shown.name, 15, colText)
 	title.TextStyle = fyne.TextStyle{Bold: true}
@@ -102,9 +116,9 @@ func statusInk(status string) color.Color {
 }
 
 // statusPill is a window's status, in its colour.
-func statusPill(limit usage.Limit) fyne.CanvasObject {
-	ink := statusInk(limit.Status)
-	text := textLine(limit.StatusText, 12, ink)
+func statusPill(status, words string) fyne.CanvasObject {
+	ink := statusInk(status)
+	text := textLine(words, 12, ink)
 	text.TextStyle = fyne.TextStyle{Bold: true}
 	r, g, b, _ := ink.RGBA()
 	fill := canvas.NewRectangle(color.NRGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 38})
@@ -162,7 +176,7 @@ func limitPace(limit usage.Limit) fyne.CanvasObject {
 	curveChip = newRow("Curve", nil, styleChip, func() { show(false) })
 	daysChip = newRow("By day", nil, styleChip, func() { show(true) })
 	show(limitByDay[key])
-	head := container.NewBorder(nil, nil, container.NewCenter(name), container.NewHBox(curveChip, daysChip, spacer(8, 0), container.NewCenter(statusPill(limit))))
+	head := container.NewBorder(nil, nil, container.NewCenter(name), container.NewHBox(curveChip, daysChip, spacer(8, 0), container.NewCenter(statusPill(limit.Status, limit.StatusText))))
 	return padded(12, 16, 16, 16, container.New(layout.NewCustomPaddedVBoxLayout(12),
 		head, tiles, view, plainFlow(limit.Advice, 13, colTextSoft)))
 }
@@ -182,7 +196,7 @@ func limitLine(limit usage.Limit) fyne.CanvasObject {
 	name := textLine(limit.Title, 14, colText)
 	when, in, _ := strings.Cut(limit.ResetText, " · ")
 	figures := textLine(percentText(limit.Left)+" left · even pace "+percentText(limit.Even)+" · up to "+limit.Budget+" · resets "+when+" ("+in+")", 12.5, colMuted)
-	head := container.NewBorder(nil, nil, container.NewCenter(name), container.NewCenter(statusPill(limit)))
+	head := container.NewBorder(nil, nil, container.NewCenter(name), container.NewCenter(statusPill(limit.Status, limit.StatusText)))
 	bar := newLeftBar(limit.Left, limit.Even, statusInk(limit.Status))
 	return padded(12, 14, 16, 16, container.New(layout.NewCustomPaddedVBoxLayout(8), head, bar, figures))
 }
@@ -240,6 +254,7 @@ type paceChart struct {
 	widget.BaseWidget
 	limit usage.Limit
 	now   time.Time
+	all   *usage.AllLimit // every account's together, instead (usage_limits_all.go)
 }
 
 func newPaceChart(limit usage.Limit) *paceChart {
@@ -275,7 +290,7 @@ func (chart *paceChart) CreateRenderer() fyne.WidgetRenderer {
 		line := canvas.NewLine(colBorderSoft)
 		line.StrokeWidth = 1
 		r.grid = append(r.grid, line)
-		text := textLine(percentText(float64(value)), 11, colFaint)
+		text := textLine(percentText(float64(value)/100*chart.scale()), 11, colFaint)
 		text.Alignment = fyne.TextAlignTrailing
 		r.percents = append(r.percents, text)
 	}
@@ -295,7 +310,12 @@ func (chart *paceChart) CreateRenderer() fyne.WidgetRenderer {
 	r.nowText.TextStyle = fyne.TextStyle{Bold: true}
 	r.dot = canvas.NewCircle(statusInk(limit.Status))
 	r.legend = container.NewHBox(legendKey("Recorded", statusInk(limit.Status), false), spacer(10, 0),
-		legendKey("Forecast", statusInk(limit.Status), true), spacer(10, 0), legendKey("To last", colText, true), spacer(10, 0), legendKey("Even pace", colFaint, true))
+		legendKey("Forecast", statusInk(limit.Status), true), spacer(10, 0))
+	if chart.all == nil {
+		r.legend.Add(legendKey("To last", colText, true))
+		r.legend.Add(spacer(10, 0))
+	}
+	r.legend.Add(legendKey("Even pace", colFaint, true))
 	r.collect()
 	return r
 }
@@ -350,10 +370,10 @@ func (r *paceRenderer) Layout(size fyne.Size) {
 		return paceAxis + plot.Width*float32(math.Max(0, math.Min(1, share)))
 	}
 	y := func(left float64) float32 {
-		return top + plot.Height*float32(1-math.Max(0, math.Min(100, left))/100)
+		return top + plot.Height*float32(1-math.Max(0, math.Min(1, left/r.chart.scale())))
 	}
 	for i, line := range r.grid {
-		value := 100 - float64(i)*25
+		value := (1 - float64(i)*0.25) * r.chart.scale()
 		line.Position1, line.Position2 = fyne.NewPos(paceAxis, y(value)), fyne.NewPos(paceAxis+plot.Width, y(value))
 		text := r.percents[i]
 		text.Resize(fyne.NewSize(paceAxis-8, 14))
@@ -377,6 +397,9 @@ func (r *paceRenderer) Layout(size fyne.Size) {
 	strokes = append(strokes,
 		stroke{from: from, to: fyne.NewPos(x(limit.Reset), y(0)), ink: colText, width: 2, dashed: true}, // to last: the even pace from now that lasts exactly
 		stroke{from: from, to: end, ink: status, width: 2, dashed: true})                                // the forecast, over it
+	if r.chart.all != nil {
+		strokes = allStrokes(r.chart.all, x, y)
+	}
 	r.ink.set(size, strokes)
 	now := x(r.chart.now)
 	r.nowLine.Position1, r.nowLine.Position2 = fyne.NewPos(now, top-4), fyne.NewPos(now, top+plot.Height)

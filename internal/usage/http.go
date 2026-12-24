@@ -64,8 +64,9 @@ func (ledger *Ledger) Models() []string {
 func Handlers(ledger *Ledger, prices *Prices, names Names, disabled func(connection string) bool, changed func()) map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
 		"GET /api/usage": func(w http.ResponseWriter, r *http.Request) {
-			report := Build(ledger, prices, names, QueryOf(r), time.Now())
-			report.HideLimits(disabled)
+			now := time.Now()
+			report := Build(ledger, prices, names, QueryOf(r), now)
+			report.HideLimits(disabled, now)
 			core.WriteJSON(w, 200, report)
 		},
 		"GET /api/usage/prices": func(w http.ResponseWriter, r *http.Request) {

@@ -27,6 +27,7 @@ type claudeTask struct {
 type claudeTasks struct {
 	tasks  *BackgroundTasks
 	starts map[string]string // the command of each task started, for one sent to the background later
+	files  map[string]string // where each writes, said before or after it is listed
 	stops  chan string       // tasks the user stops, for the run's loop to tell Claude Code
 }
 
@@ -49,11 +50,12 @@ func (tracked *claudeTasks) changed(running []claudeTask) {
 			default:
 			}
 		})
+		tracked.tasks.AdoptedFile(id, tracked.files[id])
 	}
 	// Gone from the list with no word of its end.
 	for _, id := range tracked.tasks.adoptedRunning() {
 		if !now[id] {
-			tracked.tasks.EndAdopted(id, 0, false, "")
+			tracked.tasks.AdoptedGone(id)
 		}
 	}
 }
@@ -75,6 +77,7 @@ func (tracked *claudeTasks) result(raw json.RawMessage) {
 		Path string `json:"backgroundOutputPath"`
 	}
 	if json.Unmarshal(raw, &result) == nil && result.ID != "" {
+		tracked.files[result.ID] = result.Path
 		tracked.tasks.AdoptedFile(result.ID, result.Path)
 	}
 }
@@ -85,6 +88,7 @@ var claudeExitCode = regexp.MustCompile(`exit code (-?\d+)`)
 // gives a command.
 func (tracked *claudeTasks) ended(event claudeEvent) {
 	delete(tracked.starts, event.TaskID)
+	delete(tracked.files, event.TaskID)
 	tracked.tasks.AdoptedFile(event.TaskID, event.OutputFile)
 	code := 0
 	if match := claudeExitCode.FindStringSubmatch(event.Summary); match != nil {

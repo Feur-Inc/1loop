@@ -303,8 +303,8 @@ type remoteDesktop struct {
 	goalClock     *canvas.Text // the goal card's time spent (goal.go)
 	todoSignature string
 	background    *backgroundList   // the background tasks as drawn in the Tasks tab
-	openTasks     map[string]bool   // those opened, by id
-	taskOutputs   map[string]string // their output, as last read
+	openTasks     openedTasks       // those opened
+	taskOutputs   map[string]string // the open chat's, as last read
 	taskFocus     string            // the one to bring into view
 	todoScroll    *kineticScroll
 	connected     string     // the connection line show last wrote in status
@@ -326,7 +326,7 @@ func (ui *desktopUI) useServer(client *remoteClient) {
 	ctx, cancel := context.WithCancel(ui.ctx)
 	remote := &remoteDesktop{
 		parent: ui, client: client, ctx: ctx, cancel: cancel, window: ui.window, status: ui.serverStatus,
-		wake: make(chan struct{}, 1), convs: map[string]*conversation{}, openTasks: map[string]bool{}, taskOutputs: map[string]string{},
+		wake: make(chan struct{}, 1), convs: map[string]*conversation{}, openTasks: openedTasks{}, taskOutputs: map[string]string{},
 	}
 	remote.resetTabs()
 	ui.server = remote
@@ -508,6 +508,7 @@ func (remote *remoteDesktop) openChat(id string) {
 func (remote *remoteDesktop) selectChat(id string) {
 	remote.current = id
 	remote.meta = remoteapi.Meta{}
+	remote.background, remote.taskOutputs = nil, map[string]string{}
 	remote.closeTabs()
 	if id != "" {
 		remote.want(wantChat | wantPanel) // read in full on opening, then kept by the events
@@ -1282,32 +1283,46 @@ func (remote *remoteDesktop) editHooks() {
 
 // openBackground opens one of the chat's background tasks in its Tasks tab.
 func (remote *remoteDesktop) openBackground(id string) {
-	remote.openTasks[id], remote.taskFocus = true, id
+	remote.openTasks.of(remote.current)[id], remote.taskFocus = true, id
 	remote.todoSignature = ""
 	remote.showTab("todo")
 	remote.renderTasks()
 }
 
-// readTaskOutputs asks the server for the open tasks' output: once when
-// opened, and each second while they run.
+// tasksShown is whether the user can see the Tasks tab.
+func (remote *remoteDesktop) tasksShown() bool {
+	panel := remote.parent.panel
+	return panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) && panel.tabs[panel.active].kind == "server:todo"
+}
+
+// readTaskOutputs asks the server for the open tasks' output while the tab
+// is shown: each second while they run, then once.
 func (remote *remoteDesktop) readTaskOutputs() {
-	if remote.background == nil {
+	if remote.background == nil || !remote.tasksShown() {
 		return
 	}
+	chat := remote.meta.Chat
 	for _, row := range remote.background.rows {
-		if row.output == nil || row.reading {
+		if row.output == nil || row.reading || row.read {
+			continue
+		}
+		if row.task.Running && row.task.Silent {
+			row.show("", true) // it has none before its end
 			continue
 		}
 		row.reading = true
 		id := row.task.ID
-		path := "/api/chats/" + remote.meta.Chat + "/tasks/" + id
+		path := "/api/chats/" + chat + "/tasks/" + id
 		go func() {
 			ctx, cancel := context.WithTimeout(remote.ctx, 10*time.Second)
 			defer cancel()
 			var answer remoteapi.TaskOutput
 			err := remote.client.json(ctx, "GET", path, nil, &answer)
 			fyne.Do(func() {
-				row.reading = false
+				row.reading, row.read = false, !row.task.Running
+				if remote.current != chat {
+					return // the outputs kept are another chat's now
+				}
 				if err != nil {
 					row.show("The output could not be read: "+err.Error(), true)
 					return
@@ -1341,7 +1356,7 @@ func (remote *remoteDesktop) renderTasks() {
 		})
 		remote.todoMarks = drawTaskList(remote.todoTasks, remote.todoItems(), live, remote.todoTimes)
 		remote.background = drawBackgroundTasks(remote.todoTasks, remote.meta.Tasks, backgroundActions{
-			open: remote.openTasks, focus: remote.taskFocus,
+			open: remote.openTasks.of(chatID), focus: remote.taskFocus,
 			redraw: func() {
 				remote.todoSignature = "" // drawn again with the task open or closed
 				remote.renderTasks()
@@ -1362,9 +1377,8 @@ func (remote *remoteDesktop) renderTasks() {
 	}
 	now := time.Now()
 	tickGoalClock(remote.goalClock, remote.meta.Goal.AgentGoal())
-	if remote.background.tick(now) {
-		remote.readTaskOutputs()
-	}
+	remote.background.tick(now)
+	remote.readTaskOutputs()
 	for _, item := range remote.todoItems() {
 		if clock := remote.todoTimes[item.ID]; clock != nil {
 			if value := taskElapsed(item, now); value != clock.Text {

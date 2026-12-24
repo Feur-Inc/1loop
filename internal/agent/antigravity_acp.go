@@ -886,6 +886,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		// approval), and how long agy waits for it before going on without it.
 		runs       time.Time
 		foreground time.Duration
+		adopted    bool // in the background tasks' list
 	}
 	calls := map[string]*pendingCall{}
 	doneCalls := map[string]bool{}
@@ -970,10 +971,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	defer cfg.Tasks.EndEveryAdopted()
 	adoptCommands := func() {
 		for id, p := range calls {
-			if p.foreground > 0 && !p.runs.IsZero() && time.Since(p.runs) > p.foreground+time.Second {
+			if !p.adopted && p.foreground > 0 && !p.runs.IsZero() && time.Since(p.runs) > p.foreground+time.Second {
 				_, command, _ := ToolArgs(p.outcome.Args)
 				cfg.Tasks.Adopt(BackgroundTaskInfo{ID: id, Command: command, Started: p.runs}, nil)
-				p.foreground = 0
+				p.adopted = true
 			}
 		}
 	}
@@ -1077,11 +1078,14 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				emit("tool_exec", p.outcome)
 			}
 			if p.tool == "run_command" {
+				if wait := agyForeground(input); wait > 0 { // said once, often before the approval
+					p.foreground = wait
+				}
 				switch {
 				case u.Status == "pending":
 					p.runs = time.Time{}
 				case u.Status == "in_progress" && p.runs.IsZero():
-					p.runs, p.foreground = time.Now(), agyForeground(input)
+					p.runs = time.Now()
 				}
 			}
 			if p.picture == "" && p.outcome.Name == "read_file" && !p.isMCP1loop {
@@ -1110,7 +1114,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				answered = true
 				p.outcome.Elapsed = time.Since(p.started)
 				p.outcome.Output = acpToolOutput(u.RawOutput, u.Content)
-				cfg.Tasks.EndAdopted(id, agyExitCode(u.RawOutput), false, p.outcome.Output)
+				code := agyExitCode(u.RawOutput)
+				if u.Status == "failed" && code == 0 {
+					code = 1 // it does not say
+				}
+				cfg.Tasks.EndAdopted(id, code, false, p.outcome.Output)
 				if p.isMCP1loop && binding != nil {
 					if recorded, ok := binding.popOutcome(p.mcpTool, p.mcpArgs); ok {
 						if recorded.Diff != "" {

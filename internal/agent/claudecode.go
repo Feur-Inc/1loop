@@ -1010,7 +1010,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	var background []string  // what Claude Code runs in the background
 	// The same, for the panels' list; one still running when the run ends
 	// went with Claude Code.
-	tracked := &claudeTasks{tasks: cfg.Tasks, starts: map[string]string{}, stops: make(chan string, maxRunningTasks)}
+	tracked := &claudeTasks{tasks: cfg.Tasks, starts: map[string]string{}, files: map[string]string{}, stops: make(chan string, maxRunningTasks)}
 	defer cfg.Tasks.EndEveryAdopted()
 	waitBackground := func() {
 		switch len(background) {

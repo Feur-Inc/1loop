@@ -51,6 +51,17 @@ type backgroundRow struct {
 	output  *fyne.Container // nil while closed
 	shown   string
 	reading bool // asked to the server, not answered yet
+	read    bool // the whole of it was read from the server: the task had ended
+}
+
+// openedTasks are the background tasks opened, by chat: each numbers its own.
+type openedTasks map[string]map[string]bool
+
+func (opened openedTasks) of(chat string) map[string]bool {
+	if opened[chat] == nil {
+		opened[chat] = map[string]bool{}
+	}
+	return opened[chat]
 }
 
 // backgroundActions are what a list needs of its chat.
@@ -156,7 +167,7 @@ func (list *backgroundList) tick(now time.Time) (running bool) {
 // openBackground opens a chat's task in its Tasks tab, in view.
 func (panel *toolPanel) openBackground(chat *conversation, id string) {
 	panel = panel.of(chat)
-	panel.openTasks[id], panel.backgroundFocus = true, id
+	panel.openTasks.of(chat.ID)[id], panel.backgroundFocus = true, id
 	panel.openTodo()
 	panel.todoChanged(chat)
 	panel.backgroundFocus = ""
@@ -170,7 +181,7 @@ func (panel *toolPanel) addBackgroundTasks(tab *panelTab, chat *conversation) {
 		return
 	}
 	tab.background = drawBackgroundTasks(tab.todoView, chat.tasks.Shown(), backgroundActions{
-		open: panel.openTasks, focus: panel.backgroundFocus,
+		open: panel.openTasks.of(chat.ID), focus: panel.backgroundFocus,
 		redraw: func() { panel.todoChanged(chat) },
 		stop:   func(id string) { chat.tasks.Stop(id) },
 	})

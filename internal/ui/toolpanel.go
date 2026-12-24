@@ -53,7 +53,7 @@ type toolPanel struct {
 
 	// The background tasks at the end of the Tasks tab (background_tasks.go):
 	// those opened, by id, and the one to bring into view.
-	openTasks       map[string]bool
+	openTasks       openedTasks
 	backgroundFocus string
 
 	// The strip's arrows and list (panel_strip.go, #596), and each tab's
@@ -94,7 +94,7 @@ type panelTab struct {
 const panelWidth = 840
 
 func newToolPanel(ui *desktopUI) *toolPanel {
-	panel := &toolPanel{ui: ui, active: -1, openTasks: map[string]bool{}, stop: make(chan struct{})}
+	panel := &toolPanel{ui: ui, active: -1, openTasks: openedTasks{}, stop: make(chan struct{})}
 	go func() {
 		timer := time.NewTicker(time.Second)
 		defer timer.Stop()

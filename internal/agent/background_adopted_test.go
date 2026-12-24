@@ -88,7 +88,14 @@ func TestClaudeBackgroundTasksListed(t *testing.T) {
 // A command agy goes on without is listed until it ends; one it waits for
 // is not, nor the time an approval takes.
 func TestAntigravityBackgroundCommandListed(t *testing.T) {
-	for _, wait := range []string{"100", "60000"} {
+	for _, test := range []struct {
+		wait, first string // the call's first status: "pending" waits for the approval
+		end         string
+	}{
+		{"100", "in_progress", `"status": "completed"`}, {"60000", "in_progress", `"status": "completed"`},
+		{"100", "pending", `"status": "completed"`}, {"100", "pending", `"status": "failed"`},
+	} {
+		wait := test.wait
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("ONELOOP_PROJECT_LAUNCHER", "")
 		agy := filepath.Join(filepath.Dir(fakeAgyACP(t)), "agy")
@@ -100,7 +107,15 @@ func TestAntigravityBackgroundCommandListed(t *testing.T) {
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "name": "run_command", "status": "in_progress"}}})
             time.sleep(2)
 `, 1)
-		body = strings.Replace(body, `"exit_code": 0`, `"exit_code": 3`, 1)
+		body = strings.Replace(body, `"status": "in_progress",
+                    "rawInput"`, `"status": "`+test.first+`",
+                    "rawInput"`, 1)
+		code, exit := 3, `"exit_code": 3`
+		if strings.Contains(test.end, "failed") { // with no exit code
+			code, exit = 1, `"x": 0`
+			body = strings.Replace(body, `"status": "completed"`, test.end, 1)
+		}
+		body = strings.Replace(body, `"exit_code": 0`, exit, 1)
 		if err := os.WriteFile(agy, []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -138,8 +153,8 @@ func TestAntigravityBackgroundCommandListed(t *testing.T) {
 			}
 			continue
 		}
-		if len(shown) != 1 || shown[0].Running || shown[0].ExitCode != 3 {
-			t.Fatalf("at the end: %+v", shown)
+		if len(shown) != 1 || shown[0].Running || shown[0].ExitCode != code {
+			t.Fatalf("%+v at the end: %+v", test, shown)
 		}
 		if _, text, _ := tasks.Output(shown[0].ID, 1000); text != "a.txt" {
 			t.Errorf("output %q", text)
@@ -150,9 +165,7 @@ func TestAntigravityBackgroundCommandListed(t *testing.T) {
 // An ended task leaves the list after a while; the model still reads one of
 // 1loop's own.
 func TestEndedTasksLeaveTheList(t *testing.T) {
-	endedTaskShown = 300 * time.Millisecond
-	t.Cleanup(func() { endedTaskShown = EndedTaskShown })
-	tasks := &BackgroundTasks{}
+	tasks := &BackgroundTasks{shownFor: 300 * time.Millisecond}
 	tasks.Adopt(BackgroundTaskInfo{ID: "own", Command: "x"}, nil)
 	dir := t.TempDir()
 	if _, err := startBackground(context.Background(), tasks, dir, dir, "echo hello", false); err != nil {
@@ -171,5 +184,62 @@ func TestEndedTasksLeaveTheList(t *testing.T) {
 	}
 	if _, _, found := tasks.Output("own", 1000); found {
 		t.Error("the harness's is kept")
+	}
+}
+
+// A file whose end has no line break is still shown: a progress line, JSON.
+func TestAdoptedOutputWithoutLineBreak(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+	tasks := &BackgroundTasks{}
+	tasks.Adopt(BackgroundTaskInfo{ID: "b1", Command: "x"}, nil)
+	tasks.AdoptedFile("b1", path)
+	for text, want := range map[string]string{
+		strings.Repeat("x", 50):          strings.Repeat("x", 20),
+		strings.Repeat("x", 50) + "\n":   strings.Repeat("x", 19) + "\n",
+		strings.Repeat("x", 50) + "\nab": "ab",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, got, _ := tasks.Output("b1", 20); got != want {
+			t.Errorf("%q gives %q, want %q", text, got, want)
+		}
+	}
+}
+
+// Claude Code's events come in any order: the file before the task is
+// listed, or it goes from the list before its end is told.
+func TestClaudeTaskEventsInAnyOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := []byte(`{"backgroundTaskId":"b1","backgroundOutputPath":"` + path + `"}`)
+	listed := []claudeTask{{ID: "b1", Type: "local_bash"}}
+	track := func() (*BackgroundTasks, *claudeTasks) {
+		tasks := &BackgroundTasks{}
+		return tasks, &claudeTasks{tasks: tasks, starts: map[string]string{}, files: map[string]string{}, stops: make(chan string, 1)}
+	}
+
+	tasks, tracked := track()
+	tracked.result(result)
+	tracked.changed(listed)
+	if _, text, _ := tasks.Output("b1", 100); text != "one\n" {
+		t.Errorf("the file said before the task is listed: %q", text)
+	}
+
+	tasks, tracked = track()
+	tracked.changed(listed)
+	tracked.changed(nil)
+	tracked.result(result)
+	tracked.ended(claudeEvent{TaskID: "b1", Status: "failed", Summary: "x failed with exit code 3", OutputFile: path})
+	_ = os.Remove(path) // Claude Code ends
+	info, text, _ := tasks.Output("b1", 100)
+	if text != "one\n" || info.Running || info.ExitCode != 3 {
+		t.Errorf("gone from the list first: %+v %q", info, text)
+	}
+	tracked.ended(claudeEvent{TaskID: "b1", Status: "completed"}) // said once
+	if info, _, _ := tasks.Output("b1", 100); info.ExitCode != 3 {
+		t.Errorf("ended twice: %+v", info)
 	}
 }

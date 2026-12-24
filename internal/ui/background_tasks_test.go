@@ -3,13 +3,16 @@
 package ui
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
 
 	"1loop/internal/agent"
+	"1loop/internal/remoteapi"
 )
 
 // A command's state says how it ended and how long it ran (#597).
@@ -79,5 +82,78 @@ func TestSavedBackgroundTab(t *testing.T) {
 				t.Errorf("%v on %d: %d tabs, on %d", saved, active, len(state.tabs), state.active)
 			}
 		}
+	}
+}
+
+// Each chat of a server numbers its own tasks: one opened in a chat is not
+// open in the next, nor shows the other's output. The server is asked only
+// for what the user can see and what can still change.
+func TestServerTasksPerChat(t *testing.T) {
+	asked := make(chan string, 100)
+	ui, remote, _ := serverWindow(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/tasks/") {
+			asked <- r.URL.Path
+			_, _ = w.Write([]byte(`{"output":"from ` + r.URL.Path + `"}`))
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	})
+	requests := func(wait time.Duration) (paths []string) { // those of the next moments
+		for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			test.Drain()
+			select {
+			case path := <-asked:
+				paths = append(paths, path)
+			default:
+			}
+		}
+		return paths
+	}
+	show := func(chat string, tasks ...agent.BackgroundTaskInfo) {
+		openRead(remote, chat, 1, remoteapi.Item{ID: "u" + chat, Kind: "user", Text: chat})
+		remote.syncTabs(remote.convs[chat], []remoteapi.Tab{{Key: "todo", Kind: "todo", Title: "Tasks"}})
+		remote.meta.Tasks = tasks
+		remote.showTab("todo")
+		remote.renderTasks()
+	}
+	running := agent.BackgroundTaskInfo{ID: "1", Command: "make", Running: true, Started: time.Now()}
+	silent := agent.BackgroundTaskInfo{ID: "2", Command: "sleep 9", Running: true, Silent: true, Started: time.Now()}
+	ended := agent.BackgroundTaskInfo{ID: "3", Command: "ls", Started: time.Now(), Ended: time.Now()}
+	show("c1", running, silent, ended)
+	for _, id := range []string{"1", "2", "3"} {
+		remote.openBackground(id)
+	}
+	if paths := requests(300 * time.Millisecond); len(paths) == 0 {
+		t.Fatal("the open tasks were not read")
+	}
+	if row := remote.background.rows[2]; row.shown != "from /api/chats/c1/tasks/1" {
+		t.Errorf("the open task shows %q", row.shown)
+	}
+	for range 3 {
+		remote.renderTasks() // each second
+		for _, path := range requests(100 * time.Millisecond) {
+			if !strings.HasSuffix(path, "/1") {
+				t.Errorf("%s was read again", path)
+			}
+		}
+	}
+	ui.panel.fold()
+	remote.renderTasks()
+	if paths := requests(100 * time.Millisecond); len(paths) != 0 {
+		t.Errorf("read behind a folded panel: %q", paths)
+	}
+	ui.panel.unfold()
+
+	show("c2", running)
+	if row := remote.background.rows[0]; row.output != nil {
+		t.Errorf("the other chat's task is open, with %q", row.shown)
+	}
+	remote.openBackground("1")
+	if row := remote.background.rows[0]; row.shown != "Loading…" {
+		t.Errorf("before its output came: %q", row.shown)
+	}
+	show("c1", running)
+	if row := remote.background.rows[0]; row.output == nil {
+		t.Error("the task opened before is closed")
 	}
 }

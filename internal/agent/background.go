@@ -48,6 +48,7 @@ type backgroundTask struct {
 	waiters int
 	read    int    // output bytes when the model last read it
 	adopted bool   // the harness's own
+	guessed bool   // ended with no word of how (AdoptedGone)
 	file    string // where the harness writes its output, while it runs
 }
 
@@ -55,6 +56,12 @@ type backgroundTask struct {
 type lockedOutput struct {
 	mu     sync.Mutex
 	buffer outputBuffer
+}
+
+func (out *lockedOutput) empty() bool {
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	return out.buffer.total == 0
 }
 
 func (out *lockedOutput) Write(p []byte) (int, error) {
@@ -85,6 +92,8 @@ type BackgroundTasks struct {
 	OnChange func()
 	logs     []savedCommandOutput
 	listed   bool // in everyTasks while a task runs
+	// shownFor is how long an ended task stays listed, 0 for EndedTaskShown.
+	shownFor time.Duration
 }
 
 // every registry with a running task, for StopEveryTask. A registry leaves
@@ -486,7 +495,7 @@ func (tasks *BackgroundTasks) Output(id string, limit int) (BackgroundTaskInfo, 
 	if file != "" {
 		text := fileTail(file, int64(limit))
 		if len(text) >= limit {
-			_, text, _ = strings.Cut(text, "\n")
+			text = fromLineStart(text)
 		}
 		return info, strings.ToValidUTF8(text, ""), true
 	}
@@ -495,14 +504,20 @@ func (tasks *BackgroundTasks) Output(id string, limit int) (BackgroundTaskInfo, 
 	if task.output.buffer.total <= limit {
 		text = task.output.buffer.String()
 	} else {
-		text = task.output.buffer.last(limit) // without making the whole of it
-		if cut := strings.IndexByte(text, '\n'); cut >= 0 && cut < len(text)-1 {
-			text = text[cut+1:]
-		}
+		text = fromLineStart(task.output.buffer.last(limit)) // without making the whole of it
 	}
 	task.output.mu.Unlock()
 	text = strings.ToValidUTF8(text, "")
 	return info, text, true
+}
+
+// fromLineStart drops a cut text's first, partial line, unless it is all
+// there is.
+func fromLineStart(text string) string {
+	if cut := strings.IndexByte(text, '\n'); cut >= 0 && cut < len(text)-1 {
+		return text[cut+1:]
+	}
+	return text
 }
 
 // BackgroundTaskOf is the background task a tool call is about: the one a

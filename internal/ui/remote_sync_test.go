@@ -44,7 +44,7 @@ func serverWindow(t *testing.T, handle http.HandlerFunc) (*desktopUI, *remoteDes
 	t.Cleanup(cancel)
 	client := &remoteClient{http: web.Client(), address: serverAddress{URL: web.URL}, traffic: &remoteTraffic{}}
 	remote := &remoteDesktop{parent: ui, client: client, ctx: ctx, cancel: cancel, window: ui.window, status: ui.serverStatus,
-		wake: make(chan struct{}, 1), convs: map[string]*conversation{}, openTasks: map[string]bool{}, taskOutputs: map[string]string{}}
+		wake: make(chan struct{}, 1), convs: map[string]*conversation{}, openTasks: openedTasks{}, taskOutputs: map[string]string{}}
 	remote.resetTabs()
 	ui.server = remote
 	remote.chats = []remoteapi.Chat{{ID: "c1", Title: "First"}, {ID: "c2", Title: "Second"}}

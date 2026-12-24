@@ -18,9 +18,6 @@ import (
 // EndedTaskShown is how long an ended task stays in the panels' list.
 const EndedTaskShown = 3 * time.Minute
 
-// endedTaskShown is EndedTaskShown, shorter in tests.
-var endedTaskShown = EndedTaskShown
-
 // adoptedOutput is how much of an adopted task's output is kept: its end.
 const adoptedOutput = 64 << 10
 
@@ -51,14 +48,36 @@ func (tasks *BackgroundTasks) Adopt(info BackgroundTaskInfo, stop func()) {
 	tasks.changed()
 }
 
-// AdoptedFile says where the harness writes an adopted task's output.
+// AdoptedFile says where the harness writes an adopted task's output. Said
+// once it ended, the output is read at once: the harness removes the file.
 func (tasks *BackgroundTasks) AdoptedFile(id, path string) {
 	if tasks == nil || path == "" {
 		return
 	}
 	tasks.mu.Lock()
-	if task := tasks.find(id); task != nil && task.adopted {
+	task := tasks.find(id)
+	late := task != nil && task.adopted && !task.info.Running
+	if task != nil && task.adopted && !late {
 		task.file = path
+	}
+	tasks.mu.Unlock()
+	if late && task.output.empty() {
+		if output := fileTail(path, adoptedOutput); output != "" {
+			_, _ = io.WriteString(&task.output, output)
+			tasks.changed()
+		}
+	}
+}
+
+// AdoptedGone ends an adopted task its harness no longer lists, without a
+// word yet of how it ended: EndAdopted may still say it.
+func (tasks *BackgroundTasks) AdoptedGone(id string) {
+	if !tasks.EndAdopted(id, 0, false, "") {
+		return
+	}
+	tasks.mu.Lock()
+	if task := tasks.find(id); task != nil {
+		task.guessed = true
 	}
 	tasks.mu.Unlock()
 }
@@ -71,6 +90,13 @@ func (tasks *BackgroundTasks) EndAdopted(id string, code int, stopped bool, outp
 	}
 	tasks.mu.Lock()
 	task := tasks.find(id)
+	if task != nil && task.guessed { // it had ended: now it is known how
+		task.guessed = false
+		task.info.ExitCode, task.info.Stopped = code, task.info.Stopped || stopped
+		tasks.mu.Unlock()
+		tasks.changed()
+		return true
+	}
 	if task == nil || !task.adopted || !task.info.Running {
 		tasks.mu.Unlock()
 		return false
@@ -124,7 +150,7 @@ func (tasks *BackgroundTasks) which(wanted func(*backgroundTask) bool) (ids []st
 // leaveLater takes an ended task off the panels' list after a while. One of
 // 1loop's own stays readable by the model (background_task).
 func (tasks *BackgroundTasks) leaveLater(task *backgroundTask) {
-	time.AfterFunc(endedTaskShown, func() {
+	time.AfterFunc(tasks.endedShown(), func() {
 		if task.adopted {
 			tasks.mu.Lock()
 			tasks.tasks = slices.DeleteFunc(tasks.tasks, func(other *backgroundTask) bool { return other == task })
@@ -134,12 +160,19 @@ func (tasks *BackgroundTasks) leaveLater(task *backgroundTask) {
 	})
 }
 
+func (tasks *BackgroundTasks) endedShown() time.Duration {
+	if tasks != nil && tasks.shownFor > 0 {
+		return tasks.shownFor
+	}
+	return EndedTaskShown
+}
+
 // Shown are the tasks the panels list, oldest first: those running, and
 // those that ended in the last minutes.
 func (tasks *BackgroundTasks) Shown() []BackgroundTaskInfo {
 	now := time.Now()
 	return slices.DeleteFunc(tasks.Snapshot(), func(info BackgroundTaskInfo) bool {
-		return !info.Running && now.Sub(info.Ended) >= endedTaskShown
+		return !info.Running && now.Sub(info.Ended) >= tasks.endedShown()
 	})
 }
 

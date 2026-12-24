@@ -2330,9 +2330,10 @@ func (ui *desktopUI) approvalKeys(dialog *sheet, allow func()) {
 		}
 		return true
 	}
+	// The chat may be in a pane beside the one the user writes in.
 	dialog.onRune = func(r rune) {
-		if ui.prompt != nil {
-			ui.prompt.TypedRune(r)
+		if prompt := ui.focused().prompt; prompt != nil {
+			prompt.TypedRune(r)
 		}
 	}
 	dialog.onKey = func(key *fyne.KeyEvent) bool {
@@ -2340,8 +2341,8 @@ func (ui *desktopUI) approvalKeys(dialog *sheet, allow func()) {
 		case fyne.KeyEscape:
 			return !settled()
 		case fyne.KeyBackspace:
-			if ui.prompt != nil {
-				ui.prompt.TypedKey(key)
+			if prompt := ui.focused().prompt; prompt != nil {
+				prompt.TypedKey(key)
 			}
 			return true
 		}

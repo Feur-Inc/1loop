@@ -115,3 +115,28 @@ func TestClaudeReview(t *testing.T) {
 		t.Errorf("new file: %+v", file)
 	}
 }
+
+// Whatever the action, the reason of a refusal reaches the model.
+func TestRefusalGivesItsReason(t *testing.T) {
+	app := &App{Approvals: map[string]chan ApprovalAnswer{}}
+	answer := func(reply ApprovalAnswer) emitter {
+		return func(event string, value any) {
+			if event == "approval" {
+				go app.AnswerApproval(value.(map[string]any)["id"].(string), reply)
+			}
+		}
+	}
+	for reply, want := range map[string]string{" use Pictures ": "The user refused this access. Their reason: use Pictures", "": "The user refused this access"} {
+		err := app.confirm(context.Background(), answer(ApprovalAnswer{Note: reply}), "Grant access?", "Photos", "The user refused this access")
+		if err == nil || err.Error() != want {
+			t.Errorf("confirm: %v, want %q", err, want)
+		}
+		err = app.askApproval(context.Background(), answer(ApprovalAnswer{Note: reply}), "Grant access?", "Photos", "The user refused this access")
+		if err == nil || err.Error() != want {
+			t.Errorf("askApproval: %v, want %q", err, want)
+		}
+	}
+	if err := app.confirm(context.Background(), answer(ApprovalAnswer{Allow: true}), "Grant access?", "Photos", "x"); err != nil {
+		t.Errorf("allowed: %v", err)
+	}
+}

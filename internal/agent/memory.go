@@ -143,8 +143,8 @@ func (backend *App) editMemory(ctx context.Context, arguments string, begin func
 	if diff, err = platform.UnifiedDiff(ctx, "preferences", shown(before), shown(after)); err != nil {
 		return
 	}
-	if !backend.confirm(ctx, emit, "Save to your preferences?", diff) {
-		return "", diff, fmt.Errorf("Memory change denied")
+	if err = backend.confirm(ctx, emit, "Save to your preferences?", diff, "Memory change denied"); err != nil {
+		return "", diff, err
 	}
 	begin()
 	if err = write(before, after); err != nil {

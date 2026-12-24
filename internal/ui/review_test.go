@@ -81,3 +81,82 @@ func TestReviewLeavesTypingToThePrompt(t *testing.T) {
 		t.Fatalf("Ctrl+Enter, once it is read: %+v", answers)
 	}
 }
+
+// The review takes the keyboard back when the user asks for it, even after
+// they went on typing as it opened; by itself, it never takes it from a
+// message being written.
+func TestReviewFocus(t *testing.T) {
+	test.NewTempApp(t)
+	ui := &desktopUI{}
+	ui.prompt = newChatEntry()
+	window := test.NewTempWindow(t, ui.prompt)
+	view := newReviewView(ui, window, "Run command?", "make", nil, func(agent.ApprovalAnswer) {})
+	window.SetContent(container.NewVBox(ui.prompt, view.view))
+	focused := func() fyne.Focusable { return window.Canvas().Focused() }
+	wait := func(want fyne.Focusable) bool {
+		for range 50 {
+			if focused() == want {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+
+	view.autoFocus()
+	if !wait(view.keys) {
+		t.Fatal("the review did not take the keyboard as it opened")
+	}
+	view.keys.TypedRune('h')
+	view.autoFocus()
+	time.Sleep(100 * time.Millisecond)
+	if focused() != ui.prompt {
+		t.Fatal("the keyboard was taken from a message being written")
+	}
+	view.focus() // Esc in the reason, "Show changes", a file's chip…
+	if !wait(view.keys) {
+		t.Fatal("the review never takes the keyboard back")
+	}
+
+	// Typed in the message before the panel had unfolded.
+	view = newReviewView(ui, window, "Run command?", "make", nil, func(agent.ApprovalAnswer) {})
+	window.Canvas().Focus(ui.prompt)
+	ui.prompt.SetText("hel")
+	view.autoFocus()
+	time.Sleep(100 * time.Millisecond)
+	if focused() != ui.prompt {
+		t.Fatal("the review took the keyboard while its panel unfolded")
+	}
+}
+
+// What is typed as another pane's approval opens stays in the pane the user
+// writes in.
+func TestApprovalKeysGoToThePaneInUse(t *testing.T) {
+	window, right := splitWindow(t)
+	test.NewTempApp(t)
+	window.prompt, right.prompt = newChatEntry(), newChatEntry()
+	window.focus = window
+	dialog := &sheet{}
+	right.approvalKeys(dialog, func() {})
+	for _, r := range "ab" {
+		dialog.onRune(r)
+	}
+	dialog.onKey(&fyne.KeyEvent{Name: fyne.KeyBackspace})
+	if window.prompt.Text != "a" || right.prompt.Text != "" {
+		t.Fatalf("in use: %q, the other: %q", window.prompt.Text, right.prompt.Text)
+	}
+}
+
+func TestApprovalTab(t *testing.T) {
+	for title, want := range map[string]string{
+		"Run command?": "Command", "Run outside the sandbox?": "Command", "Grant access?": "Approval", "Use github · create_issue?": "Approval",
+		"Upload to GitHub · a/b?": "Approval", "Use terminal": "Approval", "Apply changes to big.json?": "Review",
+	} {
+		if got, _ := approvalTab(title, nil); got != want {
+			t.Errorf("%s: %q, want %q", title, got, want)
+		}
+	}
+	if got, _ := approvalTab("Apply changes to a/b.go?", []agent.ReviewFile{{Path: "a/b.go"}}); got != "Review · b.go" {
+		t.Errorf("one file: %q", got)
+	}
+}

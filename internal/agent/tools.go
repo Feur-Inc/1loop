@@ -349,8 +349,8 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 		}
 	}()
 	if call.Function.Name == "install_packages" {
-		if !backend.confirm(ctx, emit, "Install Debian packages?", call.Function.Arguments) {
-			outcome.Err = fmt.Errorf("The user denied package installation")
+		if err := backend.confirm(ctx, emit, "Install Debian packages?", call.Function.Arguments, "The user denied package installation"); err != nil {
+			outcome.Err = err
 		} else {
 			begin()
 			result, err := cfg.Packages(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
@@ -372,8 +372,8 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 		}
 		if !cfg.toolAvailable(call.Function.Name) {
 			outcome.Err = fmt.Errorf("Local phone permission was revoked")
-		} else if !backend.confirm(ctx, emit, title, call.Function.Arguments) {
-			outcome.Err = fmt.Errorf("The user denied this phone action")
+		} else if err := backend.confirm(ctx, emit, title, call.Function.Arguments, "The user denied this phone action"); err != nil {
+			outcome.Err = err
 		} else {
 			begin()
 			result, err := cfg.Phone(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
@@ -381,24 +381,24 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 		}
 	} else if call.Function.Name == "computer_use" {
 		handler, _ := ctx.Value(computerContextKey{}).(PanelToolHandler)
-		switch {
-		case handler == nil:
+		if handler == nil {
 			outcome.Err = fmt.Errorf("Computer Use is not attached to this conversation")
-		case computerNeedsApproval(json.RawMessage(call.Function.Arguments)) && !backend.confirm(ctx, emit, "Configure desktop accessibility", call.Function.Arguments):
-			outcome.Err = fmt.Errorf("The user denied this desktop configuration change")
-		default:
+		} else if computerNeedsApproval(json.RawMessage(call.Function.Arguments)) {
+			outcome.Err = backend.confirm(ctx, emit, "Configure desktop accessibility", call.Function.Arguments, "The user denied this desktop configuration change")
+		}
+		if outcome.Err == nil {
 			begin()
 			result, err := handler(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
 			outcome.Output, outcome.Images, outcome.Err = result.Text, result.Images, err
 		}
 	} else if strings.HasPrefix(call.Function.Name, "terminal_") {
 		handler, _ := ctx.Value(terminalContextKey{}).(PanelToolHandler)
-		switch {
-		case handler == nil:
+		if handler == nil {
 			outcome.Err = fmt.Errorf("Terminal tools are not attached to this conversation")
-		case terminalNeedsApproval(call.Function.Name, json.RawMessage(call.Function.Arguments)) && !terminalRead(ctx, call) && !backend.confirm(ctx, emit, "Use terminal", call.Function.Arguments):
-			outcome.Err = fmt.Errorf("The user denied this terminal action")
-		default:
+		} else if terminalNeedsApproval(call.Function.Name, json.RawMessage(call.Function.Arguments)) && !terminalRead(ctx, call) {
+			outcome.Err = backend.confirm(ctx, emit, "Use terminal", call.Function.Arguments, "The user denied this terminal action")
+		}
+		if outcome.Err == nil {
 			begin()
 			result, err := handler(ctx, call.Function.Name, json.RawMessage(call.Function.Arguments))
 			outcome.Output, outcome.Images, outcome.Err = result.Text, result.Images, err

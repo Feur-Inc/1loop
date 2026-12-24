@@ -637,8 +637,8 @@ func (backend *App) subchatTool(ctx context.Context, arguments string, begin fun
 			with += " (" + EffortLabel(request.Effort) + " effort)"
 		}
 		preview := fmt.Sprintf("%s\n\nStarts %s, %s, with %s.\n\n%s%s", request.Title, start, place, with, request.Brief, filesPreview(args.Files))
-		if !ask(ctx, emit, "Start a subchat?", preview) {
-			return "", fmt.Errorf("The user did not start the subchat")
+		if err := ask(ctx, emit, "Start a subchat?", preview, "The user did not start the subchat"); err != nil {
+			return "", err
 		}
 		begin()
 		info, err := access.Start(ctx, request)

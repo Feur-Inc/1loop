@@ -26,8 +26,8 @@ import (
 // An edit waiting for approval, reviewed in the side panel (#242): each file
 // whole with its changes, a change left out with a click, the proposed text
 // edited by hand, the files approved one by one, a reason with a refusal.
-// A command waiting for approval opens there too: the conversation that
-// explains it stays readable, and the keys are the same.
+// Any other action waiting for approval opens there too: the conversation
+// that explains it stays readable, and the keys are the same.
 
 // reviewGrace is how long a review that just opened ignores the keys that
 // answer it: they were meant for what had the keyboard before.
@@ -179,7 +179,7 @@ func (keys *reviewKeys) TypedRune(r rune) {
 	if view.ui == nil || view.ui.prompt == nil || view.window == nil || view.window.Canvas().Overlays().Top() != nil {
 		return
 	}
-	view.typing = true // focusOn stops asking for the keyboard
+	view.typing = true // autoFocus stops asking for the keyboard
 	view.window.Canvas().Focus(view.ui.prompt)
 	view.ui.prompt.TypedRune(r)
 }
@@ -220,9 +220,9 @@ type reviewView struct {
 	active   int
 	editing  bool
 	answered bool
-	typing   bool      // the user went on with their message
+	typing   bool      // the user went on with their message as it opened
 	opened   time.Time // see reviewGrace
-	preview  string    // a command's, when there is no file
+	preview  string    // the action's, when there is no file
 	answer   func(agent.ApprovalAnswer)
 
 	view    fyne.CanvasObject
@@ -281,15 +281,24 @@ func (*clipLayout) MinSize(o []fyne.CanvasObject) fyne.Size {
 }
 func (*clipLayout) Layout(o []fyne.CanvasObject, size fyne.Size) { o[0].Resize(size) }
 
-// focus gives the review the keyboard.
-func (view *reviewView) focus() { view.focusOn(view.keys) }
+// focus gives the review the keyboard: the user asked for it.
+func (view *reviewView) focus() { view.focusOn(view.keys, nil) }
+
+// autoFocus gives it the keyboard as it opens, unless a message is being
+// written: what is typed goes on where it was.
+func (view *reviewView) autoFocus() {
+	view.focusOn(view.keys, func() bool {
+		return view.typing || view.ui != nil && view.ui.prompt != nil && view.ui.prompt.Text != ""
+	})
+}
 
 // settled says the review has been on screen long enough to be answered.
 func (view *reviewView) settled() bool { return time.Since(view.opened) >= reviewGrace }
 
 // focusOn waits for what is being handled (a tap, a tab that opens), which
-// moves the focus itself, and for the object to be on screen.
-func (view *reviewView) focusOn(object fyne.Focusable) {
+// moves the focus itself, and for the object to be on screen. It gives up
+// once giveUp says so.
+func (view *reviewView) focusOn(object fyne.Focusable, giveUp func() bool) {
 	if view.window == nil {
 		return
 	}
@@ -297,7 +306,7 @@ func (view *reviewView) focusOn(object fyne.Focusable) {
 		for range 30 { // a panel that slides in takes no focus before its end
 			done := false
 			fyne.DoAndWait(func() {
-				if view.answered || view.typing && object == fyne.Focusable(view.keys) {
+				if view.answered || giveUp != nil && giveUp() {
 					done = true
 					return
 				}
@@ -345,7 +354,7 @@ func (view *reviewView) allow() {
 
 // draw shows the open file and what is decided.
 func (view *reviewView) draw() {
-	if len(view.files) == 0 { // a command: its text, and nothing to choose in it
+	if len(view.files) == 0 { // no file: the action's text, and nothing to choose in it
 		view.approve.SetText("Allow")
 		code := codeText(view.preview)
 		view.body.Objects = []fyne.CanvasObject{padded(0, 0, 14, 14, surface(container.NewVScroll(code), colCode, colBorderSoft, 10, 4))}
@@ -522,7 +531,7 @@ func (view *reviewView) editor(file *reviewFile) fyne.CanvasObject {
 		view.label()
 	}
 	entry.escape = func() { view.editing = false; view.draw(); view.focus() }
-	view.focusOn(entry)
+	view.focusOn(entry, nil)
 	return padded(0, 0, 14, 14, entry)
 }
 
@@ -538,26 +547,32 @@ func (ui *desktopUI) reviewFiles(ctx context.Context, chat *conversation, id str
 	return reply.Files, err
 }
 
+// approvalTab is the name and the icon of an approval's tab: an edit's, a
+// command's, or any other's (a folder to open, a tool to use…).
+func approvalTab(title string, files []agent.ReviewFile) (string, fyne.Resource) {
+	switch {
+	case len(files) == 1:
+		return "Review · " + filepath.Base(files[0].Path), toolGlyph("edit_file")
+	case len(files) > 1, strings.HasPrefix(title, "Apply changes to "), strings.HasPrefix(title, "Delete or change "): // too large to review file by file
+		return "Review", toolGlyph("edit_file")
+	case title == "Run command?", title == "Run outside the sandbox?", title == "Use local Android shell?":
+		return "Command", toolGlyph("shell")
+	}
+	return "Approval", iconShield
+}
+
 // openReview opens an approval's tab in its chat's panel: an edit's files,
 // or a command's preview. The returned function takes it away.
 func (panel *toolPanel) openReview(chat *conversation, title, preview string, files []agent.ReviewFile, answer func(agent.ApprovalAnswer)) func() {
 	folded := panel.target == 0
 	view := newReviewView(panel.ui, panel.ui.window, title, preview, files, answer)
-	name, icon := "Review", toolGlyph("edit_file")
-	if len(files) == 0 {
-		name, icon = "Command", toolGlyph("shell")
-	}
-	if len(files) == 1 {
-		name += " · " + filepath.Base(files[0].Path)
-	}
+	name, icon := approvalTab(title, files)
 	panel.tabs = append(panel.tabs, panelTab{kind: "review", title: name, icon: icon, content: view.view, review: view, cancel: view.deny})
 	panel.choose(len(panel.tabs) - 1)
 	if panel.target < 1 {
 		panel.unfold()
 	}
-	if panel.ui.prompt == nil || panel.ui.prompt.Text == "" { // never under what is being typed
-		view.focus()
-	}
+	view.autoFocus()
 	return func() {
 		view.answered = true
 		for i, tab := range panel.tabs {

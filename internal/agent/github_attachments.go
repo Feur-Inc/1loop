@@ -172,8 +172,8 @@ func (backend *App) uploadGitHubAttachments(ctx context.Context, cfg Config, cal
 		preview = append(preview, fmt.Sprintf("- %s (%s, %s)", item.source, item.contentType, formatBytes(len(item.data))))
 	}
 	preview = append(preview, "GitHub attachments cannot be deleted. Anyone who can read "+target.Repository+" can open them once they are referenced.")
-	if !backend.confirm(ctx, emit, "Upload to GitHub · "+target.Repository+"?", strings.Join(preview, "\n")) {
-		return "", nil, fmt.Errorf("The user denied this upload")
+	if err := backend.confirm(ctx, emit, "Upload to GitHub · "+target.Repository+"?", strings.Join(preview, "\n"), "The user denied this upload"); err != nil {
+		return "", nil, err
 	}
 	if !cfg.toolAvailable(call.Function.Name) {
 		return "", nil, fmt.Errorf("This tool is unavailable or its permission was revoked")

@@ -48,8 +48,8 @@ func (backend *App) writeTheme(ctx context.Context, name, text, shader string, b
 	if shader != "" {
 		preview += "\n\nShader " + theme.Shader + ":\n" + shader
 	}
-	if !backend.askApproval(ctx, emit, "Save a 1loop theme?", preview) {
-		return "", fmt.Errorf("Theme not saved: the user denied it")
+	if err := backend.askApproval(ctx, emit, "Save a 1loop theme?", preview, "Theme not saved: the user denied it"); err != nil {
+		return "", err
 	}
 	begin()
 	if err := os.MkdirAll(dir, 0o755); err != nil {

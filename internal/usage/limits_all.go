@@ -144,8 +144,13 @@ func addLimits(shares []limitShare, hours float64, now time.Time) AllLimit {
 		}
 		part.ResetText = first.ResetText
 		if next.Reset.IsZero() || first.Reset.Before(next.Reset) {
-			next, all.NextName, gives = first, share.name, 100-first.Left
-			gives /= float64(len(share.windows))
+			next, all.NextName = first, share.name
+			gives = share.sum(func(limit *Limit) float64 { // each of its windows that resets then
+				if !sameReset(limit.Reset, first.Reset) {
+					return 0
+				}
+				return 100 - limit.Left
+			})
 		}
 		perHour += share.sum(func(limit *Limit) float64 { return limit.Left / math.Max(limit.Reset.Sub(now).Hours(), 1.0/60) })
 		all.Left += part.Left
@@ -153,8 +158,9 @@ func addLimits(shares []limitShare, hours float64, now time.Time) AllLimit {
 		all.Accounts = append(all.Accounts, part)
 	}
 	all.ResetText = next.ResetText
-	if hours >= 24 {
-		all.curves(shares)
+	all.curves(shares)
+	if hours < 24 {
+		all.Recorded, all.Forecast, all.EvenPace = nil, nil, nil
 	}
 	all.describe(perHour, gives, now)
 	return all
@@ -205,7 +211,7 @@ func (all *AllLimit) curves(shares []limitShare) {
 			}
 		}
 	}
-	all.Recorded = curve(add((*Limit).recordedAt), all.Start, all.Now, readings, resets)
+	all.Recorded = curve(add((*Limit).recordedAt), all.Start, all.Now, apart(readings, all.Now.Sub(all.Start)/600), resets)
 	all.Forecast = curve(add(func(limit *Limit, at time.Time) float64 { return limit.forecastAt(at, all.Now) }), all.Now, all.End, empties, resets)
 	all.EvenPace = curve(add((*Limit).evenAt), all.Start, all.End, nil, resets)
 	for _, point := range all.Forecast {
@@ -217,8 +223,7 @@ func (all *AllLimit) curves(shares []limitShare) {
 }
 
 // curve is value from one moment to another, straight between the bends; at
-// a reset it jumps: a point just before, one after. Bends closer than the
-// screen can show are left out.
+// a reset it jumps: a point just before, one after.
 func curve(value func(time.Time) float64, from, to time.Time, bends, jumps []time.Time) []LimitPoint {
 	if !from.Before(to) {
 		return nil
@@ -229,12 +234,9 @@ func curve(value func(time.Time) float64, from, to time.Time, bends, jumps []tim
 			moments[at.Add(-time.Second).UTC()], moments[at.UTC()] = true, true
 		}
 	}
-	bends = slices.Clone(bends)
-	sort.Slice(bends, func(i, j int) bool { return bends[i].Before(bends[j]) })
-	least, last := to.Sub(from)/600, time.Time{}
 	for _, at := range bends {
-		if at.After(from) && at.Before(to) && at.Sub(last) >= least {
-			moments[at.UTC()], last = true, at
+		if at.After(from) && at.Before(to) {
+			moments[at.UTC()] = true
 		}
 	}
 	points := make([]LimitPoint, 0, len(moments))
@@ -243,6 +245,20 @@ func curve(value func(time.Time) float64, from, to time.Time, bends, jumps []tim
 	}
 	sort.Slice(points, func(i, j int) bool { return points[i].Time.Before(points[j].Time) })
 	return points
+}
+
+// apart are the moments at least so far from each other: closer, the screen
+// cannot show them.
+func apart(moments []time.Time, least time.Duration) []time.Time {
+	moments = slices.Clone(moments)
+	sort.Slice(moments, func(i, j int) bool { return moments[i].Before(moments[j]) })
+	var kept []time.Time
+	for _, at := range moments {
+		if len(kept) == 0 || at.Sub(kept[len(kept)-1]) >= least {
+			kept = append(kept, at)
+		}
+	}
+	return kept
 }
 
 // recordedAt is what was left at a moment up to now, over the window's
@@ -255,7 +271,7 @@ func (limit *Limit) recordedAt(at time.Time) float64 {
 	from := LimitPoint{Left: 100}
 	if i > 0 {
 		from = LimitPoint{Time: notes[i-1].Time, Left: notes[i-1].Left}
-		if !notes[i-1].Reset.After(at) {
+		if !notes[i-1].Reset.After(at) && (i == len(notes) || !sameReset(notes[i-1].Reset, notes[i].Reset)) {
 			from = LimitPoint{Time: notes[i-1].Reset, Left: 100}
 		}
 	}
@@ -265,6 +281,9 @@ func (limit *Limit) recordedAt(at time.Time) float64 {
 	next := notes[i]
 	if i == 0 || !sameReset(notes[i-1].Reset, next.Reset) { // the first reading of its window
 		start := next.Reset.Add(-window)
+		if i > 0 && sameReset(notes[i-1].Reset, start) {
+			start = notes[i-1].Reset // the same moment, which providers round
+		}
 		if at.Before(start) || start.Before(from.Time) {
 			return from.Left
 		}

@@ -85,3 +85,62 @@ func TestAllLimitsCountAnAccountOnce(t *testing.T) {
 		t.Error("one account alone is added")
 	}
 }
+
+// Providers round a reset by a few minutes: the window before still ends
+// where it did, and the next one goes down from there.
+func TestAllLimitsWithRoundedResets(t *testing.T) {
+	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	for _, shift := range []time.Duration{-2 * time.Minute, 0, 2 * time.Minute} {
+		ledger := Open("")
+		note := func(at, reset time.Duration, left float64) {
+			ledger.NoteLimits("a", []LimitWindow{{Label: "7d", Left: left, Reset: now.Add(reset)}}, now.Add(at))
+		}
+		note(-5*day, -4*day+shift, 10)
+		note(-day, 3*day+shift, 60) // the same window, its reset read twice
+		note(0, 3*day, 50)
+		limit := ledger.Limits(nil, now)[0]
+		for _, want := range []struct {
+			at   time.Duration
+			left float64
+		}{{-4*day - 3*time.Minute, 10}, {-4*day + 3*time.Minute, 100}, {-2*day - 12*time.Hour, 80}, {-day, 60}, {-12 * time.Hour, 55}} {
+			if got := limit.recordedAt(now.Add(want.at)); math.Abs(got-want.left) > 0.3 {
+				t.Errorf("reset moved by %v, %v: %.1f, want %.1f", shift, want.at, got, want.left)
+			}
+		}
+	}
+}
+
+// Every account is out at the last one's end, however close to another's,
+// for the 5-hour windows too (which have no curve).
+func TestAllLimitsEmptyTogether(t *testing.T) {
+	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	limit := func(account, window string, hours, left, rate float64, reset time.Duration) Limit {
+		return Limit{Connection: account, Name: account, Window: window, Hours: hours, Left: left, Rate: rate, Checked: now, Start: now.Add(reset - time.Duration(hours*float64(time.Hour))),
+			Reset: now.Add(reset), EmptyAt: now.Add(time.Duration(left / rate * float64(time.Hour)))}
+	}
+	for _, limits := range [][]Limit{
+		{limit("a", "7d", 168, 10, 10, 144*time.Hour), limit("b", "7d", 168, 11, 10, 144*time.Hour)},
+		{limit("a", "5h", 5, 10, 10, 4*time.Hour), limit("b", "5h", 5, 11, 10, 4*time.Hour)},
+	} {
+		all := AllLimits(limits, now)[0]
+		if off := all.EmptyAt.Sub(now.Add(66 * time.Minute)).Abs(); off > time.Minute || all.Status != "out" || !strings.Contains(all.Advice, "every account is out") {
+			t.Errorf("%s: out at %v (%s): %s", all.Title, all.EmptyAt, all.Status, all.Advice)
+		}
+		if drawn := len(all.Forecast) > 0; drawn != (all.Hours >= 24) {
+			t.Errorf("%s: %d points", all.Title, len(all.Forecast))
+		}
+	}
+}
+
+// A reset gives back every model's window that resets then.
+func TestAllLimitsResetOfSeveralModels(t *testing.T) {
+	now := time.Now()
+	limit := func(account, window string, left float64, reset time.Duration) Limit {
+		return Limit{Connection: account, Name: account, Window: window, Hours: 168, Left: left, Start: now.Add(-time.Hour), Reset: now.Add(reset)}
+	}
+	all := AllLimits([]Limit{limit("g", "Gemini · 7d", 90, time.Hour), limit("g", "Claude/GPT · 7d", 30, time.Hour+time.Minute), limit("c", "7d", 80, 48*time.Hour)}, now)[0]
+	if !strings.Contains(all.Advice, "gives 40% back") {
+		t.Error(all.Advice)
+	}
+}

@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp"
 )
 
 // claudeDownloads is where Claude Code's releases are (a variable for tests).
@@ -282,7 +282,7 @@ func checkClaudeSignature(manifest, signature []byte) error {
 	if bytes.HasPrefix(bytes.TrimSpace(signature), []byte("-----BEGIN PGP SIGNATURE-----")) {
 		check = openpgp.CheckArmoredDetachedSignature // as Anthropic publishes it
 	}
-	signer, err := check(keys, bytes.NewReader(manifest), bytes.NewReader(signature))
+	signer, err := check(keys, bytes.NewReader(manifest), bytes.NewReader(signature), nil)
 	if err != nil || signer == nil || !strings.EqualFold(hex.EncodeToString(signer.PrimaryKey.Fingerprint[:]), claudeReleaseFingerprint) {
 		return fmt.Errorf("the Claude Code release failed its signature verification")
 	}

@@ -11,8 +11,8 @@ import (
 // The limits and headers every phone API shares, the desktop's and a
 // headless server's alike (#518).
 const (
-	MaxBody       = 2 << 20  // a request's JSON
-	MaxExportBody = 64 << 20 // the list of a large project's files (/api/sync/export)
+	MaxBody        = 2 << 20   // a request's JSON
+	MaxListingBody = 128 << 20 // the list of a large project's files (/api/sync/export, /api/sync/base)
 )
 
 // Protect applies the shared limits and headers to a request before its
@@ -22,8 +22,8 @@ func Protect(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/attachments", "/api/files/upload", "/api/sync/import", "/api/loopy/file":
 		// Files: their handlers set their own limits.
-	case "/api/sync/export":
-		r.Body = http.MaxBytesReader(w, r.Body, MaxExportBody)
+	case "/api/sync/export", "/api/sync/base":
+		r.Body = http.MaxBytesReader(w, r.Body, MaxListingBody)
 	default:
 		r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
 	}

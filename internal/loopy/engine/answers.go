@@ -278,14 +278,14 @@ func (e *Engine) proposeTask(r *run, project, title, brief string) (string, erro
 		if err := s.often("agent", linkAgents); err != nil {
 			return "", err
 		}
-		r.said = true
+		r.said.Store(true)
 		return e.startTask(found, title, brief, "the AutoLink "+link.Name)
 	}
 	task := loopy.Task{ID: loopy.NewID(), Title: title, Project: found, Brief: brief, Status: "proposed", Time: e.now()}
 	e.store.Lock()
 	e.store.Tasks = append(e.store.Tasks, task)
 	e.store.Unlock()
-	r.said = true
+	r.said.Store(true)
 	message := e.add(loopy.Message{From: "loopy", Card: &loopy.Card{Kind: "delegate", Title: title, Subtitle: "project " + filepath.Base(found),
 		Body: brief, Editable: true, Actions: []string{"Start", "Cancel"}, Task: task.ID}})
 	e.notify("A coding task to start", title, &message, false)

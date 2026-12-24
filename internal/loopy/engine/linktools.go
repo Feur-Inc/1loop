@@ -145,7 +145,7 @@ func (e *Engine) notifyTool(r *run, args toolArgs) (string, error) {
 	if card != nil {
 		notice.Card = &message
 	}
-	r.said = true
+	r.said.Store(true)
 	night := notice.Level != "urgent" && e.night(e.now())
 	e.notice(notice)
 	if night {

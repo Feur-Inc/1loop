@@ -99,7 +99,7 @@ func (e *Engine) proposeRoutine(r *run, args toolArgs) (string, error) {
 		card.Fields = append(card.Fields, loopy.Field{Label: "Replaces", Value: old.Title})
 		card.Task = old.ID
 	}
-	r.said = true
+	r.said.Store(true)
 	message := e.add(loopy.Message{From: "loopy", Card: &card})
 	e.notify("A routine to turn on", routine.Title, &message, false)
 	return "Proposed, off until the user turns it on: end your turn now.", nil

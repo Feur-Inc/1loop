@@ -194,9 +194,9 @@ func (e *Engine) tool(ctx context.Context, name string, arguments json.RawMessag
 		if _, ok := e.update(id, func(m *loopy.Message) { m.Reaction = args.Reaction }); !ok {
 			return "", errors.New("the user has written nothing yet")
 		}
-		r.reacted = true
+		r.reacted.Store(true)
 		if args.Quiet {
-			r.quiet = true
+			r.quiet.Store(true)
 			return "Reacted silently. End your turn; any text you output will not be shown.", nil
 		}
 		return "Reacted. You may now send a reply if needed, or end your turn without words.", nil
@@ -224,7 +224,7 @@ func (e *Engine) tool(ctx context.Context, name string, arguments json.RawMessag
 		// Nothing to tell. A routine or an AutoLink keeps what it checked in
 		// the journal (its next run reads it); a summary or a reply does not
 		// ("nothing to report" each morning was most of the journal).
-		r.quiet = true
+		r.quiet.Store(true)
 		if r.routine != "" || r.link != "" {
 			e.log(args.Note)
 		}
@@ -346,7 +346,7 @@ func (e *Engine) card(r *run, args toolArgs) (string, error) {
 	default:
 		return "", errors.New("unknown kind of card")
 	}
-	r.said = true
+	r.said.Store(true)
 	message := e.add(loopy.Message{From: "loopy", Card: &card})
 	if !card.Waiting() {
 		return "Shown.", nil

@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,8 @@ type toolPanel struct {
 	target float32       // where the slide is going
 	snap   bool          // the conversation is too long to follow the slide frame by frame
 	anim   *fyne.Animation
+	empty  bool            // it was opened with nothing to show: narrow until it has something
+	tasks  *tapRow         // the header's Tasks button
 	header *fyne.Container // the tabs and buttons on top: the panel toggle lies over its end
 
 	resizePending bool
@@ -96,6 +99,9 @@ type panelTab struct {
 
 const panelWidth = 840
 
+// panelEmptyWidth is the panel's width before it shows anything.
+const panelEmptyWidth = 300
+
 func newToolPanel(ui *desktopUI) *toolPanel {
 	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}, stop: make(chan struct{})}
 	go func() {
@@ -137,7 +143,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	// (splitLayout), so it stays where it is when the panel folds.
 	fold := canvas.NewRectangle(color.Transparent)
 	fold.SetMinSize(ui.panelToggle.MinSize())
-	todo := newRow("Tasks", iconCheck, styleChip, func() {
+	panel.tasks = newRow("Tasks", iconCheck, styleChip, func() {
 		ui := panel.ui
 		if ui.server != nil { // a server chat's tasks are the server's (remote_desktop.go)
 			ui.server.showTab("todo")
@@ -155,7 +161,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	strips = container.New(stripFrame{panel}, strips)
 	// The right arrow and the list button sit together, no gap between them.
 	ends := container.New(layout.NewCustomPaddedHBoxLayout(0), panel.stripRight, panel.stripList)
-	header := container.NewBorder(nil, nil, panel.stripLeft, container.NewHBox(ends, todo, add, fold), strips)
+	header := container.NewBorder(nil, nil, panel.stripLeft, container.NewHBox(ends, panel.tasks, add, fold), strips)
 	panel.header = header
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
@@ -181,6 +187,9 @@ func (layoutSpec splitLayout) width(total float32) float32 {
 	width := layoutSpec.toolPanel.width
 	if width <= 0 {
 		width = layoutSpec.toolPanel.ui.panelWidth // the last width chosen anywhere
+	}
+	if width <= 0 && layoutSpec.toolPanel.empty { // two lines of help: the chat keeps the room
+		width = panelEmptyWidth
 	}
 	if width <= 0 {
 		width = fyne.Min(panelWidth, total*0.58)
@@ -331,6 +340,9 @@ func (panel *toolPanel) slide(to float32) {
 		panel.anim.Stop()
 	}
 	from := panel.shown
+	if to > 0 {
+		panel.empty = len(panel.tabs) == 0
+	}
 	panel.target, panel.snap = to, false
 	panel.syncBrowsers()
 	panel.anim = motion(200*time.Millisecond, easeOutQuint, func(t float32) {
@@ -353,6 +365,14 @@ func (panel *toolPanel) slide(to float32) {
 		panel.refreshTodoStatus()
 	}
 	panel.ui.save() // open or folded is part of what the chat remembers
+}
+
+// widened gives an open panel its new width.
+func (panel *toolPanel) widened() {
+	relayout(panel.ui.split)
+	for _, pane := range panel.ui.panesOf() {
+		pane.relayoutColumn()
+	}
 }
 
 func (panel *toolPanel) fold()   { panel.slide(0) }
@@ -499,6 +519,11 @@ func (panel *toolPanel) renderStrip() {
 	// left the old width, and empty space past the last tab, until the
 	// next layout.
 	panel.strips.Refresh()
+	// Its tasks have their tab: the button would only repeat its name.
+	if hide := slices.ContainsFunc(panel.tabs, func(tab panelTab) bool { return strings.TrimPrefix(tab.kind, "server:") == "todo" }); panel.tasks != nil && hide != panel.tasks.Hidden {
+		panel.tasks.Hidden = hide
+		panel.header.Refresh()
+	}
 	if len(panel.tabs) == 0 { // nothing to list
 		panel.stripList.Hide()
 	} else {
@@ -512,6 +537,16 @@ func (panel *toolPanel) render() {
 		defer panel.ui.server.activateTabs()
 	}
 	panel.renderStrip()
+	if panel.empty && len(panel.tabs) > 0 { // it has something to show: it takes its width
+		panel.empty = false
+		if panel.target > 0 && panel.ui.split != nil { // not while it folds
+			if panel.shown < 1 {
+				defer panel.slide(1)
+			} else {
+				defer panel.widened()
+			}
+		}
+	}
 	panel.syncBrowsers()
 	panel.texts = nil
 	if panel.active >= 0 {

@@ -34,6 +34,10 @@ type updateState struct {
 // "dev" and opens its dialog in whatever test runs then.
 var checkRelease = update.Check
 
+// notifyUpdate tells of a new version; a click runs open on the window's
+// thread. Tests replace it.
+var notifyUpdate = sendClickableNotification
+
 // watchUpdates checks shortly after start, then every six hours.
 func (ui *desktopUI) watchUpdates() {
 	go func() {
@@ -71,15 +75,18 @@ func (ui *desktopUI) checkUpdates(done func()) {
 			platform.Devf("update", "current %s latest %s available %v problem %q", status.Current, status.Latest, status.Available, status.Problem)
 			if status.Available && ui.updates.notified != status.Latest {
 				ui.updates.notified = status.Latest
-				fyne.CurrentApp().SendNotification(fyne.NewNotification("1loop "+status.Latest+" is available", "Settings → Updates installs it and restarts 1loop."))
+				title, text := "1loop "+status.Latest+" is available", "Settings → Updates installs it and restarts 1loop."
 				var prompt *sheet
+				open := func() {
+					prompt.dismiss() // it would stay over the page
+					ui.openUpdates()
+				}
 				later := newRow("Later", nil, styleOutline, func() { prompt.dismiss() })
-				view := newRow("View update", nil, stylePrimary, func() {
-					prompt.dismiss()
-					ui.settings()
-					ui.prefs.show("Updates")
-				})
+				view := newRow("View update", nil, stylePrimary, open)
 				prompt = ui.modal("1loop "+status.Latest+" is available", note("Review the release notes, then install when ready. Chats are kept."), 520, nil, later, view)
+				if !notifyUpdate(title, text, open) {
+					fyne.CurrentApp().SendNotification(fyne.NewNotification(title, text))
+				}
 			}
 			ui.showUpdateRow()
 			if done != nil {
@@ -87,6 +94,13 @@ func (ui *desktopUI) checkUpdates(done func()) {
 			}
 		})
 	}()
+}
+
+// openUpdates brings the window up on Settings → Updates.
+func (ui *desktopUI) openUpdates() {
+	ui.showWindow()
+	ui.settings()
+	ui.prefs.show("Updates")
 }
 
 // showUpdateRow shows the sidebar's "Update available" row when there is

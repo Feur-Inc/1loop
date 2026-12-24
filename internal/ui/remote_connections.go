@@ -167,8 +167,9 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 	}
 	typePicker := newPicker(ui.window, "Connection type", styleField, nil)
 	typePicker.Options = types
+	baseField, baseMissing := addressField(ui.window, base)
 	apiFields := card(
-		settingRow("API base URL", "", sized(340, base)),
+		settingRow("API base URL", "", sized(340, baseField)),
 		settingRow("API key", "", sized(340, key)))
 	harness := note("")
 	harnessFields := card(settingStack("On the server", "", harness))
@@ -244,6 +245,11 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 		generation := loadGeneration
 		snapshot := cloneConnection(draft)
 		snapshot.BaseURL = strings.TrimSpace(base.Text)
+		if snapshot.Provider == "compatible" && snapshot.BaseURL == "" {
+			say(noAddress)
+			baseMissing()
+			return
+		}
 		body := map[string]any{"connection": snapshot}
 		if key.Text != "" {
 			body["apiKey"] = key.Text
@@ -364,7 +370,8 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 			return
 		}
 		if (draft.Provider == "compatible" || draft.Provider == "vllm") && draft.BaseURL == "" {
-			say("Enter the service's API base URL.")
+			say(noAddress)
+			baseMissing()
 			return
 		}
 		body := map[string]any{"connection": cloneConnection(draft)}

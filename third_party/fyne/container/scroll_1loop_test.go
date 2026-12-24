@@ -8,6 +8,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/internal/cache"
 	"fyne.io/fyne/v2/scrollbar"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
@@ -219,5 +220,27 @@ func TestScrollBarHiddenByThemeOverride(t *testing.T) {
 	}
 	if bars := scroll.Bars(); len(bars) != 0 {
 		t.Fatalf("after CreateRenderer: %d bars visible under noBarTheme, want 0", len(bars))
+	}
+}
+
+// A scroll that alone was hidden for a minute (its ThemeOverride still shown)
+// loses its renderer: with the next one it is still under the override. The
+// chat's own bar and Fyne's stood side by side once a new chat had been left
+// empty for that long.
+func TestScrollBarStaysHiddenAfterItsRendererExpires(t *testing.T) {
+	test.NewTempApp(t).Settings().SetTheme(barTheme{test.Theme()})
+	tall := canvas.NewRectangle(color.Black)
+	tall.SetMinSize(fyne.NewSize(100, 10000))
+	scroll := container.NewVScroll(tall)
+	w := test.NewTempWindow(t, container.NewThemeOverride(scroll, noBarTheme{barTheme{test.Theme()}}))
+	w.Resize(fyne.NewSize(200, 300))
+
+	cache.DestroyRenderer(scroll) // what the cache does to a renderer unused for a minute
+	scroll.Refresh()
+	if bars := scroll.Bars(); len(bars) != 0 {
+		t.Fatalf("%d bars once the renderer is back, want 0", len(bars))
+	}
+	if got := theme.CurrentForWidget(scroll).Size(theme.SizeNameScrollBar); got != 0 {
+		t.Fatalf("the scroll lost its theme: a bar %v wide", got)
 	}
 }

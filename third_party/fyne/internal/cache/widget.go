@@ -17,6 +17,7 @@ type isBaseWidget interface {
 func Renderer(wid fyne.Widget) fyne.WidgetRenderer {
 	renderer, ok := CachedRenderer(wid)
 	if !ok && wid != nil {
+		recallOverride(wid)
 		renderer = wid.CreateRenderer()
 		rinfo := &rendererInfo{renderer: renderer}
 		rinfo.setAlive()
@@ -58,7 +59,7 @@ func DestroyRenderer(wid fyne.Widget) {
 	if rinfo != nil {
 		rinfo.renderer.Destroy()
 	}
-	overrides.Delete(wid)
+	forgetOverride(wid)
 }
 
 // IsRendered returns true of the widget currently has a renderer.

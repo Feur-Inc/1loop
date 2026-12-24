@@ -34,6 +34,40 @@ func OverrideTheme(o fyne.CanvasObject, th fyne.Theme) {
 	overrideTheme(o, s)
 }
 
+// scopeKeeper is a widget that remembers the override it is under (the base
+// of every widget does).
+type scopeKeeper interface {
+	KeepThemeScope(any)
+	KeptThemeScope() any
+}
+
+// forgetOverride drops a widget whose renderer goes from the overrides, and
+// leaves its scope on the widget itself. 1loop: a widget hidden for a minute
+// loses its renderer; when only it was hidden, not the ThemeOverride around
+// it, nothing gave it its theme again once it was back. On the widget, the
+// scope is freed with it.
+func forgetOverride(wid fyne.Widget) {
+	scope, ok := overrides.LoadAndDelete(wid)
+	if !ok {
+		return
+	}
+	if keeper, ok := wid.(scopeKeeper); ok {
+		keeper.KeepThemeScope(scope)
+	}
+}
+
+// recallOverride puts it back under it, before its next renderer is made.
+func recallOverride(wid fyne.Widget) {
+	keeper, ok := wid.(scopeKeeper)
+	if !ok {
+		return
+	}
+	if scope, ok := keeper.KeptThemeScope().(*overrideScope); ok {
+		keeper.KeepThemeScope(nil)
+		overrides.LoadOrStore(wid, scope)
+	}
+}
+
 func OverrideThemeMatchingScope(o, parent fyne.CanvasObject) bool {
 	scope, ok := overrides.Load(parent)
 	if !ok { // not overridden in parent

@@ -442,6 +442,7 @@ type tapRow struct {
 	iconPx    float32       // optional icon size (styleIcon), 0 = style default
 	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
+	working   bool          // the agent is at work in this chat, or in one folded under it: the row is outlined (styleNav)
 	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
 	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
 	truncate  bool          // fills its column: truncates instead of forcing it wider
@@ -911,6 +912,9 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 			ink = mix(row.ink, colText, h)
 		case row.accent:
 			ink = mix(colTextSoft, colText, h)
+		}
+		if row.working { // light enough to stay quiet, over any fill
+			stroke = withAlpha(colAmber, 0.45)
 		}
 	case styleChip:
 		fill = mix(clear, colHover, h)

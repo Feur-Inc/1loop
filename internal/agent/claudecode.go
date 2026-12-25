@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +67,7 @@ type claudeEvent struct {
 		Delta struct {
 			Type        string `json:"type"`
 			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
 			PartialJSON string `json:"partial_json"`
 		} `json:"delta"`
 		Message *claudeMessage `json:"message"` // message_start
@@ -121,12 +123,28 @@ func (tally *callTally) seeClaude(message *claudeMessage) {
 type claudeBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"` // a progress update, or a summary of the reasoning (claudeSummarizesReasoning)
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
 	IsError   bool            `json:"is_error"`
+}
+
+// claudeReasoningModels are the models before Opus 4.7.
+var claudeReasoningModels = regexp.MustCompile(`claude-(?:3|(?:opus|sonnet|haiku)-4(?:-[0-6])?(?:-\d{8})?(?:$|[^-0-9]))`)
+
+// claudeSummarizesReasoning tells what a thinking block with text is. The
+// models before Opus 4.7 put a summary of their reasoning there, which the
+// chat does not show. The later ones leave their reasoning empty: the text
+// is what they write to the user between two tool calls (a progress update,
+// or the answer to a message sent meanwhile), sent as a thinking block
+// instead of a text one since Fable 5, Opus 5.5 and Sonnet 5.5. Claude Code's
+// showThinkingSummaries would mix both, but 1loop loads none of the user's
+// settings (claudeCommand).
+func claudeSummarizesReasoning(model string) bool {
+	return claudeReasoningModels.MatchString(model)
 }
 
 type claudeModel struct {
@@ -986,7 +1004,13 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	}
 	streaming := map[int]*claudeStreamCall{} // tool calls being written, by block index
 	sawText := false                         // the current text arrived as deltas
+	reasoning := false                       // the model being read summarizes its reasoning in its thinking blocks
 	status := &announcer{emit: emit}
+	write := func(text string) { // what the model writes to the user, as it arrives
+		sawText = true
+		status.last = Activity{State: "write"} // the delta itself tells the interface
+		emit("delta", text)
+	}
 	usage := 0
 	tally := &callTally{cfg: cfg}
 	defer tally.flush()
@@ -1214,12 +1238,14 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			case "content_block_delta":
 				switch claudeEventValue.Event.Delta.Type {
 				case "thinking_delta":
-					status.set(Activity{State: "think"})
+					if claudeEventValue.Event.Delta.Thinking == "" || reasoning {
+						status.set(Activity{State: "think"})
+					} else {
+						write(claudeEventValue.Event.Delta.Thinking)
+					}
 				case "text_delta":
 					if claudeEventValue.Event.Delta.Text != "" {
-						sawText = true
-						status.last = Activity{State: "write"} // the delta itself tells the interface
-						emit("delta", claudeEventValue.Event.Delta.Text)
+						write(claudeEventValue.Event.Delta.Text)
 					}
 				case "input_json_delta":
 					if call := streaming[claudeEventValue.Event.Index]; call != nil && status.last.Detail == "" {
@@ -1231,6 +1257,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			case "message_start":
 				streaming = map[int]*claudeStreamCall{}
 				tally.seeClaude(claudeEventValue.Event.Message)
+				if message := claudeEventValue.Event.Message; message != nil {
+					reasoning = claudeSummarizesReasoning(message.Model)
+				}
 			case "message_delta":
 				if u := claudeEventValue.Event.Usage; u != nil {
 					tally.see(tally.id, "", u.Input, u.Output, u.CacheRead, u.CacheCreation)
@@ -1249,12 +1278,18 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			_ = json.Unmarshal(claudeEventValue.Message.Content, &blocks)
 			for _, claudeBlockValue := range blocks {
 				switch claudeBlockValue.Type {
-				case "text":
-					if !sawText && claudeBlockValue.Text != "" { // no partial messages: show it whole
-						emit("delta", claudeBlockValue.Text)
+				case "text", "thinking":
+					text := claudeBlockValue.Text
+					if claudeBlockValue.Type == "thinking" {
+						if text = claudeBlockValue.Thinking; text == "" || claudeSummarizesReasoning(claudeEventValue.Message.Model) {
+							break // its reasoning
+						}
+					}
+					if !sawText && text != "" { // no partial messages: show it whole
+						emit("delta", text)
 					}
 					sawText = false
-					messages = append(messages, Message{Role: "assistant", Content: claudeBlockValue.Text, Usage: usage})
+					messages = append(messages, Message{Role: "assistant", Content: text, Usage: usage})
 					emit("message_end", nil)
 				case "tool_use":
 					tool, arguments := claudeTool(cfg.Workspace, claudeBlockValue.Name, claudeBlockValue.Input)

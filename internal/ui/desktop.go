@@ -63,7 +63,7 @@ type conversation struct {
 	Cache   *agent.ContextCache `json:"contextCache,omitempty"`
 	// Compaction is the one interrupted, and the last ones made (#128).
 	Compaction *agent.CompactionState `json:"compaction,omitempty"`
-	// ContextUsage is Claude Code's last count of the window by category.
+	// ContextUsage is the CLI harness's last count of the window.
 	ContextUsage *agent.ContextUsage     `json:"contextUsage,omitempty"`
 	grants       *agent.PermissionGrants // what request_permissions granted, until 1loop closes
 	review       *agent.ReviewSession    // the Auto mode reviewer's conversation, until 1loop closes
@@ -2117,9 +2117,16 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 			identity := agent.IdentityOf(next)
 			chat.Config = agent.ResumeStoredConfig(next)
 			chat.Config.RanWith = &identity
+			if chat.run != nil && chat.run.turn != nil { // what it counts from now on
+				if chat.run.turn.cfg.Provider != next.Provider {
+					chat.run.turn.usage = 0
+				}
+				chat.run.turn.cfg = next
+			}
 			if chat == ui.current {
 				ui.cfg = chat.Config
 				ui.showChatModel()
+				ui.refreshContextUsage()
 			}
 			ui.save()
 			ui.remote.metaChanged(chat)

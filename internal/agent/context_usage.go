@@ -2,8 +2,9 @@ package agent
 
 // The context window broken down by category, shown under the task list on
 // the desktop and the phone as Claude Code's /context shows it (#106).
-// Claude Code counts its own (its get_context_usage control request); for
-// 1loop's agent the numbers come from its request and its estimates.
+// Claude Code counts its own (its get_context_usage control request), and so
+// does Antigravity (antigravity_context.go); for 1loop's agent the numbers
+// come from its request and its estimates.
 
 import (
 	"encoding/json"
@@ -24,6 +25,10 @@ type ContextUsage struct {
 	// init lists them: what makes "System tools" (#808). Claude Code counts
 	// them as one category, not tool by tool.
 	ClaudeTools []string `json:"claudeTools,omitempty"`
+	// Provider is the CLI harness whose count this is ("" in the chats saved
+	// before it was noted: Claude Code). A chat that moves to another one
+	// does not keep it.
+	Provider string `json:"provider,omitempty"`
 }
 
 // claudeOwnTools are Claude Code's own tools among the session's: all but
@@ -39,11 +44,15 @@ func claudeOwnTools(tools []string) []string {
 	return own
 }
 
-// ChatContextUsage is a chat's breakdown: the CLI harness's last count for
-// Claude Code / Antigravity (nil when unavailable), else 1loop's own.
-func ChatContextUsage(cfg Config, history []Message, claude *ContextUsage, classic bool) *ContextUsage {
+// ChatContextUsage is a chat's breakdown: the last count of its CLI harness
+// (Claude Code, Antigravity), the messages' estimate until it has counted;
+// else 1loop's own. Nil when the window is unknown.
+func ChatContextUsage(cfg Config, history []Message, counted *ContextUsage, classic bool) *ContextUsage {
 	if CLIHarness(cfg.Provider) {
-		return claude
+		if counted.of(cfg.Provider) {
+			return counted
+		}
+		return totalUsage(cfg, HistoryEstimate(history))
 	}
 	usage := ContextBreakdown(cfg, history, classic)
 	if usage.Window <= 0 {
@@ -52,8 +61,44 @@ func ChatContextUsage(cfg Config, history []Message, claude *ContextUsage, class
 	return &usage
 }
 
+// of is whether a harness made this count.
+func (usage *ContextUsage) of(provider string) bool {
+	return usage != nil && (usage.Provider == provider || usage.Provider == "" && provider == "claudecode")
+}
+
+// totalUsage is the breakdown of a harness that has only given a total.
+func totalUsage(cfg Config, used int) *ContextUsage {
+	window := ModelContextWindow(cfg)
+	if window <= 0 {
+		return nil
+	}
+	return &ContextUsage{Used: used, Window: window, Provider: cfg.Provider, Categories: []ContextCategory{
+		{ID: "messages", Name: "Conversation and tools", Tokens: used, Kind: "used"},
+		{ID: "free_space", Name: "Free space", Tokens: max(0, window-used), Kind: "free"},
+	}}
+}
+
+// Counted is a chat's breakdown once a call used this many tokens: a CLI
+// harness's own categories brought to it, or its total alone.
+func (usage *ContextUsage) Counted(cfg Config, used int) *ContextUsage {
+	switch {
+	case !CLIHarness(cfg.Provider) || used <= 0:
+		return usage
+	case !usage.of(cfg.Provider):
+		return totalUsage(cfg, used)
+	case cfg.Provider == "claudecode": // its count comes with its window
+		return usage.At(used)
+	}
+	if window := ModelContextWindow(cfg); window > 0 && window != usage.Window {
+		moved := *usage
+		moved.Used, moved.Window = 0, window // At counts the free space again
+		usage = &moved
+	}
+	return usage.At(used)
+}
+
 // At is the breakdown brought to what the last call used: Claude Code only
-// counts by category once a turn ends, and a turn can add a lot, or compact.
+// counts by category from time to time, and a turn can add a lot, or compact.
 // What changed since that count is in the messages, and the free space
 // takes the rest.
 func (usage *ContextUsage) At(used int) *ContextUsage {

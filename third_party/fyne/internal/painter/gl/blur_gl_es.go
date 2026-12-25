@@ -49,6 +49,8 @@ func (c *esContext) BlendEnabled() bool {
 	return gl.IsEnabled(gl.BLEND)
 }
 
+func (c *esContext) DeleteProgram(program Program) { gl.DeleteProgram(uint32(program)) }
+
 func (c *esContext) GLInfo() (version, renderer string) {
 	str := func(name uint32) string {
 		if s := gl.GetString(name); s != nil {

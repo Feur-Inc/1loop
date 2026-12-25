@@ -289,12 +289,13 @@ func acpPromptBlocks(messageValue Message, preface string) []map[string]any {
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	}
 	for _, img := range messageValue.Images {
-		if img.Data == "" {
+		data := img.Base64()
+		if data == "" {
 			continue
 		}
 		blocks = append(blocks, map[string]any{
 			"type":     "image",
-			"data":     img.Data,
+			"data":     data,
 			"mimeType": cmp.Or(img.Mime, "image/png"),
 		})
 	}
@@ -793,6 +794,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			canceled, cancel := context.WithCancel(context.Background())
 			cancel()
 			binding.set(canceled, cfg, func(string, any) {})
+			binding.forgetOutcomes()
 			parkAgyProcess(cfg.ContextKey, parked)
 			return
 		}

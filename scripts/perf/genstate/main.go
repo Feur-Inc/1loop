@@ -5,11 +5,14 @@
 // never the one in use.
 //
 //	go run ./scripts/perf/genstate -out /tmp/1loop-perf [-items 4000] [-chats 200] [-projects 30] [-theme aurora]
+//	go run ./scripts/perf/genstate -out /tmp/1loop-perf-heavy -items 6000 -chats 27 -rows 900 -pictures 2200 -history
 //
 // The longest chat has -items rows: user prompts, answers with markdown,
 // lists and code blocks, tool calls with output, edits with diffs and a
 // picture every 150 rows. The other chats are short, a third of them are
-// subchats, spread over -projects folders made under the output.
+// subchats, spread over -projects folders made under the output. With -rows,
+// -pictures and -history it weighs what months of use do: long chats, as many
+// photo-like pictures, and what the model was sent beside what is shown.
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"log"
 	"math/rand"
@@ -93,6 +97,39 @@ func picture(seed int) image_ {
 	return image_{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(b.Bytes())}
 }
 
+// photo is a picture that compresses as badly as a real screenshot or photo.
+func photo(r *rand.Rand) image_ {
+	img := image.NewRGBA(image.Rect(0, 0, 640, 400))
+	r.Read(img.Pix)
+	var b bytes.Buffer
+	jpeg.Encode(&b, img, &jpeg.Options{Quality: 60})
+	return image_{Mime: "image/jpeg", Data: base64.StdEncoding.EncodeToString(b.Bytes())}
+}
+
+// message is a row as the model was sent it.
+type message struct {
+	Role       string   `json:"role"`
+	Content    string   `json:"content"`
+	Images     []image_ `json:"images,omitempty"`
+	ToolCallID string   `json:"tool_call_id,omitempty"`
+	ToolCalls  []any    `json:"tool_calls,omitempty"`
+}
+
+func historyOf(items []item) []any {
+	out := []any{}
+	for i, it := range items {
+		if it.Kind != "tool" {
+			out = append(out, message{Role: it.Kind, Content: it.Text, Images: it.Images})
+			continue
+		}
+		id := fmt.Sprintf("call-%d", i)
+		out = append(out, message{Role: "assistant", ToolCalls: []any{map[string]any{"id": id, "type": "function",
+			"function": map[string]any{"name": it.Tool, "arguments": it.Args}}}},
+			message{Role: "tool", ToolCallID: id, Content: it.Text, Images: it.Images})
+	}
+	return out
+}
+
 func longChat(r *rand.Rand, n int, workspace string) []item {
 	items := make([]item, 0, n)
 	for len(items) < n {
@@ -128,6 +165,9 @@ func main() {
 	longest := flag.Int("items", 4000, "rows of the longest chat")
 	chats := flag.Int("chats", 200, "chats and subchats in the sidebar")
 	projects := flag.Int("projects", 30, "projects")
+	rows := flag.Int("rows", 0, "rows of each other chat (default: 6 to 35)")
+	pictures := flag.Int("pictures", 0, "photo-like pictures spread over the chats")
+	history := flag.Bool("history", false, "also write what the model was sent")
 	theme := flag.String("theme", "", "a theme of docs/themes to use (aurora: a GLSL shader background)")
 	flag.Parse()
 	r := rand.New(rand.NewSource(42))
@@ -148,12 +188,26 @@ func main() {
 		if i == 0 {
 			c.Title, c.Items = "Long chat", longChat(r, *longest, workspace)
 		} else {
-			c.Items = longChat(r, 6+r.Intn(30), workspace)
+			n := *rows
+			if n == 0 {
+				n = 6 + r.Intn(30)
+			}
+			c.Items = longChat(r, n, workspace)
 			if i%3 == 0 {
 				c.Subchat = map[string]any{"parent": list[r.Intn(len(list))].ID, "ended": "done"}
 			}
 		}
 		list = append(list, c)
+	}
+	for i := 0; i < *pictures; i++ {
+		items := list[i%len(list)].Items
+		at := &items[r.Intn(len(items))]
+		at.Images = append(at.Images, photo(r))
+	}
+	if *history {
+		for _, c := range list {
+			c.History = historyOf(c.Items)
+		}
 	}
 	state := map[string]any{"config": map[string]any{"provider": "compatible", "workspace": folders[0]},
 		"chats": list, "projects": folders, "connections": []any{}, "approvalMode": "ask",

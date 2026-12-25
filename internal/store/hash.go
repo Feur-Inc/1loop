@@ -58,8 +58,8 @@ func (db *DB) hashOf(value reflect.Value) uint64 {
 		}
 		return mix(2, db.hashOf(value.Elem()))
 	case reflect.Struct:
-		if at, ok := value.Interface().(time.Time); ok {
-			return uint64(at.UnixNano())
+		if value.Type() == timeType { // asked first: Interface copies the struct
+			return uint64(value.Interface().(time.Time).UnixNano())
 		}
 		sum := uint64(3)
 		for _, field := range exportedFields(value.Type()) {
@@ -69,6 +69,8 @@ func (db *DB) hashOf(value reflect.Value) uint64 {
 	}
 	return 0
 }
+
+var timeType = reflect.TypeFor[time.Time]()
 
 var fieldsOf sync.Map // reflect.Type → []int
 

@@ -29,7 +29,7 @@ var (
 	elementGlasses []*elementGlass
 	// onBlurSync runs after elementGlasses sync, for dynamic blurred elements
 	// (such as Loopy's message bubbles) that manage their own lifetime.
-	onBlurSync []func()
+	onBlurSync []*themeHook
 )
 
 // elementOpacity is how opaque an element's own colour stays over its blur
@@ -81,26 +81,11 @@ func blurBehind(element string, fill *canvas.Rectangle, base *color.NRGBA) fyne.
 	glass := &elementGlass{element: element, blur: canvas.NewBlur(0), fill: fill, base: base}
 	glass.blur.Hide()
 	elementGlasses = append(elementGlasses, glass)
+	if registering != nil {
+		registering.glasses = append(registering.glasses, glass)
+	}
 	glass.sync()
 	return container.New(glassLayout{glass}, glass.blur, fill)
-}
-
-func removeElementGlasses(gone []*elementGlass) {
-	if len(gone) == 0 {
-		return
-	}
-	drop := make(map[*elementGlass]bool, len(gone))
-	for _, g := range gone {
-		drop[g] = true
-	}
-	kept := elementGlasses[:0]
-	for _, g := range elementGlasses {
-		if !drop[g] {
-			kept = append(kept, g)
-		}
-	}
-	clear(elementGlasses[len(kept):])
-	elementGlasses = kept
 }
 
 func syncElementGlasses() {
@@ -108,7 +93,7 @@ func syncElementGlasses() {
 		glass.sync()
 	}
 	for _, hook := range onBlurSync {
-		hook()
+		hook.run()
 	}
 }
 

@@ -206,11 +206,7 @@ func (ui *desktopUI) newWindowView(cfg agent.Config, size fyne.Size) *desktopUI 
 	view.window.SetPadded(false)
 	view.window.Resize(size)
 	view.window.SetIcon(brandResource("1loop-ring-on-black.png"))
-	glassStart := len(elementGlasses)
-	view.window.SetContent(view.build())
-	if len(elementGlasses) > glassStart {
-		view.windowGlasses = append([]*elementGlass(nil), elementGlasses[glassStart:]...)
-	}
+	view.themed.during(func() { view.window.SetContent(view.build()) })
 	view.window.SetOnDropped(func(at fyne.Position, uris []fyne.URI) {
 		var files []string
 		for _, uri := range uris {
@@ -301,9 +297,10 @@ func (ui *desktopUI) releaseWindow() {
 		}
 		ui.server = nil
 	}
-	if len(ui.windowGlasses) > 0 {
-		removeElementGlasses(ui.windowGlasses)
-		ui.windowGlasses = nil
+	ui.themed.release()
+	ui.forgetLending()
+	if ui.owner == nil { // a pane is in its window's
+		titleBars = slices.DeleteFunc(titleBars, func(bar *titleBar) bool { return bar.window == ui.window })
 	}
 	ui.mark.stop()
 	ui.workMark.stop()

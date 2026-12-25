@@ -70,7 +70,7 @@ func TestStateMovesToTheDatabase(t *testing.T) {
 	os.Chtimes(halfWritten, time.Now(), time.Now().Add(-2*time.Hour))
 
 	ui := startIn(t, dir)
-	if titles(ui) != "First,Second" || ui.chats[0].Items[0].Images[0].Data != picture || ui.stateProblem != "" {
+	if titles(ui) != "First,Second" || ui.chats[0].Items[0].Images[0].Base64() != picture || ui.stateProblem != "" {
 		t.Fatalf("read from state.json: %s, %q", titles(ui), ui.stateProblem)
 	}
 	if exists(halfWritten) || !exists(recent) {
@@ -86,7 +86,7 @@ func TestStateMovesToTheDatabase(t *testing.T) {
 	ui.db.Close()
 
 	ui = startIn(t, dir)
-	if titles(ui) != "First,Second" || ui.chats[0].Items[0].Images[0].Data != picture || ui.userInstructions != "Be brief." || ui.projects[0] != "/a" {
+	if titles(ui) != "First,Second" || ui.chats[0].Items[0].Images[0].Base64() != picture || ui.userInstructions != "Be brief." || ui.projects[0] != "/a" {
 		t.Fatalf("read from the database: %s, %q, %v", titles(ui), ui.userInstructions, ui.projects)
 	}
 	ui.persist(true)

@@ -24,12 +24,28 @@ void main() {
 }
 `
 
+// maxUserPrograms is how many compiled shaders are kept: those in use are
+// compiled again if they were among the ones dropped.
+const maxUserPrograms = 16
+
 func (p *painter) userProgram(s *canvas.Shader) *userProgram {
 	if p.userPrograms == nil {
 		p.userPrograms = map[string]*userProgram{}
 	}
 	if prog, ok := p.userPrograms[s.Source]; ok {
 		return prog
+	}
+	if len(p.userPrograms) >= maxUserPrograms { // a shader being edited: each edit is another source
+		for source, old := range p.userPrograms {
+			if old.failed {
+				continue // it holds nothing, and its error is told once
+			}
+			if ctx, ok := p.ctx.(interface{ DeleteProgram(Program) }); ok {
+				ctx.DeleteProgram(old.state.ref)
+				p.ctx.DeleteBuffer(old.state.buff)
+			}
+			delete(p.userPrograms, source)
+		}
 	}
 	prog := &userProgram{}
 	p.userPrograms[s.Source] = prog

@@ -112,6 +112,19 @@ func (app *desktopApp) writeState(settings []byte, chats []*conversation) (err e
 	return nil
 }
 
+// releasePictures leaves to the database the pictures it now has, which the
+// chats kept in memory until 1loop quit.
+func (ui *desktopUI) releasePictures() {
+	if ui.db == nil {
+		return
+	}
+	chats := make([]agent.ChatPictures, len(ui.chats))
+	for i, chat := range ui.chats {
+		chats[i] = agent.ChatPictures{Running: chat.run != nil, History: &chat.History, Items: chat.Items, Versions: chat.Versions}
+	}
+	agent.ReleasePictures(&ui.savedPictures, ui.db, chats)
+}
+
 // databaseProblem says why the database could not be read, and what became
 // of it: a broken one is put aside, so that 1loop starts empty rather than
 // not at all; any other is left as it is, and nothing is saved.

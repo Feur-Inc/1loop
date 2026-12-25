@@ -100,7 +100,7 @@ func (backend *App) generateImage(ctx context.Context, cfg Config, arguments str
 		endpoint = "/images/edits"
 		images := make([]map[string]string, 0, len(inputs))
 		for _, part := range inputs {
-			images = append(images, map[string]string{"image_url": "data:" + part.Mime + ";base64," + part.Data})
+			images = append(images, map[string]string{"image_url": "data:" + part.Mime + ";base64," + part.Base64()})
 		}
 		body["images"] = images
 	}

@@ -284,7 +284,7 @@ type desktopUI struct {
 	mainFill      *canvas.Rectangle // the window colour behind the conversation, clear over a shader (#503)
 	titleBar      fyne.CanvasObject // the bar over the conversation: its title, and the window buttons with chrome
 	pictureLayer  *fyne.Container   // where pictures open, under titleBar (picture_viewer.go); nil without chrome
-	windowGlasses []*elementGlass   // blurred backgrounds owned by this window, removed when it closes
+	themed        registered        // what it put in the lists a theme redraws, taken out when it closes
 	searchRow     *tapRow
 	find          *chatFind
 	subchatsShown map[string]bool           // chats whose many subchats the user unfolded (true) or folded (false), by ID
@@ -334,6 +334,7 @@ type desktopApp struct {
 	repoWindow       *repoWindow                    // the open Repository window
 	statePath        string                         // state.json, where earlier versions kept the state (state_store.go)
 	db               *store.DB                      // the chats and settings, opened by the first read or save
+	savedPictures    store.Saved                    // pictures still in memory that it has (state_store.go)
 	stateMoved       bool                           // state.json is put aside (under saveLock)
 	saveTimer        *time.Timer
 	saveLock         sync.Mutex // one write at a time, the newest state last
@@ -1190,8 +1191,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	card.StrokeWidth = 1
 	// The card floats on a soft shadow; focused, an amber halo lights up around it.
 	drop, glow := newShadow(2.2), newGlow(colAmber, 0.28)
-	onRepaint = append(onRepaint, func() { drop.setOpacity(1) })                 // lighter on a light theme
-	onRepaint = append(onRepaint, func() { drop.setOpacity(1); drop.refresh() }) // its strength is the theme's
+	whenRepainted(func() { drop.setOpacity(1); drop.refresh() }) // its strength is the theme's: lighter on a light one
 	var glowAnim *fyne.Animation
 	glowLevel := float32(0)
 	ui.prompt.onFocus = func(focused bool) {
@@ -2631,6 +2631,7 @@ func (ui *desktopUI) persist(wait bool) {
 			if err != nil {
 				ui.saveError = err.Error()
 			}
+			ui.releasePictures()
 		}
 		if wait {
 			report()

@@ -9,7 +9,6 @@ package remoteapi
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -388,7 +387,7 @@ func ItemImage(w http.ResponseWriter, r *http.Request, images func(index int) ([
 		core.Fail(w, http.StatusNotFound, "No such image")
 		return
 	}
-	data, err := base64.StdEncoding.DecodeString(parts[n].Data)
+	data, err := parts[n].Bytes()
 	if err != nil || !strings.HasPrefix(parts[n].Mime, "image/") {
 		core.Fail(w, http.StatusNotFound, "Unreadable image")
 		return

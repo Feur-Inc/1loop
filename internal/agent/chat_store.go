@@ -4,7 +4,7 @@ package agent
 
 import (
 	"encoding/json"
-	"strings"
+	"slices"
 
 	"1loop/internal/core"
 	"1loop/internal/store"
@@ -44,7 +44,7 @@ func ReadStoredChat(stored *store.Stored, chat any, history *[]Message, items *[
 	if err := json.Unmarshal([]byte(stored.Head), chat); err != nil {
 		return err
 	}
-	share := core.NewJSONReader(strings.NewReader(""))
+	share := core.NewSharer()
 	read := func(name string, history *[]Message, items *[]ChatItem) (err error) {
 		if *history, err = store.Elements(stored, "history"+name, messageImages); err != nil {
 			return err
@@ -71,4 +71,96 @@ func ReadStoredChat(stored *store.Stored, chat any, history *[]Message, items *[
 		}
 	}
 	return nil
+}
+
+// ChatPictures is where a chat has pictures: its own fields.
+type ChatPictures struct {
+	Running  bool
+	History  *[]Message
+	Items    []ChatItem
+	Versions []ChatVersion
+}
+
+// ReleasePictures leaves to the database the pictures of the chats that saves
+// put there, and forgets them in saved. A chat that runs keeps its own, for a
+// later call: its turn may still be sending them.
+func ReleasePictures(saved *store.Saved, db *store.DB, chats []ChatPictures) {
+	if saved.Add(db); !saved.Has() {
+		return
+	}
+	for _, chat := range chats {
+		if !chat.Running {
+			chat.release(saved)
+		}
+	}
+	saved.Only(func(yield func([]core.ImagePart)) {
+		for _, chat := range chats {
+			if chat.Running {
+				chat.each(yield)
+			}
+		}
+	})
+}
+
+func (chat *ChatPictures) each(yield func([]core.ImagePart)) {
+	list := func(history []Message, items []ChatItem) {
+		for i := range history {
+			yield(history[i].Images)
+		}
+		for i := range items {
+			yield(items[i].Images)
+		}
+	}
+	list(*chat.History, chat.Items)
+	for i := range chat.Versions {
+		if kept := chat.Versions[i].Snapshot; kept != nil {
+			list(kept.History, kept.Items)
+		}
+	}
+}
+
+// release changes the items in place, as a turn does, and copies the lists of
+// messages, which are never edited: something may still read them.
+func (chat *ChatPictures) release(saved *store.Saved) {
+	messages := func(list []Message) ([]Message, bool) {
+		copied := false
+		for i := range list {
+			if images, ok := saved.Stored(list[i].Images); ok {
+				if !copied {
+					list, copied = slices.Clone(list), true
+				}
+				list[i].Images = images
+			}
+		}
+		return list, copied
+	}
+	if list, ok := messages(*chat.History); ok {
+		*chat.History = list
+	}
+	for i := range chat.Items {
+		if images, ok := saved.Stored(chat.Items[i].Images); ok {
+			chat.Items[i].Images = images
+		}
+	}
+	for i := range chat.Versions {
+		kept := chat.Versions[i].Snapshot
+		if kept == nil {
+			continue
+		}
+		history, changed := messages(kept.History)
+		items := kept.Items
+		for j := range items {
+			if images, ok := saved.Stored(items[j].Images); ok {
+				if &items[0] == &kept.Items[0] {
+					items = slices.Clone(items)
+				}
+				items[j].Images, changed = images, true
+			}
+		}
+		if changed {
+			snapshot := *kept
+			snapshot.History, snapshot.Items = history, items
+			chat.Versions[i].Snapshot = &snapshot
+		}
+	}
 }

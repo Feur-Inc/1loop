@@ -138,7 +138,7 @@ func (backend *App) uploadGitHubAttachments(ctx context.Context, cfg Config, cal
 			if len(result.Images) == 0 {
 				return "", nil, fmt.Errorf("The browser returned no screenshot")
 			}
-			data, err := base64.StdEncoding.DecodeString(result.Images[0].Data)
+			data, err := result.Images[0].Bytes()
 			if err != nil {
 				return "", nil, err
 			}

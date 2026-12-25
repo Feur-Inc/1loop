@@ -420,6 +420,7 @@ type browserScreen struct {
 	wakingShade *canvas.Rectangle
 	wakingBadge *fyne.Container
 	wakingMark  *loopMark
+	registered  registered // released with its tab
 }
 
 func newBrowserScreen(view *browserView) *browserScreen {
@@ -451,7 +452,7 @@ func (screen *browserScreen) setWaking(waking bool) {
 		return
 	}
 	if screen.wakingMark == nil { // made the first time: each mark is redrawn on every accent change
-		screen.wakingMark = newLoopMark(22)
+		screen.registered.during(func() { screen.wakingMark = newLoopMark(22) })
 		background := canvas.NewRectangle(colPopover)
 		background.StrokeColor, background.StrokeWidth, background.CornerRadius = colPopBorder, 1, rounded(16)
 		row := container.NewHBox(screen.wakingMark.image, container.NewCenter(textLine("Waking the browser…", 12, colText)))

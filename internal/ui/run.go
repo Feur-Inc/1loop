@@ -58,6 +58,7 @@ func Main() {
 		os.Exit(130)
 	}()
 	backend := &agent.App{Approvals: make(map[string]chan agent.ApprovalAnswer)}
+	go returnMemory()
 	runDesktop(backend, root, asked)
 }
 

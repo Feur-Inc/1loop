@@ -55,6 +55,21 @@ func readTestChats(t *testing.T, db *store.DB) []storedTestChat {
 	return chats
 }
 
+// inMemory reads the pictures left in the database.
+func inMemory(history []Message, items []ChatItem) {
+	read := func(images []core.ImagePart) {
+		for i, image := range images {
+			images[i] = core.ImagePart{Mime: image.Mime, Data: image.Base64()}
+		}
+	}
+	for i := range history {
+		read(history[i].Images)
+	}
+	for i := range items {
+		read(items[i].Images)
+	}
+}
+
 // count is a query's number.
 func count(t *testing.T, db *store.DB, query string) (n int) {
 	t.Helper()
@@ -105,6 +120,12 @@ func TestChatsInTheDatabase(t *testing.T) {
 			t.Fatalf("%s: %d chats, want %d", step, len(got), len(chats))
 		}
 		for i, chat := range chats {
+			inMemory(got[i].History, got[i].Items)
+			for _, version := range got[i].Versions {
+				if version.Snapshot != nil {
+					inMemory(version.Snapshot.History, version.Snapshot.Items)
+				}
+			}
 			if !reflect.DeepEqual(got[i], *chat) {
 				t.Errorf("%s: chat %d\ngot  %+v\nwant %+v", step, i, got[i], *chat)
 			}

@@ -205,7 +205,7 @@ func inkedBrandPart(name string, width, height float32, part logoPart) *canvas.I
 		}()
 	}
 	show()
-	onRepaint = append(onRepaint, show)
+	whenRepainted(show)
 	return logo
 }
 
@@ -353,7 +353,7 @@ func newLoopMark(size float32) *loopMark {
 	// The raw artwork is in the brand's amber: drawn now in the accent,
 	// which a saved one has already set by the time the window is built.
 	mark.showBrand()
-	onRepaint = append(onRepaint, mark.recolour)
+	whenRepainted(mark.recolour)
 	return mark
 }
 

@@ -202,10 +202,16 @@ func (w *window) Close() {
 			fn()
 		}
 
+		// 1loop: in its own context: a texture's number is another texture's in
+		// another window. And its texts', which held the window for good.
+		w.RunWithContext(func() {
+			cache.RangeTexturesFor(w.canvas, w.canvas.Painter().Free)
+			cache.DeleteTextTexturesFor(w.canvas)
+		})
+
 		w.closing = true
 		w.viewport.SetShouldClose(true)
 
-		cache.RangeTexturesFor(w.canvas, w.canvas.Painter().Free)
 		w.canvas.WalkTrees(nil, func(node *common.RenderCacheNode, _ fyne.Position) {
 			if wid, ok := node.Obj().(fyne.Widget); ok {
 				cache.DestroyRenderer(wid)

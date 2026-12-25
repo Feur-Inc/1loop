@@ -70,6 +70,9 @@ func newGlow(tint color.NRGBA, strength float32) *shadow {
 	glow.tint = tint
 	glow.setOpacity(0)
 	glows = append(glows, glow)
+	if registering != nil {
+		registering.glows = append(registering.glows, glow)
+	}
 	return glow
 }
 

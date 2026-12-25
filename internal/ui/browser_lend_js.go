@@ -15,6 +15,8 @@ import (
 
 func lendBrowser(context.Context, serverAddress, *remoteClient) {}
 
+func (ui *desktopUI) forgetLending() {}
+
 func (ui *desktopUI) buildLendBar() fyne.CanvasObject {
 	ui.lendBar = container.NewStack()
 	ui.lendBar.Hide()

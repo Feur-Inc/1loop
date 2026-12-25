@@ -4,10 +4,7 @@ package ui
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
 	"image"
-	"io"
 
 	"fyne.io/fyne/v2"
 
@@ -30,21 +27,13 @@ type cachedThumbnail struct {
 	width, height int
 }
 
-func imageHashKey(data string) [32]byte {
-	h := sha256.New()
-	_, _ = io.WriteString(h, data)
-	var key [32]byte
-	h.Sum(key[:0])
-	return key
-}
-
 // getSized is the thumbnail of part and the size of the full picture.
 func (cache *transcriptThumbnailCache) getSized(part core.ImagePart) (image.Image, int, int) {
-	key := imageHashKey(part.Data)
+	key := part.Hash()
 	if cached, ok := cache.images[key]; ok {
 		return cached.img, cached.width, cached.height
 	}
-	raw, err := base64.StdEncoding.DecodeString(part.Data)
+	raw, err := part.Bytes()
 	if err != nil || !core.ImageDecodable(raw) {
 		return nil, 0, 0
 	}

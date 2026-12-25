@@ -175,10 +175,11 @@ type headlessServer struct {
 	bridge                     *mobileBridge
 	phoneAvailable             atomic.Bool
 	saveTimer                  *time.Timer
-	saveLock                   sync.Mutex // one state write at a time, the newest last
-	db                         *store.DB  // the chats and paired devices (state_store.go)
-	stateMoved                 bool       // state.json is put aside (under saveLock)
-	saveCount, saveDone        int        // states taken (under mu), the newest written (under saveLock)
+	saveLock                   sync.Mutex  // one state write at a time, the newest last
+	db                         *store.DB   // the chats and paired devices (state_store.go)
+	savedPictures              store.Saved // pictures still in memory that it has
+	stateMoved                 bool        // state.json is put aside (under saveLock)
+	saveCount, saveDone        int         // states taken (under mu), the newest written (under saveLock)
 	// Local phone mode: the phone app's token hash, apart from the paired
 	// network devices, and the network listener while the phone is shared.
 	localHash   string
@@ -337,7 +338,20 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 }
 
 func (server *headlessServer) saveLocked() error {
+	defer server.releasePicturesLocked()
 	return server.stateLocked()()
+}
+
+// releasePicturesLocked leaves to the database the pictures it now has.
+func (server *headlessServer) releasePicturesLocked() {
+	if server.db == nil {
+		return
+	}
+	chats := make([]agent.ChatPictures, len(server.chats))
+	for i, chat := range server.chats {
+		chats[i] = agent.ChatPictures{Running: chat.run != nil, History: &chat.History, Items: chat.Items, Versions: chat.Versions}
+	}
+	agent.ReleasePictures(&server.savedPictures, server.db, chats)
 }
 
 // saveOutsideLocked saves the state with server.mu released while it is
@@ -346,7 +360,10 @@ func (server *headlessServer) saveLocked() error {
 func (server *headlessServer) saveOutsideLocked() error {
 	write := server.stateLocked()
 	server.mu.Unlock()
-	defer server.mu.Lock()
+	defer func() {
+		server.mu.Lock()
+		server.releasePicturesLocked()
+	}()
 	return write()
 }
 
@@ -458,6 +475,9 @@ func (server *headlessServer) scheduleSaveLocked() {
 		if err := write(); err != nil {
 			fmt.Fprintln(os.Stderr, "Save:", err)
 		}
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		server.releasePicturesLocked()
 	})
 }
 
@@ -861,11 +881,13 @@ func (server *headlessServer) flushChanges() {
 		for index := range indexes {
 			changed = append(changed, index)
 		}
+		changed = slices.DeleteFunc(changed, func(index int) bool { return index >= len(chat.Items) })
+		if server.hub.Skip(len(changed) + 1) {
+			continue // ten times a second during an answer, for nobody
+		}
 		slices.Sort(changed)
 		for _, index := range changed {
-			if index < len(chat.Items) {
-				server.broadcastLocked("item", map[string]any{"chat": chat.ID, "index": index, "item": server.itemLocked(chat, index)})
-			}
+			server.broadcastLocked("item", map[string]any{"chat": chat.ID, "index": index, "item": server.itemLocked(chat, index)})
 		}
 		server.broadcastLocked("meta", server.metaLocked(chat))
 	}

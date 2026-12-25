@@ -183,6 +183,9 @@ func parkClaude(chat string, process *claudeProcess) {
 	claudeParked.Lock()
 	defer claudeParked.Unlock()
 	if old := claudeParked.byChat[chat]; old != nil && old != process {
+		if old.idle != nil {
+			old.idle.Stop() // it held the ended process for the ten minutes left
+		}
 		go old.end(false, 3*time.Second)
 	}
 	claudeParked.byChat[chat] = process

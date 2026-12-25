@@ -150,6 +150,10 @@ func (p *painter) drawOblong(obj fyne.CanvasObject, fill, stroke color.Color, st
 	if (fill == color.Transparent || fill == nil) && (stroke == color.Transparent || stroke == nil || strokeWidth == 0) {
 		return
 	}
+	stroked := strokeWidth != 0 && !invisible(stroke)
+	if !stroked && invisible(fill) {
+		return // 1loop: a colour of alpha 0, by any type, changes no pixel
+	}
 
 	roundedCorners := topRightRadius != 0 || topLeftRadius != 0 || bottomRightRadius != 0 || bottomLeftRadius != 0
 	var program ProgramState
@@ -161,6 +165,14 @@ func (p *painter) drawOblong(obj fyne.CanvasObject, fill, stroke color.Color, st
 
 	// Vertex: BEG
 	bounds, points := p.vecRectCoords(pos, obj, frame, aspect)
+	frameWidthScaled, frameHeightScaled := p.scaleFrameSize(frame)
+	x1Scaled, x2Scaled, y1Scaled, y2Scaled := p.scaleRectCoords(bounds[0], bounds[2], bounds[1], bounds[3])
+	if !roundedCorners && strokeWidth == 0 {
+		if r, g, b, a := getFragmentColor(fill); a == 1 {
+			p.fillOpaque(x1Scaled, frameHeightScaled-y2Scaled, x2Scaled, frameHeightScaled-y1Scaled, r, g, b)
+			return
+		}
+	}
 	p.ctx.UseProgram(program.ref)
 	p.updateBuffer(program.buff, points)
 	p.UpdateVertexArray(program, "vert", 2, 4, 0)
@@ -171,10 +183,8 @@ func (p *painter) drawOblong(obj fyne.CanvasObject, fill, stroke color.Color, st
 	// Vertex: END
 
 	// Fragment: BEG
-	frameWidthScaled, frameHeightScaled := p.scaleFrameSize(frame)
 	p.SetUniform2f(program, "frame_size", frameWidthScaled, frameHeightScaled)
 
-	x1Scaled, x2Scaled, y1Scaled, y2Scaled := p.scaleRectCoords(bounds[0], bounds[2], bounds[1], bounds[3])
 	p.SetUniform4f(program, "rect_coords", x1Scaled, x2Scaled, y1Scaled, y2Scaled)
 
 	strokeWidthScaled := roundToPixel(strokeWidth*p.pixScale, 1.0)
@@ -224,6 +234,40 @@ func (p *painter) drawOblong(obj fyne.CanvasObject, fill, stroke color.Color, st
 	// Fragment: END
 
 	p.ctx.DrawArrays(triangleStrip, 0, 4)
+	p.logError()
+}
+
+func invisible(c color.Color) bool {
+	if c == nil {
+		return true
+	}
+	_, _, _, a := c.RGBA()
+	return a == 0
+}
+
+// fillOpaque paints whole pixels in an opaque colour, from (x1, y1) to
+// (x2, y2) counted from the bottom, as the rectangle shader does, but by
+// clearing them: the shader ran for each pixel of the window's panels, at
+// each frame. (1loop)
+func (p *painter) fillOpaque(x1, y1, x2, y2, r, g, b float32) {
+	if p.clipping {
+		x1, y1 = bmax(x1, float32(p.clip[0])), bmax(y1, float32(p.clip[1]))
+		x2, y2 = bmin(x2, float32(p.clip[0]+p.clip[2])), bmin(y2, float32(p.clip[1]+p.clip[3]))
+	}
+	if x2 <= x1 || y2 <= y1 {
+		return
+	}
+	p.ctx.Scissor(int32(x1), int32(y1), int32(x2-x1), int32(y2-y1))
+	if !p.clipping {
+		p.ctx.Enable(scissorTest)
+	}
+	p.ctx.ClearColor(r, g, b, 1)
+	p.ctx.Clear(bitColorBuffer)
+	if p.clipping {
+		p.ctx.Scissor(p.clip[0], p.clip[1], p.clip[2], p.clip[3])
+	} else {
+		p.ctx.Disable(scissorTest)
+	}
 	p.logError()
 }
 

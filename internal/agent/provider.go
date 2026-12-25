@@ -117,7 +117,7 @@ func wireMessage(messageValue Message) any {
 				parts = append(parts, map[string]any{"type": "text", "text": messageValue.Content})
 			}
 			for _, imagePart := range messageValue.Images {
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + imagePart.Mime + ";base64," + imagePart.Data}})
+				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + imagePart.Mime + ";base64," + imagePart.Base64()}})
 			}
 			out["content"] = parts
 		} else {
@@ -156,7 +156,7 @@ func wireMessage(messageValue Message) any {
 				parts = append(parts, map[string]any{"type": "text", "text": messageValue.Content})
 			}
 			for _, imagePartValue := range messageValue.Images {
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + imagePartValue.Mime + ";base64," + imagePartValue.Data}})
+				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:" + imagePartValue.Mime + ";base64," + imagePartValue.Base64()}})
 			}
 			out["content"] = parts
 		} else {

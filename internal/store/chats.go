@@ -5,11 +5,11 @@ package store
 import (
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/maphash"
+	"maps"
 	"runtime"
 	"slices"
 	"sync"
@@ -128,7 +128,7 @@ func (db *DB) Save(state State) error {
 	const several = 32 << 20
 	for !state.documentsOnly && !db.complete && len(changes) > 0 {
 		done, size := 0, 0
-		err := db.Write(func(tx *sql.Tx) error {
+		err := db.writePictures(func(tx *sql.Tx) error {
 			for done < len(changes) && size < several {
 				written, err := db.writeChat(tx, changes[done], nil)
 				if err != nil {
@@ -149,7 +149,7 @@ func (db *DB) Save(state State) error {
 		return nil
 	}
 	freed := false
-	err := db.Write(func(tx *sql.Tx) error {
+	err := db.writePictures(func(tx *sql.Tx) error {
 		unused := map[string]bool{} // pictures a row no longer shows
 		for _, change := range changes {
 			if _, err := db.writeChat(tx, change, unused); err != nil {
@@ -166,7 +166,7 @@ func (db *DB) Save(state State) error {
 			}
 		}
 		for hash := range unused {
-			if _, err := tx.Exec("DELETE FROM pictures WHERE hash = ? AND NOT EXISTS (SELECT 1 FROM picture_uses WHERE hash = ?)", hash, hash); err != nil {
+			if err := db.deletePicture(tx, hash); err != nil {
 				return err
 			}
 		}
@@ -294,7 +294,7 @@ func (db *DB) writeChat(tx *sql.Tx, change *chatChange, unused map[string]bool) 
 		for _, i := range changed {
 			var shown []string
 			value, err := list.JSON(i, func(images []core.ImagePart) ([]core.ImagePart, error) {
-				kept, hashes, written, err := keepPictures(tx, images)
+				kept, hashes, written, err := db.keepPictures(tx, images)
 				shown, size = hashes, size+written
 				return kept, err
 			})
@@ -368,12 +368,25 @@ func deleteRows(tx *sql.Tx, unused map[string]bool, where string, args ...any) e
 const smallPicture = 1024
 
 // keepPictures stores a row's pictures and gives what the row says of them.
-func keepPictures(tx *sql.Tx, images []core.ImagePart) (out []core.ImagePart, hashes []string, size int, err error) {
+func (db *DB) keepPictures(tx *sql.Tx, images []core.ImagePart) (out []core.ImagePart, hashes []string, size int, err error) {
 	out = slices.Clone(images)
 	for i, image := range images {
+		if from := image.From(); from != nil {
+			known, ok := from.(*picture)
+			if ok && known.db == db {
+				restored, err := db.restorePicture(tx, image.Blob)
+				if err != nil {
+					return nil, nil, size, err
+				}
+				size += restored
+			} else {
+				image.Data = image.Base64() // another database's
+			}
+		}
 		if len(image.Data) < smallPicture {
+			out[i] = core.ImagePart{Mime: image.Mime, Data: image.Data, Blob: image.Blob}
 			if image.Blob != "" {
-				hashes = append(hashes, image.Blob) // one that could not be read
+				hashes = append(hashes, image.Blob)
 			}
 			continue
 		}
@@ -386,16 +399,13 @@ func keepPictures(tx *sql.Tx, images []core.ImagePart) (out []core.ImagePart, ha
 		if known == 0 {
 			// Its bytes, a quarter less than their base64, when that gives
 			// the same base64 back.
-			data, err := base64.StdEncoding.DecodeString(image.Data)
-			encoded := err == nil && base64.StdEncoding.EncodeToString(data) == image.Data
-			if !encoded {
-				data = []byte(image.Data)
-			}
-			if _, err := tx.Exec("INSERT INTO pictures (hash, base64, data) VALUES (?, ?, ?)", hash, encoded, data); err != nil {
+			data, plain := encodedPicture(image.Data)
+			if _, err := tx.Exec("INSERT INTO pictures (hash, base64, data) VALUES (?, ?, ?)", hash, plain, data); err != nil {
 				return nil, nil, size, err
 			}
 			size += len(data)
 		}
+		db.noteSaved(image.Data, hash)
 		out[i] = core.ImagePart{Mime: image.Mime, Blob: hash}
 		hashes = append(hashes, hash)
 	}
@@ -406,7 +416,7 @@ func keepPictures(tx *sql.Tx, images []core.ImagePart) (out []core.ImagePart, ha
 type Stored struct {
 	ID, Head string
 	Lists    map[string][][]byte
-	// Pictures puts back the pictures keepPictures took out.
+	// Pictures says where the pictures keepPictures took out are.
 	Pictures func([]core.ImagePart)
 }
 
@@ -458,10 +468,9 @@ func Chats[T any](db *DB, read func(*Stored) (T, Chat, error)) (chats []T, ok bo
 		row    int64
 		stored *Stored
 	}
-	pictures := &pictureReader{db: db, known: map[string]func() (string, error){}}
 	var all []found
 	err = db.Read(func(rows *sql.Rows) error {
-		one := found{stored: &Stored{Lists: map[string][][]byte{}, Pictures: pictures.fill}}
+		one := found{stored: &Stored{Lists: map[string][][]byte{}, Pictures: db.storedPictures}}
 		all = append(all, one)
 		return rows.Scan(&all[len(all)-1].row, &one.stored.ID, &one.stored.Head)
 	}, "SELECT id, chat, head FROM chats ORDER BY id")
@@ -478,6 +487,8 @@ func Chats[T any](db *DB, read func(*Stored) (T, Chat, error)) (chats []T, ok bo
 		go func() {
 			defer func() { <-room; working.Done() }()
 			chat, asSaved, err := read(one.stored)
+			names := slices.Collect(maps.Keys(one.stored.Lists))
+			one.stored.Lists = nil // decoded: not kept until every chat is
 			held := &savedChat{row: one.row, head: maphash.String(db.seed, one.stored.Head), lists: map[string][]uint64{}}
 			if err == nil {
 				for _, list := range asSaved.Lists {
@@ -487,7 +498,7 @@ func Chats[T any](db *DB, read func(*Stored) (T, Chat, error)) (chats []T, ok bo
 					}
 					held.lists[list.Name] = sums
 				}
-				for name := range one.stored.Lists {
+				for _, name := range names {
 					if _, ok := held.lists[name]; !ok {
 						held.lists[name] = nil // the next save takes it away
 					}
@@ -543,40 +554,4 @@ func Chats[T any](db *DB, read func(*Stored) (T, Chat, error)) (chats []T, ok bo
 		}
 	}
 	return chats, true, nil
-}
-
-// pictureReader reads each picture once: the rows that show it share it.
-type pictureReader struct {
-	db    *DB
-	mu    sync.Mutex
-	known map[string]func() (string, error)
-}
-
-func (reader *pictureReader) fill(images []core.ImagePart) {
-	for i := range images {
-		hash := images[i].Blob
-		if hash == "" || images[i].Data != "" {
-			continue
-		}
-		reader.mu.Lock()
-		read := reader.known[hash]
-		if read == nil {
-			read = sync.OnceValues(func() (string, error) {
-				var encoded bool
-				var data []byte
-				if err := reader.db.sql.QueryRow("SELECT base64, data FROM pictures WHERE hash = ?", hash).Scan(&encoded, &data); err != nil {
-					return "", err
-				}
-				if encoded {
-					return base64.StdEncoding.EncodeToString(data), nil
-				}
-				return string(data), nil
-			})
-			reader.known[hash] = read
-		}
-		reader.mu.Unlock()
-		if data, err := read(); err == nil {
-			images[i].Data, images[i].Blob = data, ""
-		}
-	}
 }

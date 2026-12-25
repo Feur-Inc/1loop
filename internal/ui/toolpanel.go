@@ -4,7 +4,6 @@ package ui
 
 import (
 	"bytes"
-	"encoding/base64"
 	"fmt"
 	"image"
 	"image/color"
@@ -446,6 +445,12 @@ func activeAfterClose(active, closed, remaining int) int {
 func (tab panelTab) dispose() {
 	if tab.browser != nil {
 		tab.browser.Close()
+		if view, ok := tab.browser.View.(*browserView); ok {
+			view.screen.registered.release()
+			if view.screen.wakingMark != nil {
+				view.screen.wakingMark.stop() // closed while it wakes up
+			}
+		}
 	}
 	if tab.terminal != nil {
 		tab.terminal.close()
@@ -801,7 +806,7 @@ func (panel *toolPanel) picture(tool string, part core.ImagePart) fyne.CanvasObj
 }
 
 func decodePicture(part core.ImagePart) image.Image {
-	raw, err := base64.StdEncoding.DecodeString(part.Data)
+	raw, err := part.Bytes()
 	if err != nil || len(raw) == 0 {
 		return nil
 	}

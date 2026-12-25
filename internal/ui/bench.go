@@ -15,6 +15,9 @@ package ui
 //	ONELOOP_BENCH=split   splits the window in two on the longest chat, scrolls
 //	ONELOOP_BENCH=files   opens the Files panel and waits
 //	ONELOOP_BENCH=startup reports the launch's milestones and memory, idle
+//	ONELOOP_BENCH=leaks   opens and closes chats, panes, windows and panels,
+//	                      then says what is still in memory (about 7 min, or
+//	                      3 with FYNE_CACHE=15s)
 //	ONELOOP_BENCH=soak    streams for ONELOOP_BENCH_SECONDS, heap every 30 s
 //
 // ONELOOP_BENCH_SECONDS sets the span (10 s by default). With
@@ -35,6 +38,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,6 +103,62 @@ func benchMemory() string {
 	}
 	return fmt.Sprintf("heap %.1f MB (sys %.1f MB), RSS %s, %d goroutines, %d GC cycles",
 		float64(stats.HeapAlloc)/1e6, float64(stats.Sys)/1e6, rss, runtime.NumGoroutine(), stats.NumGC)
+}
+
+// benchLeaks does over and over what makes and closes the most, and compares
+// the memory after a few rounds with that after many: what one round leaves
+// behind shows many times. Fyne keeps what it drew for a minute.
+func (ui *desktopUI) benchLeaks() (lines []string) {
+	step := func(do func()) {
+		fyne.DoAndWait(do)
+		time.Sleep(250 * time.Millisecond)
+	}
+	chats := slices.Clone(ui.chats)
+	slices.SortFunc(chats, func(a, b *conversation) int { return len(b.Items) - len(a.Items) })
+	chats = chats[:min(6, len(chats))]
+	accents := []string{"#ff8800", "#3388ff"}
+	round := func(n int) {
+		for _, chat := range chats {
+			step(func() { ui.openChat(chat) })
+		}
+		step(ui.startNew)
+		var pane, window *desktopUI
+		step(func() { pane = ui.splitPane(chats[n%len(chats)], false) })
+		step(func() {
+			if pane != nil {
+				pane.closePane()
+			}
+		})
+		step(func() { window = ui.openWindow(chats[(n+1)%len(chats)]) })
+		step(func() {
+			if window != nil {
+				window.closeWindow()
+			}
+		})
+		step(ui.panel.openFiles)
+		step(func() { ui.panel.close(len(ui.panel.tabs) - 1) })
+		step(func() { ui.prefs.openOn("Models & accounts") })
+		step(ui.prefs.close)
+		step(func() { ui.setAccent(accents[n%2]) })
+	}
+	kept := time.Minute // how long Fyne keeps what no longer shows
+	if set, err := time.ParseDuration(os.Getenv("FYNE_CACHE")); err == nil {
+		kept = set
+	}
+	rest := func(what string) {
+		step(ui.startNew)
+		time.Sleep(3 * kept)
+		lines = append(lines, fmt.Sprintf("  %-16s %s; redrawn with the theme: %d, halos %d, blurs %d", what, benchMemory(), len(onRepaint), len(glows), len(elementGlasses)))
+	}
+	for n := range 3 {
+		round(n)
+	}
+	rest("after 3 rounds")
+	for n := range 9 {
+		round(n)
+	}
+	rest("after 12 rounds")
+	return lines
 }
 
 func (ui *desktopUI) longestChat() *conversation {
@@ -336,6 +396,8 @@ func (ui *desktopUI) bench(kind string) {
 		scrolled = benchScroll(side, until)
 	case "stream":
 		ui.benchStream(until, nil)
+	case "leaks":
+		soakLines = ui.benchLeaks()
 	case "soak":
 		ui.benchStream(until, func(line string) { soakLines = append(soakLines, line) })
 	case "type":

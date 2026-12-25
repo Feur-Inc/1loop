@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"weak"
 )
 
 // FileName is the database's file, in 1loop's folder.
@@ -68,6 +69,11 @@ type DB struct {
 	complete  bool // every chat of the first save is in
 	documents map[string]map[string]uint64
 	chats     map[string]*savedChat
+	saved     map[pictureText]savedPicture // the pictures the saves took from memory (Saved)
+	written   writtenPictures              // those of the transaction under way
+
+	picturesMu sync.Mutex
+	pictures   map[string]weak.Pointer[picture] // those something in memory has, by hash
 }
 
 // Open opens the database at path, or makes it.
@@ -97,6 +103,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	pool.SetMaxOpenConns(4)
+	pool.SetMaxIdleConns(1) // each keeps up to 16 MB of pages: the others are for the start
 	db := &DB{path: path, sql: pool, seed: maphash.MakeSeed(), documents: map[string]map[string]uint64{}, chats: map[string]*savedChat{}}
 	if err := db.prepare(); err != nil {
 		pool.Close()

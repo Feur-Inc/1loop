@@ -260,8 +260,10 @@ func (window *desktopUI) newPane(cfg agent.Config) *desktopUI {
 	pane.cfg.ClearSessions()
 	pane.cfg.RanWith = nil
 	pane.shareWindow(window)
-	pane.buildChat()
-	pane.buildPaneBox()
+	pane.themed.during(func() {
+		pane.buildChat()
+		pane.buildPaneBox()
+	})
 	pane.prompt.switchDraft(pane.draftKey())
 	pane.updateHeader()
 	pane.adoptModels(window)

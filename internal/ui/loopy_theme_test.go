@@ -113,7 +113,7 @@ func TestLoopyBubblesThemeAndLiveSwitch(t *testing.T) {
 	// Keep userMsg in extraRoots (simulating detached Loopy space while Settings is open).
 	savedExtra := extraRoots
 	defer func() { extraRoots = savedExtra }()
-	extraRoots = append(extraRoots, func() []fyne.CanvasObject { return []fyne.CanvasObject{userMsg.row} })
+	addRoots(func() []fyne.CanvasObject { return []fyne.CanvasObject{userMsg.row} })
 
 	teal := color.NRGBA{R: 0x2f, G: 0xc2, B: 0xa4, A: 0xff}
 	changed := recolour(setColours(palette.Light, teal))

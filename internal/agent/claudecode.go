@@ -481,7 +481,7 @@ func claudePrompt(messageValue Message, preface string) string {
 		content = append(content, map[string]any{"type": "text", "text": text})
 	}
 	for _, imagePart := range messageValue.Images {
-		content = append(content, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": imagePart.Mime, "data": imagePart.Data}})
+		content = append(content, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": imagePart.Mime, "data": imagePart.Base64()}})
 	}
 	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
 	return string(line)

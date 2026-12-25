@@ -34,6 +34,10 @@ type Painter interface {
 	StartClipping(fyne.Position, fyne.Size)
 	// StopClipping stops clipping paint actions.
 	StopClipping()
+	// StartArea has all that is painted until StopArea kept within the
+	// specified area too, whatever the clip. (1loop)
+	StartArea(fyne.Position, fyne.Size)
+	StopArea()
 	// StartRetained has the frame painted into a texture kept from one
 	// frame to the next; held says whether it holds the last frame, which
 	// may then be painted over in part, ok whether it is used at all.
@@ -72,6 +76,7 @@ type painter struct {
 	points                []float32 // vertex data, reused from object to object (1loop: coords)
 	clipping              bool      // a clip is on (1loop: the blur turns it off and back)
 	clip                  [4]int32  // and where
+	area                  *[4]int32 // the part of the frame being painted, nil for all of it (1loop)
 	outWidth, outHeight   int
 	texScale              float32
 	pixScale              float32 // pre-calculate scale*texScale for each draw
@@ -160,20 +165,64 @@ func (p *painter) SetOutputSize(width, height int) {
 }
 
 func (p *painter) StartClipping(pos fyne.Position, size fyne.Size) {
+	p.scissor(p.pixelRect(pos, size))
+}
+
+func (p *painter) StopClipping() {
+	if p.area != nil {
+		p.scissor(*p.area)
+		return
+	}
+	p.clipping = false
+	p.ctx.Disable(scissorTest)
+	p.logError()
+}
+
+func (p *painter) StartArea(pos fyne.Position, size fyne.Size) {
+	area := p.pixelRect(pos, size)
+	p.area = &area
+	p.scissor(area)
+}
+
+func (p *painter) StopArea() {
+	p.area = nil
+	p.StopClipping()
+}
+
+func (p *painter) pixelRect(pos fyne.Position, size fyne.Size) [4]int32 {
 	x := p.textureScale(pos.X)
 	y := p.textureScale(p.canvas.Size().Height - pos.Y - size.Height)
-	w := bmax(0, p.textureScale(size.Width)) // 1loop: a clip outside a partial frame's area is empty
+	w := bmax(0, p.textureScale(size.Width))
 	h := bmax(0, p.textureScale(size.Height))
-	p.clipping, p.clip = true, [4]int32{int32(x), int32(y), int32(w), int32(h)}
-	p.ctx.Scissor(int32(x), int32(y), int32(w), int32(h))
+	return [4]int32{int32(x), int32(y), int32(w), int32(h)}
+}
+
+// scissor clips to rect, within the area being painted: in pixels, a clip cut
+// by the area before it was rounded could be a pixel off. (1loop)
+func (p *painter) scissor(rect [4]int32) {
+	if a := p.area; a != nil {
+		x1, y1 := larger(rect[0], a[0]), larger(rect[1], a[1])
+		x2, y2 := smaller(rect[0]+rect[2], a[0]+a[2]), smaller(rect[1]+rect[3], a[1]+a[3])
+		rect = [4]int32{x1, y1, larger(0, x2-x1), larger(0, y2-y1)}
+	}
+	p.clipping, p.clip = true, rect
+	p.ctx.Scissor(rect[0], rect[1], rect[2], rect[3])
 	p.ctx.Enable(scissorTest)
 	p.logError()
 }
 
-func (p *painter) StopClipping() {
-	p.clipping = false
-	p.ctx.Disable(scissorTest)
-	p.logError()
+func larger(a, b int32) int32 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func smaller(a, b int32) int32 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (p *painter) compileShader(source string, shaderType uint32) (Shader, error) {

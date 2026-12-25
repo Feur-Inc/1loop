@@ -171,6 +171,9 @@ func (ui *desktopUI) buildLendBar() fyne.CanvasObject {
 	return ui.lendBar
 }
 
+// forgetLending is for a window or pane that closed.
+func (ui *desktopUI) forgetLending() { delete(lendViews, ui) }
+
 func (ui *desktopUI) renderLending() {
 	if ui.lendBar != nil {
 		if hosts := lendersInUse(); len(hosts) > 0 {

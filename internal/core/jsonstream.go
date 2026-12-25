@@ -149,6 +149,9 @@ func NewJSONReader(from io.Reader) *JSONReader {
 	return &JSONReader{from: bufio.NewReaderSize(from, 256<<10), texts: map[string]string{}}
 }
 
+// NewSharer is a reader of nothing, for Share alone: it has no buffer.
+func NewSharer() *JSONReader { return &JSONReader{texts: map[string]string{}} }
+
 // SetBlobs gives the pictures an earlier version's state file kept apart
 // (blobs.go).
 func (reader *JSONReader) SetBlobs(store *BlobStore) { reader.blobs = store }

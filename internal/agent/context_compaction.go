@@ -316,9 +316,7 @@ func sameRequests(a, b []Message) bool {
 		if a[i].Content != b[i].Content {
 			return false
 		}
-		x, _ := json.Marshal(a[i].Images)
-		y, _ := json.Marshal(b[i].Images)
-		if string(x) != string(y) {
+		if !core.SamePictures(a[i].Images, b[i].Images) {
 			return false
 		}
 	}

@@ -4,7 +4,6 @@ package ui
 
 import (
 	"bytes"
-	"encoding/base64"
 	"image"
 
 	"fyne.io/fyne/v2"
@@ -13,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
+	"1loop/internal/core"
 )
 
 type generatedImagePreview struct {
@@ -27,12 +27,12 @@ var generatedThumbs = struct {
 	next   int
 }{}
 
-func cachedGeneratedThumb(data string) image.Image {
-	key := imageHashKey(data)
+func cachedGeneratedThumb(part core.ImagePart) image.Image {
+	key := part.Hash()
 	if img, ok := generatedThumbs.images[key]; ok {
 		return img
 	}
-	raw, err := base64.StdEncoding.DecodeString(data)
+	raw, err := part.Bytes()
 	if err != nil {
 		return nil
 	}
@@ -69,7 +69,7 @@ func (preview *generatedImagePreview) update(item agent.ChatItem, state string) 
 		preview.box.Add(surface(padded(18, 18, 18, 18, container.NewVBox(textLine("Creating your image…", 14, colMuted), preview.progress)), colCode, colBorderSoft, 12, 0))
 		preview.progress.Start()
 	} else if len(item.Images) > 0 {
-		if thumb := cachedGeneratedThumb(item.Images[0].Data); thumb != nil {
+		if thumb := cachedGeneratedThumb(item.Images[0]); thumb != nil {
 			picture := canvas.NewImageFromImage(thumb)
 			picture.FillMode = canvas.ImageFillContain
 			picture.SetMinSize(fyne.NewSize(280, 280))

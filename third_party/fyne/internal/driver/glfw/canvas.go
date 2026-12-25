@@ -37,6 +37,8 @@ type glCanvas struct {
 
 	context         driver.WithContext
 	webExtraWindows *container.MultipleWindows
+
+	scene scene // 1loop: what its last frame painted (scene.go)
 }
 
 // CaptureNow paints the canvas into the back buffer and reads it there,
@@ -52,6 +54,7 @@ func (c *glCanvas) CaptureNow() image.Image {
 	w.RunWithContext(func() {
 		updateGLContext(w)
 		c.paint(c.Size())
+		c.scene.valid = false // it made textures the next frame would take for shown
 		img = c.Painter().CaptureFrame(c)
 	})
 	return img
@@ -260,73 +263,109 @@ func (c *glCanvas) overlayChanged() {
 	c.SetDirty()
 }
 
-func (c *glCanvas) paint(size fyne.Size) {
-	c.paintArea(size, nil)
+// RepaintWhole paints the whole window at the next turn, even where nothing
+// differs: what the window shows may be lost. (1loop)
+func (c *glCanvas) RepaintWhole() {
+	c.scene.valid = false
+	c.SetDirty()
 }
 
-// paintArea paints the canvas, or only what lies in area when it is set
-// (1loop: damage.go): the rest of the frame is the last one, kept.
-func (c *glCanvas) paintArea(size fyne.Size, area *damageArea) {
+// compareScene records what the next frame paints and compares it with the
+// last one: small when painting scene.areas alone gives it. (1loop)
+func (c *glCanvas) compareScene() (small bool) {
+	c.scene.begin(c)
+	if c.Content() == nil || c.size.Width <= 0 || c.size.Height <= 0 { // iconifying on Windows can do bad things
+		return c.scene.end()
+	}
+	clips := &internal.ClipStack{}
+	c.WalkTrees(func(node *common.RenderCacheNode, pos fyne.Position) {
+		if driver.IsClip(node.Obj()) {
+			clips.Push(pos, node.Obj().Size())
+		}
+		c.scene.see(node, pos, clips.Top())
+	}, func(node *common.RenderCacheNode, _ fyne.Position) {
+		if driver.IsClip(node.Obj()) {
+			clips.Pop()
+		}
+	})
+	small = c.scene.end()
+	c.scene.cover()
+	return small
+}
+
+// paintScene paints what compareScene recorded, or only what lies in area
+// when it is set: the rest of the frame is the last one, kept. (1loop)
+func (c *glCanvas) paintScene(area *damageArea) {
+	if c.Content() == nil {
+		return
+	}
+	if build.Mode == fyne.BuildDebug && area == nil {
+		c.paint(c.Size()) // with its debug overlay
+		return
+	}
+	painter := c.Painter()
+	var reach damageArea // whose objects may paint in the area, rounded to pixels
+	if area != nil {
+		reach = area.grown(c.scene.pixel())
+		painter.StartArea(area.pos, area.size)
+	}
+	painter.Clear()
+	var clip *internal.ClipItem
+	for i := range c.scene.now {
+		item := &c.scene.now[i]
+		if item.hidden || area != nil && !reach.overlaps(item.node.Painted.Pos, item.node.Painted.Size) {
+			continue
+		}
+		if item.clip != clip {
+			if clip = item.clip; clip != nil {
+				painter.StartClipping(clip.Rect())
+			} else {
+				painter.StopClipping()
+			}
+		}
+		painter.Paint(item.node.Obj(), item.pos, c.Size(), clip)
+	}
+	if area != nil {
+		painter.StopArea()
+	} else {
+		painter.StopClipping()
+	}
+}
+
+// paint paints the canvas whole, without the scene (CaptureNow).
+func (c *glCanvas) paint(size fyne.Size) {
 	clips := &internal.ClipStack{}
 	if c.Content() == nil {
 		return
 	}
-	if area != nil {
-		// Every clip is within the area, which is cleared alone.
-		c.Painter().StartClipping(clips.Push(area.pos, area.size).Rect())
-	}
 	c.Painter().Clear()
 
-	clipDepth, culledAt := 0, 0
 	paint := func(node *common.RenderCacheNode, pos fyne.Position) {
 		obj := node.Obj()
 		if driver.IsClip(obj) {
-			clipDepth++
-			if culledAt == 0 {
-				if area != nil && !area.overlaps(pos, obj.Size()) {
-					culledAt = clipDepth
-					return
-				}
-				inner := clips.Push(pos, obj.Size())
-				c.Painter().StartClipping(inner.Rect())
-			}
-		}
-		if culledAt > 0 {
-			return
+			inner := clips.Push(pos, obj.Size())
+			c.Painter().StartClipping(inner.Rect())
 		}
 		if size.Width <= 0 || size.Height <= 0 { // iconifying on Windows can do bad things
-			return
-		}
-		if area != nil && !area.reaches(obj, pos) {
 			return
 		}
 		c.Painter().Paint(obj, pos, size, clips.Top())
 	}
 	afterPaint := func(node *common.RenderCacheNode, pos fyne.Position) {
 		if driver.IsClip(node.Obj()) {
-			wasCulled := culledAt > 0
-			if clipDepth == culledAt {
-				culledAt = 0
-			}
-			clipDepth--
-			if !wasCulled {
-				clips.Pop()
-				if top := clips.Top(); top != nil {
-					c.Painter().StartClipping(top.Rect())
-				} else {
-					c.Painter().StopClipping()
-				}
+			clips.Pop()
+			if top := clips.Top(); top != nil {
+				c.Painter().StartClipping(top.Rect())
+			} else {
+				c.Painter().StopClipping()
 			}
 		}
 
-		if culledAt == 0 && build.Mode == fyne.BuildDebug {
+		if build.Mode == fyne.BuildDebug {
 			c.DrawDebugOverlay(node.Obj(), pos, size, clips.Top())
 		}
 	}
 	c.WalkTrees(paint, afterPaint)
-	if area != nil {
-		c.Painter().StopClipping()
-	}
 }
 
 func (c *glCanvas) setContent(content fyne.CanvasObject) {

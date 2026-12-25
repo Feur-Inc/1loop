@@ -145,6 +145,9 @@ func measureText(text string, size float32, style fyne.TextStyle) (width, height
 		if len(measures) > 200000 {
 			clear(measures)
 		}
+		// A word is a piece of its message: as a key it held it all, and an
+		// answer being written is another text at each delta.
+		key.text = strings.Clone(text)
 		measures[key] = measuredValue
 		measuresMu.Unlock()
 	}

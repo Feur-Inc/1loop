@@ -136,7 +136,7 @@ func (chat *VersionState) historyBefore(index int) []Message {
 		found := -1
 		for j := cursor - 1; j >= 0; j-- {
 			messageValue := chat.History[j]
-			if messageValue.Role == "user" && messageValue.Content == AttachmentText(item.Text, item.Files) && slices.Equal(messageValue.Images, item.Images) {
+			if messageValue.Role == "user" && messageValue.Content == AttachmentText(item.Text, item.Files) && core.SamePictures(messageValue.Images, item.Images) {
 				found = j
 				break
 			}

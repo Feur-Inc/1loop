@@ -60,7 +60,7 @@ func loopyPageOf(tab string) string {
 func (ui *desktopUI) loopySettings(page string) fyne.CanvasObject {
 	view := ui.prefs
 	if ui.loopy == nil {
-		ui.loopy = newLoopyMode(ui)
+		ui.themed.during(func() { ui.loopy = newLoopyMode(ui) })
 	}
 	mode := ui.loopy
 	info := loopyPages[0]

@@ -134,6 +134,16 @@ func WalkVisibleObjectTree(
 	return walkObjectTree(obj, false, nil, fyne.NewPos(0, 0), fyne.NewPos(0, 0), clipSize, beforeChildren, afterChildren, true)
 }
 
+// shownLayout is a layout that hides most of its many objects and knows
+// which it did not: Shown gives the objects that may be visible, in order,
+// so that a walk does not ask each of thousands. (1loop)
+type shownLayout interface {
+	Shown(objects []fyne.CanvasObject) []fyne.CanvasObject
+}
+
+// manyChildren is from how many objects a layout is asked for those shown.
+const manyChildren = 64
+
 func walkObjectTree(
 	obj fyne.CanvasObject,
 	reverse bool,
@@ -156,6 +166,11 @@ func walkObjectTree(
 	switch co := obj.(type) {
 	case *fyne.Container:
 		children = co.Objects
+		if requireVisible && len(children) >= manyChildren { // 1loop
+			if some, ok := co.Layout.(shownLayout); ok {
+				children = some.Shown(children)
+			}
+		}
 	case fyne.Widget:
 		if cache.IsRendered(co) || requireVisible {
 			children = cache.Renderer(co).Objects()

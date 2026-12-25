@@ -135,6 +135,14 @@ func (binding *todoMCPBinding) popOutcome(name string, raw json.RawMessage) (Too
 	return out, true
 }
 
+// forgetOutcomes drops the results no tool call of the turn took, with their
+// pictures: the next turn's calls are others.
+func (binding *todoMCPBinding) forgetOutcomes() {
+	binding.mu.Lock()
+	defer binding.mu.Unlock()
+	binding.outcomes = nil
+}
+
 func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token string, stop func(), err error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -211,7 +219,7 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 				content := []any{map[string]any{"type": "text", "text": result.Text}}
 				for _, picture := range result.Images {
 					picture = compactToolImage(picture)
-					content = append(content, map[string]any{"type": "image", "data": picture.Data, "mimeType": picture.Mime})
+					content = append(content, map[string]any{"type": "image", "data": picture.Base64(), "mimeType": picture.Mime})
 				}
 				response["result"] = map[string]any{"isError": err != nil, "content": content}
 				break
@@ -355,7 +363,7 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 				}
 				for _, imagePart := range result.Images {
 					imagePart = compactToolImage(imagePart)
-					content = append(content, map[string]any{"type": "image", "data": imagePart.Data, "mimeType": imagePart.Mime})
+					content = append(content, map[string]any{"type": "image", "data": imagePart.Base64(), "mimeType": imagePart.Mime})
 				}
 				response["result"] = map[string]any{"isError": err != nil, "content": content}
 				break

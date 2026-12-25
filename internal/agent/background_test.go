@@ -5,9 +5,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -109,12 +111,53 @@ func TestShellTimeout(t *testing.T) {
 	if _, err := runShell(t, ctx, t.TempDir(), map[string]any{"command": "sleep 5", "timeout_ms": 1000}); err == nil || time.Since(started) > 4*time.Second {
 		t.Fatalf("timeout_ms 1000: %v after %s", err, time.Since(started))
 	}
-	if shellTimeout(nil) != time.Minute {
+	if shellTimeout(context.Background(), nil) != time.Minute {
 		t.Fatal("default timeout is not 60 s")
 	}
 	big, small := 3_600_000, 1
-	if shellTimeout(&big) != 10*time.Minute || shellTimeout(&small) != time.Second {
+	if shellTimeout(context.Background(), &big) != 10*time.Minute || shellTimeout(context.Background(), &small) != time.Second {
 		t.Fatal("timeout_ms is not bounded to 1 s – 10 min")
+	}
+	agy := context.WithValue(context.Background(), configContextKey{}, Config{Provider: "antigravity"})
+	if shellTimeout(agy, &big) != agyCallLimit || shellTimeout(agy, &small) != time.Second || shellTimeout(agy, nil) != time.Minute {
+		t.Fatal("timeout_ms goes past what Antigravity allows")
+	}
+}
+
+// Antigravity fails a call after 3 minutes: a wait answers before, and sends
+// the model to the wake message rather than to another wait.
+func TestBackgroundWaitUnderAntigravity(t *testing.T) {
+	for _, harness := range []struct {
+		provider, arguments string
+		waited              time.Duration
+	}{
+		{"antigravity", `{"action":"wait","id":"1"}`, agyCallLimit},
+		{"antigravity", `{"action":"wait","id":"1","wait_seconds":600}`, agyCallLimit},
+		{"antigravity", `{"action":"wait","id":"1","wait_seconds":20}`, 20 * time.Second},
+		{"claudecode", `{"action":"wait","id":"1"}`, 5 * time.Minute},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			woken := make(chan Message, 1)
+			tasks := &BackgroundTasks{OnFinish: func(_ BackgroundTaskInfo, wake Message) { woken <- wake }}
+			begin := func(io.Writer) (func() (int, error), error) {
+				return func() (int, error) { time.Sleep(20 * time.Minute); return 0, nil }, nil
+			}
+			if _, err := tasks.start(begin, nil, "make all", func() {}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.WithValue(context.Background(), configContextKey{}, Config{Provider: harness.provider})
+			start := time.Now()
+			out, err := backgroundTool(ctx, tasks, harness.arguments)
+			if waited := time.Since(start); err != nil || waited != harness.waited || !strings.Contains(out, "Still running after") {
+				t.Errorf("%s %s: %q, %v after %v", harness.provider, harness.arguments, out, err, waited)
+			}
+			if told := strings.Contains(out, "end your turn"); told != (harness.provider == "antigravity") {
+				t.Errorf("%s: %q", harness.provider, out)
+			}
+			if wake := <-woken; !strings.Contains(wake.Content, "Background task 1 exited with code 0") {
+				t.Errorf("%s: woken by %q", harness.provider, wake.Content)
+			}
+		})
 	}
 }
 

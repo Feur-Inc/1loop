@@ -416,6 +416,21 @@ var agyProfileFiles = map[string]string{
 	agyProfileRemote + ".md": "---\nname: oneloop-remote\ndescription: 1loop isolated agent without local shell\ntools: [search_web, view_file]\n---\n",
 }
 
+// agyCallLimit is how long 1loop's own waits last under Antigravity: agy
+// fails any MCP call after 3 minutes, and what 1loop answers then is lost. It
+// ignores a limit given with the server over ACP, and progress does not
+// extend it (agy 1.6.4).
+const agyCallLimit = 165 * time.Second
+
+// toolCallLimit is the longest a tool may take in the run's harness, 0 when
+// it has no limit of its own.
+func toolCallLimit(ctx context.Context) time.Duration {
+	if cfg, _ := ctx.Value(configContextKey{}).(Config); cfg.Provider == "antigravity" {
+		return agyCallLimit
+	}
+	return 0
+}
+
 var agyProfilesMu sync.Mutex
 
 // agyProfile picks the isolated agy agent profile for cfg.

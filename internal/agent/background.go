@@ -339,6 +339,10 @@ func backgroundTool(ctx context.Context, tasks *BackgroundTasks, arguments strin
 		if args.WaitSeconds != nil {
 			seconds = min(600, max(1, *args.WaitSeconds))
 		}
+		limit := toolCallLimit(ctx)
+		if limit > 0 {
+			seconds = min(seconds, int(limit/time.Second))
+		}
 		tasks.mu.Lock()
 		running := task.info.Running
 		if running {
@@ -366,7 +370,11 @@ func backgroundTool(ctx context.Context, tasks *BackgroundTasks, arguments strin
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return fmt.Sprintf("Still running after %ds of waiting.\n", seconds) + read(), nil
+		advice := ""
+		if limit > 0 && tasks.OnFinish != nil { // each wait is short: do not chain them
+			advice = " Do not wait for it again: go on with other work or, if there is none, end your turn. 1loop wakes you with the end of its output when it ends."
+		}
+		return fmt.Sprintf("Still running after %ds of waiting.%s\n", seconds, advice) + read(), nil
 	case "output":
 		tasks.mu.Lock()
 		unchanged := task.info.Running && task.read > 0 && task.output.Total() == task.read
@@ -386,12 +394,17 @@ func backgroundTool(ctx context.Context, tasks *BackgroundTasks, arguments strin
 }
 
 // shellTimeout is the shell tool's limit: 60 seconds unless the model sets
-// timeout_ms, up to 10 minutes; longer work runs in the background.
-func shellTimeout(milliseconds *int) time.Duration {
+// timeout_ms, up to 10 minutes (less when the harness stops a call before);
+// longer work runs in the background.
+func shellTimeout(ctx context.Context, milliseconds *int) time.Duration {
 	if milliseconds == nil {
 		return 60 * time.Second
 	}
-	return time.Duration(min(600000, max(1000, *milliseconds))) * time.Millisecond
+	timeout := time.Duration(min(600000, max(1000, *milliseconds))) * time.Millisecond
+	if limit := toolCallLimit(ctx); limit > 0 {
+		timeout = min(timeout, limit)
+	}
+	return timeout
 }
 
 // startBackground prepares and starts an approved command as a task.

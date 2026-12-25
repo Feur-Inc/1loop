@@ -526,10 +526,14 @@ func agyGuidance(cfg Config, profile string) string {
 		"- request_user_input: {questions: [{id, header, question, options: [{label, description}]}]}"
 	if cfg.Machine != nil {
 		schemas += "\n- shell: {command, workdir: string|null, max_output_tokens: int|null, timeout_ms: int|null, run_in_background: bool|null, escalate: bool|null, justification: string|null}\n" +
-			"- background_task: {action: \"list\"|\"output\"|\"wait\"|\"stop\", id: string|null}\n" +
+			"- background_task: {action: \"list\"|\"output\"|\"wait\"|\"stop\", id: string|null, max_output_tokens: int|null, wait_seconds: int|null}\n" +
 			"- command_output: {id, stream: \"stdout\"|\"stderr\", offset: int|null, limit: int|null}"
 	}
 	guidance = append(guidance, schemas)
+	if cfg.Machine != nil {
+		limit := int(agyCallLimit / time.Second)
+		guidance = append(guidance, fmt.Sprintf("Long work: in this chat a shell call or a background_task wait lasts at most %d seconds, whatever its description says. Run longer commands with run_in_background. When only a background task is left to wait for, end your turn instead of waiting again and again: 1loop wakes you with the end of its output when it ends.", limit))
+	}
 	guidance = append(guidance, "Tools: prefer a dedicated tool (read_file, search_files, edit_file, apply_patch, the GitHub and browser tools…) to a shell command doing the same, and send independent calls together in one response, where they run side by side.")
 	if skills := skillInstructions(cfg); skills != "" {
 		guidance = append(guidance, strings.TrimSpace(skills))

@@ -587,7 +587,7 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 			output, err := startBackground(ctx, tasks, root, dir, args.Command, sandboxed)
 			return output, "", err
 		}
-		timeout, cancel := context.WithTimeout(ctx, shellTimeout(args.Timeout))
+		timeout, cancel := context.WithTimeout(ctx, shellTimeout(ctx, args.Timeout))
 		defer cancel()
 		cmd := platform.ShellCommand(timeout, args.Command)
 		platform.WorkspaceCommandIn(cmd, root, dir, platform.WorkspaceYOLO(ctx))

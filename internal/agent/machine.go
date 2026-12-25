@@ -291,7 +291,7 @@ func (backend *App) machineTool(ctx context.Context, machine Machine, root strin
 			output, err := startMachineBackground(ctx, tasks, machine, dir, args.Command)
 			return output, "", err
 		}
-		timeout, cancel := context.WithTimeout(ctx, shellTimeout(args.Timeout))
+		timeout, cancel := context.WithTimeout(ctx, shellTimeout(ctx, args.Timeout))
 		defer cancel()
 		output := &liveOutput{}
 		capture := &commandCapture{}

@@ -21,6 +21,7 @@ import (
 // Here an entry goes when its object does.
 type overrideMap struct {
 	entries async.Map[overrideKey, *overrideEntry]
+	values  async.Map[fyne.CanvasObject, *overrideScope] // those that are not pointers, kept as Fyne did
 }
 
 // overrideKey tells an object by where it is, and by its type: a struct and
@@ -33,14 +34,13 @@ type overrideKey struct {
 type overrideEntry struct {
 	object weak.Pointer[byte]
 	scope  *overrideScope
-	value  fyne.CanvasObject // one that is not a pointer: kept as it is
 }
 
 // placeOf is the object o points to. ok is false when it is not a pointer.
 func placeOf(o fyne.CanvasObject) (key overrideKey, object *byte, ok bool) {
 	kind := reflect.TypeOf(o)
 	if kind == nil || kind.Kind() != reflect.Ptr {
-		return overrideKey{kind: kind}, nil, false
+		return overrideKey{}, nil, false
 	}
 	object = (*byte)(reflect.ValueOf(o).UnsafePointer())
 	return overrideKey{kind, uintptr(unsafe.Pointer(object))}, object, object != nil
@@ -48,8 +48,11 @@ func placeOf(o fyne.CanvasObject) (key overrideKey, object *byte, ok bool) {
 
 func (m *overrideMap) Load(o fyne.CanvasObject) (*overrideScope, bool) {
 	key, object, ok := placeOf(o)
+	if !ok {
+		return m.values.Load(o)
+	}
 	entry, found := m.entries.Load(key)
-	if !found || ok && entry.object.Value() != object || !ok && entry.value != o {
+	if !found || entry.object.Value() != object {
 		return nil, false // none, or that of an object gone from the same place
 	}
 	return entry.scope, true
@@ -58,9 +61,7 @@ func (m *overrideMap) Load(o fyne.CanvasObject) (*overrideScope, bool) {
 func (m *overrideMap) Store(o fyne.CanvasObject, scope *overrideScope) {
 	key, object, ok := placeOf(o)
 	if !ok {
-		if o != nil {
-			m.entries.Store(key, &overrideEntry{scope: scope, value: o})
-		}
+		m.values.Store(o, scope)
 		return
 	}
 	if old, found := m.entries.Load(key); found && old.object.Value() == object {
@@ -82,6 +83,9 @@ func (m *overrideMap) forget(key overrideKey) {
 }
 
 func (m *overrideMap) Delete(o fyne.CanvasObject) {
-	key, _, _ := placeOf(o)
-	m.entries.Delete(key)
+	if key, _, ok := placeOf(o); ok {
+		m.entries.Delete(key)
+	} else {
+		m.values.Delete(o)
+	}
 }

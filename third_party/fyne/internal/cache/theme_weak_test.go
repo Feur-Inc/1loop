@@ -56,3 +56,37 @@ func TestOverridesLetGoOfTheirObjects(t *testing.T) {
 		t.Error("a deleted theme is still there")
 	}
 }
+
+var static = &drawn{size: 5} // in the program's data, not on the heap
+
+type byValue struct {
+	fyne.CanvasObject
+	name string
+}
+
+// An object of the program's own data, or one that is not a pointer, has its
+// theme like any other.
+func TestOverridesOfOtherObjects(t *testing.T) {
+	for _, o := range []fyne.CanvasObject{static, byValue{name: "a"}} {
+		OverrideTheme(o, nil)
+		runtime.GC()
+		if WidgetScopeID(o) == "" {
+			t.Errorf("%T has no theme", o)
+		}
+		overrides.Delete(o)
+		if WidgetScopeID(o) != "" {
+			t.Errorf("%T keeps its theme", o)
+		}
+	}
+	one, two := byValue{name: "one"}, byValue{name: "two"}
+	OverrideTheme(one, nil)
+	OverrideTheme(two, nil)
+	overrides.Delete(two)
+	if WidgetScopeID(one) == "" {
+		t.Error("a value lost its theme to another")
+	}
+	overrides.Delete(one)
+	if WidgetScopeID(nil) != "" {
+		t.Error("nothing has a theme")
+	}
+}

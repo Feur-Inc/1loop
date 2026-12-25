@@ -37,16 +37,21 @@ type pictureData struct {
 
 // Picture reads the picture (core.PictureSource).
 func (p *picture) Picture(string) (data []byte, encoded string, err error) {
-	read, err := p.stored()
-	if err != nil {
+	var read pictureData
+	for range 3 { // it may be put back, or deleted, between the two
+		if read, err = p.stored(); err == nil {
+			break
+		}
 		p.mu.Lock()
 		held := p.held
 		p.mu.Unlock()
 		if held != nil {
-			read = *held
-		} else if read, err = p.stored(); err != nil { // put back meanwhile
-			return nil, "", err
+			read, err = *held, nil
+			break
 		}
+	}
+	if err != nil {
+		return nil, "", err
 	}
 	if !read.plain {
 		return nil, string(read.data), nil
@@ -98,6 +103,7 @@ func (db *DB) deletePicture(tx *sql.Tx, hash string) error {
 			known.mu.Lock()
 			known.held = held
 			known.mu.Unlock()
+			db.written.deleted = append(db.written.deleted, heldPicture{known, held})
 		case sql.ErrNoRows:
 			return nil // still shown
 		default:
@@ -123,7 +129,7 @@ func (db *DB) restorePicture(tx *sql.Tx, hash string) (size int, err error) {
 		return 0, nil
 	}
 	_, err = tx.Exec("INSERT OR IGNORE INTO pictures (hash, base64, data) VALUES (?, ?, ?)", hash, held.plain, held.data)
-	db.written.restored = append(db.written.restored, restoredPicture{known, held})
+	db.written.restored = append(db.written.restored, heldPicture{known, held})
 	return len(held.data), err
 }
 
@@ -209,10 +215,11 @@ func (saved *Saved) Only(each func(yield func([]core.ImagePart))) {
 // committed: after one that failed, what is in memory is all there is.
 type writtenPictures struct {
 	saved    []savedPicture
-	restored []restoredPicture
+	restored []heldPicture
+	deleted  []heldPicture
 }
 
-type restoredPicture struct {
+type heldPicture struct {
 	picture *picture
 	held    *pictureData
 }
@@ -231,22 +238,28 @@ func (db *DB) writePictures(change func(tx *sql.Tx) error) error {
 	written := db.written
 	db.written = writtenPictures{}
 	if err != nil {
+		letGo(written.deleted) // their rows are still there
 		return err
 	}
+	letGo(written.restored)
 	if db.saved == nil {
 		db.saved = map[pictureText]savedPicture{}
 	}
 	for _, one := range written.saved {
 		db.saved[textOf(one.text)] = one
 	}
-	for _, one := range written.restored {
+	return nil
+}
+
+// letGo has pictures that are in the database no longer held in memory.
+func letGo(pictures []heldPicture) {
+	for _, one := range pictures {
 		one.picture.mu.Lock()
 		if one.picture.held == one.held { // else deleted again since
 			one.picture.held = nil
 		}
 		one.picture.mu.Unlock()
 	}
-	return nil
 }
 
 func encodedPicture(data string) (raw []byte, plain bool) {

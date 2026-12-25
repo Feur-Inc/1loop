@@ -2,8 +2,9 @@ package agent
 
 // The context window broken down by category, shown under the task list on
 // the desktop and the phone as Claude Code's /context shows it (#106).
-// Claude Code counts its own (its get_context_usage control request); for
-// 1loop's agent the numbers come from its request and its estimates.
+// Claude Code counts its own (its get_context_usage control request), and so
+// does Antigravity (antigravity_context.go); for 1loop's agent the numbers
+// come from its request and its estimates.
 
 import (
 	"encoding/json"
@@ -65,7 +66,7 @@ func (usage *ContextUsage) of(provider string) bool {
 	return usage != nil && (usage.Provider == provider || usage.Provider == "" && provider == "claudecode")
 }
 
-// totalUsage is the breakdown of a harness that only gives a total.
+// totalUsage is the breakdown of a harness that has only given a total.
 func totalUsage(cfg Config, used int) *ContextUsage {
 	window := ModelContextWindow(cfg)
 	if window <= 0 {
@@ -83,10 +84,17 @@ func (usage *ContextUsage) Counted(cfg Config, used int) *ContextUsage {
 	switch {
 	case !CLIHarness(cfg.Provider) || used <= 0:
 		return usage
-	case cfg.Provider == "claudecode" && usage.of(cfg.Provider):
+	case !usage.of(cfg.Provider):
+		return totalUsage(cfg, used)
+	case cfg.Provider == "claudecode": // its count comes with its window
 		return usage.At(used)
 	}
-	return totalUsage(cfg, used)
+	if window := ModelContextWindow(cfg); window > 0 && window != usage.Window {
+		moved := *usage
+		moved.Used, moved.Window = 0, window // At counts the free space again
+		usage = &moved
+	}
+	return usage.At(used)
 }
 
 // At is the breakdown brought to what the last call used: Claude Code only

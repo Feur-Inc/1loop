@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package agent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func protoNumber(field, value uint64) []byte {
+	return binary.AppendUvarint(binary.AppendUvarint(nil, field<<3), value)
+}
+
+func protoData(field uint64, parts ...[]byte) []byte {
+	data := slices.Concat(parts...)
+	return append(binary.AppendUvarint(binary.AppendUvarint(nil, field<<3|2), uint64(len(data))), data...)
+}
+
+func agyGroup(name string, kind, tokens uint64, part string) []byte {
+	return protoData(1, protoData(1, []byte(name)), protoNumber(2, kind), protoNumber(3, 1), protoNumber(4, tokens),
+		protoData(5, protoData(1, []byte(part)), protoNumber(3, tokens)))
+}
+
+// agyCall is a model call's metadata as agy 1.6.4 saves it, with fields
+// 1loop does not read around the breakdown.
+func agyCall(groups ...[]byte) []byte {
+	window := protoData(10, protoNumber(1, 1000), protoData(3, append(groups, protoNumber(2, 1000))...), protoNumber(4, 512000))
+	return protoData(1, protoData(8, []byte("a tool")), protoData(9, protoNumber(2, 1<<64-1), window), protoData(10, protoNumber(1, 1)))
+}
+
+func saveAgyCalls(t *testing.T, session string, calls ...[]byte) {
+	t.Helper()
+	dir, err := agyGeminiDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(dir, "antigravity-cli", "conversations")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, session+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0)"); err != nil {
+		t.Fatal(err)
+	}
+	for i, call := range calls {
+		if _, err := db.Exec("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)", i, call); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func contextTokens(usage *ContextUsage) map[string]int {
+	tokens := map[string]int{}
+	for _, category := range usage.Categories {
+		tokens[category.Name] = category.Tokens
+	}
+	return tokens
+}
+
+// A Gemini chat has its window by category, as a Claude Code one, from the
+// last call agy saved.
+func TestAntigravityContextByCategory(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "with a space"))
+	t.Setenv("ONELOOP_PROJECT_LAUNCHER", "")
+	fakeAgyACP(t) // its session is acp-sess-1, and it counts 42 tokens
+	saveAgyCalls(t, "acp-sess-1", agyCall(agyGroup("Tools", 2, 999, "old")), agyCall(
+		agyGroup("System Prompt", 1, 20, "identity"),
+		agyGroup("Mcp Tools", 4, 4, "mcp_servers"),
+		agyGroup("Unspecified", 0, 10, "acp_system_prompt"),
+		agyGroup("Workflows", 9, 3, "w"),
+		agyGroup("Tools", 2, 16, "read_file"),
+		agyGroup("Chat Messages", 7, 31, "0: USER_INPUT")))
+	backend := &App{Approvals: map[string]chan ApprovalAnswer{}}
+	cfg := Config{Provider: "antigravity", Model: "gemini-4-neon", Workspace: t.TempDir()}
+	var counts []ContextUsage
+	emit := func(kind string, value any) {
+		switch kind {
+		case "approval":
+			go backend.Approve(value.(map[string]any)["id"].(string), true)
+		case "context_usage":
+			counts = append(counts, value.(ContextUsage))
+		}
+	}
+	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
+	if err := backend.runAntigravity(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, emit); err != nil {
+		t.Fatal(err)
+	}
+	if len(counts) != 2 { // during the turn, then at its end
+		t.Fatalf("%d counts, want 2", len(counts))
+	}
+	window := ModelContextWindow(cfg)
+	want := []ContextCategory{
+		{"messages", "Messages", 16, "used"}, // agy estimates 84 in all: twice the model's count
+		{"system_tools", "System tools", 8, "used"},
+		{"mcp_tools", "MCP tools", 2, "used"},
+		{"system_prompt", "System prompt", 10, "used"},
+		{"client_instructions", "1loop instructions", 5, "used"},
+		{"workflows", "Workflows", 1, "used"},
+		{"free_space", "Free space", window - 42, "free"},
+	}
+	if got := counts[1]; got.Used != 42 || got.Window != window || got.Provider != "antigravity" || !slices.Equal(got.Categories, want) {
+		t.Errorf("counted %+v\nwant %+v", got, want)
+	}
+
+	// The next call's total keeps the categories, in the window of the model
+	// in use; another harness's count is not taken for this one's.
+	next := counts[1].Counted(cfg, 50)
+	if tokens := contextTokens(next); tokens["Messages"] != 24 || tokens["Free space"] != window-50 {
+		t.Errorf("after the next call: %v", tokens)
+	}
+	smaller := counts[1]
+	smaller.Window = 1000
+	if moved := smaller.Counted(cfg, 42); moved.Window != window || contextTokens(moved)["Free space"] != window-42 {
+		t.Errorf("another model's window: %+v", moved)
+	}
+	claude := ContextUsage{Used: 9, Window: 10, Provider: "claudecode", Categories: want}
+	if tokens := contextTokens(claude.Counted(cfg, 42)); tokens["Conversation and tools"] != 42 {
+		t.Errorf("Claude Code's count kept: %v", tokens)
+	}
+}
+
+// Without a count it can read, a chat keeps its total alone.
+func TestAntigravityContextUnreadable(t *testing.T) {
+	home := t.TempDir()
+	for _, folder := range []string{"XDG_CONFIG_HOME", "HOME", "AppData"} { // each system's own
+		t.Setenv(folder, home)
+	}
+	cfg := Config{Provider: "antigravity", Model: "gemini-4-neon"}
+	good := agyCall(agyGroup("Tools", 2, 8, "read_file"))
+	saveAgyCalls(t, "none")
+	saveAgyCalls(t, "cut", good[:len(good)-3])
+	saveAgyCalls(t, "other", protoData(1, protoData(9, protoNumber(10, 3))))
+	saveAgyCalls(t, "good", good)
+	for _, session := range []string{"", "missing", "../conversations/good", "none", "cut", "other"} {
+		if usage, err := agyContextUsage(context.Background(), cfg, session, 8); err == nil {
+			t.Errorf("session %q: %+v", session, usage)
+		}
+	}
+	if usage, err := agyContextUsage(context.Background(), cfg, "good", 8); err != nil || usage.Used != 8 {
+		t.Errorf("good: %+v, %v", usage, err)
+	}
+	for i := range good { // cut anywhere, it never panics
+		parseAgyContext(good[:i])
+	}
+}

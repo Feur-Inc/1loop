@@ -891,6 +891,16 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	status := &announcer{emit: emit}
 	var text strings.Builder
 	usage := 0
+	var contextFollowed time.Time // when the window by category was last read
+	followContext := func() {
+		counted, err := agyContextUsage(ctx, cfg, session, usage)
+		if err != nil {
+			platform.Devf("agy", "no context breakdown for session %s: %v", session, err)
+			return
+		}
+		contextFollowed = time.Now()
+		emit("context_usage", counted)
+	}
 	todoSent := todoSnapshot(cfg)
 	var todo todoWatch
 
@@ -984,6 +994,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			if u.Used > 0 {
 				usage = u.Used
 				emit("usage", usage)
+				if time.Since(contextFollowed) > contextFollowEvery {
+					followContext()
+				}
 			}
 		case "tool_call", "tool_call_update":
 			id := u.ToolCallID
@@ -1218,6 +1231,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 			}
 			inFlight--
+			if usage > 0 {
+				followContext()
+			}
 			if res.err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()

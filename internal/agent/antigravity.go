@@ -396,9 +396,28 @@ func agyModels(ctx context.Context) ([]agyModel, error) {
 		return models, nil
 	}
 	if text := strings.TrimSpace(stderr.String() + "\n" + string(out)); text != "" && err != nil {
-		return nil, fmt.Errorf("Antigravity CLI: %s", FirstLine(text))
+		return nil, fmt.Errorf("Antigravity CLI: %s", agyFailure(text))
 	}
 	return nil, fmt.Errorf("Antigravity CLI listed no model: run agy once in a terminal to sign in")
+}
+
+// agyFailure is the line of a failed agy's output that says why: it writes
+// what it is doing first ("Fetching available models...").
+func agyFailure(output string) string {
+	failure := ""
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if reason, ok := strings.CutPrefix(line, "Error: "); ok {
+			return reason
+		}
+		if failure == "" && !strings.HasSuffix(line, "...") {
+			failure = line
+		}
+	}
+	if failure == "" { // stopped before it said why
+		return "no answer, try again"
+	}
+	return failure
 }
 
 // agyProfileLocal and agyProfileRemote are the isolated agent profiles 1loop

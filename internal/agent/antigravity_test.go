@@ -497,3 +497,17 @@ printf '%%s\n' '%s'
 		t.Fatalf("expected Antigravity NoteLimits to refresh after 6 minutes, got ok=%v limits=%+v", ok, limits)
 	}
 }
+
+// A failed agy says why, not the step it had reached.
+func TestAgyModelsFailureSaysWhy(t *testing.T) {
+	for script, want := range map[string]string{
+		"echo 'Fetching available models...' >&2; echo 'Error: Please sign in to view available models.' >&2; exit 1": "Antigravity CLI: Please sign in to view available models.",
+		"echo 'Fetching available models...' >&2; echo 'no network' >&2; exit 1":                                      "Antigravity CLI: no network",
+		"echo 'Fetching available models...' >&2; exit 1":                                                             "Antigravity CLI: no answer, try again",
+	} {
+		installFakeAgy(t, script)
+		if _, err := agyModels(context.Background()); err == nil || err.Error() != want {
+			t.Errorf("%s\n got %v\nwant %s", script, err, want)
+		}
+	}
+}

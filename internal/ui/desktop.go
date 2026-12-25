@@ -13,7 +13,6 @@ import (
 	_ "image/jpeg"
 	"io"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -176,7 +175,8 @@ type desktopUI struct {
 	lendStatus       *flowText       // the lending's state, on its server's Installs page in Settings
 	lendAddress      string          // the server lendStatus is about
 	modelsLoading    bool
-	pendingGoal      *agent.GoalState // a /goal on the start screen, for the chat it makes
+	modelMenuListed  func(connection string) // the open model menu shows what a connection's retry gave
+	pendingGoal      *agent.GoalState        // a /goal on the start screen, for the chat it makes
 
 	updateRow *tapRow // the sidebar's "Update available" row
 
@@ -314,7 +314,9 @@ type desktopApp struct {
 	vault            *keyVault
 	connectionsList  []agent.Connection
 	choices          map[string]agent.ModelChoice
-	modelUnavailable map[string]string // model catalog problems, displayed inside the selector
+	modelUnavailable map[string]string       // model catalog problems, displayed inside the selector
+	modelLists       map[string]modelListing // what each connection last listed (model_list.go)
+	modelRetries     map[string]bool         // the connections asked again for their models
 	accountLimits    map[string]agent.AccountLimits
 	userInstructions string
 	approvalMode     string
@@ -2338,11 +2340,7 @@ func (ui *desktopUI) refreshModels() {
 	ui.model.row.SetTrailing("")
 	ui.send.Disable()
 	go func() {
-		type result struct {
-			choices []agent.ModelChoice
-			err     error
-		}
-		results := make([]result, len(connections))
+		results := make([]modelListing, len(connections))
 		var wg sync.WaitGroup
 		for i, conn := range connections {
 			if !conn.Enabled || keyProblems[conn.ID] != "" { // no request bound to fail with a 401
@@ -2351,12 +2349,7 @@ func (ui *desktopUI) refreshModels() {
 			wg.Add(1)
 			go func(i int, connectionValue agent.Connection) {
 				defer wg.Done()
-				results[i].choices, results[i].err = ui.backend.ConnectionModels(ui.ctx, connectionValue, keys[connectionValue.ID])
-				var timeout net.Error
-				if connectionValue.Provider == "openai" && errors.As(results[i].err, &timeout) && timeout.Timeout() && ui.ctx.Err() == nil {
-					results[i].choices, results[i].err = ui.backend.ConnectionModels(ui.ctx, connectionValue, keys[connectionValue.ID])
-				}
-				ui.prices.Learn(agent.ListedPrices(results[i].choices)) // what the catalog says its models cost
+				results[i] = ui.listModels(connectionValue, keys[connectionValue.ID])
 			}(i, conn)
 		}
 		wg.Wait()
@@ -2364,95 +2357,15 @@ func (ui *desktopUI) refreshModels() {
 			if ui.ctx.Err() != nil || generation != ui.modelLoad {
 				return
 			}
-			defer func() { // the other windows' pickers list the same models (windows.go)
-				for _, view := range ui.allPanes() {
-					if view != ui {
-						view.adoptModels(ui)
-					}
-				}
-			}()
 			ui.modelsLoading = false
-			ui.choices = map[string]agent.ModelChoice{}
-			ui.model.Details = map[string]string{}
-			ui.modelUnavailable = map[string]string{}
-			var options []string
-			selected := ""
-			for i, result := range results {
-				if problem := keyProblems[connections[i].ID]; problem != "" && connections[i].Enabled {
-					ui.modelUnavailable[connections[i].ID] = problem
-					continue
+			ui.modelLists = map[string]modelListing{}
+			for i, conn := range connections {
+				if problem := keyProblems[conn.ID]; problem != "" {
+					results[i].problem = problem
 				}
-				if result.err != nil {
-					problem := "Models unavailable"
-					if agent.CLIHarness(connections[i].Provider) {
-						problem = agent.FirstLine(result.err.Error())
-					} else if connections[i].Provider == "vllm" {
-						problem = "Unavailable"
-					} else {
-						var timeout net.Error
-						if errors.As(result.err, &timeout) && timeout.Timeout() {
-							problem = "Network timeout"
-						}
-					}
-					ui.modelUnavailable[connections[i].ID] = problem
-					continue
-				}
-				agent.SortModels(result.choices)
-				for _, choice := range result.choices {
-					if !choice.Connection.Includes(choice.ID) {
-						continue
-					}
-					name := choice.Name
-					if runes := []rune(name); len(runes) > 38 {
-						name = string(runes[:38]) + "…"
-					}
-					label := name + " · " + choice.Connection.Name
-					if _, exists := ui.choices[label]; exists {
-						label += fmt.Sprintf(" · %d", len(options)+1)
-					}
-					options = append(options, label)
-					ui.choices[label] = choice
-					ui.model.Details[label] = choice.Connection.Name + " · " + choice.ID
-					if choice.Connection.Provider == "claudecode" {
-						ui.model.Details[label] = "Runs in Claude Code's own harness · " + choice.ID
-						if choice.Account != "" {
-							ui.model.Details[label] = "Claude Code · " + choice.Account + " · " + choice.ID
-						}
-					}
-					if choice.Connection.Provider == "antigravity" {
-						ui.model.Details[label] = "Runs in Antigravity's own harness · " + choice.ID
-					}
-					if choice.Connection.ID == previous.ConnectionID && choice.ID == previous.Model {
-						selected = label
-					}
-				}
+				ui.modelLists[conn.ID] = results[i]
 			}
-			ui.model.Options = options
-			ui.remote.settingsChanged()
-			ui.model.Enable()
-			if len(options) == 0 {
-				ui.cfg.Model = ""
-				ui.model.placeholder = "No model available"
-				if conn, ok := ui.keyNeededConnection(); ok {
-					ui.model.placeholder = conn.Name + " needs its API key again"
-				}
-				ui.model.refresh()
-				return
-			}
-			if selected == "" {
-				if ui.current != nil && previous.Model != "" {
-					// Keep the open chat's saved model instead of overwriting it
-					// with options[0] when its provider catalog missed or failed.
-					ui.displayMissingChatModel(previous.Model)
-					ui.send.Enable()
-					ui.refreshContextUsage()
-					return
-				}
-				selected = options[0]
-			}
-			ui.model.SetSelected(selected)
-			ui.send.Enable()
-			ui.refreshContextUsage()
+			ui.showModelLists(connections, previous)
 		})
 	}()
 }

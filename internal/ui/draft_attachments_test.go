@@ -4,7 +4,6 @@ package ui
 
 import (
 	"image"
-	"path/filepath"
 	"testing"
 
 	"fyne.io/fyne/v2/container"
@@ -21,7 +20,7 @@ func TestAttachmentsBelongToTheirDraft(t *testing.T) {
 	ui := &desktopUI{prompt: newChatEntry(), attachRow: container.NewHBox()}
 	ui.attachTray = ui.attachRow
 	ui.prompt.switched = ui.switchAttachments
-	ui.prompt.bindDrafts(loadPromptDrafts(filepath.Join(t.TempDir(), "drafts.json")))
+	ui.prompt.bindDrafts(loadPromptDrafts(nil, ""))
 
 	ui.prompt.switchDraft("chat-a")
 	ui.attachImage(image.NewNRGBA(image.Rect(0, 0, 4, 4)))
@@ -58,7 +57,7 @@ func TestServerAttachmentsBelongToTheirDraft(t *testing.T) {
 	ui.attachTray = ui.attachRow
 	ui.server = &remoteDesktop{parent: ui}
 	ui.prompt.switched = ui.switchAttachments
-	ui.prompt.bindDrafts(loadPromptDrafts(filepath.Join(t.TempDir(), "drafts.json")))
+	ui.prompt.bindDrafts(loadPromptDrafts(nil, ""))
 
 	ui.prompt.switchDraft("server|chat-a")
 	ui.server.fileAttachments = []agent.FileAttachment{{Name: "pasted-image.png", Path: "/w/.1loop/pasted-image.png"}}

@@ -137,17 +137,20 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		return val
 	}
 
-	scope := ""
-	if o != nil { // for overridden themes get the cache key right
-		scope = cache.WidgetScopeID(o)
+	// 1loop: by the theme's font, not by the ThemeOverride the object is
+	// under: each refresh of one is another scope, which parsed the same
+	// fonts again and kept them.
+	font1 := theme.CurrentForWidget(o).Font(style)
+	id := cacheID{style: style}
+	if static, ok := font1.(*fyne.StaticResource); ok {
+		id.font = static
+	} else if o != nil { // for overridden themes get the cache key right
+		id.scope = cache.WidgetScopeID(o)
 	}
 
-	val, ok := fontCache.Load(cacheID{style: style, scope: scope})
+	val, ok := fontCache.Load(id)
 	if !ok {
 		var faces *dynamicFontMap
-
-		th := theme.CurrentForWidget(o)
-		font1 := th.Font(style)
 
 		emoji := theme.DefaultEmojiFont() // TODO only one emoji - maybe others too
 		switch {
@@ -177,7 +180,7 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		}
 
 		val = &FontCacheItem{Fonts: faces}
-		fontCache.Store(cacheID{style: style, scope: scope}, val)
+		fontCache.Store(id, val)
 	}
 
 	return val
@@ -490,6 +493,7 @@ type FontCacheItem struct {
 
 type cacheID struct {
 	style fyne.TextStyle
+	font  *fyne.StaticResource // 1loop: the font itself, when it can tell
 	scope string
 }
 

@@ -174,7 +174,7 @@ func repaint(changed recolour, fontsChanged bool) {
 		tintCache[next] = name
 	}
 	for _, hook := range onRepaint {
-		hook()
+		hook.run()
 	}
 	for _, glow := range glows {
 		glow.tint = changed.of(glow.tint)
@@ -413,11 +413,11 @@ func (view *outputView) repaint(changed recolour) {
 
 // onRepaint are what draws itself again on a change of theme, beyond its
 // colours: artwork recoloured for the theme.
-var onRepaint []func()
+var onRepaint []*themeHook
 
 // extraRoots returns off-screen subtrees (such as the detached 1loop or Loopy
 // space) so repaint and refreshRadii update them alongside visible windows.
-var extraRoots []func() []fyne.CanvasObject
+var extraRoots []*rootsHook
 
 func allThemeRoots() []fyne.CanvasObject {
 	var roots []fyne.CanvasObject
@@ -431,7 +431,7 @@ func allThemeRoots() []fyne.CanvasObject {
 		}
 	}
 	for _, provider := range extraRoots {
-		for _, root := range provider() {
+		for _, root := range provider.roots() {
 			if root != nil {
 				roots = append(roots, root)
 			}

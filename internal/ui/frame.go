@@ -159,7 +159,11 @@ func (hook *frameHook) turn() {
 
 // heal redraws now and refreshes everything two turns later.
 func (hook *frameHook) heal() {
-	setDirty(hook.ui.window.Canvas())
+	if c, ok := hook.ui.window.Canvas().(interface{ RepaintWhole() }); ok {
+		c.RepaintWhole() // what the window kept of its last frame may be lost
+	} else {
+		setDirty(hook.ui.window.Canvas())
+	}
 	hook.redrawn = time.Now()
 	if hook.refresh == 0 {
 		hook.refresh = 2

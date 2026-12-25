@@ -18,13 +18,14 @@ func Identifier() string {
 	return hex.EncodeToString(b)
 }
 
-// ImagePart is a picture attached to a message (clipboard paste, file…),
-// stored as base64 in memory and optionally externalized to content-addressed
-// blob files on disk via Blob.
+// ImagePart is a picture attached to a message (clipboard paste, file…): a
+// new one as base64 in Data, a saved one under its hash in Blob (picture.go).
+// Read it with Base64 or Bytes.
 type ImagePart struct {
 	Mime string `json:"mime"`
 	Data string `json:"data,omitempty"` // base64, no data: prefix
-	Blob string `json:"blob,omitempty"` // SHA-256 hex in blobs/ when externalized on disk
+	Blob string `json:"blob,omitempty"` // SHA-256 hex, when it is kept elsewhere
+	from PictureSource
 }
 
 // TruncateText cuts long strings, keeping both ends: the start holds the

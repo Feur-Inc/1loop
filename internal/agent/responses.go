@@ -49,7 +49,7 @@ func responsesInput(messages []Message) []any {
 				parts = append(parts, map[string]any{"type": "input_text", "text": messageValue.Content})
 			}
 			for _, imagePart := range messageValue.Images {
-				parts = append(parts, map[string]any{"type": "input_image", "image_url": "data:" + imagePart.Mime + ";base64," + imagePart.Data})
+				parts = append(parts, map[string]any{"type": "input_image", "image_url": "data:" + imagePart.Mime + ";base64," + imagePart.Base64()})
 			}
 			item["content"] = parts
 		} else if messageValue.Content != "" {

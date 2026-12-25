@@ -3,12 +3,15 @@
 package usage
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"1loop/internal/store"
 )
 
 var paris = time.FixedZone("CET", 3600)
@@ -87,15 +90,15 @@ func TestKeyAndPrices(t *testing.T) {
 }
 
 func TestPriceOverrides(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "prices.json")
-	prices := OpenPrices(path)
+	dir := t.TempDir()
+	prices, _ := OpenPricesIn(openStore(t, dir), dir)
 	if err := prices.Set("My-Model", &Price{Input: 1, Output: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if err := prices.Set("gpt-5", &Price{Input: 9}); err != nil {
 		t.Fatal(err)
 	}
-	reopened := OpenPrices(path)
+	reopened, _ := OpenPricesIn(openStore(t, dir), dir)
 	if price, ok := reopened.For("my-model"); !ok || price.Output != 2 {
 		t.Errorf("override lost: %+v %v", price, ok)
 	}
@@ -120,28 +123,118 @@ func TestPriceOverrides(t *testing.T) {
 	}
 }
 
-func TestLedgerKeepsRecordsAcrossReopen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "usage.jsonl")
-	ledger := Open(path)
-	at := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
-	ledger.Add(Record{Time: at.Add(time.Hour), Model: "gpt-5", Tokens: Tokens{Input: 10}})
-	ledger.Add(Record{Time: at, Model: "gpt-5", Tokens: Tokens{Input: 20}})
-	ledger.Add(Record{Time: at, Model: "gpt-5"}) // no tokens: not a call
-	// A write cut short is skipped, not fatal.
-	file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	file.WriteString(`{"t":"2026-11-11T1`)
-	file.Close()
-	reopened := Open(path)
-	records := reopened.Between(time.Time{}, time.Time{})
-	if len(records) != 2 || records[0].Input != 20 || records[1].Input != 10 {
-		t.Fatalf("records: %+v", records)
+func openStore(t *testing.T, dir string) *store.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(dir, store.FileName))
+	if err != nil {
+		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(path)
-	if strings.Contains(string(data), "content") {
-		t.Error("the ledger holds more than numbers and ids")
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func openLedger(t *testing.T, dir string, now time.Time) *Ledger {
+	t.Helper()
+	ledger, err := OpenIn(openStore(t, dir), dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ledger
+}
+
+// The files of an earlier version move into the database once, a line cut
+// short skipped, and what is added next stays with them.
+func TestLedgerKeepsRecordsAcrossReopen(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
+	calls, limits := filepath.Join(dir, "usage.jsonl"), filepath.Join(dir, "usage-limits.jsonl")
+	lines := `{"t":"2026-11-11T11:00:00Z","model":"gpt-5","chat":"a","in":10}
+{"t":"2026-11-11T09:00:00Z","model":"gpt-5","chat":"a","parent":"b","in":5}
+{"t":"2026-11-11T1`
+	os.WriteFile(calls, []byte(lines), 0600)
+	os.WriteFile(limits, []byte(`{"t":"2026-11-11T09:00:00Z","conn":"c","window":"7d","left":40,"reset":"2026-11-15T09:00:00Z"}
+{"t":"2026-07-01T09:00:00Z","conn":"c","window":"7d","left":90,"reset":"2026-07-05T09:00:00Z"}
+{"t":"2026-07-01T09:00:00Z","conn":"old","window":"7d","left":80,"reset":"2026-07-05T09:00:00Z"}
+`), 0600)
+	ledger := openLedger(t, dir, at)
+	for _, path := range []string{calls, limits} {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s is still there", path)
+		}
+	}
+	if len(ledger.limits.notes) != 2 { // a window's last reading stays, however old
+		t.Errorf("limits: %+v", ledger.limits.notes)
+	}
+	ledger.Add(Record{Time: at, Model: "gpt-5", Chat: "a", Tokens: Tokens{Input: 20}})
+	ledger.Add(Record{Time: at, Model: "gpt-5"}) // no tokens: not a call
+	ledger.NoteLimits("c", []LimitWindow{{Label: "7d", Left: 30, Reset: at.AddDate(0, 0, 4)}}, at)
+	os.WriteFile(calls, []byte(lines), 0600) // a move cut off before the files went
+	reopened := openLedger(t, dir, at)
+	records := reopened.Between(time.Time{}, time.Time{})
+	if len(records) != 3 || records[0].Input != 5 || records[1].Input != 20 || records[2].Input != 10 || len(reopened.limits.notes) != 3 {
+		t.Fatalf("records: %+v, limits: %+v", records, reopened.limits.notes)
 	}
 	if got := reopened.Between(at.Add(30*time.Minute), at.Add(2*time.Hour)); len(got) != 1 {
 		t.Errorf("between: %+v", got)
+	}
+	if spend := reopened.ChatSpend(OpenPrices(""), "a"); spend.Input != 35 || spend.Calls != 3 {
+		t.Errorf("the chat: %+v", spend)
+	}
+	if spend := reopened.ChatSpend(OpenPrices(""), "b"); spend.Subchats == nil || spend.Subchats.Input != 5 {
+		t.Errorf("its parent: %+v", spend)
+	}
+}
+
+// Calls older than three months are added up by day: the ledger stays small
+// and no report changes but the turns of those days (#531).
+func TestOldCallsAreAddedUp(t *testing.T) {
+	dir, now := t.TempDir(), time.Date(2026, 11, 11, 15, 0, 0, 0, time.Local)
+	ledger, prices := openLedger(t, dir, now), OpenPrices("")
+	cost := 0.25
+	for day := range 200 {
+		for call := range 20 {
+			record := Record{Time: now.AddDate(0, 0, -day).Add(-time.Duration(call) * time.Minute), Model: []string{"gpt-5", "claude-opus-4-5"}[call%2], Provider: "openai",
+				Connection: "c", Chat: "chat", Turn: fmt.Sprint(day, call), Project: "/src/app", Branch: "main", Tokens: Tokens{Input: 1000 + call, Output: 10, CacheRead: 7}}
+			if call == 0 {
+				record.Cost = &cost
+			}
+			ledger.Add(record)
+		}
+	}
+	reports := func(ledger *Ledger) (out []Report) {
+		for _, period := range Periods {
+			for _, group := range Groups {
+				for _, offset := range []int{0, -1, -5} {
+					out = append(out, Build(ledger, prices, nil, Query{Period: period, Group: group, Offset: offset}, now))
+				}
+			}
+		}
+		return out
+	}
+	before := reports(ledger)
+	for range 2 { // rolled up once, then as it is
+		reopened := openLedger(t, dir, now)
+		if n := len(reopened.records); n != 93*20+107*3 {
+			t.Fatalf("%d records kept of 4000", n)
+		}
+		for i, after := range reports(reopened) {
+			was := before[i]
+			if after.Totals.Calls != was.Totals.Calls || after.Totals.Tokens != was.Totals.Tokens || !near(after.Totals.Cost, was.Totals.Cost) || len(after.Rows) != len(was.Rows) {
+				t.Fatalf("%+v: %+v, was %+v", was.Query, after.Totals, was.Totals)
+			}
+			for j, row := range after.Rows {
+				if row.Key != was.Rows[j].Key || row.Label != was.Rows[j].Label || row.Calls != was.Rows[j].Calls || !near(row.Cost, was.Rows[j].Cost) || !row.Last.Equal(was.Rows[j].Last) {
+					t.Fatalf("%+v, row %d: %+v, was %+v", was.Query, j, row, was.Rows[j])
+				}
+			}
+		}
+		if spend := reopened.ChatSpend(prices, "chat"); spend.Calls != 4000 {
+			t.Errorf("the chat: %+v", spend)
+		}
+		turns := Build(reopened, prices, nil, Query{Period: "all", Group: "turn", Chat: "chat"}, now).Rows
+		if len(turns) != 93*20+107 || turns[len(turns)-1].Calls != 20 {
+			t.Errorf("%d turns, the oldest %+v", len(turns), turns[len(turns)-1])
+		}
 	}
 }
 
@@ -319,12 +412,12 @@ func TestBranch(t *testing.T) {
 // A chat's total survives the chat (the ledger is apart from it) and adds
 // its subchats up apart.
 func TestChatSpend(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "usage.jsonl")
-	ledger := Open(path)
+	dir := t.TempDir()
+	ledger := openLedger(t, dir, time.Now())
 	ledger.Add(Record{Provider: "claudecode", Model: "claude-sonnet-4-5", Chat: "p", Tokens: Tokens{Input: 1_000_000}})
 	ledger.Add(Record{Provider: "openrouter", Model: "gpt-5", Chat: "s", Parent: "p", Tokens: Tokens{Input: 1_000_000}})
 	prices := OpenPrices("")
-	spend := Open(path).ChatSpend(prices, "p")
+	spend := openLedger(t, dir, time.Now()).ChatSpend(prices, "p")
 	if spend == nil || !near(spend.Cost, 3) || spend.Subchats == nil || !near(spend.Subchats.Cost, 1.25) {
 		t.Fatalf("spend %+v", spend)
 	}

@@ -848,12 +848,12 @@ func TestAnUnreadableConversationIsKept(t *testing.T) {
 	e, _ := wake(t, dir, func([]heard) any { return "x" })
 	e.add(loopy.Message{From: "me", Text: "hi"})
 	e.Close()
-	writeFile(t, dir+"/loopy.json", "{broken")
+	writeFile(t, dir+"/loopy.db", strings.Repeat("broken", 1000))
 	e, _ = wake(t, dir, func([]heard) any { return "x" })
 	if len(e.View().Messages) != 0 {
 		t.Error("?")
 	}
-	if files, _ := globFiles(dir + "/loopy.json.unreadable-*"); len(files) != 1 {
+	if files, _ := globFiles(dir + "/loopy.db.unreadable-*"); len(files) != 1 {
 		t.Error("the broken file is gone")
 	}
 }

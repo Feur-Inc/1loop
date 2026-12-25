@@ -1,5 +1,7 @@
 package fyne
 
+import "sync/atomic"
+
 // 1loop: a canvas checks every visible object's minimum size before each
 // frame, and a container's minimum size asks its children for theirs,
 // which ask theirs: the same sizes were computed once per level of the
@@ -11,6 +13,12 @@ package fyne
 // it had at its old width, then resizes it; kept after that, the old size
 // left a re-wrapped paragraph too high (gaps between rows, #497) or too
 // low (rows drawn over each other, #440).
+
+// FontsEra changes when the fonts may: a text's measure of an earlier era does
+// not hold (canvas.Text). It starts at 1, an unmeasured text being of era 0.
+var FontsEra atomic.Uint64
+
+func init() { FontsEra.Store(1) }
 
 type memoSize struct {
 	size Size

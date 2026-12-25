@@ -103,20 +103,32 @@ func TestChatJSONMemory(t *testing.T) {
 	for i := range 200 {
 		chat.Items = append(chat.Items, ChatItem{Kind: "tool", Images: []core.ImagePart{{Mime: "image/png", Data: strings.Repeat(string(rune('a'+i%26)), 100_000)}}})
 	}
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	writer := core.NewJSONWriter(discard{})
+	held := &heldMemory{}
+	held.start = held.now()
+	writer := core.NewJSONWriter(held)
 	WriteChatJSON(writer, &chat, &chat.History, &chat.Items, &chat.Versions)
-	runtime.ReadMemStats(&after)
-	if used := after.TotalAlloc - before.TotalAlloc; writer.Written < 20_000_000 || used > 4<<20 {
-		t.Errorf("%d bytes written with %d allocated", writer.Written, used)
+	if writer.Written < 20_000_000 || held.most > 1<<20 {
+		t.Errorf("%d bytes written with %d held", writer.Written, held.most)
 	}
 }
 
-type discard struct{}
+// heldMemory is a writer that finds the most memory held between two writes.
+type heldMemory struct{ start, most, written int }
 
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
+func (held *heldMemory) now() int {
+	var stats runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&stats)
+	return int(stats.HeapAlloc)
+}
+
+func (held *heldMemory) Write(p []byte) (int, error) {
+	if before := held.written; (before+len(p))/1_000_000 > before/1_000_000 {
+		held.most = max(held.most, held.now()-held.start)
+	}
+	held.written += len(p)
+	return len(p), nil
+}
 
 // The end of a running command's output, as String has it.
 func TestOutputBufferLast(t *testing.T) {

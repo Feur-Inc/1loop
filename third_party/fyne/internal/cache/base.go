@@ -99,6 +99,7 @@ func ResetThemeColourCaches() {
 func ResetThemeCaches() {
 	svgs.Clear()
 	fontSizeCache.Clear()
+	fyne.FontsEra.Add(1) // 1loop: canvas.Text keeps its measure
 }
 
 // destroyExpiredCanvases deletes objects from the canvases cache.

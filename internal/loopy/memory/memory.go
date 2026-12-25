@@ -4,7 +4,7 @@
 
 // Package memory is Loopy's memory of its user. What it is built on, and
 // the measures behind it, are in docs/LOOPY.md:
-//   - every exchange is kept as it was said, dated (records.jsonl): nothing
+//   - every exchange is kept as it was said, dated: nothing
 //     is only a summary of what was said;
 //   - facts are drawn from what the user wrote, each with the words it
 //     comes from, and a fact that changed is ended, not overwritten;
@@ -16,8 +16,9 @@
 package memory
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"1loop/internal/store"
 )
 
 // Record is one exchange (or event) as it happened.
@@ -138,10 +141,10 @@ type saved struct {
 	Tombs []string `json:"tombs,omitempty"`
 }
 
-// Memory is a user's memory, in a folder of its own.
+// Memory is a user's memory, in a database.
 type Memory struct {
 	mu      sync.Mutex
-	dir     string
+	db      *store.DB // nil: in memory only
 	records []Record
 	byID    map[string]int
 	state   saved
@@ -157,39 +160,36 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// Open reads the memory kept in dir ("" keeps it in memory only).
-func Open(dir string) (*Memory, error) {
-	m := &Memory{dir: dir, byID: map[string]int{}, said: newIndex(), known: newIndex()}
-	if dir == "" {
+// Open reads the memory kept in db, after moving there what an earlier
+// version kept in files of the folder dir. A nil db keeps it in memory only.
+func Open(dir string, db *store.DB) (*Memory, error) {
+	m := &Memory{db: db, byID: map[string]int{}, said: newIndex(), known: newIndex()}
+	if db == nil {
 		return m, nil
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := m.adopt(filepath.Join(dir, "records.jsonl")); err != nil {
 		return nil, err
 	}
-	if data, err := os.ReadFile(m.path("facts.json")); err == nil {
-		if err := json.Unmarshal(data, &m.state); err != nil {
-			return nil, fmt.Errorf("Loopy's facts could not be read: %w", err)
+	data, err := db.Adopt("memory", filepath.Join(dir, "facts.json"))
+	if err == nil && data != nil {
+		err = json.Unmarshal(data, &m.state)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("Loopy's facts could not be read: %w", err)
+	}
+	err = db.Read(func(rows *sql.Rows) error {
+		var value []byte
+		if err := rows.Scan(&value); err != nil {
+			return err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	file, err := os.Open(m.path("records.jsonl"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if err == nil {
-		defer file.Close()
-		lines := bufio.NewReaderSize(file, 1<<16)
-		for {
-			line, readErr := lines.ReadBytes('\n')
-			var record Record
-			if json.Unmarshal(line, &record) == nil && record.ID != "" { // a line cut by a crash is skipped
-				m.put(record)
-			}
-			if readErr != nil {
-				break
-			}
+		var record Record
+		if json.Unmarshal(value, &record) == nil {
+			m.put(record)
 		}
+		return nil
+	}, "SELECT value FROM loopy_records ORDER BY id")
+	if err != nil {
+		return nil, err
 	}
 	for _, record := range m.records {
 		m.index(record)
@@ -219,7 +219,46 @@ func (m *Memory) migrate() {
 	m.state.Version = factsVersion
 }
 
-func (m *Memory) path(name string) string { return filepath.Join(m.dir, name) }
+// adopt moves the records of path, a line each, into the database. The last
+// line of an id is the one that counts; one cut by a crash is skipped.
+func (m *Memory) adopt(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = m.db.Write(func(tx *sql.Tx) error {
+		for line := range bytes.Lines(data) {
+			var record Record
+			if json.Unmarshal(line, &record) != nil || record.ID == "" {
+				continue
+			}
+			if err := write(tx, record); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+// write keeps a record in place of the one with its id, or removes it.
+func write(tx *sql.Tx, record Record) error {
+	if record.Gone {
+		_, err := tx.Exec("DELETE FROM loopy_records WHERE record = ?", record.ID)
+		return err
+	}
+	value, err := store.Encode(record)
+	if err == nil {
+		_, err = tx.Exec("INSERT INTO loopy_records (record, value) VALUES (?, ?) ON CONFLICT (record) DO UPDATE SET value = excluded.value", record.ID, string(value))
+	}
+	return err
+}
 
 // put adds, replaces or removes a record of the list.
 func (m *Memory) put(record Record) {
@@ -277,7 +316,7 @@ func (m *Memory) Add(record Record) (Record, error) {
 	if record.User != "" {
 		m.state.Style.note(record.User, record.Time)
 	}
-	return record, m.log(record)
+	return record, m.keep(record)
 }
 
 // Amend changes a record (Loopy's answer, once it is whole).
@@ -292,50 +331,15 @@ func (m *Memory) Amend(id string, change func(*Record)) error {
 	change(&record)
 	m.put(record)
 	m.index(record)
-	return m.log(record)
+	return m.keep(record)
 }
 
-// log appends a line; the last line of an id is the one that counts.
-func (m *Memory) log(record Record) error {
-	if m.dir == "" {
-		return nil
-	}
-	line, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(m.path("records.jsonl"), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	// A crash may have cut the last line: this one starts on its own.
-	if end, _ := file.Seek(0, 2); end > 0 {
-		last := make([]byte, 1)
-		if _, err := file.ReadAt(last, end-1); err == nil && last[0] != '\n' {
-			line = append([]byte{'\n'}, line...)
-		}
-	}
-	if _, err = file.Write(append(line, '\n')); err != nil {
-		return err
-	}
-	return file.Sync()
+func (m *Memory) keep(record Record) error {
+	return m.db.Write(func(tx *sql.Tx) error { return write(tx, record) })
 }
 
-// save writes the facts, whole or not at all.
-func (m *Memory) save() error {
-	if m.dir == "" {
-		return nil
-	}
-	data, err := json.MarshalIndent(m.state, "", " ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(m.path("facts.json.tmp"), data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(m.path("facts.json.tmp"), m.path("facts.json"))
-}
+// save writes what changed of the facts, whole or not at all.
+func (m *Memory) save() error { return m.db.SetDocument("memory", m.state) }
 
 // Save writes what Add only counted (the habits of writing).
 func (m *Memory) Save() error {
@@ -457,7 +461,7 @@ func (m *Memory) Forget(id, holding string, withRecord bool) ([]Fact, error) {
 	return gone, errors.Join(err, m.save())
 }
 
-// Erase removes an exchange for good: the log is rewritten without it.
+// Erase removes an exchange for good: nothing of it stays in the file.
 func (m *Memory) Erase(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -482,25 +486,9 @@ func (m *Memory) erase(id string) error {
 	if _, ok := m.byID[id]; !ok {
 		return errors.New("no such record")
 	}
-	m.put(Record{ID: id, Gone: true})
-	if m.dir == "" {
-		return nil
-	}
-	var b strings.Builder
-	for _, record := range m.records {
-		if !record.Gone {
-			line, err := json.Marshal(record)
-			if err != nil {
-				return err
-			}
-			b.Write(line)
-			b.WriteByte('\n')
-		}
-	}
-	if err := os.WriteFile(m.path("records.jsonl.tmp"), []byte(b.String()), 0600); err != nil {
-		return err
-	}
-	return os.Rename(m.path("records.jsonl.tmp"), m.path("records.jsonl"))
+	gone := Record{ID: id, Gone: true}
+	m.put(gone)
+	return errors.Join(m.keep(gone), m.db.Forget())
 }
 
 // Facts are the facts that still hold, or all of them with their history.

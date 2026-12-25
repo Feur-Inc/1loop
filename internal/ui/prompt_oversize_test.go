@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +16,7 @@ import (
 func TestOversizedDraftIsAttached(t *testing.T) {
 	test.NewTempApp(t)
 	huge := strings.Repeat(strings.Repeat("a", 1100)+"\n", 400)
-	drafts := loadPromptDrafts(filepath.Join(t.TempDir(), "drafts.json"))
+	drafts := loadPromptDrafts(nil, "")
 	drafts.set("new:/project", huge)
 	drafts.set("chat", "short draft")
 

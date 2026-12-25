@@ -609,7 +609,7 @@ func (ui *desktopUI) renderAttachments() {
 	}
 	for i, part := range ui.attachments {
 		i := i
-		raw, err := base64.StdEncoding.DecodeString(part.Data)
+		raw, err := part.Bytes()
 		if err != nil {
 			continue
 		}

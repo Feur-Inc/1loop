@@ -22,7 +22,7 @@ const toolImageSide = 1568
 // down to toolImageSide and sent as JPEG, as Codex does with its captures.
 // Images the user attaches never come here.
 func compactToolImage(part core.ImagePart) core.ImagePart {
-	data, err := base64.StdEncoding.DecodeString(part.Data)
+	data, err := part.Bytes()
 	if err != nil || !core.ImageDecodable(data) {
 		return part
 	}
@@ -50,7 +50,7 @@ func compactToolImage(part core.ImagePart) core.ImagePart {
 			best = core.ImagePart{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(out.Bytes())}
 		}
 	}
-	if best.Data == "" || (!scaled && len(best.Data) >= len(part.Data)) {
+	if best.Data == "" || (!scaled && len(best.Data) >= base64.StdEncoding.EncodedLen(len(data))) {
 		return part
 	}
 	return best

@@ -3,15 +3,14 @@
 package ui
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"1loop/internal/agent"
-	"1loop/internal/core"
 )
 
 // A state save with 200 chats and a 4,000-row one (#475): ui is what the
@@ -48,22 +47,23 @@ func BenchmarkPerfSave(b *testing.B) {
 }
 
 // A save cut off before its end (the process killed while it writes) leaves
-// the last complete state in place, read back whole at the next start: the
-// file is written beside it and renamed over it only once complete (#475).
+// the last complete state in place, read back whole at the next start: a
+// save is one transaction (#475, #648).
 func TestSaveCutOffKeepsTheLastState(t *testing.T) {
 	ui, _ := twoWindows(t)
 	ui.windows = ui.windows[:1]
 	ui.chats = []*conversation{{ID: "a", Title: "Kept", Items: perfItems(40)}}
 	ui.persist(true)
-	err := core.WriteFileStreamed(ui.statePath, 0600, true, func(w io.Writer) error {
-		w.Write([]byte(`{"chats":[{"id":"a","title":"Half`))
+	err := ui.db.Write(func(tx *sql.Tx) error {
+		tx.Exec("DELETE FROM chats")
+		tx.Exec("DELETE FROM chat_rows")
 		return errors.New("killed")
 	})
 	if err == nil {
 		t.Fatal("the cut-off save reported no error")
 	}
-	state, err := readSavedState(ui.statePath)
-	if err != nil || len(state.Chats) != 1 || state.Chats[0].Title != "Kept" || len(state.Chats[0].Items) != 40 {
-		t.Fatalf("after a cut-off save: %v, %d chats", err, len(state.Chats))
+	read := readSaved(ui.statePath)
+	if chats := read.state.Chats; read.err != nil || len(chats) != 1 || chats[0].Title != "Kept" || len(chats[0].Items) != 40 {
+		t.Fatalf("after a cut-off save: %v, %d chats", read.err, len(chats))
 	}
 }

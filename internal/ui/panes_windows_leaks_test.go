@@ -10,23 +10,24 @@ import (
 	"fyne.io/fyne/v2/test"
 )
 
-func TestRemoveElementGlassesAndSharedSidebarOrder(t *testing.T) {
+func TestRegisteredReleaseAndSharedSidebarOrder(t *testing.T) {
 	_ = test.NewTempApp(t)
 	saved := elementGlasses
 	t.Cleanup(func() { elementGlasses = saved })
 	elementGlasses = nil
 
 	_ = blurBehind("headers", canvas.NewRectangle(color.Black), &colSidebar)
-	start := len(elementGlasses)
-	_ = blurBehind("headers", canvas.NewRectangle(color.Black), &colSidebar)
-	_ = blurBehind("composer", canvas.NewRectangle(color.Black), &colSurface)
-	owned := append([]*elementGlass(nil), elementGlasses[start:]...)
+	var owned registered
+	owned.during(func() {
+		_ = blurBehind("headers", canvas.NewRectangle(color.Black), &colSidebar)
+		_ = blurBehind("composer", canvas.NewRectangle(color.Black), &colSurface)
+	})
 	if len(elementGlasses) != 3 {
 		t.Fatalf("len(elementGlasses) = %d, want 3", len(elementGlasses))
 	}
-	removeElementGlasses(owned)
+	owned.release()
 	if len(elementGlasses) != 1 {
-		t.Fatalf("after removeElementGlasses len = %d, want 1", len(elementGlasses))
+		t.Fatalf("after release len = %d, want 1", len(elementGlasses))
 	}
 
 	// Verify pinned & sideRank live on shared desktopApp across panes.

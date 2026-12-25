@@ -59,7 +59,7 @@ func (prices *Prices) Sync(ctx context.Context) (bool, error) {
 	}
 	// In-memory test tables without a custom URL never hit the network unless
 	// Refresh is called explicitly.
-	if prices.path == "" && url == DefaultDirectoryURL {
+	if prices.db == nil && url == DefaultDirectoryURL {
 		prices.mu.Unlock()
 		return false, nil
 	}

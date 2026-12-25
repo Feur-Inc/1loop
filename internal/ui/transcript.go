@@ -1027,6 +1027,17 @@ func (layoutSpec *transcriptLayout) MinSize(objects []fyne.CanvasObject) fyne.Si
 	return fyne.NewSize(fyne.Max(120, layoutSpec.widest), layoutSpec.height())
 }
 
+// Shown gives the rows that may be visible (Fyne's walks, twice a frame):
+// Layout hid the others. Rows added or moved since are not known yet.
+func (layoutSpec *transcriptLayout) Shown(objects []fyne.CanvasObject) []fyne.CanvasObject {
+	rows, n := layoutSpec.rows, len(objects)
+	if layoutSpec.swapped || n != len(rows) || layoutSpec.added < n || layoutSpec.lo > layoutSpec.hi || layoutSpec.hi > n ||
+		n == 0 || objects[0] != rows[0].object || objects[n-1] != rows[n-1].object {
+		return objects
+	}
+	return objects[layoutSpec.lo:layoutSpec.hi]
+}
+
 func (layoutSpec *transcriptLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	if size.Width <= 0 {
 		return // not on screen yet: nothing can be measured
@@ -1116,7 +1127,8 @@ func (layoutSpec *transcriptLayout) placeCards(lo, hi int, width float32) {
 			fill := canvas.NewRectangle(colBackground)
 			fill.CornerRadius = rounded(14)
 			fill.StrokeColor, fill.StrokeWidth = colBorderSoft, 1
-			made := blurBehind("responses", fill, &colBackground)
+			var made fyne.CanvasObject
+			layoutSpec.ui.themed.during(func() { made = blurBehind("responses", fill, &colBackground) })
 			layoutSpec.cardSet = append(layoutSpec.cardSet, made)
 			layoutSpec.cards.Add(made)
 		}

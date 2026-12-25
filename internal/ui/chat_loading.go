@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 
 	"1loop/internal/agent"
+	"1loop/internal/core"
 	"1loop/internal/platform"
 )
 
@@ -147,7 +148,7 @@ func (ui *desktopUI) advanceChatLoad() {
 func sameItem(a, b agent.ChatItem) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Title == b.Title && a.Text == b.Text && a.Tool == b.Tool &&
 		a.Args == b.Args && a.Diff == b.Diff && a.Millis == b.Millis && a.Failed == b.Failed && a.Until == b.Until && a.Dismissed == b.Dismissed &&
-		slices.Equal(a.Images, b.Images) && slices.Equal(a.Files, b.Files) &&
+		core.SamePictures(a.Images, b.Images) && slices.Equal(a.Files, b.Files) &&
 		(a.From == b.From || a.From != nil && b.From != nil && *a.From == *b.From)
 }
 

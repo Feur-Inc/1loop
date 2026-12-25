@@ -62,7 +62,9 @@ func (ui *desktopUI) loopyEngine() (*engine.Engine, error) {
 		return nil, errors.New("Loopy needs a place to live: a server")
 	}
 	// What an earlier version kept beside the state goes with it.
-	moveLoopyFile(filepath.Join(filepath.Dir(ui.statePath), "loopy.json"), filepath.Join(ui.loopyDir(), "loopy.json"))
+	if !loopy.Lives(ui.loopyDir()) {
+		moveLoopyFile(filepath.Join(filepath.Dir(ui.statePath), "loopy.json"), filepath.Join(ui.loopyDir(), "loopy.json"))
+	}
 	home.chat = &conversation{ID: loopyChatID, Title: "Loopy"}
 	woken, err := engine.Open(ui.ctx, ui.loopyDir(), loopyDesktop{ui})
 	if err != nil {
@@ -96,7 +98,7 @@ func (ui *desktopUI) localLoopy() (loopy.Client, error) {
 
 // wakeLoopy wakes a Loopy that lives here at start: its routines go on.
 func (ui *desktopUI) wakeLoopy() {
-	if ui.loopyDir() == "" || !fileExists(filepath.Join(ui.loopyDir(), "loopy.json")) && !fileExists(filepath.Join(filepath.Dir(ui.statePath), "loopy.json")) {
+	if ui.loopyDir() == "" || !loopy.Lives(ui.loopyDir()) && !fileExists(filepath.Join(filepath.Dir(ui.statePath), "loopy.json")) {
 		return
 	}
 	go ui.loopyEngine()

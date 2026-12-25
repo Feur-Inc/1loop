@@ -3,6 +3,7 @@ package common
 import (
 	"image/color"
 	"reflect"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -49,11 +50,8 @@ type Canvas struct {
 	refreshQueue deduplicatedObjectQueue
 	dirty        bool
 
-	// 1loop: what changed since the last frame, for a frame that paints
-	// only that (TakeDamage): the objects refreshed, unless the canvas was
-	// made dirty another way (moves, resizes, layouts), or too many were.
-	damaged    []fyne.CanvasObject
-	damageFull bool
+	texturesSwept time.Time // 1loop: FreeDirtyTextures
+	treesAged     time.Time // 1loop: when AgeTrees last did
 
 	mWindowHeadTree, contentTree, menuTree *renderCacheTree
 }
@@ -239,14 +237,15 @@ func (c *Canvas) FreeDirtyTextures() uint64 {
 	objectsToFree := c.refreshQueue.Len()
 	for object := c.refreshQueue.Out(); object != nil; object = c.refreshQueue.Out() {
 		c.freeObject(object)
-		if len(c.damaged) < MaxDamaged { // 1loop: TakeDamage
-			c.damaged = append(c.damaged, object)
-		} else {
-			c.damageFull = true
-		}
 	}
 
-	cache.RangeExpiredTexturesFor(c.impl, c.painter.Free)
+	// 1loop: textures expire after a minute, looking at each of them for it
+	// at every frame was more than a frame of the work ring.
+	if now := time.Now(); now.Sub(c.texturesSwept) >= time.Second {
+		c.texturesSwept = now
+		cache.RangeExpiredTexturesFor(c.impl, c.painter.Free)
+		c.AgeTrees()
+	}
 	return objectsToFree
 }
 
@@ -296,23 +295,9 @@ func (c *Canvas) Refresh(obj fyne.CanvasObject) {
 	async.EnsureMain(c.setRefreshed)
 }
 
-// setRefreshed makes the canvas dirty for objects refreshed, which the
-// next frame may paint alone (1loop: TakeDamage).
+// setRefreshed is SetDirty, for Refresh (1loop).
 func (c *Canvas) setRefreshed() {
-	c.dirty = true
-}
-
-// MaxDamaged is how many objects refreshed a frame may paint alone.
-const MaxDamaged = 8
-
-// TakeDamage says what changed since the last frame: the objects refreshed
-// (their textures freed by FreeDirtyTextures), or full when anything else
-// made the canvas dirty. It starts again for the next frame. The objects
-// are valid until the next FreeDirtyTextures. (1loop)
-func (c *Canvas) TakeDamage() (objects []fyne.CanvasObject, full bool) {
-	objects, full = c.damaged, c.damageFull || len(c.damaged) == 0
-	c.damaged, c.damageFull = c.damaged[:0], false
-	return objects, full
+	c.SetDirty()
 }
 
 // RemoveShortcut removes a shortcut from the canvas.
@@ -347,7 +332,6 @@ func (c *Canvas) CheckDirtyAndClear() bool {
 // SetDirty sets canvas dirty flag atomically.
 func (c *Canvas) SetDirty() {
 	c.dirty = true
-	c.damageFull = true // 1loop: the whole frame is painted again
 }
 
 // SetMenuTreeAndFocusMgr sets menu tree and focus manager.
@@ -405,6 +389,21 @@ func (c *Canvas) WalkTrees(
 	for _, tree := range c.overlays.renderCaches {
 		if tree != nil {
 			c.walkTree(tree, beforeChildren, afterChildren)
+		}
+	}
+}
+
+// AgeTrees lets go of what left the window's trees more than a minute ago. It
+// is called at least that often. (1loop)
+func (c *Canvas) AgeTrees() {
+	now := time.Now()
+	if now.Sub(c.treesAged) < cache.ValidDuration {
+		return
+	}
+	c.treesAged = now
+	for _, tree := range append([]*renderCacheTree{c.contentTree, c.mWindowHeadTree, c.menuTree}, c.overlays.renderCaches...) {
+		if tree != nil {
+			tree.age()
 		}
 	}
 }
@@ -506,10 +505,11 @@ func (c *Canvas) walkTree(
 		node = parent
 		parent = node.parent
 		if prev != nil && prev.parent != parent {
-			for n := prev.nextSibling; n != nil; n = n.nextSibling {
-				tree.rest(n) // children no longer visible at the end
-			}
+			tree.restFrom(prev.nextSibling) // children no longer visible at the end
 			prev.nextSibling = nil
+		} else if node.firstChild != nil { // none is visible any more
+			tree.restFrom(node.firstChild)
+			node.firstChild = nil
 		}
 
 		if afterChildren != nil {

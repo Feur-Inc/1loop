@@ -28,6 +28,20 @@ type Text struct {
 	//
 	// Since: 2.5
 	FontSource fyne.Resource
+
+	measured measuredText // 1loop
+}
+
+// measuredText is what MinSize last measured. A canvas asks every visible text
+// for its size at every frame, and the cache under it hashes the whole text
+// and stores the time each time. (1loop)
+type measuredText struct {
+	text   string
+	size   float32
+	style  fyne.TextStyle
+	source fyne.Resource
+	fonts  uint64 // fyne.FontsEra when it was
+	min    fyne.Size
 }
 
 // Hide will set this text to not be visible
@@ -40,7 +54,11 @@ func (t *Text) Hide() {
 // MinSize returns the minimum size of this text object based on its font size and content.
 // This is normally determined by the render implementation.
 func (t *Text) MinSize() fyne.Size {
+	if m := &t.measured; m.fonts == fyne.FontsEra.Load() && m.size == t.TextSize && m.style == t.TextStyle && m.source == t.FontSource && m.text == t.Text {
+		return m.min
+	}
 	s, _ := fyne.CurrentApp().Driver().RenderedTextSize(t.Text, t.TextSize, t.TextStyle, t.FontSource)
+	t.measured = measuredText{t.Text, t.TextSize, t.TextStyle, t.FontSource, fyne.FontsEra.Load(), s}
 	return s
 }
 

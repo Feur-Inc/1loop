@@ -7,8 +7,7 @@ package ui
 // and its own undo history, kept while 1loop runs.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -19,45 +18,33 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
 
-	"1loop/internal/core"
+	"1loop/internal/platform"
+	"1loop/internal/store"
 )
 
 // promptDrafts are the drafts, by key: a chat ID, or newChatDraft + its
-// project for the start screen. Each is a file of its own in dir, written
-// as it is typed: an edit rewrites its draft only, not every draft.
+// project for the start screen. Each is a row of the database, written as
+// it is typed.
 type promptDrafts struct {
-	dir   string
+	db    *store.DB
 	mu    sync.Mutex
 	texts map[string]string
 }
 
 const newChatDraft = "new:"
 
-// savedDraft is a draft's file.
-type savedDraft struct {
-	Key  string `json:"key"`
-	Text string `json:"text"`
-}
-
-// loadPromptDrafts reads the drafts of the folder path names without its
-// .json, and those of the single file path that earlier versions wrote.
-func loadPromptDrafts(path string) *promptDrafts {
-	drafts := &promptDrafts{dir: strings.TrimSuffix(path, ".json"), texts: map[string]string{}}
+// loadPromptDrafts reads the drafts kept in db, after moving there those an
+// earlier version kept in files of the folder dir.
+func loadPromptDrafts(db *store.DB, dir string) *promptDrafts {
+	drafts := &promptDrafts{db: db, texts: map[string]string{}}
+	drafts.adopt(filepath.Join(dir, "drafts.json"), filepath.Join(dir, "drafts"))
+	db.Read(func(rows *sql.Rows) error {
+		var key, text string
+		err := rows.Scan(&key, &text)
+		drafts.texts[key] = text
+		return err
+	}, "SELECT draft, text FROM drafts")
 	changed := map[string]bool{}
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &drafts.texts)
-		for key := range drafts.texts {
-			changed[key] = true // into a file of its own
-		}
-	}
-	entries, _ := os.ReadDir(drafts.dir)
-	for _, entry := range entries {
-		var draft savedDraft
-		if data, err := os.ReadFile(filepath.Join(drafts.dir, entry.Name())); err == nil && json.Unmarshal(data, &draft) == nil && draft.Key != "" {
-			drafts.texts[draft.Key] = draft.Text
-			delete(changed, draft.Key)
-		}
-	}
 	// An interrupted remote send is offered again rather than discarded.
 	for key, text := range drafts.texts {
 		if strings.HasPrefix(key, "pending:") || strings.HasPrefix(key, "sending:") {
@@ -76,14 +63,38 @@ func loadPromptDrafts(path string) *promptDrafts {
 			changed[key] = true
 		}
 	}
-	saved := true
 	for key := range changed {
-		saved = drafts.writeLocked(key) && saved
-	}
-	if _, err := os.Stat(path); err == nil && saved {
-		os.Remove(path) // every draft it held now has its own file
+		drafts.writeLocked(key)
 	}
 	return drafts
+}
+
+// adopt moves the drafts of file, one for all, and of folder, a file for
+// each, into the database.
+func (drafts *promptDrafts) adopt(file, folder string) {
+	texts := map[string]string{}
+	if data, err := os.ReadFile(file); err == nil {
+		_ = json.Unmarshal(data, &texts)
+	}
+	entries, _ := os.ReadDir(folder)
+	for _, entry := range entries {
+		var draft struct{ Key, Text string }
+		if data, err := os.ReadFile(filepath.Join(folder, entry.Name())); err == nil && json.Unmarshal(data, &draft) == nil && draft.Key != "" {
+			texts[draft.Key] = draft.Text
+		}
+	}
+	err := drafts.db.Write(func(tx *sql.Tx) error {
+		for key, text := range texts {
+			if _, err := tx.Exec("INSERT OR REPLACE INTO drafts (draft, text) VALUES (?, ?)", key, text); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && drafts.db != nil {
+		os.Remove(file)
+		os.RemoveAll(folder)
+	}
 }
 
 func (drafts *promptDrafts) get(key string) string {
@@ -119,21 +130,19 @@ func (drafts *promptDrafts) move(from, to string) {
 	}
 }
 
-// writeLocked writes one draft's file atomically (an interrupted write
-// never leaves half a file), or removes it once the draft is empty.
-func (drafts *promptDrafts) writeLocked(key string) bool {
-	if drafts.dir == "" {
-		return false
+// writeLocked writes one draft, or removes it once it is empty.
+func (drafts *promptDrafts) writeLocked(key string) {
+	err := drafts.db.Write(func(tx *sql.Tx) (err error) {
+		if text, ok := drafts.texts[key]; ok {
+			_, err = tx.Exec("INSERT OR REPLACE INTO drafts (draft, text) VALUES (?, ?)", key, text)
+		} else {
+			_, err = tx.Exec("DELETE FROM drafts WHERE draft = ?", key)
+		}
+		return err
+	})
+	if err != nil {
+		platform.Devf("app", "a draft was not kept: %v", err)
 	}
-	sum := sha256.Sum256([]byte(key))
-	path := filepath.Join(drafts.dir, hex.EncodeToString(sum[:16])+".json")
-	text, ok := drafts.texts[key]
-	if !ok {
-		err := os.Remove(path)
-		return err == nil || os.IsNotExist(err)
-	}
-	data, _ := json.Marshal(savedDraft{key, text})
-	return core.WriteFileSafely(path, 0600, false, data) == nil
 }
 
 // promptHistory is one draft's undo and redo, as successive texts. Typing

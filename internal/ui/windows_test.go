@@ -81,7 +81,8 @@ func TestWindowsSavedAndRestored(t *testing.T) {
 	if main.saveError != "" {
 		t.Fatal(main.saveError)
 	}
-	state, err := readSavedState(main.statePath)
+	read := readSaved(main.statePath)
+	state, err := read.state, read.err
 	if err != nil {
 		t.Fatal(err)
 	}

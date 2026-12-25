@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -15,8 +14,7 @@ import (
 	"1loop/internal/remoteapi"
 )
 
-// The state written message by message is what json.Marshal writes, and
-// reads as json.Unmarshal reads it.
+// An earlier version's state reads as json.Unmarshal reads it.
 func TestServerStateJSON(t *testing.T) {
 	long := strings.Repeat("output <&>\n", 100)
 	chats := []*serverChat{
@@ -29,10 +27,6 @@ func TestServerStateJSON(t *testing.T) {
 			Chats   []*serverChat            `json:"chats"`
 			Devices []remoteapi.PairedDevice `json:"devices"`
 		}{chats, []remoteapi.PairedDevice{}})
-		var out bytes.Buffer
-		if err := writeServerState(&out, chats, []remoteapi.PairedDevice{}, nil); err != nil || !bytes.Equal(out.Bytes(), want) {
-			t.Fatalf("%v\ngot  %s\nwant %s", err, out.Bytes(), want)
-		}
 		path := filepath.Join(t.TempDir(), "state.json")
 		os.WriteFile(path, want, 0o600)
 		var whole struct {

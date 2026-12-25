@@ -32,6 +32,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/core"
+	"1loop/internal/platform"
 	"1loop/internal/usage"
 )
 
@@ -142,14 +143,16 @@ type usagePage struct {
 // showUsage opens the page (the sidebar's Usage row).
 func (ui *desktopUI) showUsage() { ui.prefs.openOn(UsagePage) }
 
-// openUsage reads the ledger and prices kept beside the state file; the
-// browser client keeps none (its chats run on the server).
-func openUsage(statePath string) (*usage.Ledger, *usage.Prices) {
-	if statePath == "" {
-		return usage.Open(""), usage.OpenPrices("")
+// openUsage reads the ledger and prices; the browser client keeps none (its
+// chats run on the server).
+func (ui *desktopUI) openUsage() {
+	dir := filepath.Dir(ui.statePath)
+	var err, pricesErr error
+	ui.usage, err = usage.OpenIn(ui.db, dir, time.Now())
+	ui.prices, pricesErr = usage.OpenPricesIn(ui.db, dir)
+	if err = errors.Join(err, pricesErr); err != nil {
+		platform.Devf("usage", "not read whole: %v", err)
 	}
-	dir := filepath.Dir(statePath)
-	return usage.Open(filepath.Join(dir, "usage.jsonl")), usage.OpenPrices(filepath.Join(dir, "usage-prices.json"))
 }
 
 func (ui *desktopUI) usageSettings() fyne.CanvasObject {

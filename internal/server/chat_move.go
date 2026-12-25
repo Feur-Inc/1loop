@@ -143,7 +143,7 @@ func (server *headlessServer) localMove(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Hour)
 	defer cancel()
 	here := server.syncEngine()
-	bases := &projectsync.BaseStore{Path: filepath.Join(server.dir, "sync-bases.json")}
+	bases := &projectsync.BaseStore{DB: server.db, Path: filepath.Join(server.dir, "sync-bases.json")}
 	quiet := func(string) {}
 	var report projectsync.Report
 	var err error

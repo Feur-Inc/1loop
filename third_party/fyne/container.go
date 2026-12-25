@@ -104,6 +104,9 @@ func (c *Container) minSize() Size {
 
 // Move the container (and all its children) to a new position, relative to its parent.
 func (c *Container) Move(pos Position) {
+	if c.position == pos {
+		return // 1loop: nothing to draw again
+	}
 	c.position = pos
 	repaint(c)
 }

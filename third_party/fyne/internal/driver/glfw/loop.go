@@ -70,7 +70,7 @@ func runOnMainWithWait(f func(), wait bool) {
 
 // drawSingleFrame tells whether it drew a window (1loop: the loop's pace).
 func (d *gLDriver) drawSingleFrame() bool {
-	refreshed := false
+	refreshed, walked := false, false
 	for _, win := range d.windowList() {
 		w := win.(*window)
 		if w.closing {
@@ -97,6 +97,8 @@ func (d *gLDriver) drawSingleFrame() bool {
 					}
 				})
 				w.lastWalkedTime = time.Now()
+				w.canvas.AgeTrees()
+				walked = true
 			}
 			continue
 		}
@@ -107,7 +109,9 @@ func (d *gLDriver) drawSingleFrame() bool {
 			}
 		})
 	}
-	cache.Clean(refreshed)
+	// 1loop: after a walk too, which renewed all that shows as a frame does:
+	// a still window kept what the last chats closed had drawn.
+	cache.Clean(refreshed || walked)
 	return refreshed
 }
 
@@ -137,6 +141,7 @@ func (d *gLDriver) runGL() {
 			if !ok {
 				return
 			}
+			c.scene.valid = false // 1loop: the fonts may differ
 			c.applyThemeOutOfTreeObjects()
 			c.reloadScale()
 		})
@@ -259,7 +264,7 @@ func (d *gLDriver) recoloured(objects []fyne.CanvasObject) {
 				}
 			}
 		})
-		w.canvas.SetDirty()
+		w.canvas.RepaintWhole()
 	}
 }
 
@@ -291,34 +296,33 @@ func (d *gLDriver) repaintWindow(w *window) bool {
 
 	updateGLContext(w)
 	// 1loop: the frame is painted into a texture kept from frame to frame,
-	// and when only small shapes or images were refreshed (the caret, the work
-	// ring), only where they are (damage.go).
-	damaged, full := canvas.TakeDamage()
-	var area damageArea
-	canPartial := false
-	if w.retention.held && !full {
-		area, canPartial = canvas.damageOf(damaged)
-	}
-	held, retained := false, false
-	if w.retention.retains(started, canPartial) {
-		held, retained = canvas.Painter().StartRetained()
+	// and when little differs from the last one (the caret, the work ring, the
+	// line being written), only where it does (scene.go).
+	last := w.retention
+	next := retention{last: started, whole: last.whole, off: last.off}
+	small := canvas.compareScene()
+	held := false
+	if last.retains(started, small) {
+		held, next.held = canvas.Painter().StartRetained()
+		next.off = !next.held
 	} else {
 		canvas.Painter().ForgetRetained()
 	}
-	partial := false
-	if held && canPartial {
-		canvas.paintArea(canvas.Size(), &area)
+	next.partial = held && small && started.Sub(last.whole) < wholeEvery
+	if next.partial {
+		for i := range canvas.scene.areas {
+			canvas.paintScene(&canvas.scene.areas[i])
+		}
 		driver.PartialFrames.Add(1)
-		partial = true
-	}
-	if !partial {
-		canvas.paint(canvas.Size())
+	} else {
+		canvas.paintScene(nil)
+		next.whole = started
 		cache.ExpireStaleTextTexturesFor(canvas, 15*time.Second)
 	}
-	if retained {
+	if next.held {
 		canvas.Painter().EndRetained()
 	}
-	w.retention = retention{last: started, partial: partial, held: retained}
+	w.retention = next
 	painted := time.Now()
 
 	view := w.viewport
@@ -339,7 +343,7 @@ func (d *gLDriver) repaintWindow(w *window) bool {
 
 // refreshWindow requests that the specified window be redrawn
 func refreshWindow(w *window) {
-	w.canvas.SetDirty()
+	w.canvas.RepaintWhole()
 }
 
 func updateGLContext(w *window) {

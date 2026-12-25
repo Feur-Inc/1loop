@@ -110,7 +110,7 @@ type loopyRow struct {
 // openLoopy is the switch's Loopy: built once, then shown.
 func (ui *desktopUI) openLoopy() {
 	if ui.loopy == nil {
-		ui.loopy = newLoopyMode(ui)
+		ui.themed.during(func() { ui.loopy = newLoopyMode(ui) })
 	} else if !ui.inLoopy {
 		ui.loopy.reload()
 	}
@@ -184,14 +184,14 @@ func newLoopyMode(ui *desktopUI) *loopyMode {
 	mode := &loopyMode{ui: ui, rows: map[string]*loopyRow{}, drafts: map[string]*loopyDraft{}}
 	mode.buildSidebar()
 	mode.buildMain()
-	extraRoots = append(extraRoots, func() []fyne.CanvasObject {
+	addRoots(func() []fyne.CanvasObject {
 		if ui.inLoopy {
 			return []fyne.CanvasObject{ui.oneloopSide, ui.oneloopMain}
 		}
 		return []fyne.CanvasObject{mode.sidebar, mode.main}
 	})
-	onRepaint = append(onRepaint, mode.recolourFaces)
-	onBlurSync = append(onBlurSync, mode.syncBubblesBlur)
+	whenRepainted(mode.recolourFaces)
+	whenBlurSynced(mode.syncBubblesBlur)
 	mode.renderSide()
 	mode.reload()
 	return mode
@@ -556,7 +556,7 @@ func (mode *loopyMode) buildMain() {
 	card.StrokeColor = colBorder
 	card.StrokeWidth = 1
 	drop, glow := newShadow(2.2), newGlow(colAmber, 0.28)
-	onRepaint = append(onRepaint, func() { drop.setOpacity(1); drop.refresh() })
+	whenRepainted(func() { drop.setOpacity(1); drop.refresh() })
 	var glowAnim *fyne.Animation
 	glowLevel := float32(0)
 	mode.prompt.onFocus = func(focused bool) {
@@ -1305,7 +1305,9 @@ func (mode *loopyMode) showBrowser(view fyne.CanvasObject) {
 	if view != mode.browserTab {
 		mode.browserTab = view
 		if mode.browserBg == nil {
-			mode.browserBg = blurBehind("panel", canvas.NewRectangle(colSurface), &colSurface)
+			mode.ui.themed.during(func() {
+				mode.browserBg = blurBehind("panel", canvas.NewRectangle(colSurface), &colSurface)
+			})
 		}
 		mode.browserBar = container.NewStack()
 		mode.browserPane.Objects = []fyne.CanvasObject{mode.browserBg, padded(0, 12, 0, 12, container.NewBorder(mode.browserBar, nil, nil, nil, view))}

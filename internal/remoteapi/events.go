@@ -51,6 +51,9 @@ func (events *Events) Seq() uint64 {
 // Broadcast hands an event to every device; a device too slow to keep up
 // is dropped and reconnects with a fresh state.
 func (events *Events) Broadcast(kind string, value any) {
+	if events.skip(1) {
+		return
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return
@@ -67,6 +70,22 @@ func (events *Events) Broadcast(kind string, value any) {
 		}
 	}
 }
+
+// skip counts n events without making them when no device follows: their
+// numbers stay those of a server that sent them.
+func (events *Events) skip(n int) bool {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	if len(events.subs) > 0 {
+		return false
+	}
+	events.seq += uint64(n)
+	return true
+}
+
+// Skip is Broadcast for n events nobody would get: false when a device
+// follows, and they must be made and sent.
+func (events *Events) Skip(n int) bool { return events.skip(n) }
 
 // Listening tells whether a device follows the events.
 func (events *Events) Listening() bool {

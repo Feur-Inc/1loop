@@ -5,8 +5,10 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 
@@ -117,6 +119,91 @@ func TestModelMenuRetriesAFailedList(t *testing.T) {
 				t.Fatalf("the model found again cannot be chosen: %q", ui.cfg.Model)
 			}
 		})
+	}
+}
+
+// retryWindow is a window whose "bad" connection could not be read, and now
+// answers with the model "found-again".
+func retryWindow(t *testing.T) (ui *desktopUI, good, bad agent.Connection) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"object":"list","data":[{"id":"found-again"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	ui, _ = perfWindow(t, 4)
+	untilDrained(t, "the window's own first list", func() bool { return !ui.modelsLoading })
+	good = agent.Connection{ID: "good", Name: "Good", Provider: "compatible", BaseURL: server.URL + "/v1", Enabled: true, AllModels: true}
+	bad = agent.Connection{ID: "bad", Name: "Bad", Provider: "compatible", BaseURL: server.URL + "/v1", Enabled: true, AllModels: true}
+	ui.connectionsList = []agent.Connection{good, bad}
+	ui.backend = &agent.App{}
+	ui.modelLists = map[string]modelListing{
+		"good": {choices: []agent.ModelChoice{{Connection: good, ID: "in-use", Name: "in-use"}}},
+		"bad":  {problem: "Models unavailable"},
+	}
+	ui.cfg.ConnectionID, ui.cfg.Model = "good", "in-use"
+	ui.showModelLists(ui.connectionsList, ui.cfg)
+	return ui, good, bad
+}
+
+// A retry that works asks for the account's limits again too: the error read
+// when the connection was down is not shown for the rest of its minute.
+func TestRetryForgetsTheLimitsError(t *testing.T) {
+	ui, _, bad := retryWindow(t)
+	ui.accountLimits = map[string]agent.AccountLimits{"bad": {Note: "Sign in again", Checked: time.Now()}}
+	ui.modelMenu()
+	menu := ui.model.open
+	menu.onKey(&fyne.KeyEvent{Name: fyne.KeyDown}) // the failed connection
+	menu.onKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if !strings.Contains(drawnText(menu.content), "Sign in again") {
+		t.Fatal("the menu does not show the limits' error to begin with")
+	}
+	ui.retryModels(bad)
+	untilDrained(t, "the models found again", func() bool { return menuRow(menu.content, "found-again") != nil })
+	if strings.Contains(drawnText(menu.content), "Sign in again") {
+		t.Fatal("the limits' error stays after the retry worked")
+	}
+}
+
+// The models found again reach the other panes, even when the pane that
+// asked is on a server by then, and change no pane's model: not the server's,
+// nor one that is not listed.
+func TestRetryReachesTheOtherPanes(t *testing.T) {
+	ui, _, bad := retryWindow(t)
+	other := ui.addPane(ui, nil, false, false)
+	missing := ui.addPane(ui, nil, false, false)
+	missing.current = &conversation{ID: "missing", Config: agent.Config{ConnectionID: "gone", Model: "not-listed"}}
+	missing.cfg = missing.current.Config
+	away := ui.addPane(ui, nil, false, false)
+	for _, view := range []*desktopUI{ui, away} {
+		view.localCfg = view.cfg
+		view.server = &remoteDesktop{parent: view}
+		view.cfg = agent.Config{Model: "the-server's"}
+		view.model.row.SetText("The server's")
+	}
+
+	other.modelMenu()
+	menu := other.model.open
+	menu.onKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+	menu.onKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if menuRow(menu.content, "Retry") == nil {
+		t.Fatal("the other pane has no Retry to begin with")
+	}
+	ui.retryModels(bad)
+	untilDrained(t, "the models in the other pane", func() bool { return menuRow(menu.content, "found-again") != nil })
+
+	if other.cfg.Model != "in-use" || other.cfg.ConnectionID != "good" {
+		t.Errorf("the other pane's model changed to %q", other.cfg.Model)
+	}
+	if missing.cfg.Model != "not-listed" || missing.current.Config.Model != "not-listed" || missing.model.row.text != "not-listed" {
+		t.Errorf("the chat whose model is not listed now uses %q, shown as %q", missing.cfg.Model, missing.model.row.text)
+	}
+	for _, view := range []*desktopUI{ui, away} {
+		if view.cfg.Model != "the-server's" || view.model.row.text != "The server's" {
+			t.Errorf("the server's model changed to %q, shown as %q", view.cfg.Model, view.model.row.text)
+		}
+		if view.send.disabled || view.model.row.disabled {
+			t.Error("the pane on a server cannot send any more")
+		}
 	}
 }
 

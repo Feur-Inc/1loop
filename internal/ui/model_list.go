@@ -51,7 +51,13 @@ func (ui *desktopUI) listModels(conn agent.Connection, key string) modelListing 
 // selects previous' model in it.
 func (ui *desktopUI) showModelLists(connections []agent.Connection, previous agent.Config) {
 	ui.selectListed(ui.fillModels(connections, previous), previous)
-	for _, view := range ui.allPanes() { // the other windows' pickers list the same models (windows.go)
+	ui.shareModels()
+}
+
+// shareModels gives the models ui's picker lists to the other panes and
+// windows (adoptModels).
+func (ui *desktopUI) shareModels() {
+	for _, view := range ui.allPanes() {
 		if view != ui {
 			view.adoptModels(ui)
 		}
@@ -155,6 +161,11 @@ func (ui *desktopUI) retryModels(conn agent.Connection) {
 			if ui.ctx.Err() != nil {
 				return
 			}
+			if listing.problem == "" {
+				// What kept its models from being read often did the same to
+				// its limits: that error is not kept for its minute.
+				ui.staleAccountLimits(conn.ID)
+			}
 			// Every connection was read again meanwhile: that is newer.
 			if generation == ui.modelLoad {
 				ui.modelLists[conn.ID] = listing
@@ -163,6 +174,7 @@ func (ui *desktopUI) retryModels(conn agent.Connection) {
 					ui.remote.settingsChanged()
 				} else if ui.server != nil { // the window moved to a server: its model stays shown
 					ui.fillModels(ui.connectionsList, ui.localCfg)
+					ui.shareModels()
 				} else {
 					ui.showModelLists(ui.connectionsList, ui.cfg)
 				}

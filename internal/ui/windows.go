@@ -364,7 +364,8 @@ func restorableWindows(saved []savedWindow, chats []*conversation) []savedWindow
 }
 
 // adoptModels lists in ui's model picker the models another window loaded,
-// with ui's own model selected.
+// with ui's own model selected: its server's, or its chat's even when it is
+// not listed, stays as it is.
 func (ui *desktopUI) adoptModels(from *desktopUI) {
 	if ui.model == nil || from.model == nil {
 		return
@@ -377,20 +378,22 @@ func (ui *desktopUI) adoptModels(from *desktopUI) {
 		return
 	}
 	ui.model.Enable()
+	if ui.server != nil { // the server names its model (remote_desktop.go)
+		ui.send.Enable()
+		return
+	}
 	if len(ui.model.Options) == 0 {
 		ui.model.placeholder = "No model available"
 		ui.model.refresh()
 		ui.send.Disable() // as in the main window: nothing to send to
 		return
 	}
-	selected := ui.model.Options[0]
+	selected := ""
 	for _, label := range ui.model.Options {
 		if choice := ui.choices[label]; choice.Connection.ID == ui.cfg.ConnectionID && choice.ID == ui.cfg.Model {
 			selected = label
 			break
 		}
 	}
-	ui.model.SetSelected(selected)
-	ui.send.Enable()
-	ui.refreshContextUsage()
+	ui.selectListed(selected, ui.cfg)
 }

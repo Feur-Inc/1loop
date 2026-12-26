@@ -15,6 +15,15 @@ import (
 
 const chatLoadThreshold = 200
 
+// How long the loading works at each turn of the window's loop. With the
+// texts read ahead (chat_warm.go), the slice and the frame painted after it
+// fit in the 16.7 ms between two frames of a 60 Hz screen: the waiting ring
+// turns evenly. Without a core to read them, the interface does it all.
+const (
+	chatLoadSlice      = 7 * time.Millisecond
+	chatLoadSliceAlone = 16 * time.Millisecond
+)
+
 // Widget creation stays on Fyne's UI thread, but yields between batches so
 // the waiting ring and navigation remain responsive during large imports.
 type conversationLoad struct {
@@ -28,10 +37,11 @@ type conversationLoad struct {
 	checked   int
 	measured  int
 	copies    bool
+	warm      *chatWarm // the texts read and measured beside the interface
 }
 
 func (ui *desktopUI) beginChatLoad(chat *conversation) {
-	ui.loadingChat = &conversationLoad{chat: chat, started: time.Now(), first: true}
+	ui.loadingChat = &conversationLoad{chat: chat, started: time.Now(), first: true, warm: warmChat(chat.Items, ui.transcriptWidth())}
 	ui.transcript.Hide()
 	ui.welcome.Hide()
 	// Show an empty scroll first, avoiding a recursive refresh of every
@@ -44,6 +54,9 @@ func (ui *desktopUI) beginChatLoad(chat *conversation) {
 }
 
 func (ui *desktopUI) cancelChatLoad() {
+	if ui.loadingChat != nil {
+		ui.loadingChat.warm.stop()
+	}
 	ui.loadingChat = nil
 	if ui.chatWait != nil {
 		ui.chatWait.setState("brand")
@@ -66,7 +79,7 @@ func (ui *desktopUI) advanceChatLoad() {
 		load.first = false
 		return // let the waiting state paint before starting the work
 	}
-	width := fyne.Min(760, fyne.Max(0, ui.chatViewport.Size().Width-48))
+	width := ui.transcriptWidth()
 	if width <= 0 {
 		return
 	}
@@ -75,7 +88,11 @@ func (ui *desktopUI) advanceChatLoad() {
 	}
 	// A single message can exceed this soft budget; never move Fyne
 	// widget operations to a worker goroutine to hide that cost.
-	deadline := time.Now().Add(16 * time.Millisecond)
+	slice := chatLoadSlice
+	if load.warm == nil {
+		slice = chatLoadSliceAlone
+	}
+	deadline := time.Now().Add(slice)
 	ui.building = true
 	defer func() { ui.building = false }()
 	for time.Now().Before(deadline) && ui.loadingChat == load {
@@ -84,6 +101,10 @@ func (ui *desktopUI) advanceChatLoad() {
 			return
 		}
 		switch {
+		case load.measured < len(ui.transcript.Objects):
+			// Each row as soon as it is made: its words are let go before
+			// the next one's come, instead of keeping the whole chat's.
+			ui.measureLoading(load)
 		case len(load.items) < len(load.chat.Items):
 			index := len(load.items)
 			position := len(ui.transcript.Objects)
@@ -91,22 +112,18 @@ func (ui *desktopUI) advanceChatLoad() {
 			if position == len(ui.transcript.Objects) {
 				position = -1
 			}
+			if copyRow, ok := ui.copyRows[index]; ok && endsAnswer(load.chat, index) {
+				copyRow.Show() // as syncCopies will have it: its height counts
+			}
 			load.positions = append(load.positions, position)
 			load.items = append(load.items, snapshotChatItem(load.chat.Items[index]))
 			load.states = append(load.states, runState(load.chat, index))
 			load.copies = false
 		case !load.copies:
-			// Set copy-control visibility before measuring the rows, so the
-			// final layout does not invalidate hundreds of cached heights.
+			// The Copy buttons were set as the rows came. A row whose button
+			// changed since (a turn ran, or ended) is measured again below.
 			ui.syncCopies()
 			load.copies = true
-		case load.measured < len(ui.transcript.Objects):
-			// Measured out of sight: its height, without drawing objects
-			// that only the rows shown at the end would use.
-			view := ui.transcript.Objects[load.measured]
-			view.Hide()
-			ui.items.measure(view, load.width)
-			load.measured++
 		case load.checked < len(load.items):
 			index := load.checked
 			item := load.chat.Items[index]
@@ -138,6 +155,36 @@ func (ui *desktopUI) advanceChatLoad() {
 			return
 		}
 	}
+}
+
+// measureLoading measures the next row out of sight: its height, without
+// drawing objects that only the rows shown at the end would use.
+func (ui *desktopUI) measureLoading(load *conversationLoad) {
+	view := ui.transcript.Objects[load.measured]
+	view.Hide()
+	ui.items.measure(view, load.width)
+	load.measured++
+}
+
+// read is chat.Items[index]'s answer as read ahead, if it was.
+func (load *conversationLoad) read(index int) *readMarkdown {
+	if load == nil {
+		return nil
+	}
+	return load.warm.take(index)
+}
+
+// sizes is what text, chat.Items[index]'s, measures, if found ahead.
+func (load *conversationLoad) sizes(index int, text string) []flowSize {
+	if read := load.read(index); read != nil && read.text == text {
+		return read.sizes
+	}
+	return nil
+}
+
+// transcriptWidth is the width the open chat's rows have.
+func (ui *desktopUI) transcriptWidth() float32 {
+	return fyne.Min(760, fyne.Max(0, ui.chatViewport.Size().Width-48))
 }
 
 // sameItem tells whether two chat items are the same, as reflect.DeepEqual

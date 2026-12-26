@@ -57,6 +57,46 @@ func init() {
 			loadMap()
 		}
 	}
+	driver.TextMeasurer = textMeasurer
+}
+
+// ownFace is a Fontmap of one face: the one a dynamicFontMap answers with
+// for every rune its first font has.
+type ownFace struct{ face *font.Face }
+
+func (own ownFace) ResolveFace(rune) *font.Face { return own.face }
+
+// covers says whether the text is drawn with this face alone. Which font
+// draws another rune depends on the runes met before (dynamicFontMap): only
+// the interface's goroutine can tell.
+func (own ownFace) covers(text string) bool {
+	if _, ok := own.face.NominalGlyph(' '); !ok {
+		return false
+	}
+	for _, r := range text {
+		if _, ok := own.face.NominalGlyph(r); !ok || picture(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// textMeasurer is driver.TextMeasurer (1loop).
+func textMeasurer(fonts map[fyne.TextStyle]fyne.Resource) driver.TextMeasure {
+	faces := make(map[fyne.TextStyle]ownFace, len(fonts))
+	for style, source := range fonts {
+		if face := loadMeasureFont(source); face != nil {
+			faces[style] = ownFace{face}
+		}
+	}
+	return func(text string, size float32, style fyne.TextStyle) (fyne.Size, float32, bool) {
+		own, ok := faces[style]
+		if !ok || !own.covers(text) {
+			return fyne.Size{}, 0, false
+		}
+		rendered, baseline := MeasureString(own, text, size, style)
+		return rendered, baseline, true
+	}
 }
 
 func lookupLangFont(family string, aspect font.Aspect) *font.Face {

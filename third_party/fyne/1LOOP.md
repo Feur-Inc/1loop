@@ -187,6 +187,18 @@ shows every change.
   (#475): the system's font index can be read on any goroutine ahead of
   the first text measured, which waited for it on the UI thread
   (~100 ms on the test VM).
+- `driver/frametimes.go` (`TextMeasurer`), `internal/painter/font.go`:
+  measures texts on another goroutine than the interface's, with faces of
+  its own, for the texts the style's own font covers. Which fallback font
+  draws another rune depends on the texts met before, so those are left to
+  the interface. 1loop measures a long chat's messages on the other cores
+  while it opens. `internal/painter/font_measurer_test.go` checks it.
+- `container/theme.go` (`NewUndrawnThemeOverride`), `internal/cache/theme.go`
+  (`OverrideUndrawnTheme`): a theme override for content just made, whose
+  renderers are made under the theme: it is neither refreshed once more
+  (which laid it out) nor a reason to drop the themed icons of the whole
+  window. Each code block of a chat did both.
+  `container/theme_1loop_test.go` checks it.
 - `internal/driver/glfw/driver_desktop.go` (runSystray, #475): a tray set
   once the app runs is started at once; before, only `runGL` started it,
   so 1loop had to make the tray (its hidden window and GL context,

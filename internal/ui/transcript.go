@@ -375,13 +375,13 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 	}
 	switch item.Kind {
 	case "assistant":
-		view := newMarkdownView(item.Text)
+		view := newReadMarkdownView(item.Text, ui.loadingChat.read(index))
 		copyRow := ui.responseControls(chat, index)
 		copyRow.Hide() // see syncCopies
 		ui.views[index] = view
 		ui.copyRows[index] = copyRow
 		view.layer = newSelectLayer(ui, view.box)
-		row := container.NewVBox(container.NewStack(view.box, view.layer), copyRow)
+		row := unplaced(layout.NewVBoxLayout(), unplaced(layout.NewStackLayout(), view.box, view.layer), copyRow)
 		ui.items.own(view.box, row)
 		ui.items.own(copyRow, row)
 		ui.place(row)
@@ -392,9 +392,9 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		}
 		view := &userImageView{pictures: newPictureStrip(4)} // 4 inside the bubble's round corners
 		ui.setUserImages(view, item.Images)
-		content := container.NewVBox(view.pictures)
+		content := unplaced(layout.NewVBoxLayout(), view.pictures)
 		if chips := fileChips(item.Files); chips != nil {
-			content.Add(chips)
+			content.Objects = append(content.Objects, chips)
 		}
 		var text *flowText
 		if item.Text != "" {
@@ -402,14 +402,15 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 			// break it tried: a chat full of messages took seconds to open.
 			text = newFlowText(plainSpans(item.Text), theme.TextSize(), colText)
 			text.tail, text.tight = "", true
-			content.Add(padded(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
-				container.NewStack(text, newSelectLayer(ui, text))))
+			text.sizes = ui.loadingChat.sizes(index, item.Text)
+			content.Objects = append(content.Objects, unplacedPad(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
+				unplaced(layout.NewStackLayout(), text, newSelectLayer(ui, text))))
 		}
-		bubble := container.New(&bubbleLayout{text: text, pictures: view.pictures, picChrom: 2 * 2, chrom: 2*theme.InnerPadding() + 4},
-			surface(content, colRaised, nil, 14, 2))
-		copyRow := container.NewHBox(layout.NewSpacer(), copyChip(func() string { return item.Text }),
+		bubble := unplaced(&bubbleLayout{text: text, pictures: view.pictures, picChrom: 2 * 2, chrom: 2*theme.InnerPadding() + 4},
+			unplacedSurface(content, colRaised, nil, 14, 2))
+		copyRow := unplaced(layout.NewHBoxLayout(), layout.NewSpacer(), copyChip(func() string { return item.Text }),
 			newRow("Edit", iconPencil, styleChip, func() { ui.editMessage(chat, index) }), ui.versionControls(chat, item.ID))
-		view.box = container.New(layout.NewCustomPaddedVBoxLayout(2), bubble, copyRow)
+		view.box = unplaced(layout.NewCustomPaddedVBoxLayout(2), bubble, copyRow)
 		if wrap, ok := answeredWrapUp(chat.Items, index); ok { // the question this message answers
 			view.box = container.NewVBox(padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, nil, item.Text)), view.box)
 		}
@@ -1228,6 +1229,20 @@ func (ui *desktopUI) syncCopies() {
 			seenAssistant = true
 		}
 	}
+}
+
+// endsAnswer tells whether the row of chat.Items[index], an answer's text,
+// shows the turn's Copy button, as syncCopies has it.
+func endsAnswer(chat *conversation, index int) bool {
+	for _, item := range chat.Items[index+1:] {
+		switch item.Kind {
+		case "user":
+			return true
+		case "assistant":
+			return false
+		}
+	}
+	return chat.run == nil
 }
 
 // answerText is the whole answer of the turn ending at index: every text

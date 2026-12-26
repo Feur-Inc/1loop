@@ -24,14 +24,19 @@ type overrideScope struct {
 //
 // Since: 2.5
 func OverrideTheme(o fyne.CanvasObject, th fyne.Theme) {
-	id := overrideCount.Add(1)
-	s := &overrideScope{th: th, cacheID: strconv.Itoa(int(id))}
 	// 1loop: the caches were reset once per widget under the override, at
 	// each of its refreshes (thousands for the transcript), the measured
 	// text sizes too. Those are keyed by font and size, not by theme; the
 	// themed icons are dropped, once.
 	ResetThemeColourCaches()
-	overrideTheme(o, s)
+	OverrideUndrawnTheme(o, th)
+}
+
+// OverrideUndrawnTheme is OverrideTheme for an object never drawn (1loop):
+// no cache holds anything of it yet, so none is reset.
+func OverrideUndrawnTheme(o fyne.CanvasObject, th fyne.Theme) {
+	id := overrideCount.Add(1)
+	overrideTheme(o, &overrideScope{th: th, cacheID: strconv.Itoa(int(id))})
 }
 
 func OverrideThemeMatchingScope(o, parent fyne.CanvasObject) bool {

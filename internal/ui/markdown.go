@@ -32,6 +32,7 @@ type markdownView struct {
 	objs   []fyne.CanvasObject
 	codes  map[int]*codeView // live fenced/indented code blocks, grown in place while streaming
 	media  *mdMedia          // draws its images and videos; nil: they are links
+	read   *readMarkdown     // its first text, read beside the interface; nil: read here
 }
 
 type codeView struct {
@@ -50,9 +51,33 @@ type mdBlock struct {
 }
 
 func newMarkdownView(text string) *markdownView {
-	view := &markdownView{box: container.New(layout.NewCustomPaddedVBoxLayout(12))}
+	return newReadMarkdownView(text, nil)
+}
+
+// newReadMarkdownView is newMarkdownView for a text already read, when it
+// is (chat_warm.go).
+func newReadMarkdownView(text string, read *readMarkdown) *markdownView {
+	view := &markdownView{box: container.New(layout.NewCustomPaddedVBoxLayout(12)), read: read}
 	view.ParseMarkdown(text)
+	view.read = nil
 	return view
+}
+
+// readMarkdown is a text and its blocks, as splitMarkdownAt gives them.
+type readMarkdown struct {
+	text   string // hideOpenTag's
+	source []byte
+	nodes  []ast.Node
+	blocks []mdBlock
+	starts []int
+	sizes  []flowSize // a plain text's (no nodes): a message of the user's
+}
+
+func readMarkdownText(text string) *readMarkdown {
+	text = hideOpenTag(text)
+	read := &readMarkdown{text: text, source: []byte(text)}
+	read.nodes, read.blocks, read.starts = splitMarkdownAt(read.source)
+	return read
 }
 
 // newMarkdownMediaView renders text that GitHub would show with its images
@@ -77,8 +102,16 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 			base, keep = at, n-2
 		}
 	}
-	source := []byte(text[base:])
-	nodes, fresh, starts := splitMarkdownAt(source)
+	var source []byte
+	var nodes []ast.Node
+	var fresh []mdBlock
+	var starts []int
+	if read := view.read; read != nil && base == 0 && read.text == text {
+		source, nodes, fresh, starts = read.source, read.nodes, read.blocks, read.starts
+	} else {
+		source = []byte(text[base:])
+		nodes, fresh, starts = splitMarkdownAt(source)
+	}
 	blocks := append(view.blocks[:keep:keep], fresh...)
 	for i := range starts {
 		starts[i] += base
@@ -112,6 +145,7 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 		}
 		if lang, codeText, ok := nodeCode(nodes[i-keep], source); ok {
 			cv := newMarkdownCode(lang, codeText)
+			_, cv.code.sizes = readSpans(nodes[i-keep], nil)
 			if view.codes == nil {
 				view.codes = map[int]*codeView{}
 			}
@@ -138,7 +172,9 @@ func (view *markdownView) ParseMarkdown(text string) bool {
 		// New widgets are drawn on their own once placed: lay the box out,
 		// without the recursive refresh of Container.Refresh.
 		view.box.Objects = objs
-		view.box.Layout.Layout(objs, view.box.Size())
+		if view.box.Size().Width > 0 { // else it is laid out when it gets its size
+			view.box.Layout.Layout(objs, view.box.Size())
+		}
 		// A new block's text gives its height at a provisional width before
 		// it is laid out (flowRenderer.MinSize), and another once it flows
 		// at its own: lay out again while a block keeps the first. Otherwise
@@ -279,14 +315,14 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 	size := theme.TextSize()
 	switch node := node.(type) {
 	case *ast.Heading:
-		heading := newFlowText(inlineSpans(node, source), headingSizes[min(max(node.Level, 1), 6)-1], ink)
+		heading := newReadFlow(node, source, headingSizes[min(max(node.Level, 1), 6)-1], ink)
 		heading.bold = true
-		return padded(6, 0, 0, 0, heading)
+		return unplacedPad(6, 0, 0, 0, heading)
 	case *ast.Paragraph, *ast.TextBlock:
 		if media != nil {
 			return media.paragraph(inlineSpans(node, source), size, ink)
 		}
-		return newFlowText(inlineSpans(node, source), size, ink)
+		return newReadFlow(node, source, size, ink)
 	case *ast.HTMLBlock:
 		var raw strings.Builder
 		for i := 0; i < node.Lines().Len(); i++ {
@@ -300,12 +336,13 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 	case *ast.ThematicBreak:
 		rule := canvas.NewRectangle(colBorder)
 		rule.SetMinSize(fyne.NewSize(0, 1))
-		return padded(4, 4, 0, 0, rule)
+		return unplacedPad(4, 4, 0, 0, rule)
 	case *ast.Blockquote:
 		bar := canvas.NewRectangle(colBorder)
 		bar.SetMinSize(fyne.NewSize(3, 0))
 		bar.CornerRadius = 1.5
-		return container.NewBorder(nil, nil, bar, nil, padded(1, 1, 12, 0, renderChildren(node, source, colMuted, media)))
+		quoted := unplacedPad(1, 1, 12, 0, renderChildren(node, source, colMuted, media))
+		return unplaced(layout.NewBorderLayout(nil, nil, bar, nil), quoted, bar)
 	case *ast.List:
 		var last *flowText
 		list := renderList(node, source, 0, ink, &last, media)
@@ -325,7 +362,7 @@ func renderNode(node ast.Node, source []byte, ink color.Color, media *mdMedia) f
 		}
 		formula := newFlowText([]span{{math: node.formula(), text: node.formula()}}, size, colText)
 		formula.center = true
-		return padded(4, 4, 0, 0, formula)
+		return unplacedPad(4, 4, 0, 0, formula)
 	}
 	return renderChildren(node, source, ink, media)
 }
@@ -339,7 +376,7 @@ func renderChildren(node ast.Node, source []byte, ink color.Color, media *mdMedi
 	if len(out) == 1 {
 		return out[0]
 	}
-	return container.New(layout.NewCustomPaddedVBoxLayout(12), out...)
+	return unplaced(layout.NewCustomPaddedVBoxLayout(12), out...)
 }
 
 // renderList lays a list out: bullets or numbers in a margin, items that
@@ -348,25 +385,17 @@ func renderChildren(node ast.Node, source []byte, ink color.Color, media *mdMedi
 // in copied text.
 func renderList(list *ast.List, source []byte, level int, ink color.Color, last **flowText, media *mdMedia) fyne.CanvasObject {
 	size := theme.TextSize()
-	box := container.New(layout.NewCustomPaddedVBoxLayout(6))
+	box := unplaced(layout.NewCustomPaddedVBoxLayout(6))
+	add := func(part fyne.CanvasObject) { box.Objects = append(box.Objects, part) } // not Add, which lays them all out each time
 	indent := float32(level) * 20
 	number := list.Start
 	for item := list.FirstChild(); item != nil; item = item.NextSibling() {
-		marker := [...]string{"•", "◦", "▪"}[min(level, 2)]
-		if list.IsOrdered() {
-			marker = strconv.Itoa(number) + "."
-			number++
-		}
 		child := item.FirstChild()
+		marker := listMarker(list, child, level, number)
+		number++
 		switch child.(type) {
 		case *ast.Paragraph, *ast.TextBlock:
-			if box, ok := child.FirstChild().(*east.TaskCheckBox); ok {
-				marker = "☐"
-				if box.IsChecked {
-					marker = "☑"
-				}
-			}
-			spans := inlineSpans(child, source)
+			spans, sizes := readSpans(child, source)
 			var pictures fyne.CanvasObject // an item's images and videos, under its text (markdown_media.go)
 			if media != nil && hasMedia(spans) {
 				var text, shown []span
@@ -377,32 +406,56 @@ func renderList(list *ast.List, source []byte, level int, ink color.Color, last 
 						shown = append(shown, s)
 					}
 				}
+				sizes = nil
 				spans, pictures = text, media.paragraph(shown, size, ink)
 			}
 			if len(spans) > 0 { // a bullet whose text is not written yet waits
 				entry := newFlowText(spans, size, ink)
-				entry.marker, entry.hang, entry.tail = marker, 24, "\n"
-				if w, _, _ := measureText(marker, size, fyne.TextStyle{}); w+10 > entry.hang {
-					entry.hang = w + 10 // a long number
-				}
-				box.Add(padded(0, 0, indent, 0, entry))
+				entry.sizes = sizes
+				entry.marker, entry.tail = marker, "\n"
+				entry.hang = markerRoom(marker, size, measureText)
+				add(unplacedPad(0, 0, indent, 0, entry))
 				*last = entry
 			}
 			if pictures != nil {
-				box.Add(padded(0, 0, indent+24, 0, pictures))
+				add(unplacedPad(0, 0, indent+24, 0, pictures))
 			}
 			child = child.NextSibling()
 		}
 		for ; child != nil; child = child.NextSibling() {
 			if sublist, ok := child.(*ast.List); ok {
-				box.Add(renderList(sublist, source, level+1, ink, last, media))
+				add(renderList(sublist, source, level+1, ink, last, media))
 				continue
 			}
-			box.Add(padded(0, 0, indent+24, 0, renderNode(child, source, ink, media)))
+			add(unplacedPad(0, 0, indent+24, 0, renderNode(child, source, ink, media)))
 			*last = nil
 		}
 	}
 	return box
+}
+
+// listMarker is what a list's item is marked with: its bullet, its number
+// or, for a task (first holds its box), whether it is done.
+func listMarker(list *ast.List, first ast.Node, level, number int) string {
+	switch first.(type) {
+	case *ast.Paragraph, *ast.TextBlock:
+		if box, ok := first.FirstChild().(*east.TaskCheckBox); ok {
+			if box.IsChecked {
+				return "☑"
+			}
+			return "☐"
+		}
+	}
+	if list.IsOrdered() {
+		return strconv.Itoa(number) + "."
+	}
+	return [...]string{"•", "◦", "▪"}[min(level, 2)]
+}
+
+// markerRoom is the margin a marker needs: more for a long number.
+func markerRoom(marker string, size float32, measure textSizer) float32 {
+	width, _, _ := measure(marker, size, fyne.TextStyle{})
+	return fyne.Max(24, width+10)
 }
 
 // codeBlockText is a code block's text.
@@ -462,15 +515,17 @@ func newMarkdownCode(lang, text string) *codeView {
 		copyButton.SetText("Copied")
 		time.AfterFunc(1400*time.Millisecond, func() { fyne.Do(func() { copyButton.SetText("Copy") }) })
 	})
-	header := container.NewBorder(nil, nil, padded(0, 0, 10, 0, textLine(label, 12, colMuted)), copyButton)
+	name := unplacedPad(0, 0, 10, 0, textLine(label, 12, colMuted))
+	header := unplaced(layout.NewBorderLayout(nil, nil, name, copyButton), name, copyButton)
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
 	// The block's own bars are hidden: codeBar under the text is the one bar.
-	hidden := container.NewThemeOverride(scroll, chatScrollTheme{flatScrollTheme{loopTheme{theme.DefaultTheme()}}})
-	frame := container.New(&codeFrame{scroll: scroll}, hidden)
-	body := container.NewBorder(container.NewVBox(padded(2, 2, 0, 2, header), rule), nil, nil, nil,
-		padded(10, 12, 12, 12, container.NewBorder(nil, bar, nil, upright, frame)))
-	cv.box = surface(body, colCode, colBorderSoft, 10, 0)
+	hidden := container.NewUndrawnThemeOverride(scroll, chatScrollTheme{flatScrollTheme{loopTheme{theme.DefaultTheme()}}})
+	frame := unplaced(&codeFrame{scroll: scroll}, hidden)
+	top := unplaced(layout.NewVBoxLayout(), unplacedPad(2, 2, 0, 2, header), rule)
+	inside := unplaced(layout.NewBorderLayout(nil, bar, nil, upright), frame, bar, upright)
+	body := unplaced(layout.NewBorderLayout(top, nil, nil, nil), unplacedPad(10, 12, 12, 12, inside), top)
+	cv.box = unplacedSurface(body, colCode, colBorderSoft, 10, 0)
 	return cv
 }
 

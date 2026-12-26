@@ -35,6 +35,7 @@ type sideChat struct {
 	folder   string // its project, or a worktree of it
 	scratch  bool   // in a folder 1loop made for it: listed under No folder
 	running  bool
+	waiting  bool   // its run waits on the user: an approval or a question
 	queued   bool   // a subchat waiting in the server's memory queue (#649)
 	status   string // its last wrap-up's recap, first sentence
 	blocked  bool   // that wrap-up waits on the user
@@ -98,10 +99,15 @@ func (chat sideChat) workingHere() bool {
 	return chat.running || slices.ContainsFunc(chat.subchats, sideChat.workingHere)
 }
 
+// waitingHere says whether the chat or a subchat under it waits on the user.
+func (chat sideChat) waitingHere() bool {
+	return chat.waiting || slices.ContainsFunc(chat.subchats, sideChat.waitingHere)
+}
+
 // subchatState is a subchat's state as its dot in the sidebar shows it.
 func (chat sideChat) subchatState() string {
 	switch {
-	case chat.blocked && chat.running:
+	case chat.waiting || chat.blocked && chat.running:
 		return agent.SubchatWaiting
 	case chat.running:
 		return agent.SubchatWorking
@@ -205,6 +211,14 @@ func (ui *desktopUI) renderSidebar(groups []targetGroup) {
 		ui.addTargetGroup(group, func(rowKey string) bool { return !ui.isPinned(rowKey) })
 	}
 	ui.sideRows, ui.sideRowsNext = ui.sideRowsNext, nil
+	var waiting []*tapRow
+	for _, kept := range ui.sideRows {
+		if kept.row != nil && kept.row.waiting {
+			waiting = append(waiting, kept.row)
+		}
+	}
+	ui.sideGlide.waiting.shown = ui.sidebarShown
+	ui.sideGlide.waiting.follow(waiting)
 	ui.sideGlide.end(ui.projectList)
 	if ui.sideLists != nil {
 		// The groups changed height: the column is laid out again, and its
@@ -216,6 +230,14 @@ func (ui *desktopUI) renderSidebar(groups []targetGroup) {
 			ui.sideLists.Refresh()
 		}
 	}
+}
+
+// sidebarShown says whether the sidebar is unfolded, with the chats in it.
+func (ui *desktopUI) sidebarShown() bool {
+	if ui.root != nil && (!ui.root.Visible() || !ui.root.Objects[0].Visible()) {
+		return false
+	}
+	return ui.sideApp == nil || ui.sideApp.Visible()
 }
 
 // refit lays out a scroll's content again and has the scroll take its new
@@ -309,6 +331,7 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 		}
 		if folded && groupRunning(chats.chats) {
 			header.working = true // a hidden chat is at work
+			header.waiting = slices.ContainsFunc(chats.chats, sideChat.waitingHere)
 		}
 		if p == "" {
 			ui.addSide("project:"+key, ui.reuseRow("project:"+key, header, nil, nil))
@@ -384,12 +407,12 @@ func (ui *desktopUI) reuseRow(key string, fresh *tapRow, wrap func(fyne.CanvasOb
 		changed := row.text != fresh.text || row.icon != fresh.icon || row.selected != fresh.selected ||
 			row.accent != fresh.accent || row.truncate != fresh.truncate || row.trailing != fresh.trailing ||
 			row.detail != fresh.detail || row.badge != fresh.badge || row.mark != fresh.mark || row.markText != fresh.markText ||
-			row.working != fresh.working ||
+			row.working != fresh.working || row.waiting != fresh.waiting ||
 			row.ink != fresh.ink || row.size != fresh.size || row.endInset != fresh.endInset ||
 			kept.inks != currentRowInks()
 		row.text, row.icon, row.selected, row.accent, row.truncate = fresh.text, fresh.icon, fresh.selected, fresh.accent, fresh.truncate
 		row.trailing, row.detail, row.badge, row.mark, row.markText = fresh.trailing, fresh.detail, fresh.badge, fresh.mark, fresh.markText
-		row.working = fresh.working
+		row.working, row.waiting = fresh.working, fresh.waiting
 		row.ink, row.size, row.endInset, row.tips = fresh.ink, fresh.size, fresh.endInset, fresh.tips
 		row.onTap, row.onMiddle = fresh.onTap, fresh.onMiddle
 		row.onDrag, row.onDrop = fresh.onDrag, fresh.onDrop
@@ -454,6 +477,7 @@ func (ui *desktopUI) addScratchGroup(chats []sideChat) {
 	header.selected = ui.cfg.InScratch() && ui.current == nil
 	if folded && groupRunning(chats) {
 		header.working = true
+		header.waiting = slices.ContainsFunc(chats, sideChat.waitingHere)
 	}
 	ui.addSide("project:"+scratchGroup, ui.reuseRow("project:"+scratchGroup, header, nil, func(anchor fyne.CanvasObject) *sheet {
 		return showMenu(ui.window, anchor, []menuAction{{label: "New chat with no folder", icon: iconPlus, run: ui.chooseNoFolder}})
@@ -513,7 +537,7 @@ func (ui *desktopUI) addChatRow(chat sideChat, project string, indent bool, sibl
 	if chat.folder != project && project != "" && !chat.scratch {
 		row.trailing = path.Base(ui.worktreeLabel(chat.folder)) // a worktree's chat: its branch's last part, short
 	}
-	row.working = chat.running
+	row.working, row.waiting = chat.running, chat.waiting
 	if !chat.running {
 		row.detail = chat.status
 		if chat.blocked {
@@ -593,6 +617,7 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 	if failed > 0 {
 		summary.badge = iconWarning
 	}
+	summary.waiting = !shown && slices.ContainsFunc(chat.subchats, sideChat.waitingHere)
 	ui.addSide("nested:"+chat.id, ui.reuseRow(fmt.Sprintf("nested:%s/%d", chat.id, trunk), summary, subchatPlace(1, trunk), nil))
 	if shown {
 		ui.addSubchatRows(chat.subchats, 1, trunkNone)
@@ -619,7 +644,7 @@ func (ui *desktopUI) addSubchatRows(subs []sideChat, depth int, trunk treeTrunk)
 		subRow.onMiddle = sub.window
 		subRow.size = 13
 		subRow.badge = subchatBadge(sub.subchatState())
-		subRow.working = sub.subchatState() == agent.SubchatWorking
+		subRow.working, subRow.waiting = sub.subchatState() == agent.SubchatWorking, sub.waiting
 		// Its own key for reuse, its guide's depth and line in it: a row
 		// moved in the tree is made again with the guide of its new place.
 		ui.addSide(chatKey(sub.target, sub.id), ui.reuseRow(fmt.Sprintf("sub:%s/%d/%d", chatKey(sub.target, sub.id), depth, own), subRow, subchatPlace(depth, own), func(anchor fyne.CanvasObject) *sheet {

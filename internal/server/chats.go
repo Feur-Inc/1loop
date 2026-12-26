@@ -29,7 +29,7 @@ func relationLocked(chat, other *serverChat) string {
 
 // chatInfoLocked is other as chat's chats tool lists it.
 func (server *headlessServer) chatInfoLocked(chat, other *serverChat) agent.ChatInfo {
-	waiting := other.run != nil && (other.run.approval != nil || other.run.question != nil)
+	waiting := other.run.waiting()
 	project := ""
 	if !other.Config.InScratch() {
 		folder := other.Config.Workspace

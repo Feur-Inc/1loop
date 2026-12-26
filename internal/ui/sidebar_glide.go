@@ -17,6 +17,7 @@ import (
 // from the row that had it to the one that has it now. Rows that leave
 // simply go: those below close the gap.
 type glideLayout struct {
+	waiting  waitingPulse                 // the outlines of the rows that wait on the user; the window's panes share it
 	keys     map[fyne.CanvasObject]string // the rows being shown, as they were added
 	added    map[string]bool              // the keys added since begin
 	places   map[string]glidePlace        // where each key's row was put last

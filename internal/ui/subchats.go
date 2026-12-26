@@ -46,7 +46,7 @@ func (ui *desktopUI) parentOf(chat *conversation) *conversation {
 
 func (ui *desktopUI) subchatInfo(chat *conversation) agent.SubchatInfo {
 	link := chat.Subchat
-	waiting := chat.run != nil && (chat.run.approvalID != "" || chat.run.questionID != "")
+	waiting := chat.waits()
 	used := agent.ContextUsed(chat.History)
 	if chat.run != nil && chat.run.turn != nil && chat.run.turn.usage > 0 {
 		used = chat.run.turn.usage

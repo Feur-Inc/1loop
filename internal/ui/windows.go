@@ -287,6 +287,9 @@ func (ui *desktopUI) releaseWindow() {
 		ui.panel.owner = nil
 		ui.panel.shutdown()
 	}
+	if ui.owner == nil && ui.sideGlide != nil {
+		ui.sideGlide.waiting.follow(nil)
+	}
 	if ui.server != nil {
 		// Close this pane/window's remoteDesktop unless another live pane still holds it.
 		shared := false

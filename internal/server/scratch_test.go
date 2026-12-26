@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -18,7 +20,7 @@ import (
 
 func TestNoFolderChat(t *testing.T) {
 	server, root, call := testServer(t)
-	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: "http://127.0.0.1:1", Workspace: root}
+	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: refusingModel(t), Workspace: root}
 	body, _ := json.Marshal(map[string]any{"text": "make me a page", "noFolder": true})
 	code, data := call("POST", "/api/send", bytes.NewReader(body))
 	if code != 200 {
@@ -74,6 +76,17 @@ func TestNoFolderChat(t *testing.T) {
 	}
 }
 
+// refusingModel is a model server that refuses every request: a run ends at
+// once, where one that nobody answers is tried again for 8 seconds.
+func refusingModel(t *testing.T) string {
+	t.Helper()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "refused", http.StatusUnauthorized)
+	}))
+	t.Cleanup(model.Close)
+	return model.URL
+}
+
 func waitIdle(t *testing.T, server *headlessServer, chat *serverChat) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -120,7 +133,7 @@ func TestServerMoveAddsTheProject(t *testing.T) {
 
 func TestRenameChat(t *testing.T) {
 	server, root, call := testServer(t)
-	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: "http://127.0.0.1:1", Workspace: root}
+	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: refusingModel(t), Workspace: root}
 	body, _ := json.Marshal(map[string]any{"text": "hello"})
 	if code, data := call("POST", "/api/send", bytes.NewReader(body)); code != 200 {
 		t.Fatalf("send: %d %s", code, data)

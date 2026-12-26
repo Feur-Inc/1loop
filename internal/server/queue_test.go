@@ -14,7 +14,7 @@ import (
 // unless the client asks to steer it in (#433).
 func TestSendWhileRunningQueuesUnlessSteered(t *testing.T) {
 	server, root, call := testServer(t)
-	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: "http://127.0.0.1:1", Workspace: root}
+	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: refusingModel(t), Workspace: root}
 	body, _ := json.Marshal(map[string]any{"text": "hello"})
 	if code, data := call("POST", "/api/send", bytes.NewReader(body)); code != 200 {
 		t.Fatalf("send: %d %s", code, data)
@@ -46,7 +46,7 @@ func TestSendWhileRunningQueuesUnlessSteered(t *testing.T) {
 
 func TestEditQueueEndpoint(t *testing.T) {
 	server, root, call := testServer(t)
-	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: "http://127.0.0.1:1", Workspace: root}
+	server.cfg = agent.Config{Provider: "compatible", ConnectionID: "c", Model: "m", BaseURL: refusingModel(t), Workspace: root}
 	body, _ := json.Marshal(map[string]any{"text": "hello"})
 	if code, data := call("POST", "/api/send", bytes.NewReader(body)); code != 200 {
 		t.Fatalf("send: %d %s", code, data)

@@ -60,6 +60,8 @@ while IFS= read -r line; do
   case "$line" in
   *'"initialize"'*)
     printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"1loop-init","response":{"models":[{"value":"default"}],"commands":[{"name":"usage","description":"Show plan usage\nmore","argumentHint":"","aliases":["cost"]},{"name":"review","argumentHint":"[pr]"}],"claude_code_version":"9.9.9","account":{"email":"someone@example.test","organization":"Org","subscriptionType":"Claude Max"}}}}' ;;
+  *'"get_context_usage"'*)
+    printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"1loop-context","response":{}}}' ;;
   *'"type":"user"'*)
 ` + script + `
     ;;

@@ -7,6 +7,7 @@ package ui
 import (
 	"image"
 	"math"
+	"sync"
 	"testing"
 )
 
@@ -28,18 +29,29 @@ func highest(img image.Image, px int) float64 {
 func TestLoopyFaceJumpsStayInside(t *testing.T) {
 	const px, head = 60, bigFaceHead
 	worst, which := 1.0, ""
+	var mu sync.Mutex
+	var states sync.WaitGroup
+	// Each state on its own processor: thousands of pictures are drawn.
 	for name, state := range faceStates {
-		face := &loopyFace{pose: restPose(), head: head}
-		for t := 0.0; t < state.period*2; t += 1.0 / 30 {
-			target := state.pose(math.Mod(t, state.period))
-			for i := 0; i < 4; i++ {
-				face.step(target, state, 1.0/120)
+		states.Add(1)
+		go func() {
+			defer states.Done()
+			face := &loopyFace{pose: restPose(), head: head}
+			for t := 0.0; t < state.period*2; t += 1.0 / 30 {
+				target := state.pose(math.Mod(t, state.period))
+				for i := 0; i < 4; i++ {
+					face.step(target, state, 1.0/120)
+				}
+				top := highest(drawLoopy(face.pose, px, false, head), px)
+				mu.Lock()
+				if top < worst {
+					worst, which = top, name
+				}
+				mu.Unlock()
 			}
-			if top := highest(drawLoopy(face.pose, px, false, head), px); top < worst {
-				worst, which = top, name
-			}
-		}
+		}()
 	}
+	states.Wait()
 	t.Logf("highest ink: %.3f of the face from the top, in %q", worst, which)
 	if worst < 0.01 {
 		t.Errorf("%q reaches the picture's top edge: it is cut", which)

@@ -37,12 +37,18 @@ func AskedQuestions(item ChatItem) (questions []AskedQuestion, ok bool) {
 		return nil, false
 	}
 	var args struct{ Questions []Question }
-	if json.Unmarshal([]byte(item.Args), &args) != nil || len(args.Questions) == 0 {
+	if json.Unmarshal([]byte(item.Args), &args) != nil {
+		return nil, false
+	}
+	output := ToolText(item)
+	if len(args.Questions) == 0 && item.Failed == "" { // it went on waiting for an earlier call's, which its answer repeats (askUser)
+		_ = json.Unmarshal([]byte(output), &args)
+	}
+	if len(args.Questions) == 0 {
 		return nil, false
 	}
 	answers := make([]string, len(args.Questions))
 	given := make([]bool, len(args.Questions))
-	output := ToolText(item)
 	if item.Failed == "" && output != "" {
 		if item.Tool == "AskUserQuestion" {
 			texts := make([]string, len(args.Questions))

@@ -11,7 +11,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"1loop/internal/core"
 )
@@ -59,47 +62,148 @@ func questionToolDefinition() map[string]any {
 	}}
 }
 
+// Antigravity fails any MCP call after 3 minutes, whatever limit it is given
+// (agy 1.6.4): questions left longer than that lost the user's answer. There
+// a call returns before that limit with the questions still open, and the
+// model calls again to go on waiting, up to questionWait in all. The other
+// harnesses set no limit: they wait until the user answers.
+const questionWait = 20 * time.Minute
+
+var agyQuestionCall = 165 * time.Second
+
+type questionHoldKey struct{}
+
+// questionHold is a run's questions left open between two calls.
+type questionHold struct {
+	mu   sync.Mutex
+	open *openQuestions
+}
+
+// openQuestions are questions on the user's screen.
+type openQuestions struct {
+	request QuestionRequest
+	answer  chan map[string]string
+	asked   time.Time
+	resumed bool // by a later call than the one that asked them
+}
+
+// holdQuestions lets a run's questions outlive the call that asked them; the
+// returned function closes the ones still open, at the end of the run.
+func (backend *App) holdQuestions(ctx context.Context) (context.Context, func()) {
+	hold := &questionHold{}
+	return context.WithValue(ctx, questionHoldKey{}, hold), func() { backend.closeQuestions(hold.swap(nil)) }
+}
+
+// swap leaves open in the hold and returns what was there.
+func (hold *questionHold) swap(open *openQuestions) *openQuestions {
+	hold.mu.Lock()
+	defer hold.mu.Unlock()
+	previous := hold.open
+	hold.open = open
+	return previous
+}
+
+func (backend *App) closeQuestions(open *openQuestions) {
+	if open != nil {
+		backend.mu.Lock()
+		delete(backend.answers, open.request.ID)
+		backend.mu.Unlock()
+	}
+}
+
+// Asking says whether these questions still wait for the user.
+func (backend *App) Asking(id string) bool {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	return backend.answers[id] != nil
+}
+
+// resumes says whether a call goes on waiting for open: it asks nothing, or
+// the same questions again.
+func (open *openQuestions) resumes(questions []Question) bool {
+	return len(questions) == 0 || slices.EqualFunc(questions, open.request.Questions, func(a, b Question) bool { return a.Question == b.Question })
+}
+
 // askUser shows the questions and waits for the answers.
 func (backend *App) askUser(ctx context.Context, arguments string, begin func(), emit emitter) (string, error) {
 	var args struct{ Questions []Question }
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
 		return "", err
 	}
-	if len(args.Questions) == 0 {
-		return "", fmt.Errorf("Ask at least one question")
-	}
-	for i, question := range args.Questions {
-		if strings.TrimSpace(question.Question) == "" {
-			return "", fmt.Errorf("Question %d is empty", i+1)
-		}
-		if len(question.Options) > 10 {
-			return "", fmt.Errorf("%q offers %d options: give at most 10", question.Question, len(question.Options))
-		}
-		if question.ID == "" {
-			args.Questions[i].ID = fmt.Sprintf("q%d", i+1)
+	hold, _ := ctx.Value(questionHoldKey{}).(*questionHold)
+	var open *openQuestions
+	if hold != nil {
+		if open = hold.swap(nil); open != nil && !open.resumes(args.Questions) {
+			backend.closeQuestions(open) // others take their place
+			open = nil
 		}
 	}
-	id := core.Identifier()
-	ch := make(chan map[string]string, 1)
-	backend.mu.Lock()
-	if backend.answers == nil {
-		backend.answers = map[string]chan map[string]string{}
+	if open != nil {
+		open.resumed = true
+		begin()
+		emit("activity", Activity{State: "question"}) // on screen since the first call
+	} else {
+		var err error
+		if open, err = backend.openQuestions(args.Questions); err != nil {
+			return "", err
+		}
+		begin()
+		emit("question", open.request)
 	}
-	backend.answers[id] = ch
-	backend.mu.Unlock()
-	defer func() { backend.mu.Lock(); delete(backend.answers, id); backend.mu.Unlock() }()
-	begin()
-	emit("question", QuestionRequest{ID: id, Questions: args.Questions})
+	var pause <-chan time.Time
+	if hold != nil {
+		timer := time.NewTimer(agyQuestionCall)
+		defer timer.Stop()
+		pause = timer.C
+	}
 	select {
-	case answers := <-ch:
+	case answers := <-open.answer:
+		backend.closeQuestions(open)
 		if answers == nil {
 			return "", fmt.Errorf("The user closed the questions without answering")
 		}
-		data, _ := json.Marshal(map[string]any{"answers": answers})
+		reply := map[string]any{"answers": answers}
+		if open.resumed { // this call's arguments no longer say what was asked
+			reply["questions"] = open.request.Questions
+		}
+		data, _ := json.Marshal(reply)
 		return string(data), nil
+	case <-pause:
+		backend.closeQuestions(hold.swap(open))
+		if time.Since(open.asked) >= questionWait {
+			return fmt.Sprintf("The user has not answered in %d minutes. Stop waiting: end your turn, and say in your answer what you need from them.", int(questionWait/time.Minute)), nil
+		}
+		return "The user has not answered yet; the questions are still on their screen. Call request_user_input again now with an empty list ({\"questions\": []}) to go on waiting. Do not guess the answer and do not ask again in other words.", nil
 	case <-ctx.Done():
+		backend.closeQuestions(open)
 		return "", ctx.Err()
 	}
+}
+
+// openQuestions checks the questions and registers them for Answer.
+func (backend *App) openQuestions(questions []Question) (*openQuestions, error) {
+	if len(questions) == 0 {
+		return nil, fmt.Errorf("Ask at least one question")
+	}
+	for i, question := range questions {
+		if strings.TrimSpace(question.Question) == "" {
+			return nil, fmt.Errorf("Question %d is empty", i+1)
+		}
+		if len(question.Options) > 10 {
+			return nil, fmt.Errorf("%q offers %d options: give at most 10", question.Question, len(question.Options))
+		}
+		if question.ID == "" {
+			questions[i].ID = fmt.Sprintf("q%d", i+1)
+		}
+	}
+	open := &openQuestions{request: QuestionRequest{ID: core.Identifier(), Questions: questions}, answer: make(chan map[string]string, 1), asked: time.Now()}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.answers == nil {
+		backend.answers = map[string]chan map[string]string{}
+	}
+	backend.answers[open.request.ID] = open.answer
+	return open, nil
 }
 
 // Answer gives the run the user's answers, by question id; nil when the user

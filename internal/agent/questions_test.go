@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // claudeAsk runs claudeAskUser and answers its questions as the user would:
@@ -63,4 +67,114 @@ func TestClaudeAskUserQuestion(t *testing.T) {
 	if closed["behavior"] != "deny" || closed["message"] == "" {
 		t.Fatalf("closed questions: %v", closed)
 	}
+}
+
+// askHeld runs askUser for a harness that stops long calls, and returns the
+// questions' ids it shows, one per "question" event.
+func askHeld(ctx context.Context, backend *App, arguments string, shown *[]string) (string, error) {
+	return backend.askUser(ctx, arguments, func() {}, func(event string, value any) {
+		if event == "question" {
+			*shown = append(*shown, value.(QuestionRequest).ID)
+		}
+	})
+}
+
+const colourQuestion = `{"questions":[{"id":"colour","header":"Colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]}]}`
+
+// Antigravity fails a call after 3 minutes: each call returns before, the
+// questions stay on screen, and an answer given 19 minutes later arrives.
+func TestQuestionsOutliveTheCallUnderAntigravity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &App{}
+		ctx, done := backend.holdQuestions(context.Background())
+		var shown []string
+		start := time.Now()
+		go func() {
+			time.Sleep(19 * time.Minute)
+			if !backend.Answer(shown[0], map[string]string{"colour": "Blue"}) {
+				t.Error("the questions no longer waited after 19 minutes")
+			}
+		}()
+		arguments, calls := colourQuestion, 0
+		for {
+			began := time.Now()
+			output, err := askHeld(ctx, backend, arguments, &shown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(began); took >= 3*time.Minute {
+				t.Fatalf("a call lasted %v: Antigravity fails it", took)
+			}
+			calls++
+			if questions, _ := AskedQuestions(ChatItem{Tool: "request_user_input", Args: arguments, Text: output}); strings.Contains(output, `"answers"`) {
+				if len(questions) != 1 || questions[0].Question != "Which colour?" || !slices.Equal(questions[0].Picked, []string{"Blue"}) {
+					t.Fatalf("read back as %+v from %s", questions, output)
+				}
+				break
+			}
+			if !strings.Contains(output, "has not answered yet") || !backend.Asking(shown[0]) {
+				t.Fatalf("call %d: %s", calls, output)
+			}
+			time.Sleep(3 * time.Second) // the model calls again
+			arguments = `{"questions":[]}`
+		}
+		if waited := time.Since(start); waited < 19*time.Minute || len(shown) != 1 || backend.Asking(shown[0]) {
+			t.Fatalf("answered after %v, shown %d times", waited, len(shown))
+		}
+		done()
+	})
+}
+
+// Past 20 minutes the model is told to stop waiting; an answer between two
+// calls is kept; other questions replace the open ones; the end of the run
+// closes them.
+func TestHeldQuestionsEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &App{}
+		ctx, done := backend.holdQuestions(context.Background())
+		var shown []string
+		start, output := time.Now(), ""
+		for arguments := colourQuestion; !strings.Contains(output, "end your turn"); arguments = `{"questions":[]}` {
+			output, _ = askHeld(ctx, backend, arguments, &shown)
+			if time.Since(start) > 25*time.Minute {
+				t.Fatalf("still waiting: %s", output)
+			}
+		}
+		if waited := time.Since(start); waited < 20*time.Minute {
+			t.Errorf("gave up after %v", waited)
+		}
+		if !backend.Answer(shown[0], map[string]string{"colour": "Red"}) {
+			t.Error("an answer between two calls was refused")
+		}
+		if output, _ = askHeld(ctx, backend, `{"questions":[]}`, &shown); !strings.Contains(output, "Red") {
+			t.Errorf("an answer between two calls was lost: %s", output)
+		}
+		askHeld(ctx, backend, colourQuestion, &shown)
+		askHeld(ctx, backend, strings.Replace(colourQuestion, "Which colour?", "Which size?", 1), &shown)
+		if len(shown) != 3 || backend.Asking(shown[1]) || !backend.Asking(shown[2]) {
+			t.Errorf("shown %d, the replaced questions open %v", len(shown), backend.Asking(shown[1]))
+		}
+		done()
+		if backend.Asking(shown[2]) {
+			t.Error("the questions outlive the run")
+		}
+		if _, err := askHeld(ctx, backend, `{"questions":[]}`, &shown); err == nil {
+			t.Error("nothing to wait for, and no error")
+		}
+	})
+}
+
+// The other harnesses wait for as long as the user needs, in one call.
+func TestQuestionsWaitWithoutLimitElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &App{}
+		var shown []string
+		go func() {
+			time.Sleep(3 * time.Hour)
+			backend.Answer(shown[0], map[string]string{"colour": "Red"})
+		}()
+		if output, err := askHeld(context.Background(), backend, colourQuestion, &shown); err != nil || output != `{"answers":{"colour":"Red"}}` {
+			t.Fatalf("%s, %v", output, err)
+		}
+	})
 }

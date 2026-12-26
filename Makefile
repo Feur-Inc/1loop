@@ -14,10 +14,17 @@ VERSION_FLAG  := -X 1loop/internal/update.Version=$(VERSION)
 # Release builds: no local paths and no debug symbols in the binaries.
 RELEASE_FLAGS := -trimpath -ldflags="-s -w $(VERSION_FLAG)"
 
-.PHONY: build run dev server web release clean linux-binaries tarball deb appimage flatpak nix
+.PHONY: build build-x11 build-wayland run dev server web release clean linux-binaries tarball deb appimage flatpak nix
 
+# Both at once: after a change, each compiles the interface again and links.
+# make -j1 build does one after the other, with less memory.
 build:
+	@$(MAKE) --no-print-directory $(if $(filter -j%,$(MAKEFLAGS)),,-j2) build-x11 build-wayland
+
+build-x11:
 	go build -ldflags="$(VERSION_FLAG)" -o $(BIN)/1loop ./cmd/1loop
+
+build-wayland:
 	CGO_CFLAGS="$(WAYLAND_CFLAGS)" go build -ldflags="$(VERSION_FLAG)" -tags wayland -o $(BIN)/1loop-wayland ./cmd/1loop
 
 run: build

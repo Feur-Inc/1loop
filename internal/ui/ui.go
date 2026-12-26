@@ -434,23 +434,23 @@ type tapRow struct {
 	fill      color.NRGBA
 	ink       color.NRGBA
 	hoverFill color.NRGBA
-	danger    bool          // destructive action: red ink or red fill
-	surface   bool          // opaque themed surface when floating (styleWindow)
-	onHover   func(bool)    // optional: reports pointer enter and leave
-	onMenu    func()        // optional: right click opens a context menu
-	onMiddle  func()        // optional: a middle click (a chat: in a new window)
-	iconPx    float32       // optional icon size (styleIcon), 0 = style default
-	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
-	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
-	working   bool          // the agent is at work in this chat, or in one folded under it: the row is outlined (styleNav)
-	waiting   bool          // that chat waits on the user: its outline fades in and out instead (waiting_glow.go)
-	glow      *waitingGlow  // that outline, once the row has waited
-	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
-	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
-	truncate  bool          // fills its column: truncates instead of forcing it wider
-	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
-	clipped   bool          // the text was cut short at the last layout
-	covered   bool          // its ⋯ is shown over the trailing text (withMore)
+	danger    bool              // destructive action: red ink or red fill
+	surface   bool              // opaque themed surface when floating (styleWindow)
+	onHover   func(bool)        // optional: reports pointer enter and leave
+	onMenu    func()            // optional: right click opens a context menu
+	onMiddle  func()            // optional: a middle click (a chat: in a new window)
+	iconPx    float32           // optional icon size (styleIcon), 0 = style default
+	padPx     float32           // optional padding around the icon (styleIcon), 0 = style default
+	badge     fyne.Resource     // optional mark on the far edge (styleMenu: the active choice)
+	working   bool              // the agent is at work in this chat, or in one folded under it: the row is outlined (styleNav)
+	waiting   bool              // that chat waits on the user: its outline fades in and out instead (waiting_outline.go)
+	outline   *canvas.Rectangle // the drawn row's background, whose stroke that is
+	mark      fyne.Resource     // optional small icon right after the text (a project's target, #359)
+	markText  string            // optional short muted text after the mark (a chat's count of subchats, #426)
+	truncate  bool              // fills its column: truncates instead of forcing it wider
+	tips      *tipLayer         // optional: shows the whole text while hovered, when it is cut short
+	clipped   bool              // the text was cut short at the last layout
+	covered   bool              // its ⋯ is shown over the trailing text (withMore)
 	hover     float32
 	alpha     float32 // whole-row opacity, used by menu fades
 	pill      bool    // selected, with the fill drawn by its list (glideLayout), which slides it from row to row
@@ -629,6 +629,7 @@ func (row *tapRow) CreateRenderer() fyne.WidgetRenderer {
 	markText := canvas.NewText("", colMuted)
 	markText.TextSize = 12
 	renderer := &tapRowRenderer{row: row, bg: bg, label: label, trailing: trailing, icon: icon, detail: detail, badge: badge, mark: mark, markText: markText}
+	row.outline = bg
 	renderer.Refresh()
 	return renderer
 }
@@ -650,7 +651,7 @@ type tapRowRenderer struct {
 	markText *canvas.Text // row.markText
 
 	objects []fyne.CanvasObject // Objects, kept while the row has the same parts
-	parts   [4]bool             // icon, badge, mark, glow: what objects was made with
+	parts   [3]bool             // icon, badge, mark: what objects was made with
 }
 
 // The mark after a row's text: its size, the gap before it, and the room
@@ -752,9 +753,6 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 		renderer.bg.CornerRadius = rounded(9)
 	default:
 		renderer.bg.CornerRadius = rounded(6)
-	}
-	if renderer.row.waiting && renderer.row.glow != nil {
-		renderer.row.glow.layout(renderer.bg.Position(), renderer.bg.Size(), renderer.bg.CornerRadius)
 	}
 	if renderer.row.style == styleIcon || renderer.row.style == styleWindow {
 		renderer.icon.Resize(fyne.NewSquareSize(iconSize))
@@ -918,8 +916,10 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 		case row.accent:
 			ink = mix(colTextSoft, colText, h)
 		}
-		if row.working && !row.waiting { // light enough to stay quiet, over any fill
-			stroke = withAlpha(colAmber, 0.45)
+		if row.waiting {
+			stroke = waitingInk(time.Now())
+		} else if row.working {
+			stroke = withAlpha(colAmber, workingOpacity)
 		}
 	case styleChip:
 		fill = mix(clear, colHover, h)
@@ -1077,13 +1077,7 @@ func (renderer *tapRowRenderer) Refresh() {
 	renderer.badge.Translucency = renderer.icon.Translucency
 	renderer.mark.Translucency = renderer.icon.Translucency
 	renderer.markText.Color = text(colMuted)
-	if row.waiting && row.glow == nil {
-		row.glow = newWaitingGlow(renderer.bg)
-	}
 	renderer.Layout(row.Size())
-	if row.waiting {
-		row.glow.setLevel(glowLevel(time.Now()))
-	}
 	renderer.bg.Refresh()
 	renderer.label.Refresh()
 	renderer.trailing.Refresh()
@@ -1094,15 +1088,11 @@ func (renderer *tapRowRenderer) Refresh() {
 // Objects are made again only when the row gains or loses a part: Fyne
 // asks for them at every walk of the window, several times a frame (#474).
 func (renderer *tapRowRenderer) Objects() []fyne.CanvasObject {
-	parts := [4]bool{renderer.row.icon != nil, renderer.row.badge != nil, renderer.row.mark != nil, renderer.row.waiting && renderer.row.glow != nil}
+	parts := [3]bool{renderer.row.icon != nil, renderer.row.badge != nil, renderer.row.mark != nil}
 	if renderer.objects != nil && parts == renderer.parts {
 		return renderer.objects
 	}
-	objects := []fyne.CanvasObject{renderer.bg}
-	if parts[3] { // over the fill, under the text
-		objects = append(objects, renderer.row.glow.image)
-	}
-	objects = append(objects, renderer.label, renderer.trailing, renderer.detail)
+	objects := []fyne.CanvasObject{renderer.bg, renderer.label, renderer.trailing, renderer.detail}
 	if parts[0] {
 		objects = append(objects, renderer.icon)
 	}

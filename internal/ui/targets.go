@@ -144,11 +144,12 @@ func (ui *desktopUI) setReach(target projectTarget, state reach, problem string)
 type targetGroup struct {
 	target    projectTarget
 	reach     targetReach
-	active    bool              // the window works on it now
-	projects  []string          // its projects; a worktree among them shows under its project
-	chats     []sideChat        // its chats
-	known     bool              // its chats are at hand: not those of a server that never answered
-	worktrees map[string]string // its worktrees: folder → project
+	active    bool                   // the window works on it now
+	projects  []string               // its projects; a worktree among them shows under its project
+	chats     []sideChat             // its chats
+	known     bool                   // its chats are at hand: not those of a server that never answered
+	worktrees map[string]string      // its worktrees: folder → project
+	folders   *remoteapi.ChatFolders // its projects' chat folders, nil when it keeps none (sidebar_folders.go)
 }
 
 // listed are the target's projects the sidebar lists: not its worktrees,
@@ -209,7 +210,7 @@ func (ui *desktopUI) sidebarGroups() []targetGroup {
 
 func (ui *desktopUI) localGroup() targetGroup {
 	group := targetGroup{target: localTarget, reach: targetReach{state: reachOnline}, known: true,
-		active: ui.server == nil && ui.cfg.MachineID == "", projects: ui.projects, worktrees: ui.worktrees}
+		active: ui.server == nil && ui.cfg.MachineID == "", projects: ui.projects, worktrees: ui.worktrees, folders: &ui.chatFolders}
 	for _, chat := range ui.chats {
 		if chat.Config.MachineID == "" {
 			group.chats = append(group.chats, ui.sideChatOf(chat))
@@ -223,7 +224,7 @@ func (ui *desktopUI) localGroup() targetGroup {
 func (ui *desktopUI) machineGroup(id string) targetGroup {
 	target := sshTarget(id)
 	group := targetGroup{target: target, reach: ui.reaches[target.key()], known: true,
-		active: ui.server == nil && ui.cfg.MachineID == id, projects: ui.machineProjects[id]}
+		active: ui.server == nil && ui.cfg.MachineID == id, projects: ui.machineProjects[id], folders: &ui.chatFolders}
 	for _, chat := range ui.chats {
 		if chat.Config.MachineID == id {
 			group.chats = append(group.chats, ui.sideChatOf(chat))
@@ -259,14 +260,14 @@ func (ui *desktopUI) serverGroup(address string) targetGroup {
 		active = true
 	}
 	if live := ui.serverInUse(address); live != nil && live.live.answered { // this pane's, or another's (#600)
-		listing = &serverListing{name: live.name, projects: live.projects, chats: live.chats, worktrees: live.worktrees}
+		listing = &serverListing{name: live.name, projects: live.projects, chats: live.chats, worktrees: live.worktrees, folders: live.folders}
 	} else if link := ui.linkTo(address); link != nil && link.answered { // until the window's own connection answers
 		listing = &link.listing
 	}
 	target := serverTarget(address)
 	group := targetGroup{target: target, reach: ui.reaches[target.key()], active: active, projects: ui.serverProjects[address]}
 	if listing != nil {
-		group.known, group.worktrees = true, listing.worktrees
+		group.known, group.worktrees, group.folders = true, listing.worktrees, listing.folders
 		group.chats = ui.serverSideChats(target, listing.chats)
 		if len(listing.projects) > 0 || group.reach.state == reachOnline {
 			group.projects = listing.projects
@@ -297,6 +298,7 @@ type serverListing struct {
 	projects  []string
 	chats     []remoteapi.Chat
 	worktrees map[string]string // folder → project
+	folders   *remoteapi.ChatFolders
 }
 
 // serverProjectList is a server's projects as the sidebar lists them: its

@@ -54,6 +54,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/png"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -561,7 +562,12 @@ func (ui *desktopUI) phoneSidebar() remoteapi.SidebarOrder {
 		project, ok := strings.CutPrefix(key, "project:")
 		return ok && !strings.Contains(project, "|")
 	}
-	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}}
+	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}, ChatFolders: ui.chatFolders.Clone()}
+	order.Folders = slices.DeleteFunc(order.Folders, func(folder remoteapi.ChatFolder) bool { return !own(folder.Project) })
+	maps.DeleteFunc(order.Filed, func(_, id string) bool {
+		return !slices.ContainsFunc(order.Folders, func(folder remoteapi.ChatFolder) bool { return folder.ID == id })
+	})
+	maps.DeleteFunc(order.Sorts, func(project, _ string) bool { return !own(project) })
 	for _, key := range ui.pinned {
 		if own(key) {
 			order.Pinned = append(order.Pinned, key)
@@ -587,11 +593,11 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 	var out remoteapi.SidebarOrder
 	server.onUI(func() {
 		ui := server.ui
-		order := remoteapi.SidebarOrder{Pinned: ui.pinned, Rank: ui.sideRank}
+		order := remoteapi.SidebarOrder{Pinned: ui.pinned, Rank: ui.sideRank, ChatFolders: ui.chatFolders}
 		if err = order.Apply(change, time.Now().UnixNano()); err != nil {
 			return
 		}
-		ui.pinned, ui.sideRank = order.Pinned, order.Rank
+		ui.pinned, ui.sideRank, ui.chatFolders = order.Pinned, order.Rank, order.ChatFolders
 		ui.save()
 		ui.renderChats()
 		server.chatsChanged()

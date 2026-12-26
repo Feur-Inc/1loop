@@ -266,7 +266,9 @@ type remoteDesktop struct {
 	mentionList      []agent.Mention
 	chats            []remoteapi.Chat
 	projects         []string
-	worktrees        map[string]string // the server's worktrees: folder → project
+	worktrees        map[string]string      // the server's worktrees: folder → project
+	folders          *remoteapi.ChatFolders // its projects' chat folders, nil from a server too old (sidebar_folders.go)
+	foldersChanged   bool                   // since the sidebar was last drawn from them (show)
 	meta             remoteapi.Meta
 	models           []remoteapi.Model
 	accounts         []remoteapi.Account
@@ -725,9 +727,10 @@ func (remote *remoteDesktop) show(name, workspace string, chats []remoteapi.Chat
 		remote.connected = status
 		remote.status.SetText(status)
 	}
-	if !first && slices.Equal(remote.chats, chats) && slices.Equal(remote.projects, projects) {
+	if !first && !remote.foldersChanged && slices.Equal(remote.chats, chats) && slices.Equal(remote.projects, projects) {
 		return
 	}
+	remote.foldersChanged = false
 	remote.limits.noteTurns(remote.chats, chats)
 	remote.chats, remote.projects = chats, projects
 	for _, chat := range chats {

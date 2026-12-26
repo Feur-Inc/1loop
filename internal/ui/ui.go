@@ -342,6 +342,8 @@ var (
 	iconTrash        = lineIcon("trash", `<path d="M3 4.5h10M6.5 4.5V3.2h3v1.3M4.5 4.5l.6 8.3h5.8l.6-8.3M7 7v3.6M9 7v3.6"/>`)
 	iconRename       = lineIcon("rename", `<path d="M9.8 3.4l2.8 2.8-6.8 6.8H3v-2.8z"/>`)
 	iconFolder       = lineIcon("folder", `<path d="M2.5 5c0-.8.6-1.5 1.4-1.5h2.7l1.3 1.4h4.2c.8 0 1.4.6 1.4 1.4v4.9c0 .8-.6 1.3-1.4 1.3H3.9c-.8 0-1.4-.5-1.4-1.3z"/>`)
+	iconFolderOpen   = lineIcon("folder-open", `<path d="M2.5 11.8V5c0-.8.6-1.5 1.4-1.5h2.7l1.3 1.4h3.7c.8 0 1.4.6 1.4 1.4v1M2.5 11.8l1.6-3.9c.2-.4.5-.6.9-.6h8.2c.6 0 1 .6.8 1.1l-1.4 3.4c-.2.5-.6.7-1.1.7H3.6c-.7 0-1.1-.2-1.1-.7z"/>`)
+	iconSort         = lineIcon("sort", `<path d="M2.5 4.5h11M2.5 8h7.5M2.5 11.5h4"/>`)
 	iconSend         = lineIcon("send", `<path d="M8 13.2V2.9M3.5 7.4 8 2.9l4.5 4.5" stroke-width="2"/>`)
 	iconStop         = fyne.NewStaticResource("1loop-stop.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.4" fill="currentColor"/></svg>`))
 	iconShield       = lineIcon("shield", `<path d="M8 2.2l4.6 1.8v3.5c0 3-2 5.1-4.6 6.3-2.6-1.2-4.6-3.3-4.6-6.3V4z"/>`)
@@ -444,6 +446,8 @@ type tapRow struct {
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
 	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
 	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
+	iconInk   color.NRGBA   // optional: the icon's own colour (a chat folder's), whatever the text's
+	place     rowPlace      // a sidebar row: where in the list it is, for reuseRow
 	truncate  bool          // fills its column: truncates instead of forcing it wider
 	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
 	clipped   bool          // the text was cut short at the last layout
@@ -1042,6 +1046,9 @@ func (renderer *tapRowRenderer) Refresh() {
 	iconInk := ink
 	if row.style == styleField || row.style == styleChip && !row.accent && row.iconAfter {
 		iconInk = colMuted
+	}
+	if row.iconInk != (color.NRGBA{}) {
+		iconInk = row.iconInk
 	}
 	if row.icon != nil && (renderer.source != row.icon || renderer.tint != iconInk) {
 		renderer.source, renderer.tint = row.icon, iconInk
@@ -1765,7 +1772,8 @@ type menuAction struct {
 	icon    fyne.Resource
 	checked bool // marks the active choice of a mode menu
 	danger  bool
-	group   string // actions sharing one form a group: the filter keeps the first with any of them
+	ink     color.NRGBA // optional: the icon's own colour
+	group   string      // actions sharing one form a group: the filter keeps the first with any of them
 	run     func()
 }
 
@@ -1801,6 +1809,7 @@ func showMenuOf(window fyne.Window, anchor fyne.CanvasObject, actions []menuActi
 		})
 		item.iconAfter = false
 		item.danger = action.danger
+		item.iconInk = action.ink
 		item.detail = action.detail
 		item.selected = action.checked
 		if action.checked {

@@ -162,11 +162,15 @@ func (remote *remoteDesktop) apply(event serverEvent) {
 			remote.want(wantChat)
 		}
 	case "chats":
-		var listed struct{ Chats []remoteapi.Chat }
+		var listed struct {
+			Chats   []remoteapi.Chat
+			Sidebar *remoteapi.SidebarOrder
+		}
 		if json.Unmarshal([]byte(event.data), &listed) != nil || listed.Chats == nil {
 			return
 		}
 		remote.markSeq("chats", event.seq)
+		remote.takeFolders(listed.Sidebar)
 		if !remote.live.answered {
 			// Kept for the first state, which may be older (a chat made
 			// while it was on its way): applyState keeps the newer (#600).
@@ -197,6 +201,13 @@ func (remote *remoteDesktop) apply(event serverEvent) {
 		remote.applySettings(settings)
 		remote.want(wantState) // the rest of the state may follow the settings
 	}
+}
+
+// takeFolders keeps the chat folders the server lists with its chats.
+func (remote *remoteDesktop) takeFolders(order *remoteapi.SidebarOrder) {
+	folders := foldersOf(order)
+	remote.foldersChanged = remote.foldersChanged || !sameFolders(remote.folders, folders)
+	remote.folders = folders
 }
 
 func (remote *remoteDesktop) markSeq(kind string, seq uint64) {
@@ -282,6 +293,7 @@ type remoteState struct {
 	Chats           []remoteapi.Chat
 	Projects        *[]string // nil from a server that lists them only at /api/projects
 	Worktrees       map[string]string
+	Sidebar         *remoteapi.SidebarOrder
 	Settings        serverSettingsState
 }
 
@@ -421,6 +433,7 @@ func (remote *remoteDesktop) applyState(state remoteState, read remoteChatRead, 
 	chats, projects := remote.chats, remote.live.listed
 	if remote.fresh("chats", seq) { // else a newer event's, even before the first state
 		chats = state.Chats
+		remote.takeFolders(state.Sidebar)
 	}
 	if remote.fresh("projects", seq) {
 		remote.worktrees, projects = state.Worktrees, *state.Projects

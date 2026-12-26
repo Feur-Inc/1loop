@@ -205,7 +205,7 @@ func (ui *desktopUI) search() {
 				row.badge = iconDot
 			}
 			add(row, func() {
-				delete(ui.foldedProjects, chat.group) // show where it is
+				ui.unfoldTo(chat) // show where it is
 				chat.open()
 				ui.renderChats()
 			})

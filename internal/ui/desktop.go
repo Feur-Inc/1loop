@@ -276,16 +276,18 @@ type desktopUI struct {
 	sideRows      map[string]*sideRow // the rows of the last rendering, by key, reused by the next (sidebar_groups.go)
 	sideRowsNext  map[string]*sideRow
 	sideLists     *fyne.Container
-	sideChats     []sideChat        // the chats listed, for search
-	sideOrder     []sideChat        // the same in the sidebar's order, for the previous and next chat
-	sideDrag      *sideDrag         // the sidebar row being dragged, nil when none (sidebar_drag.go)
-	sideMarker    *canvas.Rectangle // the line where a dragged sidebar row would land
-	sideColumn    fyne.CanvasObject // the sidebar, where a chat row dragged reorders rather than splits (split_drag.go)
-	drops         *dropView         // a split drag's preview over the window (split_drag.go)
-	mainFill      *canvas.Rectangle // the window colour behind the conversation, clear over a shader (#503)
-	titleBar      fyne.CanvasObject // the bar over the conversation: its title, and the window buttons with chrome
-	pictureLayer  *fyne.Container   // where pictures open, under titleBar (picture_viewer.go); nil without chrome
-	windowGlasses []*elementGlass   // blurred backgrounds owned by this window, removed when it closes
+	sideChats     []sideChat               // the chats listed, for search
+	sideOrder     []sideChat               // the same in the sidebar's order, for the previous and next chat
+	sideZones     map[string][]*folderZone // where each chat's row can be dropped in its project's folders, by key (sidebar_folders.go)
+	sideFolders   map[string]projectTarget // the folders listed, by row key, and the target of each
+	sideDrag      *sideDrag                // the sidebar row being dragged, nil when none (sidebar_drag.go)
+	sideMarker    *canvas.Rectangle        // the line where a dragged sidebar row would land
+	sideColumn    fyne.CanvasObject        // the sidebar, where a chat row dragged reorders rather than splits (split_drag.go)
+	drops         *dropView                // a split drag's preview over the window (split_drag.go)
+	mainFill      *canvas.Rectangle        // the window colour behind the conversation, clear over a shader (#503)
+	titleBar      fyne.CanvasObject        // the bar over the conversation: its title, and the window buttons with chrome
+	pictureLayer  *fyne.Container          // where pictures open, under titleBar (picture_viewer.go); nil without chrome
+	windowGlasses []*elementGlass          // blurred backgrounds owned by this window, removed when it closes
 	searchRow     *tapRow
 	find          *chatFind
 	subchatsShown map[string]bool           // chats whose many subchats the user unfolded (true) or folded (false), by ID
@@ -328,6 +330,7 @@ type desktopApp struct {
 	worktreeSort     string                         // how the sidebar and Repository order worktrees
 	theme            themeChoice                    // dark, light or the system's, and the accent
 	projectThemes    map[string]string              // project → its own theme setting (#464)
+	chatFolders      remoteapi.ChatFolders          // the chat folders of the projects kept here (sidebar_folders.go)
 	sideRank         map[string]int64               // when each project and chat was last used or moved (sidebar_order.go)
 	pinned           []string                       // the pinned projects and chats, in order (sidebar_order.go)
 	backdrop         *backdrop                      // a theme's shader behind the window (#464)
@@ -2515,6 +2518,9 @@ type savedState struct {
 	// Projects' default models for their new chats (#771), by target and
 	// folder (projectEnvKey); a server's projects keep theirs on the server.
 	ProjectModels map[string]remoteapi.ProjectModel `json:"projectModels,omitempty"`
+	// The chat folders of this computer's and the SSH machines' projects
+	// (sidebar_folders.go); a server keeps its own.
+	ChatFolders remoteapi.ChatFolders `json:"chatFolders,omitzero"`
 }
 
 // save writes the state shortly after the last change, so bursts of
@@ -2621,6 +2627,7 @@ func (ui *desktopUI) persist(wait bool) {
 		ui.pinned,
 		ui.keyedList(),
 		ui.projectModels,
+		ui.chatFolders,
 	})
 	for _, view := range ui.allPanes() {
 		if view.panel != nil {
@@ -2798,6 +2805,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	ui.theme = themeChoice{theme: state.Theme, accent: state.Accent}
 	ui.projectThemes = state.ProjectThemes
 	ui.sideRank, ui.pinned = state.SidebarRank, state.Pinned
+	ui.chatFolders = state.ChatFolders
 	if state.ShaderFPS != "" {
 		shaderFPS = state.ShaderFPS
 	}

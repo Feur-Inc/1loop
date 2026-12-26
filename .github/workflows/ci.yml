@@ -4,11 +4,17 @@ name: CI and releases
 # Windows, Android, Flatpak and Nix. On a push, semantic-release
 # (.releaserc.yaml, CONTRIBUTING.md) reads what was merged since the last
 # tag: after a feat or a fix, the builds carry the next version,
-# 0.4.0-alpha.3 on dev or 0.4.0-beta.1 on main, and once all five build jobs
+# 0.4.0-alpha.3 on dev or 0.4.0-beta.1 on main, and once all the build jobs
 # succeeded it tags it and publishes the prerelease with the signed
 # downloads, and the server image. Only the three newest alphas are kept;
 # betas and stable releases are untouched.
 # The commands are the same as for a manual build: see docs/BUILD.md.
+#
+# Speed: each job keeps its own Go build cache, since they compile for
+# different systems and flags. It is there for the dependencies, minutes of
+# work: the project itself compiles in seconds. So it is saved once a week
+# and when go.sum or Go changes, not on each push: GitHub keeps 10 GB for
+# the whole repository. Only pushes to dev and main save, pull requests read.
 
 on:
   push:
@@ -78,10 +84,26 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        id: go
         with:
           # Not go.mod's 1.25: its toolchain module has no wasm_exec.js, and
           # the page needs the one of the Go that built it.
           go-version: '1.27.x'
+          cache: false # below: its key never changes with the code
+
+      - name: This week, for the caches' keys
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Go build cache
+        id: go-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-web-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            go-build-web-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-web-${{ steps.go.outputs.go-version }}-
 
       - name: Build, vet and load in Chrome
         run: |
@@ -90,28 +112,36 @@ jobs:
           make web server
           CHROME="$(command -v google-chrome)" go run ./cmd/1loop-web-smoke -long 5 -check -out "$RUNNER_TEMP/web"
 
+      # Without what this run did not use: Go marks an entry it reads as used
+      # when the mark is over an hour old. An entry can be a folder (go run's
+      # programs), marked as a whole.
+      - name: Trim the Go build cache
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -mindepth 2 -maxdepth 2 \( -name '*-a' -o -name '*-d' \) -mmin +120 -exec rm -rf {} +
+
+      - name: Save the Go build cache
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   build:
     name: Build ${{ matrix.platform }}
     needs: version
     # Runs on pull requests too, where the version job is skipped, and
     # when it failed: then nothing is released, the checks still run.
     if: ${{ !cancelled() }}
-    # Pushes and manual runs build Linux and Windows on the org's
-    # self-hosted runner mopi, whose image has their packages and
-    # passwordless sudo (TPM28_RUNNER asks for a password and the build waits
-    # forever). Pull requests build on GitHub's machines, free for a public
-    # repository and many at once: on mopi alone, a few updated pull requests
-    # queued for hours, one job at a time. A fork's pull request never runs
-    # on our machines either. Android, Flatpak and Nix are always GitHub's:
-    # they need an SDK or privileges the self-hosted runner doesn't have.
-    runs-on: ${{ (contains(fromJSON('["linux","windows"]'), matrix.platform) && github.event_name != 'pull_request') && fromJSON('["self-hosted","Linux","X64","dietpi"]') || 'ubuntu-24.04' }}
+    # GitHub's machines, free for a public repository and many at once: one
+    # self-hosted runner built Linux, then Windows, one job at a time.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux, windows, android, flatpak, nix]
+        platform: [checks, linux, windows, android, flatpak, nix]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -135,6 +165,22 @@ jobs:
         if: matrix.platform != 'flatpak' && matrix.platform != 'nix'
         with:
           go-version-file: go.mod
+          cache: false # below: its key is the same for every job
+
+      - name: This week, for the caches' keys
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # Flatpak and Nix build with it too, in their sandboxes: see their steps.
+      - name: Go build cache
+        id: go-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ matrix.platform }}-${{ hashFiles('go.mod', 'go.sum', matrix.platform == 'nix' && 'flake.lock' || 'go.mod') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            go-build-${{ matrix.platform }}-${{ hashFiles('go.mod', 'go.sum', matrix.platform == 'nix' && 'flake.lock' || 'go.mod') }}-
+            go-build-${{ matrix.platform }}-
 
       # GitHub's Ubuntu machines fetch packages through Azure's mirror and
       # Canonical's archive. On 2026-11-11 their DNS stopped resolving
@@ -144,8 +190,8 @@ jobs:
       # is then looked up over HTTPS at 1.1.1.1 (an address, no lookup
       # needed) and pinned in /etc/hosts; apt also gives up on a dead server
       # sooner.
-      - name: Ubuntu archive fallback (GitHub's machines)
-        if: runner.environment == 'github-hosted'
+      - name: Ubuntu archive fallback
+        if: matrix.platform != 'nix'
         run: |
           set -euo pipefail
           printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' |
@@ -170,26 +216,29 @@ jobs:
               "$codename" "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/1loop-ubuntu.sources >/dev/null
           fi
 
-      - name: Linux — checks, desktop packages and servers
+      # Every test runs each time (-count=1), never a result from the cache.
+      # go vet has already checked what go test would vet again.
+      - name: Checks — format, vet and tests
+        if: matrix.platform == 'checks'
+        run: |
+          set -euo pipefail
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          if [ -n "$unformatted" ]; then printf 'Not formatted:\n%s\n' "$unformatted"; exit 1; fi
+          sudo -n apt-get update -q
+          sudo -n apt-get install -y -q --no-install-recommends \
+            libgl-dev libegl-dev xorg-dev libwayland-dev libxkbcommon-dev xvfb xauth file
+          go vet ./...
+          xvfb-run -a go test -count=1 -vet=off ./...
+
+      - name: Linux — desktop packages and servers
         if: matrix.platform == 'linux'
         env:
           DEB_MAINTAINER: TPM28 <77407722+tpm28@users.noreply.github.com>
-          # The self-hosted runner's VM has 7 GB, no swap, shared with other
-          # services: two packages at a time, the Go tools collect garbage
-          # early, and xz compresses on one thread, so neither the linker nor
-          # dpkg-deb is killed for memory.
-          GOFLAGS: -p=2
-          GOMEMLIMIT: 2GiB
-          DPKG_DEB_THREADS_MAX: "1"
         run: |
           set -euo pipefail
           sudo -n apt-get update -q
           sudo -n apt-get install -y -q --no-install-recommends \
-            libgl-dev libegl-dev xorg-dev libwayland-dev libxkbcommon-dev xvfb xauth file
-          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
-          if [ -n "$unformatted" ]; then printf 'Not formatted:\n%s\n' "$unformatted"; exit 1; fi
-          go vet ./...
-          xvfb-run -a go test ./...
+            libgl-dev libegl-dev xorg-dev libwayland-dev libxkbcommon-dev file
           packaging/linux/build.sh binaries tarball deb appimage
           dpkg-deb --info "dist/1loop-$(cat VERSION)-amd64.deb"
           packaging/server/build.sh
@@ -203,11 +252,16 @@ jobs:
           path: ~/apt-windows
           key: apt-windows-ubuntu-24.04-v1
 
+      # Mesa's DLLs, downloaded and compressed by internal/softgl/fetch: the
+      # version is in its source.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: matrix.platform == 'windows'
+        with:
+          path: ~/.cache/1loop-windows-build/mesa3d-*/*.xz
+          key: mesa-windows-${{ hashFiles('internal/softgl/fetch/*.go') }}
+
       - name: Windows — desktop, cross-compiled with MinGW
         if: matrix.platform == 'windows'
-        env:
-          GOFLAGS: -p=2 # the runner's memory: see the Linux step
-          GOMEMLIMIT: 2GiB
         run: |
           set -euo pipefail
           sudo -n apt-get update -q
@@ -225,12 +279,21 @@ jobs:
           sudo -n apt-get install -y -q --no-install-recommends flatpak flatpak-builder appstream-compose desktop-file-utils
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           manifest=packaging/flatpak/io.github.Feur_Inc.OneLoop.yml
+          # The sandbox compiles with this job's Go build cache, not an empty one.
+          mkdir -p ~/.cache/go-build
+          sed -i -e "s|^\( *\)GOCACHE: .*|\1GOCACHE: $HOME/.cache/go-build|" \
+            -e "/^ *build-args:\$/a\\        - --filesystem=$HOME/.cache/go-build" "$manifest"
+          grep -q "GOCACHE: $HOME/" "$manifest"
+          grep -q -- "--filesystem=$HOME/.cache/go-build" "$manifest"
           flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
             --state-dir="$RUNNER_TEMP/flatpak-state" --repo="$RUNNER_TEMP/flatpak-repo" \
             "$RUNNER_TEMP/flatpak-build" "$manifest"
           desktop-file-validate "$RUNNER_TEMP/flatpak-build/files/share/applications/io.github.Feur_Inc.OneLoop.desktop"
           flatpak build "$RUNNER_TEMP/flatpak-build" /app/bin/1loop-flatpak --help
           flatpak build "$RUNNER_TEMP/flatpak-build" /app/lib/1loop/1loop-wayland --help
+          # A pull request's bundle would be thrown away: compressing it takes a
+          # minute. Every push to dev and main makes it.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then exit 0; fi
           mkdir -p dist
           flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
             "$RUNNER_TEMP/flatpak-repo" "dist/1loop-$(cat VERSION).flatpak" io.github.Feur_Inc.OneLoop
@@ -238,15 +301,27 @@ jobs:
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
         if: matrix.platform == 'nix'
         with:
-          # Keep source builds sequential, with two compiler cores, to bound RAM.
+          # One source build at a time, on every core.
+          # Its sandbox sees the Go build cache, mounted below.
           extra_nix_config: |
             max-jobs = 1
-            cores = 2
+            cores = 0
+            extra-sandbox-paths = /var/cache/1loop-go
 
       - name: Nix — evaluate, build and check installed helpers
         if: matrix.platform == 'nix'
         run: |
           set -euo pipefail
+          # The sandbox compiles with this job's Go build cache, not an empty
+          # one. The builds run as nixbld1, one at a time (max-jobs): the
+          # cache is its own meanwhile, for Go to mark what it uses.
+          sed -i 's|^\( *\)export CGO_CFLAGS=.*|&\n\1export GOCACHE=/var/cache/1loop-go|' packaging/nix/package.nix
+          grep -q 'GOCACHE=/var/cache/1loop-go' packaging/nix/package.nix
+          mkdir -p ~/.cache/go-build
+          sudo -n mkdir -p /var/cache/1loop-go
+          sudo -n mount --bind ~/.cache/go-build /var/cache/1loop-go
+          sudo -n chown -R nixbld1 /var/cache/1loop-go
+          trap 'sudo -n chown -R "$(id -u):$(id -g)" /var/cache/1loop-go; sudo -n umount /var/cache/1loop-go' EXIT
           nix flake check --no-write-lock-file
           out=$(nix build .#default --no-write-lock-file --no-link --print-out-paths)
           "$out/bin/1loop" --help
@@ -275,13 +350,38 @@ jobs:
           mkdir -p ~/.gradle/init.d
           cp .github/gradle/maven-central-mirror.init.gradle.kts ~/.gradle/init.d/
 
+      # Gradle and its dependencies, as the Go build cache above; then the
+      # results of its tasks, small, which follow the code.
+      - name: Gradle cache
+        id: gradle-cache
+        if: matrix.platform == 'android'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/*
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-1
+          key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/*') }}
+          restore-keys: gradle-
+
+      - name: Gradle task cache
+        if: matrix.platform == 'android'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: tasks-gradle-${{ github.run_id }}
+          restore-keys: tasks-gradle-
+
       # Every build makes the debug app, signed with the shared debug key of
       # the repository; a beta also makes the release app (next step).
       - name: Android — unit tests, lint, debug APK and native sources
         if: matrix.platform == 'android'
         run: |
           set -euo pipefail
-          ./android/gradlew -p android --no-daemon :app:testDebugUnitTest :app:lintDebug \
+          # One Gradle run for everything: its tasks overlap in parallel
+          # (configuration cache), and build.sh finds the APK made. --rerun:
+          # the tests always run, never a result from the cache.
+          ./android/gradlew -p android :app:testDebugUnitTest --rerun :app:lintDebug :app:assembleDebug \
             --warning-mode fail --console=plain
           packaging/android/build.sh debug
 
@@ -302,13 +402,49 @@ jobs:
 
       # Kept a day, for the release job.
       - name: Keep the downloads for the release
-        if: needs.version.outputs.version != '' && matrix.platform != 'nix'
+        if: needs.version.outputs.version != '' && !contains(fromJSON('["checks","nix"]'), matrix.platform)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
           retention-days: 1
+
+      # Without what this run did not use: Go marks an entry it reads as used
+      # when the mark is over an hour old. An entry can be a folder (go run's
+      # programs), marked as a whole.
+      - name: Trim the Go build cache
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -mindepth 2 -maxdepth 2 \( -name '*-a' -o -name '*-d' \) -mmin +120 -exec rm -rf {} +
+
+      - name: Save the Go build cache
+        if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+      # Gradle stopped, so that its files are whole.
+      - name: Stop Gradle
+        if: github.event_name == 'push' && matrix.platform == 'android'
+        run: ./android/gradlew -p android --stop
+
+      - name: Save the Gradle cache
+        if: github.event_name == 'push' && matrix.platform == 'android' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/*
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-1
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
+      - name: Save the Gradle task cache
+        if: github.event_name == 'push' && matrix.platform == 'android'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: tasks-gradle-${{ github.run_id }}
 
   # A stable release's image comes from docker.yml.
   image:
@@ -334,6 +470,7 @@ jobs:
           echo "$RELEASE_VERSION" > VERSION
           channel=${RELEASE_VERSION#*-}
           echo "channel=${channel%%.*}" >> "$GITHUB_OUTPUT"
+          echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -347,6 +484,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
+          build-args: CHROMIUM_DAY=${{ steps.stamp.outputs.day }}
           push: true
           tags: |
             ghcr.io/feur-inc/1loop-server:${{ steps.stamp.outputs.channel }}
@@ -355,7 +493,9 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The image's layers only (Chromium and the packages): the Go build's
+          # change with every version, and mode=max took 3 minutes to save them.
+          cache-to: type=gha,mode=min
 
       # The slim image, without Chromium (Dockerfile's slim stage): the same
       # build from the cache above, so only its tags are new.
@@ -447,6 +587,7 @@ jobs:
         if: contains(needs.version.outputs.version, '-beta.')
         with:
           go-version-file: go.mod
+          cache: false
 
       # Installed betas read updates/beta.json on the release page
       # (internal/update.BetaManifestURL, Updates.kt). It is signed like

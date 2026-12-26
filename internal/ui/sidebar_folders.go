@@ -73,11 +73,20 @@ func (place rowPlace) wrap(object fyne.CanvasObject) fyne.CanvasObject {
 	if place.rail.A == 0 {
 		return object
 	}
-	return container.NewStack(container.New(railLayout{}, canvas.NewRectangle(withAlpha(place.rail, 0.6))), object)
+	return container.NewStack(container.New(railLayout{}, canvas.NewRectangle(place.rail)), object)
 }
 
-// railLayout runs a folder's line under the middle of its icon, and over the
-// gap to the next row.
+// railInk is the colour of a folder's line: its own, softened. It is opaque,
+// so that the rows' pieces of the line overlap unseen (railLayout).
+func railInk(name string) color.NRGBA {
+	ink := mix(colSidebar, folderHue(name), 0.6)
+	ink.A = 0xff
+	return ink
+}
+
+// railLayout runs a folder's line under the middle of its icon, over the gap
+// to the next row and a little into it: a row need not start on a whole
+// pixel, and pieces that only touched left one empty between them.
 type railLayout struct{}
 
 func (railLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
@@ -85,7 +94,7 @@ func (railLayout) MinSize([]fyne.CanvasObject) fyne.Size { return fyne.Size{} }
 func (railLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	for _, line := range objects {
 		line.Move(fyne.NewPos(18, 0))
-		line.Resize(fyne.NewSize(2, size.Height+1))
+		line.Resize(fyne.NewSize(2, size.Height+2))
 	}
 }
 
@@ -190,7 +199,7 @@ func (ui *desktopUI) addFolders(group targetGroup, project string, header fyne.C
 		row := ui.addFolderRow(group, folder, siblings)
 		if !ui.foldedProjects[folderKey(folder.ID)] {
 			inside := list
-			inside.place.rail = folderHue(folder.Color)
+			inside.place.rail = railInk(folder.Color)
 			ui.addGroupChats(folderKey(folder.ID), project, folder.chats, inside)
 		}
 		zones = append(zones, &folderZone{target: group.target, folder: folder.ID, hue: folderHue(folder.Color), row: row,

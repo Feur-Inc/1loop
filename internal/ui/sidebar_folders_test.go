@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image/color"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -68,8 +69,14 @@ func TestSidebarListsFolders(t *testing.T) {
 		t.Errorf("the folder's row: ink %v, count %q", row.iconInk, row.trailing)
 	}
 	inside, outside := ui.sideRows[chatKey("", "part 2")].row, ui.sideRows[chatKey("", "Zoom")].row
-	if inside.place.indent != outside.place.indent || inside.place.rail != folderHue("red") || outside.place.rail.A != 0 {
+	if inside.place.indent != outside.place.indent || inside.place.rail != railInk("red") || outside.place.rail.A != 0 {
 		t.Errorf("a folder's chat is at %v, another at %v", inside.place, outside.place)
+	}
+	// The line beside a folder's chats has no hole between two rows, wherever they start.
+	above, below := ui.sideRows[chatKey("", "Part 10")].object, ui.sideRows[chatKey("", "part 2")].object
+	line := above.(*fyne.Container).Objects[0].(*fyne.Container).Objects[0].(*canvas.Rectangle)
+	if end := above.Position().Y + line.Size().Height; end < below.Position().Y+1 || line.FillColor.(color.NRGBA).A != 0xff {
+		t.Errorf("the folder's line ends at %v in %v, the next row starts at %v", end, line.FillColor, below.Position().Y)
 	}
 	project := projectKey(localTarget, "/home/u/app")
 	ui.changeFolders(localTarget, remoteapi.SidebarChange{Action: "sort", Key: project, Sort: remoteapi.SortName})

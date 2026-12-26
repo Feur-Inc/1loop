@@ -40,10 +40,14 @@ func (ui *desktopUI) modelMenu() {
 	}
 	var accounts []agent.Connection
 	catalog := map[string][]string{}
-	for _, label := range ui.model.Options {
-		choice := ui.choices[label]
-		catalog[choice.Connection.ID] = append(catalog[choice.Connection.ID], label)
+	fillCatalog := func() {
+		clear(catalog)
+		for _, label := range ui.model.Options {
+			choice := ui.choices[label]
+			catalog[choice.Connection.ID] = append(catalog[choice.Connection.ID], label)
+		}
 	}
+	fillCatalog()
 	for _, account := range ui.connectionsList {
 		if account.Enabled {
 			accounts = append(accounts, account)
@@ -98,7 +102,7 @@ func (ui *desktopUI) modelMenu() {
 		strip.Refresh()
 	}
 	column, cursor := 0, 0
-	var update func(string)
+	var update, retry func(string)
 	var reasoning *stepSlider
 	row := func(title, detail string, icon fyne.Resource, run func()) *tapRow {
 		tapRowValue := newRow(title, icon, styleModel, run)
@@ -120,6 +124,14 @@ func (ui *desktopUI) modelMenu() {
 		ui.model.SetSelected(label)
 		update(ui.cfg.ConnectionID)
 	}
+	// noLimits: there is nothing to ask for the account's limits now.
+	noLimits := func(account agent.Connection) bool {
+		problem := ui.modelUnavailable[account.ID]
+		return problem == keyNeeded || problem != "" && account.Provider == "vllm"
+	}
+	// canRetry: the models could not be read, for another reason than the
+	// key, which lists them again once it is there.
+	canRetry := func(id string) bool { return ui.modelUnavailable[id] != "" && !ui.keyMissing(id) }
 	for _, account := range accounts {
 		account := account
 		r := row(account.Name, agent.ProviderName(account.Provider), modelAccountBadge(account.Provider), func() {
@@ -139,15 +151,12 @@ func (ui *desktopUI) modelMenu() {
 		})
 		if problem := ui.modelUnavailable[account.ID]; problem != "" {
 			r.detail = problem
-			if account.Provider == "vllm" && problem != keyNeeded { // its page stays a click away
-				r.Disable()
-			}
 		}
 		values[account.ID] = ui.accountLimits[account.ID]
 		if values[account.ID].Checked.IsZero() {
 			values[account.ID] = agent.AccountLimits{Note: "Loading limits…"}
 		}
-		if r.disabled || ui.modelUnavailable[account.ID] == keyNeeded {
+		if noLimits(account) {
 			values[account.ID] = agent.AccountLimits{Note: r.detail}
 		}
 		groups[0] = append(groups[0], r)
@@ -178,20 +187,21 @@ func (ui *desktopUI) modelMenu() {
 			}
 			scrolls[1].ScrollToTop()
 			if len(groups[1]) == 0 {
-				message := "No models selected in settings."
-				if problem := ui.modelUnavailable[shown]; problem != "" {
-					message = problem
-				}
-				if message == keyNeeded {
+				problem := ui.modelUnavailable[shown]
+				if problem == keyNeeded {
 					lists[1].Add(padded(7, 7, 9, 9, ui.keyNeededNote(shown, menu.dismiss)))
+				} else if canRetry(shown) {
+					lists[1].Add(padded(7, 7, 9, 9, ui.modelsFailedNote(problem, ui.modelRetries[shown], func() { retry(accountID) })))
+				} else if problem != "" {
+					lists[1].Add(padded(7, 7, 9, 9, note(problem)))
 				} else {
-					lists[1].Add(padded(7, 7, 9, 9, note(message)))
+					lists[1].Add(padded(7, 7, 9, 9, note("No models selected in settings.")))
 				}
 			}
 		}
 		refreshStrip()
 		for i, r := range groups[0] {
-			mark(r, !r.disabled && accounts[i].ID == shown)
+			mark(r, accounts[i].ID == shown)
 		}
 		for i, r := range groups[1] {
 			mark(r, ui.choices[catalog[shown][i]].ID == ui.cfg.Model)
@@ -252,6 +262,38 @@ func (ui *desktopUI) modelMenu() {
 		menu.items = groups[column]
 		menu.active = -1
 	}
+	retry = func(accountID string) {
+		for _, account := range accounts {
+			if account.ID == accountID {
+				ui.retryModels(account)
+			}
+		}
+		shown = "" // its models' column again, with the retry
+		update(accountID)
+	}
+	ui.modelMenuListed = func(accountID string) {
+		if menu.closing {
+			return
+		}
+		fillCatalog()
+		for i, account := range accounts {
+			if account.ID != accountID {
+				continue
+			}
+			groups[0][i].detail = agent.ProviderName(account.Provider)
+			if problem := ui.modelUnavailable[accountID]; problem != "" {
+				groups[0][i].detail = problem
+			} else {
+				ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
+					values[accountID] = limits
+					refreshStrip()
+				})
+			}
+		}
+		at := shown
+		shown = "" // the lists changed under it
+		update(at)
+	}
 	menu.onKey = func(e *fyne.KeyEvent) bool {
 		if column == 2 && reasoning.key(e) {
 			return true
@@ -271,6 +313,8 @@ func (ui *desktopUI) modelMenu() {
 			}
 			if n := len(groups[column]); n > 0 {
 				groups[column][(cursor%n+n)%n].Tapped(nil)
+			} else if column == 1 && canRetry(shown) {
+				retry(shown)
 			}
 			return true
 		default:
@@ -303,7 +347,7 @@ func (ui *desktopUI) modelMenu() {
 			ui.tips.hide()
 		}
 		if ui.model.open == menu {
-			ui.model.open = nil
+			ui.model.open, ui.modelMenuListed = nil, nil
 			ui.model.setOpen(false)
 		}
 	}
@@ -319,9 +363,9 @@ func (ui *desktopUI) modelMenu() {
 	ui.model.setOpen(true)
 	menu.Show()
 	ui.window.Canvas().Focus(menu)
-	for i, account := range accounts {
+	for _, account := range accounts {
 		account := account
-		if groups[0][i].disabled || ui.modelUnavailable[account.ID] == keyNeeded {
+		if noLimits(account) {
 			continue
 		}
 		ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
@@ -341,10 +385,10 @@ func (ui *desktopUI) modelMenu() {
 					if ctx.Err() != nil || ui.model.open != menu || menu.closing {
 						return
 					}
-					for i, account := range accounts {
+					for _, account := range accounts {
 						// Do not blindly poll Antigravity while the menu stays open;
 						// opening the menu already refreshes it (with anti-spam).
-						if groups[0][i].disabled || ui.modelUnavailable[account.ID] == keyNeeded || account.Provider == "antigravity" {
+						if noLimits(account) || account.Provider == "antigravity" {
 							continue
 						}
 						ui.loadAccountLimits(ctx, menu, account, func(limits agent.AccountLimits) {
@@ -357,6 +401,35 @@ func (ui *desktopUI) modelMenu() {
 		}
 	}()
 
+}
+
+// modelsFailedNote is the model picker's line for a connection whose models
+// could not be read, with a button to ask for them again.
+func (ui *desktopUI) modelsFailedNote(problem string, retrying bool, retry func()) fyne.CanvasObject {
+	again := newRow("Retry", iconReload, styleOutline, retry)
+	if retrying {
+		again.text = "Retrying…"
+		again.Disable()
+	}
+	return container.New(noteActionLayout{}, note(problem), again)
+}
+
+// noteActionLayout puts a button under a text of any length: the text takes
+// the width first, which gives how many lines it has.
+type noteActionLayout struct{}
+
+func (noteActionLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	text, action := objects[0].MinSize(), objects[1].MinSize()
+	return fyne.NewSize(fyne.Max(text.Width, action.Width), text.Height+4+action.Height)
+}
+
+func (noteActionLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	objects[0].Move(fyne.NewPos(0, 0))
+	objects[0].Resize(fyne.NewSize(size.Width, objects[0].MinSize().Height))
+	height := objects[0].MinSize().Height // wrapped at this width
+	objects[0].Resize(fyne.NewSize(size.Width, height))
+	objects[1].Move(fyne.NewPos(8, height+4))
+	objects[1].Resize(objects[1].MinSize())
 }
 
 // speedToggle is the speed the ChatGPT plan offers for the model, as one

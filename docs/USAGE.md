@@ -40,6 +40,20 @@ How to set up 1loop and what it can do. To install it first, see
    Pair a phone** shows a QR code. Phone: install the app, choose **Remote desktop**,
    then **Scan QR code**.
 
+### Sort a project's chats
+
+The project's **⋯** menu (a long press on the phone):
+
+- **New chat folder…** groups chats under a name and a colour. It is not a
+  folder on the disk. Put a chat in it with the chat's menu → **Move to
+  folder…**, or drag the chat there on the desktop; drag it below the folders
+  to take it out. Removing a folder keeps its chats.
+- **Sort chats by…** lists them by last use, name or date created, in the
+  folders too.
+
+The computer or server that has the project keeps its folders: every desktop
+and phone connected to it shows the same ones.
+
 ## Approval modes
 
 Choose in the composer:

@@ -49,6 +49,7 @@ data class TargetListing(
     val projects: List<String> = emptyList(),
     val chats: List<ChatSummary> = emptyList(),
     val worktrees: Map<String, String> = emptyMap(), // folder → project
+    val folders: ChatFolders? = null, // its projects' chat folders, null when it keeps none (Folders.kt)
 )
 
 /**
@@ -63,6 +64,7 @@ data class TargetGroup(
     val chats: List<ChatSummary>,
     val known: Boolean,
     val worktrees: Map<String, String> = emptyMap(),
+    val folders: ChatFolders? = null,
 ) {
     /** Its projects the drawer lists: not its worktrees, which show under their project. */
     val listed get() = projects.filter { it !in worktrees }
@@ -89,7 +91,7 @@ fun targetGroups(
     val listing = if (isActive && live != null) live else listings[target.key]
     val reach = if (isActive && live != null) Reach.Online else reaches[target.key] ?: Reach.Unknown
     val group = if (listing != null) {
-        TargetGroup(target, reach, isActive, listing.projects, listing.chats, true, listing.worktrees)
+        TargetGroup(target, reach, isActive, listing.projects, listing.chats, true, listing.worktrees, listing.folders)
     } else {
         TargetGroup(target, reach, isActive, remembered[target.key].orEmpty(), emptyList(), false)
     }
@@ -180,7 +182,7 @@ fun rememberedText(remembered: Map<String, List<String>>): String =
  * message sent ranks first, a move ranks the siblings in their new order;
  * 0: never used or moved, in the order they came).
  */
-data class SidebarOrder(val pinned: List<String> = emptyList(), val rank: Map<String, Long> = emptyMap()) {
+data class SidebarOrder(val pinned: List<String> = emptyList(), val rank: Map<String, Long> = emptyMap(), val folders: ChatFolders? = null) {
     fun pinned(key: String) = key in pinned
 
     private val comparator = compareBy<String>({ pinned.indexOf(it).let { at -> if (at < 0) Int.MAX_VALUE else at } }, { rank[it] ?: 0L })
@@ -196,19 +198,30 @@ data class SidebarOrder(val pinned: List<String> = emptyList(), val rank: Map<St
             if (o == null) return SidebarOrder()
             val pinned = o.optJSONArray("pinned").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } }
             val rank = o.optJSONObject("rank")?.let { r -> r.keys().asSequence().associateWith { r.optLong(it) } }.orEmpty()
-            return SidebarOrder(pinned, rank)
+            return SidebarOrder(pinned, rank, ChatFolders.from(o))
         }
     }
 }
 
-/** The drawer's groups with the open target's projects and chats in its sidebar order (#699); other targets' keep theirs. */
+/**
+ * The drawer's groups with the open target's projects and chats in its
+ * sidebar order (#699); other targets' keep theirs. A project's chats sort by
+ * title or age instead where the user chose so (Folders.kt), the pinned ones
+ * still first; a target lists its chats the newest first.
+ */
 fun orderedGroups(groups: List<DrawerGroup>, order: SidebarOrder): List<DrawerGroup> {
     val active = groups.withIndex().filter { (_, group) -> group.target?.active == true && group.project != null }
     val sorted = order.sorted(active.map { it.value }) { SidebarOrder.projectKey(it.project!!) }
     val result = groups.toMutableList()
     active.forEachIndexed { i, (index, _) -> result[index] = sorted[i] }
     return result.map { group ->
-        if (group.target?.active != true) group
-        else group.copy(chats = order.sorted(group.chats) { SidebarOrder.chatKey(it.chat.id) })
+        val active = group.target?.active == true
+        val sort = group.project?.let { group.target?.folders?.sortOf(SidebarOrder.projectKey(it)) } ?: SORT_RECENT
+        val chats = if (sort == SORT_NAME) group.chats.sortedWith { a, b -> compareTitles(a.chat.title, b.chat.title) } else group.chats
+        when {
+            !active -> group.copy(chats = chats)
+            sort == SORT_RECENT -> group.copy(chats = order.sorted(chats) { SidebarOrder.chatKey(it.chat.id) })
+            else -> group.copy(chats = order.copy(rank = emptyMap()).sorted(chats) { SidebarOrder.chatKey(it.chat.id) })
+        }
     }
 }

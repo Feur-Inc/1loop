@@ -627,7 +627,7 @@ private fun ChatMain(app: RemoteApp) {
 }
 
 @Composable
-internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, onClick: () -> Unit) {
+internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, chevronTint: Color? = null, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val fill by animateColorAsState(if (selected) Palette.selected else Color.Transparent, motion(tween(180)), label = "row")
     Row(
@@ -636,7 +636,7 @@ internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (chevron != null) {
-            Icon(chevron, null, tint = Palette.faint, modifier = Modifier.size(16.dp))
+            Icon(chevron, null, tint = chevronTint ?: Palette.faint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
         }
         if (icon != null) {

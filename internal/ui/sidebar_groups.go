@@ -45,6 +45,8 @@ type sideChat struct {
 	text     func() []string // its messages, for search; nil when they are not at hand
 	subchats []sideChat      // listed under it, whatever their folder, each with its own (nestSubchats)
 	group    string          // the key of the group it is listed in (groupKey), once listed
+	inFolder string          // the folder it shows in, "" for none (sidebar_folders.go)
+	age      int             // its place in its target's list, the newest first
 }
 
 // nestSubchats puts each subchat under its parent, wherever its folder is
@@ -152,14 +154,21 @@ func (ui *desktopUI) renderSidebar(groups []targetGroup) {
 	ui.projectList.Objects = ui.projectList.Objects[:0]
 	ui.sideGlide.begin()
 	ui.sideRowsNext = make(map[string]*sideRow, len(ui.sideRows))
+	ui.sideZones, ui.sideFolders = map[string][]*folderZone{}, map[string]projectTarget{}
 	var all, scratch, pinned []sideChat
 	for i := range groups {
 		target := groups[i].target
 		groups[i].projects = slices.Clone(groups[i].projects) // ui.projects keeps its own order
 		sortByRank(groups[i].projects, func(project string) string { return projectKey(target, project) }, ui.sideRank)
 		listed := groups[i].listed()
-		for j := range groups[i].chats {
-			groups[i].chats[j].group = groups[i].keyOf(listed, groups[i].chats[j])
+		byID := make(map[string]sideChat, len(groups[i].chats))
+		for _, chat := range groups[i].chats {
+			byID[chat.id] = chat
+		}
+		for j, chat := range groups[i].chats {
+			groups[i].chats[j].age = j
+			groups[i].chats[j].group = groups[i].keyOf(listed, chat)
+			groups[i].chats[j].inFolder = groups[i].rootFolder(byID, chat)
 		}
 		all = append(all, groups[i].chats...)
 		groups[i].chats = nestSubchats(groups[i].chats)
@@ -248,7 +257,7 @@ func (ui *desktopUI) addPinned(groups []targetGroup, chats []sideChat) bool {
 		for _, chat := range chats {
 			if chatKey(chat.target, chat.id) == key {
 				ui.sideOrder = append(ui.sideOrder, chat)
-				ui.addChatRow(chat, "", false, slices.Clone(ui.pinned))
+				ui.addChatRow(chat, "", slices.Clone(ui.pinned), chatList{})
 			}
 		}
 	}
@@ -284,7 +293,11 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 		if !shown("project:" + key) {
 			continue
 		}
-		ui.sideOrder = append(ui.sideOrder, chats.chats...)
+		filed, loose, sort := group.inFolders(p, chats.chats)
+		for _, folder := range filed {
+			ui.sideOrder = append(ui.sideOrder, folder.chats...)
+		}
+		ui.sideOrder = append(ui.sideOrder, loose...)
 		folded := ui.foldedProjects[key]
 		name := "Other chats"
 		if p != "" {
@@ -310,10 +323,11 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 		if folded && groupRunning(chats.chats) {
 			header.badge = iconDot // a hidden chat is at work
 		}
+		var row fyne.CanvasObject
 		if p == "" {
-			ui.addSide("project:"+key, ui.reuseRow("project:"+key, header, nil, nil))
+			row = ui.reuseRow("project:"+key, header, nil, nil)
 		} else {
-			ui.addSide("project:"+key, ui.reuseRow("project:"+key, header, nil, func(anchor fyne.CanvasObject) *sheet {
+			row = ui.reuseRow("project:"+key, header, nil, func(anchor fyne.CanvasObject) *sheet {
 				actions := []menuAction{{label: "New chat in " + name, icon: iconPlus, run: func() {
 					open(p)
 					if group.active {
@@ -321,9 +335,11 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 					}
 				}}}
 				actions = append(actions, ui.orderActions("project:"+key, ui.siblingProjects(group))...)
+				actions = append(actions, ui.folderProjectActions(group, p, anchor)...)
 				return showMenu(ui.window, anchor, append(actions, ui.projectActionsOn(group, p)...))
-			}))
+			})
 		}
+		ui.addSide("project:"+key, row)
 		if folded {
 			continue
 		}
@@ -338,7 +354,7 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 			}))
 			continue
 		}
-		ui.addGroupChats(key, p, chats.chats)
+		ui.addFolders(group, p, row, filed, loose, sort)
 		if p != "" && p == opened { // its worktrees, after its chats
 			rows, keys := ui.worktreeRows(p, open)
 			for i, object := range rows {
@@ -379,16 +395,16 @@ func (ui *desktopUI) reuseRow(key string, fresh *tapRow, wrap func(fyne.CanvasOb
 	if menu != nil { // what withMore gives a row: kept rows take it from the fresh one (#726)
 		fresh.endInset, fresh.tips = moreButtonInset(), ui.tips
 	}
-	if kept := ui.sideRows[key]; kept != nil && kept.row != nil && (kept.menu == nil) == (menu == nil) && kept.row.style == fresh.style {
+	if kept := ui.sideRows[key]; kept != nil && kept.row != nil && (kept.menu == nil) == (menu == nil) && kept.row.style == fresh.style && kept.row.place == fresh.place {
 		row := kept.row
 		changed := row.text != fresh.text || row.icon != fresh.icon || row.selected != fresh.selected ||
 			row.accent != fresh.accent || row.truncate != fresh.truncate || row.trailing != fresh.trailing ||
 			row.detail != fresh.detail || row.badge != fresh.badge || row.mark != fresh.mark || row.markText != fresh.markText ||
-			row.ink != fresh.ink || row.size != fresh.size || row.endInset != fresh.endInset ||
+			row.ink != fresh.ink || row.iconInk != fresh.iconInk || row.size != fresh.size || row.endInset != fresh.endInset ||
 			kept.inks != currentRowInks()
 		row.text, row.icon, row.selected, row.accent, row.truncate = fresh.text, fresh.icon, fresh.selected, fresh.accent, fresh.truncate
 		row.trailing, row.detail, row.badge, row.mark, row.markText = fresh.trailing, fresh.detail, fresh.badge, fresh.mark, fresh.markText
-		row.ink, row.size, row.endInset, row.tips = fresh.ink, fresh.size, fresh.endInset, fresh.tips
+		row.ink, row.iconInk, row.size, row.endInset, row.tips = fresh.ink, fresh.iconInk, fresh.size, fresh.endInset, fresh.tips
 		row.onTap, row.onMiddle = fresh.onTap, fresh.onMiddle
 		row.onDrag, row.onDrop = fresh.onDrag, fresh.onDrop
 		kept.menu, kept.inks = menu, currentRowInks()
@@ -457,21 +473,24 @@ func (ui *desktopUI) addScratchGroup(chats []sideChat) {
 		return showMenu(ui.window, anchor, []menuAction{{label: "New chat with no folder", icon: iconPlus, run: ui.chooseNoFolder}})
 	}))
 	if !folded {
-		ui.addGroupChats(scratchGroup, scratchGroup, chats)
+		ui.addGroupChats(scratchGroup, scratchGroup, chats, chatList{place: rowPlace{indent: chatIndent}})
 	}
 }
 
-// addGroupChats lists a project's chats under it, the first few unless it
-// was unfolded in full or the open chat is further down. key is the
-// group's (groupKey).
-func (ui *desktopUI) addGroupChats(key, project string, chats []sideChat) {
+// addGroupChats lists a project's chats under it, or a folder's, the first
+// few unless it was unfolded in full or the open chat is further down. key
+// is the group's (groupKey) or the folder's (folderKey).
+func (ui *desktopUI) addGroupChats(key, project string, chats []sideChat, list chatList) {
 	if len(chats) == 0 {
-		ui.addSide("empty:"+key, ui.reuseObject("empty:"+key, func() fyne.CanvasObject {
-			return padded(4, 4, 38, 0, textLine("No chats yet", 13, colFaint))
+		ui.addSide("empty:"+key, ui.reuseObject(fmt.Sprintf("empty:%s/%v", key, list.place), func() fyne.CanvasObject {
+			return list.place.wrap(padded(4, 4, 10, 0, textLine("No chats yet", 13, colFaint)))
 		}))
 		return
 	}
-	siblings := ui.unpinnedChatKeys(chats)
+	var siblings []string
+	if !list.sorted {
+		siblings = ui.unpinnedChatKeys(chats)
+	}
 	shown := chats
 	if !ui.allChatsShown[key] && len(chats) > groupChatLimit {
 		shown = chats[:groupChatLimit]
@@ -482,7 +501,7 @@ func (ui *desktopUI) addGroupChats(key, project string, chats []sideChat) {
 		}
 	}
 	for _, chat := range shown {
-		ui.addChatRow(chat, project, true, siblings)
+		ui.addChatRow(chat, project, siblings, list)
 	}
 	if len(chats) > groupChatLimit {
 		label := fmt.Sprintf("Show %d more", len(chats)-len(shown))
@@ -495,14 +514,15 @@ func (ui *desktopUI) addGroupChats(key, project string, chats []sideChat) {
 		})
 		more.ink = colFaint
 		more.size = 13
-		ui.addSide("more:"+key, ui.reuseRow("more:"+key, more, sidebarIndent, nil))
+		more.place = list.place
+		ui.addSide("more:"+key, ui.reuseRow("more:"+key, more, list.place.wrap, nil))
 	}
 }
 
-// addChatRow lists a chat as a row: under its project when indent is set,
-// or out of one in the pinned section. siblings are the keys of its
-// project's unpinned chats, which its move actions go among (orderActions).
-func (ui *desktopUI) addChatRow(chat sideChat, project string, indent bool, siblings []string) {
+// addChatRow lists a chat as a row: under its project or folder, or out of
+// one in the pinned section (project ""). siblings are the keys of its
+// list's unpinned chats, which its move actions go among (orderActions).
+func (ui *desktopUI) addChatRow(chat sideChat, project string, siblings []string, list chatList) {
 	row := newRow(chat.title, nil, styleNav, chat.open)
 	row.accent = true
 	row.truncate = true
@@ -524,14 +544,17 @@ func (ui *desktopUI) addChatRow(chat sideChat, project string, indent bool, sibl
 		row.mark, row.markText = iconBranch, strconv.Itoa(nested)
 	}
 	ui.dragRow(row, chatKey(chat.target, chat.id), siblings)
-	var wrap func(fyne.CanvasObject) fyne.CanvasObject
-	if indent {
-		wrap = sidebarIndent
-	}
-	ui.addSide(chatKey(chat.target, chat.id), ui.reuseRow(chatKey(chat.target, chat.id), row, wrap, func(anchor fyne.CanvasObject) *sheet {
-		return showMenu(ui.window, anchor, append(slices.Clip(chat.menu), ui.orderActions(chatKey(chat.target, chat.id), siblings)...))
+	row.place = list.place
+	ui.addSide(chatKey(chat.target, chat.id), ui.reuseRow(chatKey(chat.target, chat.id), row, list.place.wrap, func(anchor fyne.CanvasObject) *sheet {
+		actions := slices.Clip(chat.menu)
+		if list.more != nil {
+			actions = append(actions, list.more(chat)...)
+		}
+		return showMenu(ui.window, anchor, append(actions, ui.orderActions(chatKey(chat.target, chat.id), siblings)...))
 	}))
-	ui.addSubchatTree(chat)
+	under := list.place
+	under.indent = max(under.indent, chatIndent)
+	ui.addSubchatTree(chat, under)
 }
 
 // A chat with more than this many subchats, all levels counted, lists one
@@ -566,10 +589,10 @@ func nestedSummary(total, failed int) string {
 // are few; when they are many, a muted summary row the line bends into,
 // which unfolds the tree under it when clicked and folds it again. Until
 // the user clicks it, the tree is unfolded only while one of them is open.
-func (ui *desktopUI) addSubchatTree(chat sideChat) {
+func (ui *desktopUI) addSubchatTree(chat sideChat, place rowPlace) {
 	total, failed := nestedCount(chat.subchats)
 	if total <= subchatsFolded {
-		ui.addSubchatRows(chat.subchats, 1, trunkNone)
+		ui.addSubchatRows(chat.subchats, 1, trunkNone, place)
 		return
 	}
 	shown, chosen := ui.subchatsShown[chat.id]
@@ -590,12 +613,13 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 	summary.ink, summary.size, summary.truncate = colMuted, 13, true
 	summary.tips = ui.tips               // the whole text while hovered, when cut short
 	summary.endInset = moreButtonInset() // its warning in line with the dots of the rows with a ⋯
+	summary.place = place
 	if failed > 0 {
 		summary.badge = iconWarning
 	}
-	ui.addSide("nested:"+chat.id, ui.reuseRow(fmt.Sprintf("nested:%s/%d", chat.id, trunk), summary, subchatPlace(1, trunk), nil))
+	ui.addSide("nested:"+chat.id, ui.reuseRow(fmt.Sprintf("nested:%s/%d", chat.id, trunk), summary, subchatPlace(1, trunk, place), nil))
 	if shown {
-		ui.addSubchatRows(chat.subchats, 1, trunkNone)
+		ui.addSubchatRows(chat.subchats, 1, trunkNone, place)
 	}
 }
 
@@ -603,8 +627,8 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 // Claude Code does: plain text, each level one step further in, a line down
 // the left of the first level that bends into its last subchat, and the
 // state's dot at the right. trunk is what that line does beside rows under
-// the first level.
-func (ui *desktopUI) addSubchatRows(subs []sideChat, depth int, trunk treeTrunk) {
+// the first level, and place where their chat is.
+func (ui *desktopUI) addSubchatRows(subs []sideChat, depth int, trunk treeTrunk, place rowPlace) {
 	for i, sub := range subs {
 		sub := sub
 		own := trunk // a deeper row: the line of its first-level ancestor
@@ -617,29 +641,26 @@ func (ui *desktopUI) addSubchatRows(subs []sideChat, depth int, trunk treeTrunk)
 		subRow := newRow(sub.title, nil, styleNav, sub.open)
 		subRow.accent, subRow.truncate, subRow.selected = true, true, sub.selected
 		subRow.onMiddle = sub.window
-		subRow.size = 13
+		subRow.size, subRow.place = 13, place
 		subRow.badge = subchatBadge(sub.subchatState())
 		// Its own key for reuse, its guide's depth and line in it: a row
 		// moved in the tree is made again with the guide of its new place.
-		ui.addSide(chatKey(sub.target, sub.id), ui.reuseRow(fmt.Sprintf("sub:%s/%d/%d", chatKey(sub.target, sub.id), depth, own), subRow, subchatPlace(depth, own), func(anchor fyne.CanvasObject) *sheet {
+		ui.addSide(chatKey(sub.target, sub.id), ui.reuseRow(fmt.Sprintf("sub:%s/%d/%d", chatKey(sub.target, sub.id), depth, own), subRow, subchatPlace(depth, own, place), func(anchor fyne.CanvasObject) *sheet {
 			return showMenu(ui.window, anchor, sub.menu)
 		}))
 		below := own // under it, the line runs on only if more subchats follow
 		if own == trunkLast {
 			below = trunkNone
 		}
-		ui.addSubchatRows(sub.subchats, depth+1, below)
+		ui.addSubchatRows(sub.subchats, depth+1, below, place)
 	}
 }
 
-// sidebarIndent places a chat's entry under its project's name.
-func sidebarIndent(object fyne.CanvasObject) fyne.CanvasObject { return padded(0, 0, 28, 0, object) }
-
 // subchatPlace places a subchat's entry under its parent, after the tree's
 // guide of its depth and line.
-func subchatPlace(depth int, trunk treeTrunk) func(fyne.CanvasObject) fyne.CanvasObject {
+func subchatPlace(depth int, trunk treeTrunk, place rowPlace) func(fyne.CanvasObject) fyne.CanvasObject {
 	return func(object fyne.CanvasObject) fyne.CanvasObject {
-		return sidebarIndent(container.NewBorder(nil, nil, newSubchatGuide(depth, trunk), nil, object))
+		return place.wrap(container.NewBorder(nil, nil, newSubchatGuide(depth, trunk), nil, object))
 	}
 }
 

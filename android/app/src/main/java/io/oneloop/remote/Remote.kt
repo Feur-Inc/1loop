@@ -424,7 +424,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** Every linked target as the drawer lists it. */
     fun drawerTargets(): List<TargetGroup> = targetGroups(
-        linked, server?.key, if (liveLoaded) TargetListing(projects, chats.toList(), worktrees) else null,
+        linked, server?.key, if (liveLoaded) TargetListing(projects, chats.toList(), worktrees, sidebar.folders) else null,
         listings, reaches, remembered,
     )
 
@@ -437,7 +437,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     /** The open target's listing, kept for the drawer while another one opens. */
     private fun keepListing() {
         val open = server ?: return
-        if (liveLoaded) listings[open.key] = TargetListing(projects, chats.toList(), worktrees)
+        if (liveLoaded) listings[open.key] = TargetListing(projects, chats.toList(), worktrees, sidebar.folders)
         liveLoaded = false
     }
 
@@ -455,7 +455,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             try {
                 val state = withContext(Dispatchers.IO) { Api(reached).get("/api/state") }
                 if (key == server?.key) continue // opened meanwhile: its own listing counts
-                val listing = TargetListing(strings(state.optJSONArray("projects")), parseChats(state.optJSONArray("chats")), stringMap(state.optJSONObject("worktrees")))
+                val listing = TargetListing(strings(state.optJSONArray("projects")), parseChats(state.optJSONArray("chats")), stringMap(state.optJSONObject("worktrees")), ChatFolders.from(state.optJSONObject("sidebar")))
                 listings[key] = listing
                 reaches[key] = Reach.Online
                 remember(key, listing.projects)
@@ -1173,12 +1173,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
      * Pins or unpins a project or chat of the open target, or moves it to index
      * to among siblings, the keys of its list in the drawer's order (#699).
      */
-    fun changeSidebar(action: String, key: String, siblings: List<String> = emptyList(), to: Int = 0) {
+    fun changeSidebar(action: String, key: String, siblings: List<String> = emptyList(), to: Int = 0) =
+        changeSidebar(JSONObject().put("action", action).put("key", key).put("siblings", JSONArray(siblings)).put("to", to))
+
+    /** Makes a change of the open target's sidebar (remoteapi.SidebarChange). */
+    fun changeSidebar(body: JSONObject) {
         val generation = connectionGeneration
         val target = server ?: return
         scope.launch {
             try {
-                val body = JSONObject().put("action", action).put("key", key).put("siblings", JSONArray(siblings)).put("to", to)
                 val reply = onConnection(target, generation) { it.post("/api/sidebar", body) }
                 if (generation == connectionGeneration) sidebar = SidebarOrder.from(reply.optJSONObject("sidebar"))
             } catch (e: CancellationException) {

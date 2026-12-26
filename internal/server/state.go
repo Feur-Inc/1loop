@@ -707,6 +707,8 @@ func (server *headlessServer) sidebarLocked() remoteapi.SidebarOrder {
 	order := remoteapi.SidebarOrder{
 		Pinned: slices.Clone(server.sidebar.Pinned),
 		Rank:   maps.Clone(server.sidebar.Rank),
+
+		ChatFolders: server.sidebar.ChatFolders.Clone(),
 	}
 	if order.Pinned == nil {
 		order.Pinned = []string{}

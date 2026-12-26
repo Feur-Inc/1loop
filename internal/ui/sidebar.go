@@ -360,6 +360,7 @@ func (ui *desktopUI) removeProject(target projectTarget, path string) {
 		}
 		ui.setProjectsOn(target, projects)
 		ui.keepProjectEnv(target, path, nil)
+		ui.chatFolders.RemoveProject(projectKey(target, path))
 		if ui.server == nil && ui.cfg.MachineID == machine && ui.cfg.Workspace == path {
 			next := ""
 			if len(projects) > 0 {
@@ -575,6 +576,7 @@ func (ui *desktopUI) removeChats(chats ...*conversation) {
 		chat.queue, chat.steer = nil, nil
 		chat.tasks.StopAll()
 		agent.DropClaudeChat(chat.ID)
+		ui.chatFolders.Forget(chat.ID)
 		ui.prompt.drafts.set(chat.ID, "")
 		for _, view := range ui.allPanes() {
 			if view.current == chat {

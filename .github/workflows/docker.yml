@@ -66,7 +66,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The image's layers only: see ci.yml. A pull request saves nothing,
+          # GitHub keeps 10 GB for the whole repository.
+          cache-to: ${{ env.PUSH == 'true' && 'type=gha,mode=min' || '' }}
 
       # The slim image, without Chromium (Dockerfile's slim stage).
       - id: slim

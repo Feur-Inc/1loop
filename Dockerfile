@@ -12,8 +12,7 @@
 # build machine, without emulation. BuildKit sets BUILDPLATFORM; the default
 # is for Docker's legacy builder, which does not.
 ARG BUILDPLATFORM=linux/amd64
-FROM --platform=$BUILDPLATFORM golang:1.25-trixie AS build
-ARG TARGETOS TARGETARCH
+FROM --platform=$BUILDPLATFORM golang:1.25-trixie AS source
 WORKDIR /src
 # Only build inputs, as for the Flatpak: no local tokens, keys or caches.
 COPY go.mod go.sum ./
@@ -23,11 +22,17 @@ COPY VERSION ./
 COPY cmd cmd
 COPY internal internal
 COPY assets assets
+
+FROM source AS build
+ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags="-s -w -X 1loop/internal/update.Version=$(cat VERSION) -X 1loop/internal/update.Packaged=Docker" \
       -o /out/1loop-server ./cmd/1loop-server
+
 # The browser client (make web), served at /app/: the same wasm on every
-# platform, with its gzipped copy for the browsers that accept it.
+# platform, built once for all of them (no TARGETARCH here), with its
+# gzipped copy for the browsers that accept it.
+FROM source AS web
 RUN mkdir -p /out/web \
  && GOOS=js GOARCH=wasm go build -trimpath \
       -ldflags="-s -w -X 1loop/internal/update.Version=$(cat VERSION) -X 1loop/internal/update.Packaged=Docker" \
@@ -57,11 +62,9 @@ RUN set -eu \
  && echo "$checksum  /out/claude" | sha256sum -c - \
  && chmod 0755 /out/claude
 
-# The slim image (docker build --target slim): the server without Chromium
-# or Claude Code, so without Browser Use or Claude Code connections.
-# ONELOOP_BROWSER=none says so to the clients and to the agent, rather than
-# downloading a browser the image could not run.
-FROM debian:trixie-slim AS slim
+# What both images share, before anything that changes with the version:
+# the packages below, Chromium's above all, then stay in the build cache.
+FROM debian:trixie-slim AS base
 # What the server runs besides itself: Bash and Git for the agent's commands,
 # tini to pass signals on.
 RUN apt-get update \
@@ -71,26 +74,37 @@ RUN apt-get update \
  && mkdir -p /data /projects \
  && chown oneloop:oneloop /data /projects \
  && chmod 0700 /data
-COPY --from=build /out/1loop-server /usr/local/bin/1loop-server
-COPY --from=build /out/web /usr/local/share/1loop/web
 # Claude Code's sign-in and settings (its .claude folder and .claude.json
 # both go in CLAUDE_CONFIG_DIR) live in the data volume, so they survive
 # image updates.
-ENV CLAUDE_CONFIG_DIR=/data/claude DISABLE_AUTOUPDATER=1 ONELOOP_BROWSER=none
+ENV CLAUDE_CONFIG_DIR=/data/claude DISABLE_AUTOUPDATER=1
 # "docker exec <container> 1loop-server pair <id> <code>" finds the running
 # server's admin socket in /data without -data-dir.
 ENV ONELOOP_DATA_DIR=/data
-USER oneloop
 WORKDIR /projects
 VOLUME ["/data", "/projects"]
 EXPOSE 47101
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/1loop-server", "-data-dir", "/data", "-workspace", "/projects", "-listen", ":47101", "-web-dir", "/usr/local/share/1loop/web"]
 
-# The default image: the slim one with Chromium for Browser Use and Claude
-# Code, last so a plain docker build makes it: these layers on the slim one's.
-FROM slim
-USER root
-RUN apt-get update \
+# The slim image (docker build --target slim): the server without Chromium
+# or Claude Code, so without Browser Use or Claude Code connections.
+# ONELOOP_BROWSER=none says so to the clients and to the agent, rather than
+# downloading a browser the image could not run.
+FROM base AS slim
+ENV ONELOOP_BROWSER=none
+COPY --from=build /out/1loop-server /usr/local/bin/1loop-server
+COPY --from=web /out/web /usr/local/share/1loop/web
+USER oneloop
+
+# The default image: the same with Chromium for Browser Use and Claude
+# Code, last so a plain docker build makes it.
+FROM base
+# The day, given by CI: Chromium stays in the build cache for that day only,
+# so an image never carries one with security fixes missing for longer. By
+# hand: --build-arg CHROMIUM_DAY=$(date +%F), or --no-cache.
+ARG CHROMIUM_DAY=
+RUN : "$CHROMIUM_DAY" \
+ && apt-get update \
  && apt-get install -y --no-install-recommends chromium \
  && rm -rf /var/lib/apt/lists/*
 # Docker's default profile allows none of Chromium's sandboxes: the container
@@ -99,4 +113,6 @@ ENV ONELOOP_BROWSER= ONELOOP_CHROMIUM_NO_SANDBOX=1
 # Root's, so the server cannot change it: a new version comes with a new
 # image, never from Claude Code's own updater.
 COPY --from=claude /out/claude /usr/local/bin/claude
+COPY --from=build /out/1loop-server /usr/local/bin/1loop-server
+COPY --from=web /out/web /usr/local/share/1loop/web
 USER oneloop

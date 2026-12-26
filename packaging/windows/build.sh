@@ -37,7 +37,8 @@ go generate ./internal/softgl
 
 # The desktop needs cgo for OpenGL.
 export CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC="${CC:-x86_64-w64-mingw32-gcc}"
-go vet ./...
+# -trimpath as below: without it, vet would compile every package once more.
+go vet -trimpath ./...
 flag="-X 1loop/internal/update.Version=$version"
 go build -trimpath -ldflags="-s -w -H=windowsgui -extldflags=-static $flag" -o "$exe" ./cmd/1loop
 

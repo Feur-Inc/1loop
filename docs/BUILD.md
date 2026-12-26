@@ -2,8 +2,8 @@
 
 Each download has its build script, run from the repository root on Debian
 or Ubuntu (x86-64). They write their files in `dist/` (`DIST=folder` to
-change it). The CI (`.github/workflows/ci.yml`) runs the same scripts after
-the checks below; `release.sh` uses them too. Go comes from `go.mod`.
+change it). The CI (`.github/workflows/ci.yml`) runs the same scripts beside
+the checks below, each in its own job; `release.sh` uses them too. Go comes from `go.mod`.
 
 The CI writes the version in `VERSION` before anything is built: a
 release's, `0.4.0-alpha.3` on `dev` or `0.4.0-beta.1` on `main`, chosen by
@@ -55,7 +55,7 @@ For work on 1loop itself; those of an installation are in
 
 ## Checks
 
-The CI runs them before building:
+The CI runs them in jobs of their own, at the same time as the builds:
 
 ```bash
 sudo apt-get install libgl-dev libegl-dev xorg-dev libwayland-dev libxkbcommon-dev xvfb
@@ -69,7 +69,8 @@ xvfb-run -a go test ./...     # the tests need a display
 
 Needs the libraries above. The binaries use the libraries of the machine that
 builds them: the `.deb` requires the glibc version they actually need. The
-AppImage step downloads a pinned `appimagetool`. `make tarball deb appimage`
+AppImage step downloads a pinned `appimagetool`. `JOBS=4` links four binaries
+at a time instead of two (over 1 GB of memory each). `make tarball deb appimage`
 runs the same script.
 
 ### Flatpak

@@ -57,16 +57,23 @@ jobs:
             type=raw,value=latest
             type=semver,pattern={{version}}
 
+      # Chromium is installed again each day: see the Dockerfile.
+      - id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           # A pull request checks the Dockerfile on amd64 only.
           platforms: ${{ env.PUSH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          build-args: CHROMIUM_DAY=${{ steps.day.outputs.day }}
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # The image's layers only: see ci.yml. A pull request saves nothing,
+          # GitHub keeps 10 GB for the whole repository.
+          cache-to: ${{ env.PUSH == 'true' && 'type=gha,mode=min' || '' }}
 
       # The slim image, without Chromium (Dockerfile's slim stage).
       - id: slim

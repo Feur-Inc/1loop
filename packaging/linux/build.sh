@@ -33,16 +33,38 @@ packaged() {
   esac
 }
 
+# desktop FORMAT x11|wayland: links one of the two binaries of FORMAT.
+# Both with -w, which only Wayland needs (WAYLAND_CFLAGS in the Makefile):
+# with other C flags, Go would compile net, OpenGL and all that uses them twice.
+desktop() {
+  local flags cflags out=bin/linux/$1/1loop
+  cflags="$(go env CGO_CFLAGS) -w"
+  local -x CGO_ENABLED=1 CGO_CFLAGS=$cflags
+  flags="-s -w -X 1loop/internal/update.Version=$version -X 1loop/internal/update.Packaged=$(packaged "$1")"
+  if [ "$2" = x11 ]; then
+    go build -trimpath -buildmode=pie -ldflags="$flags" -o "$out" ./cmd/1loop
+  else
+    go build -trimpath -buildmode=pie -ldflags="$flags" -tags wayland -o "$out-wayland" ./cmd/1loop
+  fi
+}
+
+# The formats share every compiled package, only the link differs: the first
+# one compiles, X11 then Wayland, which reuses most of it. The others are
+# linked JOBS at a time (2 by default: a link takes over 1 GB of memory).
 binaries() {
-  local format flags
-  for format in "${formats[@]}"; do
-    flags="-s -w -X 1loop/internal/update.Version=$version -X 1loop/internal/update.Packaged=$(packaged "$format")"
-    mkdir -p "bin/linux/$format"
-    CGO_ENABLED=1 go build -trimpath -buildmode=pie -ldflags="$flags" -o "bin/linux/$format/1loop" ./cmd/1loop
-    # See WAYLAND_CFLAGS in the Makefile.
-    CGO_ENABLED=1 CGO_CFLAGS="$(go env CGO_CFLAGS) -w" go build -trimpath -buildmode=pie -ldflags="$flags" \
-      -tags wayland -o "bin/linux/$format/1loop-wayland" ./cmd/1loop
+  local format display jobs=${JOBS:-2} failed=0
+  [ "$jobs" -ge 1 ] || jobs=1
+  mkdir -p "${formats[@]/#/bin/linux/}"
+  desktop "${formats[0]}" x11
+  desktop "${formats[0]}" wayland
+  for format in "${formats[@]:1}"; do
+    for display in x11 wayland; do
+      while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || failed=1; done
+      desktop "$format" "$display" &
+    done
   done
+  while [ -n "$(jobs -p)" ]; do wait -n || failed=1; done
+  [ "$failed" = 0 ] || return 1
   echo "Built bin/linux/{${formats[*]}}/ (needs glibc $(glibc tarball))"
 }
 

@@ -98,8 +98,11 @@ buildGoModule {
   buildPhase = ''
     runHook preBuild
     flags="-s -w -X 1loop/internal/update.Version=${version} -X 1loop/internal/update.Packaged=Nix"
+    # -w for both, though only Wayland needs it: the same C flags share the
+    # compiled packages.
+    export CGO_CFLAGS="$CGO_CFLAGS -w"
     go build -trimpath -ldflags="$flags" -o build/1loop ./cmd/1loop
-    CGO_CFLAGS="$CGO_CFLAGS -w" go build -trimpath -ldflags="$flags" -tags wayland -o build/1loop-wayland ./cmd/1loop
+    go build -trimpath -ldflags="$flags" -tags wayland -o build/1loop-wayland ./cmd/1loop
     go build -o build/1loop-release ./cmd/1loop-release
     runHook postBuild
   '';

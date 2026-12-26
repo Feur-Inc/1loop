@@ -118,8 +118,10 @@ modules:
     build-commands:
       - |
         flags="-s -w -X 1loop/internal/update.Version=$(cat VERSION) -X 1loop/internal/update.Packaged=Flatpak"
+        # -w for both, though only Wayland needs it: the same C flags share the compiled packages.
+        export CGO_CFLAGS="$(go env CGO_CFLAGS) -w"
         go build -ldflags="$flags" -o build/1loop ./cmd/1loop
-        CGO_CFLAGS="$(go env CGO_CFLAGS) -w" go build -ldflags="$flags" -tags wayland -o build/1loop-wayland ./cmd/1loop
+        go build -ldflags="$flags" -tags wayland -o build/1loop-wayland ./cmd/1loop
         go build -o build/1loop-release ./cmd/1loop-release
       - install -Dm755 build/1loop build/1loop-wayland -t /app/lib/1loop
       - install -Dm755 packaging/flatpak/1loop-flatpak -t /app/bin

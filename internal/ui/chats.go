@@ -34,7 +34,7 @@ func chatRelation(chat, other *conversation) string {
 
 // chatInfo is other as chat's chats tool lists it.
 func (ui *desktopUI) chatInfo(chat, other *conversation) agent.ChatInfo {
-	waiting := other.run != nil && (other.run.approvalID != "" || other.run.questionID != "")
+	waiting := other.waits()
 	info := agent.ChatInfo{ID: other.ID, Title: agent.SubchatTitle(other.Title), State: agent.ChatState(other.run != nil, waiting),
 		Relation: chatRelation(chat, other), Provider: other.Config.Provider}
 	if !other.Config.InScratch() {

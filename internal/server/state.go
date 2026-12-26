@@ -721,7 +721,7 @@ func (server *headlessServer) summariesLocked() []remoteapi.Chat {
 	out := []remoteapi.Chat{}
 	for _, chat := range server.chats {
 		status, blocked := agent.WrapUpStatus(chat.Items)
-		summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Machine: server.machineLabelLocked(chat.Config.MachineID), Running: chat.run != nil, Queued: chat.QueuedSubchat != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+		summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Machine: server.machineLabelLocked(chat.Config.MachineID), Running: chat.run != nil, Waiting: chat.run.waiting(), Queued: chat.QueuedSubchat != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
 		if chat.Subchat != nil {
 			summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
 			if server.subchatWorktreeLocked(chat) != "" {
@@ -1182,6 +1182,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		return
 	}
 	index := -1
+	waited := run.waiting()
 	run.limit = agent.Activity{} // anything new ends the countdown
 	switch kind {
 	case "delta":
@@ -1250,7 +1251,10 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 			}
 			delete(run.states, index)
 		}
-		run.approval, run.question = nil, nil
+		run.approval = nil
+		if run.question != nil && !server.backend.Asking(run.question.ID) { // open past the call that asked it (agent.askUser)
+			run.question = nil
+		}
 		// The model takes over once every call it sent has its result.
 		running := false
 		for _, state := range run.states {
@@ -1289,6 +1293,14 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 	}
 	server.loopyFollow(chat, run, kind)
 	server.changedLocked(chat, index)
+	if run.waiting() != waited { // every window's sidebar shows it, whichever chat is open
+		server.broadcastLocked("chats", server.chatsEventLocked())
+	}
+}
+
+// waiting says whether the run waits on the user: an approval or a question.
+func (run *serverRun) waiting() bool {
+	return run != nil && (run.approval != nil || run.question != nil)
 }
 
 // countLimitDown rewrites the line of a chat waiting for usage to come back

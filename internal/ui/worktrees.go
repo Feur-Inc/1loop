@@ -294,7 +294,7 @@ func (ui *desktopUI) worktreeRows(project string, open func(folder string)) (row
 			row.trailing = "missing"
 		}
 		if ui.worktreeRunning(worktree.Path) {
-			row.badge = iconDot // the agent works in it
+			row.working = true // the agent works in it
 		}
 		rows = append(rows, padded(0, 0, 28, 0, ui.withMore(row, func(anchor fyne.CanvasObject) *sheet {
 			return showMenu(ui.window, anchor, ui.worktreeActions(project, worktree, open))

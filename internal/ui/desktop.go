@@ -102,6 +102,20 @@ type conversation struct {
 	fetching map[string]bool
 }
 
+// waits says whether the chat's run waits on the user: an approval or a
+// question.
+func (chat *conversation) waits() bool {
+	return chat.run != nil && (chat.run.approvalID != "" || chat.run.questionID != "")
+}
+
+// waitsChanged shows in the sidebar that a chat starts or stops waiting on
+// the user. A server's chats come with its own list.
+func (ui *desktopUI) waitsChanged(chat *conversation) {
+	if chat.server == nil && ui.projectList != nil {
+		ui.renderChats()
+	}
+}
+
 // chatRun is an agent loop at work. Each chat has its own, so the user can
 // open other chats, settings or projects while it runs in the background.
 type chatRun struct {
@@ -2201,6 +2215,7 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 			chat.run.approvalID, chat.run.answer, chat.run.approvalReview = "", nil, false
 			ui.remote.metaChanged(chat)
 			ui.syncTray()
+			ui.waitsChanged(chat)
 		}
 	}
 	closeReview := func() {}
@@ -2242,6 +2257,7 @@ func (ui *desktopUI) showApproval(chat *conversation, p map[string]any) *sheet {
 				})
 			}
 			ui.syncTray()
+			ui.waitsChanged(chat)
 		}
 	}
 	if review && chat.server == nil && ui.panel != nil && ui.panel.owner == chat && chat == ui.current {

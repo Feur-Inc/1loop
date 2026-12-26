@@ -37,8 +37,8 @@ func guidesOf(ui *desktopUI) []*subchatGuide {
 // The subchats look like Claude Code's tree (#419): plain text with no
 // chat icon, one step further in per level, a line down the left of the
 // first level that bends into its last subchat and stops there, and the
-// state's dot at the right of the row: working amber, done green, failed
-// red, none while idle.
+// state at the row: outlined while it works, a dot at its right once done
+// (green) or failed (red), nothing while idle.
 func TestSidebarSubchatGuides(t *testing.T) {
 	ui := sidebarUI(t)
 	ui.chats = nestedChats()
@@ -64,12 +64,13 @@ func TestSidebarSubchatGuides(t *testing.T) {
 		depth int
 		trunk treeTrunk
 		badge fyne.Resource
+		works bool
 	}
 	for i, w := range []want{
-		{"Level one", 1, trunkThrough, iconDot},                      // Beside one comes after it
-		{"Level two", 2, trunkThrough, tinted(iconDot, colAdded)},    // the line runs on past it to Beside one
-		{"Level three", 3, trunkThrough, tinted(iconDot, colDanger)}, // and past it
-		{"Beside one", 1, trunkLast, nil},                            // the last: the line bends into it; idle
+		{"Level one", 1, trunkThrough, nil, true},                           // Beside one comes after it
+		{"Level two", 2, trunkThrough, tinted(iconDot, colAdded), false},    // the line runs on past it to Beside one
+		{"Level three", 3, trunkThrough, tinted(iconDot, colDanger), false}, // and past it
+		{"Beside one", 1, trunkLast, nil, false},                            // the last: the line bends into it; idle
 	} {
 		got, row := guides[i], rows[w.title]
 		if got.depth != w.depth || got.trunk != w.trunk {
@@ -78,7 +79,7 @@ func TestSidebarSubchatGuides(t *testing.T) {
 		if row == nil {
 			t.Fatalf("no row %q", w.title)
 		}
-		if row.icon != nil || row.badge != w.badge {
+		if row.icon != nil || row.badge != w.badge || row.working != w.works {
 			t.Errorf("%s: icon %v badge %v, want no icon and the badge %v", w.title, resourceName(row.icon), resourceName(row.badge), resourceName(w.badge))
 		}
 	}

@@ -184,6 +184,7 @@ func (ui *desktopUI) showQuestions(chat *conversation, request agent.QuestionReq
 		chat.run.answerQuestions = card.finish
 		ui.remote.metaChanged(chat)
 		ui.syncTray()
+		ui.waitsChanged(chat)
 	}
 	ui.questionsChanged(chat)
 	if view := card.view; view.current == chat && view.focused() == view && strings.TrimSpace(view.prompt.Text) == "" {
@@ -338,6 +339,7 @@ func (card *questionCard) close() {
 		run.questions, run.questionID, run.answerQuestions = nil, "", nil
 		card.view.remote.metaChanged(chat)
 		card.view.syncTray()
+		card.view.waitsChanged(chat)
 	}
 	card.view.questionsChanged(chat)
 }

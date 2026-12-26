@@ -434,20 +434,23 @@ type tapRow struct {
 	fill      color.NRGBA
 	ink       color.NRGBA
 	hoverFill color.NRGBA
-	danger    bool          // destructive action: red ink or red fill
-	surface   bool          // opaque themed surface when floating (styleWindow)
-	onHover   func(bool)    // optional: reports pointer enter and leave
-	onMenu    func()        // optional: right click opens a context menu
-	onMiddle  func()        // optional: a middle click (a chat: in a new window)
-	iconPx    float32       // optional icon size (styleIcon), 0 = style default
-	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
-	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
-	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
-	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
-	truncate  bool          // fills its column: truncates instead of forcing it wider
-	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
-	clipped   bool          // the text was cut short at the last layout
-	covered   bool          // its ⋯ is shown over the trailing text (withMore)
+	danger    bool              // destructive action: red ink or red fill
+	surface   bool              // opaque themed surface when floating (styleWindow)
+	onHover   func(bool)        // optional: reports pointer enter and leave
+	onMenu    func()            // optional: right click opens a context menu
+	onMiddle  func()            // optional: a middle click (a chat: in a new window)
+	iconPx    float32           // optional icon size (styleIcon), 0 = style default
+	padPx     float32           // optional padding around the icon (styleIcon), 0 = style default
+	badge     fyne.Resource     // optional mark on the far edge (styleMenu: the active choice)
+	working   bool              // the agent is at work in this chat, or in one folded under it: the row is outlined (styleNav)
+	waiting   bool              // that chat waits on the user: its outline fades in and out instead (waiting_outline.go)
+	outline   *canvas.Rectangle // the drawn row's background, whose stroke that is
+	mark      fyne.Resource     // optional small icon right after the text (a project's target, #359)
+	markText  string            // optional short muted text after the mark (a chat's count of subchats, #426)
+	truncate  bool              // fills its column: truncates instead of forcing it wider
+	tips      *tipLayer         // optional: shows the whole text while hovered, when it is cut short
+	clipped   bool              // the text was cut short at the last layout
+	covered   bool              // its ⋯ is shown over the trailing text (withMore)
 	hover     float32
 	alpha     float32 // whole-row opacity, used by menu fades
 	pill      bool    // selected, with the fill drawn by its list (glideLayout), which slides it from row to row
@@ -626,6 +629,7 @@ func (row *tapRow) CreateRenderer() fyne.WidgetRenderer {
 	markText := canvas.NewText("", colMuted)
 	markText.TextSize = 12
 	renderer := &tapRowRenderer{row: row, bg: bg, label: label, trailing: trailing, icon: icon, detail: detail, badge: badge, mark: mark, markText: markText}
+	row.outline = bg
 	renderer.Refresh()
 	return renderer
 }
@@ -911,6 +915,11 @@ func (renderer *tapRowRenderer) colorsAt(h float32) (fill, stroke, ink color.NRG
 			ink = mix(row.ink, colText, h)
 		case row.accent:
 			ink = mix(colTextSoft, colText, h)
+		}
+		if row.waiting {
+			stroke = waitingInk(time.Now())
+		} else if row.working {
+			stroke = withAlpha(colAmber, workingOpacity)
 		}
 	case styleChip:
 		fill = mix(clear, colHover, h)

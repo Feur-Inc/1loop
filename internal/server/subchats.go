@@ -35,7 +35,7 @@ func (server *headlessServer) parentLocked(chat *serverChat) *serverChat {
 }
 
 func (server *headlessServer) subchatInfoLocked(chat *serverChat) agent.SubchatInfo {
-	waiting := chat.run != nil && (chat.run.approval != nil || chat.run.question != nil)
+	waiting := chat.run.waiting()
 	used := agent.ContextUsed(chat.History)
 	if chat.run != nil && chat.run.used > 0 {
 		used = chat.run.used

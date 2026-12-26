@@ -424,6 +424,9 @@ func otherAction(tool, raw string) (action, bool) {
 		if len(args.Questions) == 1 {
 			return action{"Asked:", "Asking:", FirstLine(args.Questions[0].Question), false}, true
 		}
+		if len(args.Questions) == 0 { // goes on with an earlier call's (askUser)
+			return action{"Waited for your answer", "Waiting for your answer", "", false}, true
+		}
 		return action{"Asked", "Asking", fmt.Sprintf("%d questions", len(args.Questions)), false}, true
 	case "request_permissions":
 		var parts []string

@@ -523,7 +523,7 @@ func agyGuidance(cfg Config, profile string) string {
 		"- apply_patch: {patch}\n" +
 		"- update_todo: {add: string[], updates: [{id, status, text}], remove: string[], order: string[], clear: bool, advance: bool}\n" +
 		"- wrap_up: {recap, ask: string|null, actions: [{label, message}]|null, blocked: bool|null}\n" +
-		"- request_user_input: {questions: [{id, header, question, options: [{label, description}]}]}"
+		"- request_user_input: {questions: [{id, header, question, options: [{label, description}]}]} (it returns before 3 minutes even without an answer: call it again with {questions: []} to go on waiting)"
 	if cfg.Machine != nil {
 		schemas += "\n- shell: {command, workdir: string|null, max_output_tokens: int|null, timeout_ms: int|null, run_in_background: bool|null, escalate: bool|null, justification: string|null}\n" +
 			"- background_task: {action: \"list\"|\"output\"|\"wait\"|\"stop\", id: string|null}\n" +
@@ -618,6 +618,8 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 
 	ctx = toolContext(ctx, cfg)
+	ctx, closeQuestions := backend.holdQuestions(ctx)
+	defer closeQuestions()
 
 	cwd := cfg.Workspace
 	if machineDir != "" {

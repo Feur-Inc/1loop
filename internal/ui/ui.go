@@ -253,6 +253,19 @@ func padded(top, bottom, left, right float32, object fyne.CanvasObject) *fyne.Co
 	return container.New(layout.NewCustomPaddedLayout(top, bottom, left, right), object)
 }
 
+// unplaced is container.New for what is built before its width is known: it
+// is laid out once, when it gets its size. container.New measures and lays
+// out what it holds at once, and so does each level around it: a message's
+// text was wrapped at a width it never had, only to be thrown away.
+func unplaced(boxLayout fyne.Layout, objects ...fyne.CanvasObject) *fyne.Container {
+	return &fyne.Container{Layout: boxLayout, Objects: objects}
+}
+
+// unplacedPad is padded, unplaced.
+func unplacedPad(top, bottom, left, right float32, object fyne.CanvasObject) *fyne.Container {
+	return unplaced(layout.NewCustomPaddedLayout(top, bottom, left, right), object)
+}
+
 // relayout places a container's objects again without redrawing them.
 // Container.Refresh refreshes every descendant, which on the conversation
 // means parsing and measuring all its text: far too slow for an animation.
@@ -262,13 +275,22 @@ func relayout(c *fyne.Container) {
 
 // surface draws a rounded, finely bordered card behind content.
 func surface(content fyne.CanvasObject, fill, stroke color.Color, radius, pad float32) *fyne.Container {
+	return container.NewStack(surfaceFill(fill, stroke, radius), padded(pad, pad, pad, pad, content))
+}
+
+// unplacedSurface is surface, unplaced.
+func unplacedSurface(content fyne.CanvasObject, fill, stroke color.Color, radius, pad float32) *fyne.Container {
+	return unplaced(layout.NewStackLayout(), surfaceFill(fill, stroke, radius), unplacedPad(pad, pad, pad, pad, content))
+}
+
+func surfaceFill(fill, stroke color.Color, radius float32) *canvas.Rectangle {
 	background := canvas.NewRectangle(fill)
 	background.CornerRadius = rounded(radius)
 	if stroke != nil {
 		background.StrokeColor = stroke
 		background.StrokeWidth = 1
 	}
-	return container.NewStack(background, padded(pad, pad, pad, pad, content))
+	return background
 }
 
 func fitText(text string, size float32, style fyne.TextStyle, width float32) string {

@@ -4,6 +4,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/internal/cache"
 	intTheme "fyne.io/fyne/v2/internal/theme"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 )
 
@@ -21,6 +22,7 @@ type ThemeOverride struct {
 	holder *fyne.Container
 
 	mobile bool
+	themed bool // 1loop: the content took the theme when made (NewUndrawnThemeOverride)
 }
 
 // NewThemeOverride provides a container where the child widgets are themed by the specified theme.
@@ -40,8 +42,24 @@ func NewThemeOverride(obj fyne.CanvasObject, th fyne.Theme) *ThemeOverride {
 	return t
 }
 
+// NewUndrawnThemeOverride is NewThemeOverride for an object just made, which
+// nothing has drawn nor measured yet (1loop): its renderers are made here,
+// under the theme, so it is not refreshed once more (which laid it out), and
+// the icons drawn for the rest of the window are kept.
+func NewUndrawnThemeOverride(obj fyne.CanvasObject, th fyne.Theme) *ThemeOverride {
+	t := &ThemeOverride{Content: obj, Theme: th, holder: &fyne.Container{Layout: layout.NewStackLayout(), Objects: []fyne.CanvasObject{obj}}, themed: true}
+	t.ExtendBaseWidget(t)
+
+	cache.OverrideUndrawnTheme(obj, addFeatures(th, t))
+	return t
+}
+
 func (t *ThemeOverride) CreateRenderer() fyne.WidgetRenderer {
-	cache.OverrideTheme(t.Content, addFeatures(t.Theme, t))
+	if t.themed { // the first renderer: nothing changed since the content was made
+		t.themed = false
+	} else {
+		cache.OverrideTheme(t.Content, addFeatures(t.Theme, t))
+	}
 
 	return &overrideRenderer{parent: t, objs: []fyne.CanvasObject{t.holder}}
 }
@@ -52,6 +70,7 @@ func (t *ThemeOverride) Refresh() {
 		t.holder.Refresh()
 	}
 
+	t.themed = false
 	cache.OverrideTheme(t.Content, addFeatures(t.Theme, t))
 	t.Content.Refresh()
 	t.BaseWidget.Refresh()

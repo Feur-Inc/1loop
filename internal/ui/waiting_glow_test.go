@@ -3,13 +3,14 @@
 package ui
 
 import (
-	"bytes"
 	"image"
+	"math"
 	"slices"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
 
 	"1loop/internal/agent"
 	"1loop/internal/remoteapi"
@@ -34,9 +35,9 @@ func withMotion(t *testing.T, on bool) {
 	animationsOff, systemReduced = !on, false
 }
 
-// A chat whose run asks something has a living outline, from the question or
+// A chat whose run asks something has an outline that fades in and out, from the question or
 // the approval to its answer, and nothing moves in the sidebar otherwise.
-func TestWaitingChatOutlineIsAlive(t *testing.T) {
+func TestWaitingChatOutlineFades(t *testing.T) {
 	withMotion(t, true)
 	ui := sidebarUI(t)
 	chat := &conversation{ID: "c", Title: "A chat", Config: ui.cfg, run: &chatRun{cancel: func() {}}}
@@ -105,49 +106,70 @@ func TestHiddenWaitingChatShows(t *testing.T) {
 	}
 }
 
-// The lights run around the row and come back to their place, the outline
-// never goes out, and it is still with the animations off.
-func TestWaitingGlowMoves(t *testing.T) {
-	now := time.Unix(0, 0)
-	glow := newWaitingGlow()
-	glow.now = func() time.Time { return now }
-	glow.layout(fyne.Position{}, fyne.NewSize(345, 33), 6)
-	frame := func(at time.Duration) *image.NRGBA {
-		now = time.Unix(0, int64(at))
-		img := glow.draw(345, 33).(*image.NRGBA)
-		return &image.NRGBA{Pix: bytes.Clone(img.Pix), Stride: img.Stride, Rect: img.Rect}
-	}
+// The outline fades slowly in and out, never to nothing and with no jump, and
+// stands still with the animations off.
+func TestWaitingOutlineFades(t *testing.T) {
 	withMotion(t, true)
-	first, later := frame(0), frame(glowTurn/8)
-	if bytes.Equal(first.Pix, later.Pix) {
-		t.Fatal("the outline does not move")
+	start := time.Unix(0, 0)
+	lowest, highest, last := 1.0, 0.0, glowLevel(start)
+	for at := time.Duration(0); at <= 2*glowBreath; at += glowFrame {
+		level := glowLevel(start.Add(at))
+		if step := math.Abs(level - last); step > 0.1 {
+			t.Errorf("at %v it jumps by %.2f", at, step)
+		}
+		lowest, highest, last = min(lowest, level), max(highest, level), level
 	}
-	if !bytes.Equal(first.Pix, frame(glowTurn).Pix) {
-		t.Error("it jumps when it starts again")
-	}
-	for at := time.Duration(0); at < glowTurn; at += glowTurn / 16 {
-		img := frame(at)
-		dimmest := uint8(255)
-		for x := 10; x < 335; x++ {
-			dimmest = min(dimmest, img.NRGBAAt(x, 0).A, img.NRGBAAt(x, 32).A)
-		}
-		if dimmest < 80 {
-			t.Errorf("at %v the outline is down to %d", at, dimmest)
-		}
-		if centre := img.NRGBAAt(172, 16).A; centre != 0 {
-			t.Errorf("at %v the glow covers the text: %d", at, centre)
-		}
+	if lowest < 0.05 || lowest > 0.2 || highest < 0.95 {
+		t.Errorf("it fades between %.2f and %.2f", lowest, highest)
 	}
 	withMotion(t, false)
-	if !bytes.Equal(frame(0).Pix, frame(glowTurn/8).Pix) {
-		t.Error("it moves with the animations off")
+	if first := glowLevel(start); first != glowLevel(start.Add(glowBreath/2)) || first < 0.5 {
+		t.Error("it moves, or hardly shows, with the animations off")
 	}
 }
 
-func BenchmarkWaitingGlow(b *testing.B) {
-	glow := newWaitingGlow()
-	glow.layout(fyne.Position{}, fyne.NewSize(345, 33), 6)
-	for b.Loop() {
-		glow.draw(690, 66)
+// A fade is cheap: the picture is drawn once, its frames come far enough
+// apart for the window to paint the row alone, and none is drawn that would
+// look the same or while the sidebar is folded.
+func TestWaitingOutlineIsCheap(t *testing.T) {
+	withMotion(t, true)
+	ui := sidebarUI(t)
+	chat := &conversation{ID: "c", Title: "A chat", Config: ui.cfg, run: &chatRun{cancel: func() {}, questionID: "q"}}
+	ui.chats = []*conversation{chat}
+	row := sidebarRow(t, ui, chat.Title)
+	test.WidgetRenderer(row).Layout(fyne.NewSize(345, 33))
+	picture := row.glow.image.Image
+	if picture == nil {
+		t.Fatal("no outline")
+	}
+	if centre := picture.(*image.NRGBA).NRGBAAt(172, 16).A; centre != 0 {
+		t.Errorf("the glow covers the text: %d", centre)
+	}
+	pulse, shown := &waitingPulse{rows: []*tapRow{row}}, true
+	pulse.shown = func() bool { return shown }
+	start := time.Unix(1000, 0)
+	frames, last := 0, time.Time{}
+	for at := time.Duration(0); at < time.Minute; at += time.Second / 60 {
+		if pulse.tick(start.Add(at)) {
+			if gap := start.Add(at).Sub(last); gap < 50*time.Millisecond {
+				t.Fatalf("two frames %v apart: each paints the whole window", gap)
+			}
+			frames, last = frames+1, start.Add(at)
+			if got := 1 - row.glow.image.Translucency; math.Abs(got-pulse.level) > 1e-9 {
+				t.Fatalf("the row is at %.2f, not %.2f", got, pulse.level)
+			}
+		}
+	}
+	if perSecond := float64(frames) / 60; perSecond < 8 || perSecond > 15 {
+		t.Errorf("%.1f frames a second", perSecond)
+	}
+	if row.glow.image.Image != picture {
+		t.Error("the picture was drawn again")
+	}
+	shown = false
+	for at := time.Minute; at < time.Minute+glowBreath; at += time.Second / 60 {
+		if pulse.tick(start.Add(at)) {
+			t.Fatal("it draws while the sidebar is folded")
+		}
 	}
 }

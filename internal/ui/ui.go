@@ -443,7 +443,7 @@ type tapRow struct {
 	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
 	working   bool          // the agent is at work in this chat, or in one folded under it: the row is outlined (styleNav)
-	waiting   bool          // that chat waits on the user: its outline is alive instead (waiting_glow.go)
+	waiting   bool          // that chat waits on the user: its outline fades in and out instead (waiting_glow.go)
 	glow      *waitingGlow  // that outline, once the row has waited
 	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
 	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
@@ -1078,13 +1078,13 @@ func (renderer *tapRowRenderer) Refresh() {
 	renderer.mark.Translucency = renderer.icon.Translucency
 	renderer.markText.Color = text(colMuted)
 	if row.waiting && row.glow == nil {
-		row.glow = newWaitingGlow()
+		row.glow = newWaitingGlow(renderer.bg)
 	}
 	renderer.Layout(row.Size())
-	renderer.bg.Refresh()
 	if row.waiting {
-		row.glow.refresh()
+		row.glow.setLevel(glowLevel(time.Now()))
 	}
+	renderer.bg.Refresh()
 	renderer.label.Refresh()
 	renderer.trailing.Refresh()
 	renderer.detail.Refresh()

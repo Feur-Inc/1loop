@@ -2,11 +2,10 @@
 
 package ui
 
-// The outline of a chat that waits on the user, in the sidebar: it breathes,
-// and two lights run around it, half a turn apart, each with a fading tail
-// and a soft glow inside the row. It is one small picture drawn by 1loop, so
-// it looks the same on every driver. With the animations off it is a still,
-// brighter outline.
+// The outline of a chat that waits on the user, in the sidebar: a line and a
+// soft glow inside it that slowly fade in and out. Both are one picture,
+// drawn once: a fade only changes how opaque it is, and the window paints
+// that row alone (glfw/damage.go). With the animations off it stands still.
 
 import (
 	"image"
@@ -19,167 +18,100 @@ import (
 )
 
 const (
-	glowTurn   = 5200 * time.Millisecond // a light's way around the row
-	glowBreath = 2600 * time.Millisecond // half a turn: the whole starts again every glowTurn
-	glowFrame  = 55 * time.Millisecond   // closer frames would each draw the whole window (glfw/damage.go: retainGap)
-	glowLine   = 1.5                     // points
-	glowDepth  = 10                      // points the glow reaches inside the row
-	glowSteps  = 1024
+	glowBreath = 2800 * time.Millisecond // a fade in and out
+	// glowFrame is the time between two frames. Under 50 ms the window would
+	// be painted whole, and the driver's loop would turn faster (retainGap
+	// and movingGap in third_party/fyne/internal/driver/glfw).
+	glowFrame = 64 * time.Millisecond
+	glowDim   = 0.12 // how opaque it is at its faintest
+	glowStill = 0.8  // and with the animations off
+	glowSteps = 48   // the levels of a fade: a frame that would look the same is not drawn
+	glowLine  = 1.5  // points
+	glowDepth = 10   // points the glow reaches inside the row
 )
 
-// glowPixel is a pixel the outline or its glow can light.
-type glowPixel struct {
-	offset int     // in the picture's Pix
-	at     int     // its place along the outline, in glowSteps
-	line   float32 // how much of it the outline covers
-	inner  float32 // the glow's strength there
+type waitingGlow struct {
+	image *canvas.Image
+	back  *canvas.Rectangle // the row's background, at the same place
+	made  glowKey           // what the picture shows
 }
 
-type waitingGlow struct {
-	image  *canvas.Image // not a Raster: the window can draw an image's place alone (glfw/damage.go)
+type glowKey struct {
+	w, h   int // in pixels
 	size   fyne.Size
 	radius float32
-	now    func() time.Time
-
-	img    *image.NRGBA
-	pixels []glowPixel
-	drawn  struct { // what img and pixels were made for
-		w, h   int
-		size   fyne.Size
-		radius float32
-	}
+	ink    color.NRGBA
 }
 
-func newWaitingGlow() *waitingGlow {
-	glow := &waitingGlow{now: time.Now}
-	glow.image = canvas.NewImageFromImage(nil)
+func newWaitingGlow(back *canvas.Rectangle) *waitingGlow {
+	glow := &waitingGlow{image: canvas.NewImageFromImage(nil), back: back}
 	glow.image.FillMode = canvas.ImageFillStretch
 	return glow
 }
 
+// layout places the outline, drawn again only for another size, screen
+// density or accent.
 func (glow *waitingGlow) layout(pos fyne.Position, size fyne.Size, radius float32) {
 	glow.image.Move(pos)
-	if glow.size != size || glow.radius != radius {
-		glow.size, glow.radius = size, radius
-		glow.image.Resize(size)
-		glow.refresh()
-	}
-}
-
-// refresh shows the outline as it is now, at the screen's own density.
-func (glow *waitingGlow) refresh() {
+	glow.image.Resize(size)
 	screen := fyne.CurrentApp().Driver().CanvasForObject(glow.image)
-	w, h := devicePixels(screen, glow.size.Width), devicePixels(screen, glow.size.Height)
-	if w <= 0 || h <= 0 { // in no window yet
-		w, h = int(glow.size.Width), int(glow.size.Height)
+	key := glowKey{devicePixels(screen, size.Width), devicePixels(screen, size.Height), size, radius, colAmber}
+	if key.w <= 0 || key.h <= 0 { // in no window yet
+		key.w, key.h = int(size.Width), int(size.Height)
 	}
-	glow.image.Image = glow.draw(w, h)
+	if key == glow.made || key.w <= 0 || key.h <= 0 {
+		return
+	}
+	glow.made = key
+	glow.image.Image = paintGlow(key)
 	glow.image.Refresh()
 }
 
-// draw is the picture at w × h pixels, as it is now.
-func (glow *waitingGlow) draw(w, h int) image.Image {
-	if glow.img == nil || glow.drawn.w != w || glow.drawn.h != h || glow.drawn.size != glow.size || glow.drawn.radius != glow.radius {
-		glow.drawn.w, glow.drawn.h, glow.drawn.size, glow.drawn.radius = w, h, glow.size, glow.radius
-		glow.img = image.NewNRGBA(image.Rect(0, 0, max(w, 1), max(h, 1)))
-		glow.pixels = nil
-		if w > 0 && h > 0 && glow.size.Width > 0 {
-			glow.pixels = glowPixels(w, h, float64(w)/float64(glow.size.Width), float64(glow.radius))
-		}
+func (glow *waitingGlow) setLevel(level float64) { glow.image.Translucency = 1 - level }
+
+// glowLevel is how opaque the outlines are at that time, the same for all.
+func glowLevel(now time.Time) float64 {
+	if !motionOn() {
+		return glowStill
 	}
-	turn := -1.0
-	if motionOn() {
-		turn = float64(glow.now().UnixNano()%int64(glowTurn)) / float64(glowTurn)
-	}
-	paintGlow(glow.img, glow.pixels, turn, colAmber, colAmberHot)
-	return glow.img
+	turn := float64(now.UnixNano()%int64(glowBreath)) / float64(glowBreath)
+	level := glowDim + (1-glowDim)*(0.5-0.5*math.Cos(2*math.Pi*turn))
+	return math.Round(level*glowSteps) / glowSteps
 }
 
-// glowPixels lists the pixels of a w × h rounded rectangle's outline and of
-// the glow inside it, at scale pixels per point.
-func glowPixels(w, h int, scale, radius float64) []glowPixel {
-	hw, hh := float64(w)/2, float64(h)/2
-	r := min(radius*scale, hw, hh)
+// paintGlow draws the outline of a rounded rectangle and the glow inside it.
+func paintGlow(key glowKey) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, key.w, key.h))
+	scale := float64(key.w) / float64(key.size.Width)
+	hw, hh := float64(key.w)/2, float64(key.h)/2
+	r := min(float64(key.radius)*scale, hw, hh)
 	line, depth := glowLine*scale, glowDepth*scale
-	straightX, straightY, arc := 2*(hw-r), 2*(hh-r), r*math.Pi/2
-	around := 2*(straightX+straightY) + 4*arc
-	var pixels []glowPixel
-	for y := range h {
-		for x := range w {
-			px, py := float64(x)+0.5-hw, float64(y)+0.5-hh
-			qx, qy := math.Abs(px)-(hw-r), math.Abs(py)-(hh-r)
+	for y := range key.h {
+		for x := range key.w {
+			qx, qy := math.Abs(float64(x)+0.5-hw)-(hw-r), math.Abs(float64(y)+0.5-hh)-(hh-r)
 			inside := r - math.Hypot(max(qx, 0), max(qy, 0)) - min(max(qx, qy), 0) // from the edge, in pixels
 			if inside < -0.5 || inside > depth {
 				continue
 			}
-			// Its place along the outline, clockwise from the top left corner's end.
-			var at float64
-			switch {
-			case qx > 0 && qy > 0:
-				turned := math.Atan2(qy, qx) // from the side towards the top or bottom
-				switch {
-				case px > 0 && py < 0:
-					at = straightX + r*(math.Pi/2-turned)
-				case px > 0:
-					at = straightX + arc + straightY + r*turned
-				case py > 0:
-					at = 2*straightX + 2*arc + straightY + r*(math.Pi/2-turned)
-				default:
-					at = 2*straightX + 3*arc + 2*straightY + r*turned
-				}
-			case qy >= qx && py < 0:
-				at = px + hw - r
-			case qy >= qx:
-				at = straightX + 2*arc + straightY + (hw - r - px)
-			case px > 0:
-				at = straightX + arc + (py + hh - r)
-			default:
-				at = 2*straightX + 3*arc + straightY + (hh - r - py)
-			}
-			at = math.Mod(at/around+1, 1)
-			edge := min(max(inside+0.5, 0), 1) // the shape's own soft edge
-			pixels = append(pixels, glowPixel{
-				offset: 4 * (y*w + x),
-				at:     int(at*glowSteps) % glowSteps,
-				line:   float32(edge * min(max(line-inside+0.5, 0), 1)),
-				inner:  float32(edge * math.Pow(1-max(inside, 0)/depth, 2)),
-			})
+			edge := min(inside+0.5, 1) // the shape's own soft edge
+			stroke := edge * min(max(line-inside+0.5, 0), 1)
+			inner := edge * 0.34 * math.Pow(1-max(inside, 0)/depth, 2)
+			ink := key.ink
+			ink.A = uint8(255*(1-(1-stroke)*(1-inner)) + 0.5)
+			img.SetNRGBA(x, y, ink)
 		}
 	}
-	return pixels
+	return img
 }
 
-// paintGlow draws the outline at turn, from 0 to 1, or still when turn is
-// negative.
-func paintGlow(img *image.NRGBA, pixels []glowPixel, turn float64, ink, hot color.NRGBA) {
-	breath := 0.6
-	var light [glowSteps]float32
-	if turn >= 0 {
-		breath = 0.5 - 0.5*math.Cos(2*math.Pi*turn*float64(glowTurn)/float64(glowBreath))
-		for i := range light {
-			// How far behind the nearest light, of the half turn between two.
-			behind := math.Mod(turn-float64(i)/glowSteps+2, 0.5) * 2
-			light[i] = float32(math.Exp(-5*behind) * min(1, behind*25+0.1))
-		}
-	}
-	line, inner := float32(0.35+0.35*breath), float32(0.06+0.16*breath)
-	for _, pixel := range pixels {
-		lit := light[pixel.at]
-		a := pixel.line * min(1, line+0.65*lit)
-		b := pixel.inner * min(1, inner+0.5*lit)
-		c := mix(ink, hot, lit)
-		p := img.Pix[pixel.offset : pixel.offset+4 : pixel.offset+4]
-		p[0], p[1], p[2], p[3] = c.R, c.G, c.B, uint8(255*(1-(1-a)*(1-b))+0.5)
-	}
-}
-
-// waitingPulse moves the outlines of a sidebar's waiting rows, about 20
-// times a second, and only while there are some.
+// waitingPulse fades the outlines of a sidebar's waiting rows, and only runs
+// while there are some.
 type waitingPulse struct {
 	rows  []*tapRow
 	shown func() bool // whether the sidebar is on screen
 	anim  *fyne.Animation
 	drawn time.Time
+	level float64
 }
 
 // follow gives the rows that wait, after each rendering of the sidebar.
@@ -190,26 +122,31 @@ func (pulse *waitingPulse) follow(rows []*tapRow) {
 		return
 	}
 	if pulse.anim == nil && motionOn() {
-		pulse.anim = fyne.NewAnimation(glowTurn, func(float32) { pulse.tick(time.Now()) })
+		pulse.anim = fyne.NewAnimation(glowBreath, func(float32) { pulse.tick(time.Now()) })
 		pulse.anim.RepeatCount = fyne.AnimationRepeatForever
 		pulse.anim.Start()
 	}
 }
 
-func (pulse *waitingPulse) tick(now time.Time) {
-	if now.Sub(pulse.drawn) < glowFrame {
-		return
+// tick draws a frame when one is due, and says whether it did.
+func (pulse *waitingPulse) tick(now time.Time) bool {
+	if pulse.shown != nil && !pulse.shown() {
+		return false
 	}
-	pulse.drawn = now
+	level, due := glowLevel(now), now.Sub(pulse.drawn) >= glowFrame
 	if !motionOn() { // turned off meanwhile: this last frame is the still one
 		stopMotion(&pulse.anim)
+		due = true
 	}
-	if pulse.shown != nil && !pulse.shown() {
-		return // a refresh would draw the whole window for nothing
+	if !due || level == pulse.level {
+		return false
 	}
+	pulse.drawn, pulse.level = now, level
 	for _, row := range pulse.rows {
 		if row.glow != nil {
-			row.glow.refresh()
+			row.glow.setLevel(level)
+			row.glow.back.Refresh() // not the picture, which would be sent to the GPU again
 		}
 	}
+	return true
 }

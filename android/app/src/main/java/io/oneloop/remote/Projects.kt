@@ -194,7 +194,8 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
  * A project's environment variables (#693, the desktop's #408): its chats'
  * commands, background tasks and terminals get them, on its target. One
  * NAME=value per line; Save replaces them all, none forgets them. They are
- * kept where the project is, never logged nor put in a prompt.
+ * kept where the project is, never logged; the model is told their names,
+ * never their values.
  */
 @Composable
 private fun ProjectEnvEditor(app: RemoteApp, path: String, onDone: () -> Unit) {

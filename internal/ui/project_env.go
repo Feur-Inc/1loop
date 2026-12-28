@@ -7,7 +7,7 @@ package ui
 // tool, background tasks, terminals, Claude Code) on its target. This
 // computer's and an SSH machine's projects keep them in the state file
 // (0600); a server's project keeps them on the server. They are never
-// logged, nor put in a prompt.
+// logged; the model is told their names, never their values.
 
 import (
 	"context"
@@ -181,7 +181,7 @@ func (ui *desktopUI) envEditor(title string, env map[string]string, done func(ma
 		done(values)
 	}
 	body := container.New(layout.NewCustomPaddedVBoxLayout(8),
-		note("Set for this project's commands and terminals; hidden from the model."),
+		note("Set for this project's commands and terminals. The model sees their names, not their values."),
 		list, container.NewHBox(addButton), problem)
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
 	dialog = ui.modal(title, body, 560, nil, cancel, newRow("Save", nil, stylePrimary, save))

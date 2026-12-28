@@ -17,9 +17,9 @@ import (
 )
 
 // A project's environment variables (#408) reach the shell tool and its
-// background tasks, and are neither saved with the chat nor written in
-// the model's instructions.
-func TestProjectEnvReachesShellNotModel(t *testing.T) {
+// background tasks, and are not saved with the chat; their values are not
+// in the model's instructions.
+func TestProjectEnvReachesShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bash commands")
 	}
@@ -52,8 +52,34 @@ func TestProjectEnvReachesShellNotModel(t *testing.T) {
 	if strings.Contains(string(saved), "s3cr") || strings.Contains(string(saved), "ONELOOP_TEST_TOKEN") {
 		t.Fatalf("the variables are saved with the chat: %s", saved)
 	}
-	if prompt := systemInstructions(cfg); strings.Contains(prompt, "s3cr") || strings.Contains(prompt, "ONELOOP_TEST_TOKEN") {
-		t.Fatal("the variables are in the model's instructions")
+	if strings.Contains(systemInstructions(cfg), "s3cr") {
+		t.Fatal("a variable's value is in the model's instructions")
+	}
+}
+
+// Every harness's model is told the names of the project's variables, once
+// and without their values; a project without any adds nothing.
+func TestProjectEnvNamesReachModel(t *testing.T) {
+	cfg := Config{Workspace: t.TempDir(), Env: map[string]string{"B_TOKEN": "s3cret=1\nline", "A_URL": "hidden-url", "bad name": "x"}}
+	bare := cfg
+	bare.Env = nil
+	for name, build := range map[string]func(Config) string{
+		"compatible":  systemInstructions,
+		"claudecode":  harnessBaseInstructions,
+		"antigravity": func(cfg Config) string { return agySystemAppend(cfg, agyProfile(cfg)) },
+	} {
+		prompt := build(cfg)
+		if strings.Count(prompt, "available to your commands: A_URL, B_TOKEN. They may hold sensitive data") != 1 {
+			t.Errorf("%s: the variables' names are not in the instructions once", name)
+		}
+		for _, hidden := range []string{"s3cret", "hidden-url", "bad name"} {
+			if strings.Contains(prompt, hidden) {
+				t.Errorf("%s: %q is in the instructions", name, hidden)
+			}
+		}
+		if strings.Contains(build(bare), "Project environment variables") {
+			t.Errorf("%s: a project without variables mentions them", name)
+		}
 	}
 }
 

@@ -5,8 +5,9 @@ package platform
 // A project's environment variables (#408): set in its Add project dialog
 // or its settings, they reach every command 1loop starts for its chats
 // (the shell tool, background tasks, terminals, Claude Code) on the
-// project's target. They travel in the context, never in a prompt or a
-// log: the model reads them only by running a command that prints them.
+// project's target. They travel in the context, never in a log. The model
+// is told their names (EnvNames), never their values: it reads those only
+// by running a command that prints them.
 
 import (
 	"context"
@@ -63,6 +64,18 @@ func EnvPairs(env map[string]string) []string {
 	}
 	slices.Sort(pairs)
 	return pairs
+}
+
+// EnvNames are the names of env's valid variables, sorted.
+func EnvNames(env map[string]string) []string {
+	var names []string
+	for name := range env {
+		if ValidEnvName(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // ApplyProjectEnv adds ctx's project variables to a command of this

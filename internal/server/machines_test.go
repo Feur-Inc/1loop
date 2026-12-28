@@ -174,7 +174,10 @@ func TestProjectOnSSHMachine(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if !strings.Contains(string(body), "made on the machine") { // the first turn: a command
 			if strings.Contains(string(body), "proj-secret") {
-				t.Error("the project's variable was sent to the model")
+				t.Error("the project's variable's value was sent to the model")
+			}
+			if !strings.Contains(string(body), "available to your commands: MADE_WITH.") {
+				t.Error("the first request does not name the project's variable")
 			}
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":"{\"command\":\"echo made on the machine \\\"$MADE_WITH\\\" > made.txt && cat made.txt\"}"}}]}}]}`+"\n\n")
 			fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")

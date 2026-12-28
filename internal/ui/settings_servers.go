@@ -237,6 +237,7 @@ type serverSettingsState struct {
 	AutoMode                    bool // the server's model has an Auto mode
 	NamingModel                 *agent.NamingModel
 	AutoResume                  *agent.AutoResume
+	ResumePlan                  bool // it knows AutoResume.Plan
 	Loading                     bool // its accounts' models are still being read
 }
 
@@ -248,7 +249,7 @@ func (remote *remoteDesktop) takeSettings(settings serverSettingsState) {
 	remote.accounts, remote.defaultPresets = settings.Accounts, settings.DefaultPresets
 	remote.model, remote.effort, remote.tier = settings.Model, settings.Effort, settings.Tier
 	remote.approvalMode, remote.autoMode = settings.ApprovalMode, settings.AutoMode
-	remote.namingModel, remote.autoResume = settings.NamingModel, settings.AutoResume
+	remote.namingModel, remote.autoResume, remote.resumePlan = settings.NamingModel, settings.AutoResume, settings.ResumePlan
 }
 
 // dial opens the settings' connection to a server: a client of its own,

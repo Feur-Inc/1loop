@@ -604,6 +604,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var memoryEnabled by mutableStateOf<Boolean?>(null)
     var wrapUpEnabled by mutableStateOf<Boolean?>(null) // the next-step card; null: the computer has no such setting
     var defaultAutoResume by mutableStateOf<JSONObject?>(null)
+    var resumePlan by mutableStateOf(false) // the server knows the accounts and waits of a plan
     val models = mutableStateListOf<ModelOption>()
     val accounts = mutableStateListOf<Account>()
     val limits = mutableStateMapOf<String, AccountLimits>() // by account
@@ -1261,6 +1262,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     private fun applySettings(settings: JSONObject) {
         defaultAutoResume = settings.optJSONObject("autoResume")
+        resumePlan = settings.optBoolean("resumePlan")
         userPreferences = settings.optString("userPreferences")
         preferencesEditable = settings.optBoolean("preferencesEditable")
         memoryEnabled = if (settings.has("memory")) settings.optBoolean("memory") else null

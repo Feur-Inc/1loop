@@ -1270,7 +1270,7 @@ func (ui *desktopUI) settingsForPhone() map[string]any {
 			accounts = append(accounts, remoteapi.Account{ID: conn.ID, Name: conn.Name, Provider: conn.Provider, Kind: agent.ProviderName(conn.Provider), Problem: ui.modelUnavailable[conn.ID], DefaultModels: conn.DefaultModels})
 		}
 	}
-	return map[string]any{"defaultPresets": true, "autoResume": ui.autoResume, "userPreferences": ui.userInstructions, "preferencesEditable": true, "memory": !ui.memoryOff, "wrapUp": !ui.wrapUpOff, "dynamicCompaction": !ui.classicCompaction, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
+	return map[string]any{"defaultPresets": true, "autoResume": ui.autoResume, "resumePlan": true, "userPreferences": ui.userInstructions, "preferencesEditable": true, "memory": !ui.memoryOff, "wrapUp": !ui.wrapUpOff, "dynamicCompaction": !ui.classicCompaction, "messageVersions": true, "attachments": true, "models": models, "accounts": accounts, "model": ui.choiceLabel(ui.cfg), "effort": ui.cfg.Effort, "tier": ui.cfg.ServiceTier,
 		"namingModel":  ui.namingModel,
 		"approvalMode": agent.ApprovalFor(ui.approvalMode, ui.cfg), "autoMode": agent.AutoModeOffered(ui.cfg), "loading": ui.modelsLoading, "window": agent.ModelContextWindow(ui.resolveModel(ui.cfg))}
 }
@@ -1350,29 +1350,14 @@ func (server *remoteServer) setAutoResume(writer http.ResponseWriter, req *http.
 		core.Fail(writer, 400, "Invalid request")
 		return
 	}
-	if err := body.Policy.Validate(); err != nil {
-		core.Fail(writer, 400, err.Error())
-		return
-	}
 	problem := ""
 	server.onUI(func() {
-		for _, step := range body.Policy.Steps {
-			if step.Action != "switch" {
-				continue
-			}
-			found := false
-			for _, choice := range server.ui.choices {
-				if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
-					found = true
-					break
-				}
-			}
-			if !found {
-				problem = "Resume model is unavailable"
-				return
-			}
+		policy, err := body.Policy.Accept(server.ui.autoResume, server.ui.connectionsList, server.ui.choices)
+		if err != nil {
+			problem = err.Error()
+			return
 		}
-		server.ui.autoResume = &body.Policy
+		server.ui.autoResume = &policy
 		server.ui.save()
 		server.settingsChanged()
 	})

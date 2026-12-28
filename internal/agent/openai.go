@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -134,19 +135,28 @@ func tokenExchange(ctx context.Context, form url.Values) (openAITokens, error) {
 	return openAITokensValue, err
 }
 
+// openAISignedOut is why a ChatGPT account cannot run until the user signs
+// in again: errors.Is(err, errOpenAISignedOut).
+type openAISignedOut string
+
+var errOpenAISignedOut = errors.New("openai: signed out")
+
+func (problem openAISignedOut) Error() string        { return string(problem) }
+func (problem openAISignedOut) Is(target error) bool { return target == errOpenAISignedOut }
+
 func (auth *openAIAuth) credential(ctx context.Context) (string, error) {
 	auth.Mu.Lock()
 	defer auth.Mu.Unlock()
 	openAIAccount := auth.Account
 	if openAIAccount.ClientID != openAIClientID {
-		return "", fmt.Errorf("Reconnect this ChatGPT account to use the subscription login")
+		return "", openAISignedOut("Reconnect this ChatGPT account to use the subscription login")
 	}
 	if openAIAccount.Tokens.Access == "" {
-		return "", fmt.Errorf("Connect your OpenAI account in Settings")
+		return "", openAISignedOut("Connect your OpenAI account in Settings")
 	}
 	if time.Now().Add(time.Minute).After(openAIAccount.Expires) {
 		if openAIAccount.Tokens.Refresh == "" {
-			return "", fmt.Errorf("OpenAI session expired; reconnect your account")
+			return "", openAISignedOut("OpenAI session expired; reconnect your account")
 		}
 		openAITokens, err := tokenExchange(ctx, url.Values{
 			"grant_type":    {"refresh_token"},

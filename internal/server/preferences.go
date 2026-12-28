@@ -175,13 +175,7 @@ func (server *headlessServer) settingsAccess() *agent.SettingsAccess {
 			case settings.KeyDynamicCompaction:
 				server.classic = !on
 			case settings.KeyAutoResume:
-				if on && (resume == nil || len(resume.Steps) == 0) {
-					return fmt.Errorf("Automatic resumption has no steps yet: the user chooses them in Settings first")
-				}
-				next := agent.AutoResume{Enabled: on}
-				if resume != nil {
-					next.Steps = resume.Steps
-				}
+				next := resume.Turned(on)
 				server.autoResume = &next
 			default:
 				return fmt.Errorf("%s is not a setting of this server", key)

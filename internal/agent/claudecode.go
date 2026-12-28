@@ -1433,7 +1433,17 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		emit("history", append([]Message(nil), messages...))
 		var limited *RateLimitError
 		if len(calls) > 0 && errors.As(failure, &limited) {
-			return fmt.Errorf("Claude Code reached a limit while a tool result was pending; automatic resumption is unsafe. Review the conversation before continuing.")
+			// The process stops with them (a subagent reached the limit while
+			// others worked): the model is told which, to look at what they did
+			// before it runs them again.
+			cut := &RateLimitError{Cause: fmt.Errorf("Claude Code reached a usage limit while a tool was running. Review what it did before continuing."), Reset: limited.Reset}
+			for _, p := range queue {
+				cut.Cut = append(cut.Cut, p.outcome.Name+" "+core.TruncateText(p.outcome.Args, 300))
+				p.outcome.Err = errors.New("Cut off by the usage limit")
+				p.outcome.Elapsed = time.Since(p.started)
+				emit("tool_result", p.outcome)
+			}
+			return cut
 		}
 		return failure // the deferred kill stops it now: nothing more may be spent
 	}
@@ -1521,6 +1531,9 @@ func itemsText(items []ChatItem) string {
 				builder.WriteString("RESULT: " + item.Text + "\n\n")
 			}
 		case "note":
+			if item.Private {
+				continue
+			}
 			builder.WriteString("NOTE: " + item.Text + "\n\n")
 		}
 	}

@@ -16,6 +16,7 @@ var ErrPaused = errors.New("The task paused to go on elsewhere")
 type PauseSignal struct {
 	once sync.Once
 	ch   chan struct{}
+	host *PauseSignal // also asks this one's run to pause (auto-resume's own signal)
 }
 
 func NewPauseSignal() *PauseSignal { return &PauseSignal{ch: make(chan struct{})} }
@@ -34,7 +35,7 @@ func (signal *PauseSignal) asked() bool {
 	case <-signal.ch:
 		return true
 	default:
-		return false
+		return signal.host.asked()
 	}
 }
 

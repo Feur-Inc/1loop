@@ -2101,7 +2101,7 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 			err = fmt.Errorf("the selected model is no longer available")
 			for _, choice := range ui.choices {
 				if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
-					next = agent.ResumeConfig(ui.runConfig(chat), choice, ui.keys[choice.Connection.ID], step.Effort)
+					next = agent.ResumeStepConfig(ui.runConfig(chat), choice, ui.keys[choice.Connection.ID], step)
 					err = nil
 					return
 				}
@@ -2112,6 +2112,7 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 		}
 		return next, err
 	}
+	cfg.ResumeLimits = ui.resumeLimits
 	cfg.ResumeSwitched = func(ctx context.Context, next agent.Config) error {
 		ui.onUI(ctx, func() {
 			identity := agent.IdentityOf(next)
@@ -2828,7 +2829,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	ui.notificationsOff = state.NotificationsOff
 	ui.loopyAt, ui.loopyShown = state.LoopyAt, state.LoopyShown
 	animationsOff = state.AnimationsOff
-	ui.autoResume = state.AutoResume
+	ui.autoResume = agent.SavedAutoResume(state.AutoResume)
 	ui.namingModel = state.NamingModel
 	ui.discordPresence, ui.discordDetails = state.DiscordPresence, state.DiscordDetails
 	ui.syncPresence()

@@ -90,3 +90,18 @@ func LiveNoteText(item ChatItem, now time.Time) string {
 	}
 	return limitWait.ReplaceAllString(item.Text, "Usage came back at "+until.Local().Format("15:04")+".")
 }
+
+// EndLimitWait ends the last wait note of items now, when usage came back
+// before the time it counts down to, and returns its index, -1 for none.
+func EndLimitWait(items []ChatItem, now time.Time) int {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Until != 0 && limitWait.MatchString(items[i].Text) {
+			if items[i].Until <= now.UnixMilli() {
+				return -1
+			}
+			items[i].Until = now.UnixMilli()
+			return i
+		}
+	}
+	return -1
+}

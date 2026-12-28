@@ -3,9 +3,14 @@
 package ui
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"image/color"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -25,17 +30,66 @@ var (
 // resumeSource is where Automatic resumption is read and saved: this
 // computer (resumeHere), or a server (resumeSettings of remoteDesktop).
 type resumeSource struct {
-	policy  func() *agent.AutoResume // nil until it is first saved
-	models  func() []resumeModel     // the ones a step may switch to, in the picker's order
-	account func(id string) string   // a connection's name, "" when it is gone
-	save    func(policy agent.AutoResume, done func(error))
+	policy   func() *agent.AutoResume // nil until it is first saved
+	models   func() []resumeModel     // the ones a chat may go on with, in the picker's order
+	accounts func() []resumeAccount   // the enabled connections
+	// watch reads what is left on the accounts, and calls show on the
+	// interface's thread each time it knows more, until ctx ends.
+	watch func(ctx context.Context, show func())
+	// old says a server does not know the accounts and waits of a plan.
+	old  func() bool
+	save func(policy agent.AutoResume, done func(error))
 }
 
-// resumeModel is a model a step may switch to.
+// resumeModel is a model a chat may go on with.
 type resumeModel struct {
-	label, name string // in the picker, and on the step's card
+	label, name string // in the picker, and on its row
 	account, id string
 	efforts     []string
+}
+
+// resumeAccount is a connection that may take over from another.
+type resumeAccount struct {
+	id, name, provider string
+	limits             agent.AccountLimits
+}
+
+func (source resumeSource) account(id string) string {
+	for _, account := range source.accounts() {
+		if account.id == id {
+			return account.name
+		}
+	}
+	return ""
+}
+
+// interchangeable are the accounts that can take over from another one: the
+// same provider offers the same model on both.
+func (source resumeSource) interchangeable() []resumeAccount {
+	providers := map[string]string{}
+	accounts := source.accounts()
+	for _, account := range accounts {
+		providers[account.id] = account.provider
+	}
+	offered := map[string]map[string]bool{} // provider and model, to its accounts
+	for _, model := range source.models() {
+		if provider := providers[model.account]; provider != "" && model.id != "default" {
+			key := provider + "\x00" + model.id
+			if offered[key] == nil {
+				offered[key] = map[string]bool{}
+			}
+			offered[key][model.account] = true
+		}
+	}
+	shared := map[string]bool{}
+	for _, ids := range offered {
+		if len(ids) > 1 {
+			for id := range ids {
+				shared[id] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(accounts), func(account resumeAccount) bool { return !shared[account.id] })
 }
 
 // resumeHere is this computer's Automatic resumption.
@@ -51,14 +105,27 @@ func (ui *desktopUI) resumeHere() resumeSource {
 			}
 			return models
 		},
-		account: func(id string) string {
-			for _, choice := range ui.choices {
-				if choice.Connection.ID == id {
-					return choice.Connection.Name
+		accounts: func() []resumeAccount {
+			var accounts []resumeAccount
+			for _, conn := range ui.connectionsList {
+				if conn.Enabled {
+					accounts = append(accounts, resumeAccount{conn.ID, conn.Name, conn.Provider, ui.accountLimits[conn.ID]})
 				}
 			}
-			return ""
+			return accounts
 		},
+		watch: func(ctx context.Context, show func()) {
+			for _, conn := range ui.connectionsList {
+				if conn.Enabled && agent.SubscriptionLimits(conn.Provider) {
+					go func() {
+						if _, err := ui.resumeLimits(ctx, conn.ID); err == nil {
+							fyne.Do(show)
+						}
+					}()
+				}
+			}
+		},
+		old: func() bool { return false },
 		save: func(policy agent.AutoResume, done func(error)) {
 			ui.autoResume = &policy
 			ui.save()
@@ -84,14 +151,15 @@ func (remote *remoteDesktop) resumeSettings() resumeSource {
 			}
 			return models
 		},
-		account: func(id string) string {
+		accounts: func() []resumeAccount {
+			var accounts []resumeAccount
 			for _, account := range remote.accounts {
-				if account.ID == id {
-					return account.Name
-				}
+				accounts = append(accounts, resumeAccount{account.ID, account.Name, account.Provider, remote.limits.of(account.ID)})
 			}
-			return ""
+			return accounts
 		},
+		watch: remote.watchLimits,
+		old:   func() bool { return !remote.resumePlan },
 		save: func(policy agent.AutoResume, done func(error)) {
 			sent := remote.act("/api/auto-resume", map[string]any{"policy": policy}, remoteAction{key: "auto-resume", done: func(err error) {
 				if err == nil {
@@ -112,117 +180,277 @@ func (ui *desktopUI) resumeRow(source resumeSource) fyne.CanvasObject {
 	toggle := newToggle(enabled(), nil)
 	configure := func() { ui.configureAutoResume(source, func() { toggle.set(enabled()) }) }
 	toggle.onChange = func(on bool) {
-		var policy agent.AutoResume
-		if current := source.policy(); current != nil {
-			policy = *current
-		}
-		if on && len(policy.Steps) == 0 {
-			toggle.set(false)
-			configure() // no steps yet: they are chosen there
-			return
-		}
-		policy.Enabled = on
-		source.save(policy, func(err error) {
+		source.save(source.policy().Turned(on), func(err error) {
 			toggle.set(enabled())
 			if err != nil {
 				ui.notice("Automatic resumption", err.Error())
 			}
 		})
 	}
-	return settingRow("Automatic resumption", "Waits for the reset, or switches model in your order.",
+	return settingRow("Automatic resumption", "Goes on after a usage limit: another account, another model, or a wait.",
 		container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(toggle), newRow("Configure…", nil, styleOutline, configure)))
 }
 
-// configureAutoResume edits what a rate limit does to a run, for every
-// conversation of source: steps tried in order (wait for the reset, or go
-// on with another account's model, the conversation sent as is or
-// summarized), reordered by dragging them. saved runs once it is saved.
-func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
-	current := source.policy()
-	policy := agent.AutoResume{}
-	if current != nil {
-		policy.Enabled, policy.Steps = current.Enabled, append([]agent.ResumeStep(nil), current.Steps...)
+// The choices of the plan's pickers. A value set elsewhere gets an entry of
+// its own (numberPicker).
+const (
+	accountsOff   = "Off"
+	accountsOrder = "In order"
+	accountsShare = "Share the work"
+	waitAlways    = "Always"
+	waitNever     = "Never"
+)
+
+// numberPicker chooses a number: first is what the zero reads as, name
+// how another reads, last an optional entry of its own.
+func (ui *desktopUI) numberPicker(first, last string, values []int, name func(int) string, value int, changed func(value int, last bool)) *picker {
+	control := newPicker(ui.window, first, styleField, nil)
+	if value != 0 && !slices.Contains(values, value) {
+		values = append(slices.Clone(values), value)
+		slices.Sort(values)
 	}
+	control.Options = []string{first}
+	byName := map[string]int{first: 0}
+	for _, n := range values {
+		control.Options = append(control.Options, name(n))
+		byName[name(n)] = n
+	}
+	if last != "" {
+		control.Options = append(control.Options, last)
+	}
+	control.SetSelected(first)
+	if value != 0 {
+		control.SetSelected(name(value))
+	}
+	control.onChanged = func(selected string) { changed(byName[selected], last != "" && selected == last) }
+	return control
+}
+
+// spanText is a number of minutes as people say it.
+func spanText(minutes int) string {
+	switch {
+	case minutes%1440 == 0 && minutes > 1440:
+		return strconv.Itoa(minutes/1440) + " days"
+	case minutes%1440 == 0:
+		return "1 day"
+	case minutes%60 == 0:
+		return strconv.Itoa(minutes/60) + " h"
+	}
+	return strconv.Itoa(minutes) + " min"
+}
+
+// configureAutoResume edits what a usage limit does to a run, for every
+// conversation of source. The window reads as the run does, from the top at
+// each limit: the user's other accounts, then other models, then the wait.
+// saved runs once it is saved.
+func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
+	policy := agent.DefaultAutoResume()
+	if current := source.policy(); current != nil {
+		policy = current.Upgrade(nil)
+	}
+	plan, models, waits := *policy.Plan, policy.Models(), policy.Waits()
+	old := source.old()
+
+	// Every account that can take over, the ones in use first, in their order.
+	accounts := source.interchangeable()
+	used := map[string]bool{}
+	for _, id := range plan.Accounts {
+		used[id] = true
+	}
+	rank := func(account resumeAccount) int {
+		if at := slices.Index(plan.Accounts, account.id); at >= 0 {
+			return at
+		}
+		return len(plan.Accounts)
+	}
+	slices.SortStableFunc(accounts, func(a, b resumeAccount) int { return rank(a) - rank(b) })
+	mode := accountsOff
+	switch {
+	case len(plan.Accounts) > 1 && plan.Share:
+		mode = accountsShare
+	case len(plan.Accounts) > 1:
+		mode = accountsOrder
+	}
+
+	result := func() agent.AutoResume {
+		next := agent.AutoResume{Enabled: policy.Enabled, Steps: append([]agent.ResumeStep{}, models...)}
+		if waits {
+			next.Steps = append(next.Steps, agent.ResumeStep{Action: "wait"})
+		}
+		kept := plan
+		kept.Accounts, kept.Share = nil, mode == accountsShare
+		if mode != accountsOff {
+			for _, account := range accounts {
+				if used[account.id] {
+					kept.Accounts = append(kept.Accounts, account.id)
+				}
+			}
+		}
+		next.Plan = &kept
+		return next
+	}
+
 	problem := note("")
 	problem.Hide()
 	say := func(text string) { problem.SetText(text); problem.Hidden = text == ""; problem.Refresh() }
-	steps := &stepList{box: container.NewWithoutLayout(), dragging: -1}
-	steps.box.Layout = stepLayout{steps}
-	list := container.NewVScroll(clearOfBar(steps.box))
-	hint := textLine("Drag to reorder", 12, colFaint)
+	summary := plainFlow("", 12.5, colMuted)
+	accountsBox, modelsBox, waitBox := container.NewVBox(), container.NewVBox(), container.NewVBox()
 	var render func()
-	render = func() {
-		steps.rows = nil
-		steps.box.Objects = nil
-		for index, step := range policy.Steps {
-			index := index
-			row := newStepRow(steps, index, source.stepTitle(step), source.stepDetail(step), step.Action == "switch", func() {
-				policy.Steps = append(policy.Steps[:index], policy.Steps[index+1:]...)
+	accountList := newStepList(func(from, to int) { accounts = moved(accounts, from, to); render() })
+	modelList := newStepList(func(from, to int) { models = moved(models, from, to); render() })
+	body := container.New(layout.NewCustomPaddedVBoxLayout(0))
+	scroll := newKineticVScroll(clearOfBar(body))
+	var dialog *sheet
+
+	modePicker := newPicker(ui.window, accountsOff, styleField, nil)
+	modePicker.Options = []string{accountsOff, accountsOrder, accountsShare}
+	modePicker.Details = map[string]string{
+		accountsOff:   "A chat stays on its account",
+		accountsOrder: "The next one takes over, then the first again",
+		accountsShare: "The one with the most left, chat by chat",
+	}
+	modePicker.SetSelected(mode)
+	modePicker.onChanged = func(selected string) {
+		if mode = selected; mode != accountsOff && len(result().Plan.Accounts) < 2 {
+			for _, account := range accounts {
+				used[account.id] = true
+			}
+		}
+		render()
+	}
+	early := ui.numberPicker("When it is empty", "", []int{5, 10, 20, 30}, func(n int) string { return "At " + strconv.Itoa(n) + " % left" }, plan.Early,
+		func(value int, _ bool) { plan.Early = value; render() })
+	patience := ui.numberPicker("At once", "", []int{15, 60, 180, 300, 1440}, func(n int) string { return "Over " + spanText(n) + " to wait" }, plan.Patience,
+		func(value int, _ bool) { plan.Patience = value; render() })
+	back := newToggle(!plan.Stay, func(on bool) { plan.Stay = !on; render() })
+	wait := ui.numberPicker(waitAlways, waitNever, []int{60, 300, 1440}, func(n int) string { return "Up to " + spanText(n) }, plan.MaxWait,
+		func(value int, never bool) { waits, plan.MaxWait = !never, value; render() })
+	if !waits {
+		wait.Selected = waitNever
+		wait.refresh()
+	}
+	add := newRow("Add a model", iconPlus, styleOutline, func() {
+		offered := source.models()
+		switch {
+		case len(models) >= 16:
+			say("Use at most 16 other models.")
+		case len(offered) == 0:
+			say("No model is available.")
+		default:
+			ui.addResumeModel(offered, func(step agent.ResumeStep) {
+				if slices.Contains(models, step) {
+					say("This model is already in the list.")
+					return
+				}
+				models = append(models, step)
+				say("")
 				render()
 			})
-			steps.rows = append(steps.rows, row)
-			steps.box.Objects = append(steps.box.Objects, row)
-		}
-		if len(policy.Steps) == 0 {
-			empty := surface(container.NewCenter(container.NewVBox(
-				container.NewCenter(textLine("No steps yet", 13.5, colText)),
-				container.NewCenter(textLine("Add a wait or another model below.", 12.5, colMuted)))), colField, colBorderSoft, 10, 18)
-			steps.box.Objects = []fyne.CanvasObject{empty}
-		}
-		// As tall as the steps, up to four: more scroll.
-		shown := float32(min(len(policy.Steps), 4))
-		height := shown*stepHeight + (shown-1)*stepGap
-		if len(policy.Steps) == 0 {
-			height = steps.box.Objects[0].MinSize().Height
-		}
-		list.SetMinSize(fyne.NewSize(0, height))
-		hint.Hidden = len(policy.Steps) < 2
-		steps.box.Refresh()
-	}
-	steps.onDrop = func(from, to int) {
-		step := policy.Steps[from]
-		policy.Steps = append(policy.Steps[:from], policy.Steps[from+1:]...)
-		policy.Steps = append(policy.Steps[:to], append([]agent.ResumeStep{step}, policy.Steps[to:]...)...)
-		render()
-	}
-	render()
-	add := func(step agent.ResumeStep) {
-		policy.Steps = append(policy.Steps, step)
-		say("")
-		render()
-	}
-	full := func() bool {
-		if len(policy.Steps) >= 16 {
-			say("Use at most 16 steps.")
-			return true
-		}
-		return false
-	}
-	wait := newRow("Wait for the reset", iconClock, styleOutline, func() {
-		if !full() {
-			add(agent.ResumeStep{Action: "wait"})
 		}
 	})
-	model := newRow("Switch to a model", iconArrowTurn, styleOutline, func() {
-		if full() {
-			return
+
+	field := func(control *picker) fyne.CanvasObject { return sized(200, control.row) }
+	render = func() {
+		// 1. The accounts.
+		accountList.clear()
+		var rows []fyne.CanvasObject
+		switch {
+		case old:
+			rows = append(rows, settingRow("Use my other accounts", "Update this server to choose its accounts and waits here.", nil))
+		case len(accounts) < 2:
+			rows = append(rows, settingRow("Use my other accounts", "Connect a second account of the same provider, such as two Claude accounts, to use this.", nil))
+		default:
+			rows = append(rows, settingRow("Use my other accounts", "Same model and same reasoning, on another account.", field(modePicker)))
+			if mode != accountsOff {
+				rows = append(rows, settingRow("Change account", "Between two messages, before a limit cuts one off.", field(early)))
+			}
 		}
-		models := source.models()
+		accountsBox.Objects = []fyne.CanvasObject{card(rows...)}
+		if mode != accountsOff && len(accounts) > 1 && !old {
+			for i, account := range accounts {
+				accountList.add(newAccountRow(accountList, i, account, used[account.id], func(on bool) { used[account.id] = on; render() }))
+			}
+			accountsBox.Add(padded(8, 0, 0, 0, accountList.box))
+			if len(accounts) > 1 && mode == accountsOrder {
+				accountsBox.Add(padded(4, 0, 2, 0, textLine("Drag to change the order.", 12, colFaint)))
+			}
+		}
+
+		// 2. The other models.
+		modelList.clear()
+		rows = nil
+		if len(models) > 0 && !old {
+			rows = append(rows, settingRow("Change model", "A short wait may be better than another model.", field(patience)),
+				settingRow("Go back to my model", "As soon as it has usage again, between two steps.", back))
+		}
+		for i, step := range models {
+			modelList.add(newStepRow(modelList, i, iconArrowTurn, &colAmber, source.stepTitle(step), source.stepDetail(step),
+				newIconButton(iconTrash, color.NRGBA{}, colMuted, func() {
+					models = slices.Delete(slices.Clone(models), i, i+1)
+					render()
+				}), false))
+		}
+		modelsBox.Objects = nil
 		if len(models) == 0 {
-			say("No model is available.")
-			return
+			modelsBox.Add(card(settingRow("Go on with another model", "When none of your accounts has usage left for yours.", add)))
+		} else {
+			modelsBox.Add(modelList.box)
+			modelsBox.Add(padded(8, 8, 0, 0, container.NewHBox(add)))
+			if len(rows) > 0 {
+				modelsBox.Add(card(rows...))
+			}
 		}
-		ui.addResumeModel(models, add)
-	})
-	var dialog *sheet
+
+		// 3. The wait.
+		if old {
+			waitBox.Objects = []fyne.CanvasObject{card(settingRow("Wait for the reset", "Until the usage comes back.",
+				newToggle(waits, func(on bool) { waits = on; render() })))}
+		} else {
+			waitBox.Objects = []fyne.CanvasObject{card(settingRow("Wait for the reset", "Every time, even the hundredth: the first account back goes on.", field(wait)))}
+		}
+
+		summary.setSpans([]span{{text: source.summary(result())}})
+		for _, box := range []*fyne.Container{accountsBox, modelsBox, waitBox} {
+			box.Refresh()
+		}
+		// As tall as it needs, while the window has the room: then it scrolls.
+		room := ui.window.Canvas().Size().Height - 230
+		scroll.SetMinSize(fyne.NewSize(0, max(200, min(body.MinSize().Height, room))))
+		if dialog != nil {
+			dialog.Refresh()
+		}
+	}
+
+	enabled := card(settingRowTitled(plainFlow("Continue on its own", 14, colText), "",
+		newToggle(policy.Enabled, func(on bool) { policy.Enabled = on; render() })))
+	step := func(number, title string) fyne.CanvasObject {
+		badge := canvas.NewRectangle(colRaised)
+		badge.CornerRadius = rounded(11)
+		badge.SetMinSize(fyne.NewSquareSize(22))
+		digit := textLine(number, 12, colText)
+		digit.TextStyle = fyne.TextStyle{Bold: true}
+		heading := textLine(title, 13.5, colText)
+		heading.TextStyle = fyne.TextStyle{Bold: true}
+		return padded(18, 8, 2, 0, container.New(layout.NewCustomPaddedHBoxLayout(9), container.NewCenter(container.NewStack(badge, container.NewCenter(digit))), container.NewCenter(heading)))
+	}
+	body.Objects = []fyne.CanvasObject{enabled, padded(10, 0, 4, 4, summary),
+		step("1", "Another account"), accountsBox,
+		step("2", "Another model"), modelsBox,
+		step("3", "Wait"), waitBox}
+	render()
+
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
 	save := newRow("Save", nil, stylePrimary, nil)
 	save.onTap = func() {
-		if err := policy.Validate(); err != nil {
+		next := result()
+		if mode != accountsOff && len(next.Plan.Accounts) < 2 {
+			say("Turn on at least two accounts, or choose Off.")
+			return
+		}
+		if err := next.Validate(); err != nil {
 			say(err.Error())
 			return
 		}
-		next := agent.AutoResume{Enabled: policy.Enabled, Steps: append([]agent.ResumeStep(nil), policy.Steps...)}
 		save.Disable() // a server takes a moment to answer
 		source.save(next, func(err error) {
 			save.Enable()
@@ -234,45 +462,140 @@ func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
 			saved()
 		})
 	}
-	enabled := card(settingRow("Resume automatically",
-		"At a rate limit, 1loop tries these steps in order.",
-		newToggle(policy.Enabled, func(on bool) { policy.Enabled = on })))
-	heading := container.NewBorder(nil, nil, textLine("Steps", 13.5, colText), hint)
-	body := container.NewVBox(enabled, padded(18, 8, 2, 2, heading), list,
-		padded(10, 0, 0, 0, container.New(layout.NewCustomPaddedHBoxLayout(8), wait, model)), problem)
-	dialog = ui.modal("Automatic resumption", body, 620, nil, cancel, save)
+	ctx, stop := context.WithCancel(ui.ctx)
+	dialog = ui.modal("Continue after a usage limit", container.NewBorder(nil, problem, nil, nil, scroll), 660, stop, cancel, save)
+	source.watch(ctx, func() {
+		if ctx.Err() != nil || accountList.dragging >= 0 {
+			return
+		}
+		for i := range accounts {
+			for _, account := range source.accounts() {
+				if account.id == accounts[i].id {
+					accounts[i].limits = account.limits
+				}
+			}
+		}
+		render()
+	})
 }
 
-// stepTitle and stepDetail describe a step on its card.
-func (source resumeSource) stepTitle(step agent.ResumeStep) string {
-	if step.Action != "switch" {
-		return "Wait for the limit to reset"
+// moved is list with the item at from put at to.
+func moved[T any](list []T, from, to int) []T {
+	item := list[from]
+	return slices.Insert(slices.Delete(slices.Clone(list), from, from+1), to, item)
+}
+
+// newAccountRow is an account's card: its place, its provider, what is left on
+// it, and whether it takes part.
+func newAccountRow(list *stepList, index int, account resumeAccount, on bool, changed func(bool)) *stepRow {
+	return newStepRow(list, index, modelAccountBadge(account.provider), nil, account.name, accountLeft(account, time.Now()), newToggle(on, changed), !on)
+}
+
+// accountLeft says what is left on an account: its two tightest windows, or
+// when it comes back.
+func accountLeft(account resumeAccount, now time.Time) string {
+	text := agent.ProviderName(account.provider)
+	// The two with the least left, in the order the provider gives them, so
+	// that every account reads the same way.
+	tight := slices.Clone(account.limits.Windows)
+	slices.SortStableFunc(tight, func(a, b agent.AccountLimitWindow) int { return cmp.Compare(a.Remaining(), b.Remaining()) })
+	tight = tight[:min(2, len(tight))]
+	for _, window := range account.limits.Windows {
+		if !slices.ContainsFunc(tight, func(other agent.AccountLimitWindow) bool { return other.Label == window.Label }) {
+			continue
+		}
+		label := strings.ReplaceAll(window.Label, " · ", " ")
+		if window.Remaining() == 0 && window.ResetAt.After(now) {
+			layout := "15:04"
+			if window.ResetAt.Sub(now) > 20*time.Hour {
+				layout = "2 Jan 15:04"
+			}
+			text += " · " + label + " used up until " + window.ResetAt.Local().Format(layout)
+			continue
+		}
+		text += " · " + label + " " + strconv.Itoa(int(window.Remaining()+.5)) + " % left"
 	}
+	return text
+}
+
+// summary says what a setting does, in a sentence or two.
+func (source resumeSource) summary(policy agent.AutoResume) string {
+	if !policy.Enabled {
+		return "Off: a chat stops when it meets a usage limit."
+	}
+	var steps []string
+	var names []string
+	for _, id := range policy.Plan.Accounts {
+		names = append(names, source.account(id))
+	}
+	switch {
+	case len(names) < 2:
+	case policy.Plan.Share:
+		steps = append(steps, "shares the work between "+listed(names, "and"))
+	default:
+		steps = append(steps, "goes on with the same model on "+listed(names, "then"))
+	}
+	if models := policy.Models(); len(models) > 0 {
+		names = nil
+		for _, step := range models {
+			name := source.modelName(step)
+			if slices.ContainsFunc(source.interchangeable(), func(account resumeAccount) bool { return account.id == step.ConnectionID }) {
+				name, _, _ = strings.Cut(name, " · ") // the account says more than its provider
+				name += " on " + source.account(step.ConnectionID)
+			}
+			names = append(names, name)
+		}
+		text := "changes to " + listed(names, "then")
+		if policy.Plan.Patience > 0 && policy.Waits() {
+			text += " if the wait is over " + spanText(policy.Plan.Patience)
+		}
+		steps = append(steps, text)
+	}
+	switch {
+	case policy.Waits() && policy.Plan.MaxWait > 0:
+		steps = append(steps, "waits for the reset if that is within "+spanText(policy.Plan.MaxWait))
+	case policy.Waits():
+		steps = append(steps, "waits for the reset, however long and as often as it takes")
+	}
+	if len(steps) == 0 {
+		return "Choose at least one thing to do below."
+	}
+	return "At a usage limit, 1loop " + strings.Join(steps, ", then ") + "."
+}
+
+// listed joins names: "A", "A and B", "A, B and C".
+func listed(names []string, word string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " " + word + " " + names[last]
+}
+
+func (source resumeSource) modelName(step agent.ResumeStep) string {
 	for _, model := range source.models() {
 		if model.account == step.ConnectionID && model.id == step.Model {
-			return "Switch to " + model.name
+			return model.name
 		}
 	}
-	return "Switch to " + step.Model
+	return step.Model
 }
 
+// stepTitle and stepDetail describe another model on its card.
+func (source resumeSource) stepTitle(step agent.ResumeStep) string { return source.modelName(step) }
+
 func (source resumeSource) stepDetail(step agent.ResumeStep) string {
-	if step.Action != "switch" {
-		return "Resumes the same model when its quota comes back"
-	}
 	detail := source.account(step.ConnectionID)
 	if detail == "" {
-		detail = step.ConnectionID
-	}
-	if step.Handoff == "summary" {
-		detail += " · conversation summarized"
-	} else {
-		detail += " · conversation sent as is"
+		detail = "Account not available"
 	}
 	if step.Effort != "" {
 		detail += " · " + step.Effort + " reasoning"
 	}
-	return detail
+	if step.Handoff == "summary" {
+		return detail + " · conversation summarized"
+	}
+	return detail + " · conversation sent as is"
 }
 
 const (
@@ -288,6 +611,19 @@ type stepList struct {
 	dragging int     // the dragged step, -1 when none
 	offset   float32 // how far it moved from its place
 	onDrop   func(from, to int)
+}
+
+func newStepList(onDrop func(from, to int)) *stepList {
+	list := &stepList{box: container.NewWithoutLayout(), dragging: -1, onDrop: onDrop}
+	list.box.Layout = stepLayout{list}
+	return list
+}
+
+func (list *stepList) clear() { list.rows, list.box.Objects = nil, nil }
+
+func (list *stepList) add(row *stepRow) {
+	list.rows = append(list.rows, row)
+	list.box.Objects = append(list.box.Objects, row)
 }
 
 // target is where the dragged step would land.
@@ -372,8 +708,8 @@ func (layout stepLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 }
 
-// stepRow is one step's card: a grip, its number, what it does, and Remove.
-// Dragging it anywhere but on Remove moves it.
+// stepRow is a card of the list: a grip, its place, what it is, and a control.
+// Dragging it anywhere but on the control moves it.
 type stepRow struct {
 	widget.BaseWidget
 	list    *stepList
@@ -385,7 +721,9 @@ type stepRow struct {
 	content fyne.CanvasObject
 }
 
-func newStepRow(list *stepList, index int, title, detail string, model bool, onRemove func()) *stepRow {
+// newStepRow makes one; tint colours the icon and its tile, nil keeps a
+// logo's own colours. faint greys one that takes no part.
+func newStepRow(list *stepList, index int, icon fyne.Resource, tint *color.NRGBA, title, detail string, control fyne.CanvasObject, faint bool) *stepRow {
 	row := &stepRow{list: list, index: index, back: canvas.NewRectangle(colSurface)}
 	row.back.CornerRadius = rounded(10)
 	row.back.StrokeWidth = 1
@@ -396,21 +734,26 @@ func newStepRow(list *stepList, index int, title, detail string, model bool, onR
 	badge := canvas.NewRectangle(colRaised)
 	badge.CornerRadius = rounded(11)
 	badge.SetMinSize(fyne.NewSquareSize(22))
-	icon, tint := iconClock, colMuted
-	if model {
-		icon, tint = iconArrowTurn, colAmber
+	fill := colRaised
+	if tint != nil {
+		icon, fill = tinted(icon, *tint), withAlpha(*tint, 0.14)
 	}
-	glyph := canvas.NewImageFromResource(tinted(icon, tint))
+	glyph := canvas.NewImageFromResource(icon)
+	glyph.FillMode = canvas.ImageFillContain
 	glyph.SetMinSize(fyne.NewSquareSize(16))
-	tile := canvas.NewRectangle(withAlpha(tint, 0.14))
+	ink := colText
+	if faint {
+		ink = colMuted
+		glyph.Translucency = .5
+	}
+	tile := canvas.NewRectangle(fill)
 	tile.CornerRadius = rounded(8)
 	tile.SetMinSize(fyne.NewSquareSize(32))
-	text := container.New(layout.NewCustomPaddedVBoxLayout(2), newFitLabel(title, 13.5, colText), newFitLabel(detail, 12, colMuted))
-	remove := newIconButton(iconTrash, color.NRGBA{}, colMuted, onRemove)
+	text := container.New(layout.NewCustomPaddedVBoxLayout(2), newFitLabel(title, 13.5, ink), newFitLabel(detail, 12, colMuted))
 	lead := container.New(layout.NewCustomPaddedHBoxLayout(10), container.NewCenter(row.grip),
 		container.NewCenter(container.NewStack(badge, container.NewCenter(number))),
 		container.NewCenter(container.NewStack(tile, container.NewCenter(glyph))))
-	row.content = padded(0, 0, 10, 8, container.NewBorder(nil, nil, lead, container.NewCenter(remove),
+	row.content = padded(0, 0, 10, 14, container.NewBorder(nil, nil, lead, container.NewCenter(control),
 		padded(0, 0, 12, 8, container.NewVBox(layout.NewSpacer(), text, layout.NewSpacer()))))
 	row.ExtendBaseWidget(row)
 	row.paint()

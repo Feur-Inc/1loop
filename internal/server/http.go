@@ -925,29 +925,14 @@ func (server *headlessServer) setAutoResume(w http.ResponseWriter, r *http.Reque
 		core.Fail(w, 400, "Invalid request")
 		return
 	}
-	if err := args.Policy.Validate(); err != nil {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	policy, err := args.Policy.Accept(server.autoResume, server.connections, server.choices)
+	if err != nil {
 		core.Fail(w, 400, err.Error())
 		return
 	}
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	for _, step := range args.Policy.Steps {
-		if step.Action != "switch" {
-			continue
-		}
-		found := false
-		for _, choice := range server.choices {
-			if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
-				found = true
-				break
-			}
-		}
-		if !found {
-			core.Fail(w, 400, "Resume model is unavailable")
-			return
-		}
-	}
-	server.autoResume = &args.Policy
+	server.autoResume = &policy
 	if err := server.saveSettingsLocked(); err != nil {
 		core.Fail(w, 500, "Unable to save resume settings")
 		return

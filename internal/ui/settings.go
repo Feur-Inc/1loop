@@ -15,7 +15,6 @@ package ui
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image/color"
 	"net/url"
@@ -793,18 +792,12 @@ func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 	)
 }
 
-// setAutoResume turns automatic resumption on or off; on needs steps.
-func (ui *desktopUI) setAutoResume(on bool) error {
-	if on && (ui.autoResume == nil || len(ui.autoResume.Steps) == 0) {
-		return errors.New("automatic resumption has no steps yet: choose them in Settings first")
-	}
-	if ui.autoResume == nil {
-		ui.autoResume = &agent.AutoResume{}
-	}
-	ui.autoResume.Enabled = on
+// setAutoResume turns automatic resumption on or off.
+func (ui *desktopUI) setAutoResume(on bool) {
+	next := ui.autoResume.Turned(on)
+	ui.autoResume = &next
 	ui.save()
 	ui.remote.settingsChanged()
-	return nil
 }
 
 // agentSettings is Agent & approvals: permissions, what the agent is told

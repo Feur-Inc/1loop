@@ -14,24 +14,29 @@ import (
 )
 
 type Config struct {
-	DefaultPreset    bool `json:"defaultPreset,omitempty"`
-	presetSelection  *Config
-	selectionError   error
-	ConnectionID     string                                            `json:"connectionId,omitempty"`
-	ConnectionName   string                                            `json:"-"` // what the user named it, for messages (#509)
-	AccountID        string                                            `json:"-"`
-	Residency        string                                            `json:"-"`
-	AuthProfile      string                                            `json:"authProfile,omitempty"`
-	Effort           string                                            `json:"effort,omitempty"`
-	ServiceTier      string                                            `json:"serviceTier,omitempty"` // a ChatGPT speed (see TierFor); "" for the plan's default
-	ReasoningMode    string                                            `json:"reasoningMode,omitempty"`
-	AutoResume       *AutoResume                                       `json:"-"` // the user's list, for every chat (Settings)
-	ResumeModel      func(context.Context, ResumeStep) (Config, error) `json:"-"`
-	ResumeSwitched   func(context.Context, Config) error               `json:"-"`
-	Routing          map[string]any                                    `json:"routing,omitempty"`
-	Parameters       map[string]any                                    `json:"parameters,omitempty"`
-	UserInstructions string                                            `json:"-"`
-	ApprovalMode     string                                            `json:"-"`
+	DefaultPreset   bool `json:"defaultPreset,omitempty"`
+	presetSelection *Config
+	selectionError  error
+	ConnectionID    string                                            `json:"connectionId,omitempty"`
+	ConnectionName  string                                            `json:"-"` // what the user named it, for messages (#509)
+	AccountID       string                                            `json:"-"`
+	Residency       string                                            `json:"-"`
+	AuthProfile     string                                            `json:"authProfile,omitempty"`
+	Effort          string                                            `json:"effort,omitempty"`
+	ServiceTier     string                                            `json:"serviceTier,omitempty"` // a ChatGPT speed (see TierFor); "" for the plan's default
+	ReasoningMode   string                                            `json:"reasoningMode,omitempty"`
+	AutoResume      *AutoResume                                       `json:"-"` // the user's list, for every chat (Settings)
+	ResumeModel     func(context.Context, ResumeStep) (Config, error) `json:"-"`
+	ResumeSwitched  func(context.Context, Config) error               `json:"-"`
+	// ResumeLimits reads what is left of a connection's usage, to choose
+	// between accounts; nil where it cannot be read.
+	ResumeLimits func(ctx context.Context, connectionID string) (AccountLimits, error) `json:"-"`
+	// Home is what the chat goes back to after a usage limit moved it.
+	Home             *ResumeHome    `json:"resumeHome,omitempty"`
+	Routing          map[string]any `json:"routing,omitempty"`
+	Parameters       map[string]any `json:"parameters,omitempty"`
+	UserInstructions string         `json:"-"`
+	ApprovalMode     string         `json:"-"`
 	// Preferences changes the saved user preferences under their owner's
 	// lock: update receives the saved text and returns the new one. Nil
 	// where the memory tool cannot change them.
@@ -128,6 +133,7 @@ type App struct {
 	capabilityCache map[string]ModelChoice
 	claudeInfo      map[string]ClaudeInfo             // Claude Code: commands and account, by connection and folder
 	answers         map[string]chan map[string]string // request_user_input, by request
+	holds           limitHolds                        // accounts at their usage limit (resume_accounts.go)
 }
 
 func ResolveWorkspace(path string) (string, error) {

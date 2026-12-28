@@ -29,6 +29,7 @@ type ChatItem struct {
 	Failed    string           `json:"failed,omitempty"`    // tool rows: the error, when the call failed
 	From      *ChatSender      `json:"from,omitempty"`      // user and note rows: the chat that sent it (chats.go)
 	Until     int64            `json:"until,omitempty"`     // note rows: when the wait they tell of ends, in Unix ms (LiveNoteText)
+	Private   bool             `json:"private,omitempty"`   // note rows: names the user's accounts, never sent to a model
 	Dismissed bool             `json:"dismissed,omitempty"` // wrap_up rows: the user closed the card without a reply, the model is told nothing (#869)
 }
 

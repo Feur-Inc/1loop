@@ -194,8 +194,8 @@ var list = []Setting{
 		Description: "Tokens at which each model's chats are compacted.",
 		Keywords:    []string{"context", "tokens", "compact", "window", "limit"}},
 	{Key: KeyAutoResume, Section: Models, Title: "Automatic resumption", Where: OnBoth, Kind: Toggle,
-		Description: "At a rate limit, wait for the reset or switch model.",
-		Keywords:    []string{"rate limit", "quota", "resume", "fallback", "wait", "retry", "switch model", "usage"}},
+		Description: "At a usage limit, use another account or model, or wait for the reset.",
+		Keywords:    []string{"rate limit", "usage limit", "account", "accounts", "rotate", "share", "always wait", "quota", "resume", "fallback", "wait", "retry", "switch model", "usage"}},
 	{Key: KeyNamingModel, Section: Models, Title: "Chat naming model", Where: OnBoth, Kind: Action,
 		Keywords: []string{"name", "naming", "title", "rename", "auto name", "auto title", "summarize", "summary", "chat name", "files", "privacy"}},
 

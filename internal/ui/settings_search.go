@@ -9,7 +9,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image/color"
 	"strings"
@@ -231,9 +230,7 @@ func (ui *desktopUI) settingsAccess() *agent.SettingsAccess {
 				case registry.KeyDynamicCompaction:
 					ui.setDynamicCompaction(on)
 				case registry.KeyAutoResume:
-					if err = ui.setAutoResume(on); err != nil {
-						err = errors.New("Automatic resumption has no steps yet: the user chooses them in Settings first")
-					}
+					ui.setAutoResume(on)
 				case registry.KeyTheme:
 					ui.setTheme(value)
 				case registry.KeyAccent:

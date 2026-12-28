@@ -1578,6 +1578,13 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 	case "wait_note": // a usage limit wait, counted down where it is shown
 		ui.addItem(currentTurn.chat, uiEventValue.data.(agent.ChatItem))
 		ui.save()
+	case "wait_over": // usage came back before the time its note counts down to
+		if at := agent.EndLimitWait(currentTurn.chat.Items, time.Now()); at >= 0 {
+			if view := ui.viewOf(currentTurn.chat); currentTurn.chat == view.current {
+				view.reloadChat(currentTurn.chat)
+			}
+			ui.save()
+		}
 	case "todo":
 		ui.todoUpdated(currentTurn.chat)
 		ui.save()

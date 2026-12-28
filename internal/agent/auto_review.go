@@ -115,6 +115,14 @@ func (backend *App) autoReviewer(cfg Config, chat func() []Message) func(context
 		emit("notice", "Reviewing the action…")
 		started := time.Now()
 		allow, reason, err := backend.autoReview(ctx, cfg, chat(), title, preview)
+		for err != nil && ctx.Err() == nil && outagesOf(ctx).down() {
+			// The review's time ran out during an outage: it is made once
+			// the outage is over, rather than refuse the action.
+			if waited, waitErr := waitOutage(ctx, outageTarget(cfg), errConnectionCut); !waited || waitErr != nil {
+				break
+			}
+			allow, reason, err = backend.autoReview(ctx, cfg, chat(), title, preview)
+		}
 		if err != nil {
 			platform.Devf("approval", "auto-review failed: %v", err)
 			return false, "The automatic review failed (" + err.Error() + ")."

@@ -61,13 +61,15 @@ const DefaultVLLMURL = "http://localhost:8000/v1"
 
 // Activity tells the interface what the agent is doing while no tool runs:
 // waiting for the first token ("wait"), reasoning ("think"), writing a tool
-// call ("call", with the tool and, once streamed, its target) or compacting.
+// call ("call", with the tool and, once streamed, its target), compacting,
+// or cut off from the model ("offline", then "reconnect": outage.go).
 // Text deltas are their own "delta" events.
 type Activity struct {
 	State  string
 	Tool   string
 	Detail string
 	Until  time.Time // "limit": when usage comes back
+	Since  time.Time // "offline": when the connection was lost
 }
 
 // callTarget pulls the path or command out of a tool call's arguments while
@@ -231,7 +233,7 @@ func request(ctx context.Context, cfg Config, method, path string, body any) (*h
 	// works, and the Stop button (context cancellation) is the only way to
 	// end it. A timeout here was the source of "context deadline exceeded".
 	// A silent stream is cut instead (watchIdle).
-	client := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: modelConnections(), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := send(ctx, client, build)
 	if err != nil {
 		var failure requestFailed
@@ -328,7 +330,7 @@ func (backend *App) Prewarm(cfg Config) {
 		if err != nil {
 			return
 		}
-		if response, err := http.DefaultClient.Do(req); err == nil {
+		if response, err := (&http.Client{Transport: modelConnections()}).Do(req); err == nil {
 			io.Copy(io.Discard, response.Body)
 			response.Body.Close()
 		}
@@ -347,7 +349,7 @@ func apiRequest(ctx context.Context, cfg Config, method, path string, body any) 
 }
 
 func completion(ctx context.Context, cfg Config, messages []Message, tools bool, emit emitter) (Message, error) {
-	return withStreamRetries(ctx, emit, func(ctx context.Context, emit emitter) (Message, error) {
+	return withStreamRetries(ctx, outageTarget(cfg), emit, func(ctx context.Context, emit emitter) (Message, error) {
 		return completionOnce(ctx, cfg, messages, tools, emit)
 	})
 }
@@ -769,7 +771,7 @@ func (backend *App) Run(ctx context.Context, cfg Config, history []Message, inbo
 	if cfg.AutoResume != nil && cfg.AutoResume.Enabled {
 		return backend.runWithResume(ctx, cfg, history, inboxValue, emit)
 	}
-	return backend.runOnce(ctx, cfg, history, inboxValue, emit)
+	return backend.runThroughOutages(ctx, cfg, history, inboxValue, emit)
 }
 
 func (backend *App) runOnce(ctx context.Context, cfg Config, history []Message, inboxValue Inbox, emit emitter) error {
@@ -793,7 +795,8 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 	if cfg.Model == "" {
 		return fmt.Errorf("Choose a model")
 	}
-	ctx = toolContext(ctx, cfg)
+	ctx = withOutages(toolContext(ctx, cfg), cfg, emit)
+	target := outageTarget(cfg)
 	// The system prompt is rebuilt for every request (see systemInstructions)
 	// and kept out of the stored history, so user instructions stay current.
 	system := Message{Role: "system", Content: systemInstructions(cfg)}
@@ -902,7 +905,7 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 		compact(pending.Level, reason, pending.Focus, true)
 	}
 	resumed := false
-	overflows := 0
+	overflows, cuts := 0, 0
 	coldChecked := cfg.HandoffApplied
 	var todo todoWatch
 	for {
@@ -923,8 +926,18 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 		}
 		if cfg.Provider == "openai" {
 			var err error
-			cfg, err = backend.openAIConfig(ctx, cfg)
+			watched, watch := watchConnection(ctx, target) // its token is renewed online too
+			cfg, err = backend.openAIConfig(watched, cfg)
+			err = watch.failure(err)
+			watch.stop()
 			if err != nil {
+				if ctx.Err() == nil && networkFailure(err) {
+					if waited, waitErr := waitOutage(ctx, target, err); waitErr != nil {
+						return waitErr
+					} else if waited {
+						continue
+					}
+				}
 				return err
 			}
 		}
@@ -978,7 +991,9 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		emit("activity", Activity{State: "wait"})
+		if !outagesOf(ctx).down() { // else the line says it is resuming, until the model answers
+			emit("activity", Activity{State: "wait"})
+		}
 		out, err := completion(ctx, cfg, withTurnContext(cfg, messages), true, emit)
 		if overflow, window := contextOverflow(err); overflow && overflows < 3 {
 			overflows++
@@ -987,10 +1002,40 @@ func (backend *App) runCompatible(ctx context.Context, cfg Config, history []Mes
 				continue
 			}
 		}
+		var exhausted requestFailed
+		if err != nil && ctx.Err() == nil && networkFailure(err) && !errors.As(err, &exhausted) {
+			// The answer broke after its first words, which stay on screen:
+			// the model goes on from them. A tool call that was not whole
+			// was never run.
+			unfinished := strings.TrimSpace(out.Content) != ""
+			if unfinished {
+				messages = append(messages, Message{Role: "assistant", Content: out.Content})
+				publish()
+			}
+			emit("message_end", nil)
+			waited, waitErr := waitOutage(ctx, target, err)
+			if waitErr != nil {
+				return waitErr
+			}
+			if !waited {
+				if cuts++; cuts > streamRetries {
+					return err
+				}
+				emit("notice", fmt.Sprintf("Connection lost, reconnecting (%d/%d)…", cuts, streamRetries))
+				if waitErr := sleepContext(ctx, retryWait(cuts-1, nil)); waitErr != nil {
+					return waitErr
+				}
+			}
+			if unfinished {
+				messages = append(messages, continueAfterOutage(""))
+				publish()
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		overflows = 0
+		overflows, cuts = 0, 0
 		cfg.Cache.record(cfg, time.Now())
 		coldChecked = false
 		emit("cache", nil)

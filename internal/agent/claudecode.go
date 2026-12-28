@@ -47,6 +47,7 @@ type claudeEvent struct {
 	Type         string   `json:"type"`
 	Subtype      string   `json:"subtype"`
 	APIError     int      `json:"api_error_status"` // result: the API's HTTP status, 429 on a usage limit
+	ErrorStatus  int      `json:"error_status"`     // api_retry: the same, none when the connection failed
 	SessionID    string   `json:"session_id"`
 	Parent       *string  `json:"parent_tool_use_id"` // set for a subagent's messages
 	APIKeySource string   `json:"apiKeySource"`
@@ -368,6 +369,22 @@ func claudeConcurrent(name string) bool {
 	}
 	return false
 }
+
+// claudeAwaitsModel says whether Claude Code, with these calls left to
+// finish, waits for Anthropic: for the model itself, or for the search
+// Anthropic runs. Any other tool runs without the connection.
+func claudeAwaitsModel(names []string) bool {
+	for _, name := range names {
+		if name != "WebSearch" {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeSynthetic is the model named by the messages Claude Code writes
+// itself, such as "API Error: …".
+const claudeSynthetic = "<synthetic>"
 
 func claudeTool(root, name string, input json.RawMessage) (tool, args string) {
 	if strings.HasPrefix(name, "mcp__1loop_todo__") {
@@ -1030,6 +1047,42 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		}
 		return todo.endReminder(cfg)
 	}
+	// An outage (outage_harness.go): what was being written when the
+	// connection broke, and the interrupt that ends the stuck request.
+	watch := newHarnessWatch(ctx, cfg)
+	var unfinished strings.Builder
+	interrupting := false
+	awaitsModel := func() bool {
+		names := make([]string, len(queue))
+		for i, p := range queue {
+			names[i] = p.name
+		}
+		return claudeAwaitsModel(names)
+	}
+	keepUnfinished := func() {
+		if unfinished.Len() > 0 {
+			messages = append(messages, Message{Role: "assistant", Content: unfinished.String()})
+			unfinished.Reset()
+			sawText = false
+			emit("message_end", nil)
+		}
+	}
+	goOn := func() {
+		message := continueAfterOutage(unfinished.String())
+		keepUnfinished()
+		messages = append(messages, message)
+		emit("history", append([]Message(nil), messages...))
+		send(claudePrompt(message, ""))
+	}
+	sign := func() {
+		if interrupting {
+			return // the rest of the request being ended
+		}
+		if watch.out() {
+			status.last = Activity{} // the line under the chat says "offline"
+		}
+		watch.sign()
+	}
 	inject := func(messageValue Message) {
 		idle = false
 		messages = append(messages, messageValue)
@@ -1066,6 +1119,24 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			platform.Devf("claude", "stop asked: interrupting the input stream and waiting for shutdown")
 			return ctx.Err()
 		case <-tick.C:
+			switch watch.tick(time.Now(), !idle && awaitsModel()) {
+			case outageNudge:
+				if watch.ended {
+					goOn()
+				} else {
+					interrupting = true
+					send(`{"type":"control_request","request_id":"1loop-outage","request":{"subtype":"interrupt"}}`)
+				}
+			case outageRestart:
+				keepUnfinished()
+				failure = errNotResumed
+			}
+			if watch.out() { // cut off from its model: nothing more is asked of it
+				if cfg.Pause.asked() && len(calls) == 0 {
+					failure = ErrPaused
+				}
+				continue
+			}
 			if extras := inboxValue.Steer(); len(extras) > 0 {
 				for _, extra := range extras {
 					inject(extra)
@@ -1164,6 +1235,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				}
 			case "status":
 				switch {
+				case watch.out(): // its retries change nothing to what the chat says
 				case claudeEventValue.Status == "requesting":
 					idle = false
 					status.set(Activity{State: "wait"})
@@ -1177,7 +1249,12 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					status.set(Activity{State: "wait"}) // the compaction is over
 				}
 			case "api_retry":
-				emit("notice", "Claude Code is retrying the request…")
+				if claudeEventValue.ErrorStatus == 0 {
+					watch.suspect = true // no answer at all: the connection
+				}
+				if !watch.out() {
+					emit("notice", "Claude Code is retrying the request…")
+				}
 			}
 		case "rate_limit_event":
 			if claudeEventValue.RateLimit != nil {
@@ -1200,6 +1277,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			if claudeEventValue.Event == nil {
 				break
 			}
+			sign()
 			switch claudeEventValue.Event.Type {
 			case "content_block_start":
 				switch claudeEventValue.Event.ContentBlock.Type {
@@ -1218,6 +1296,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				case "text_delta":
 					if claudeEventValue.Event.Delta.Text != "" {
 						sawText = true
+						unfinished.WriteString(claudeEventValue.Event.Delta.Text)
 						status.last = Activity{State: "write"} // the delta itself tells the interface
 						emit("delta", claudeEventValue.Event.Delta.Text)
 					}
@@ -1247,9 +1326,20 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			}
 			var blocks []claudeBlock
 			_ = json.Unmarshal(claudeEventValue.Message.Content, &blocks)
+			if claudeEventValue.Message.Model == claudeSynthetic {
+				if len(blocks) > 0 && networkText(blocks[0].Text) {
+					break // Claude Code's own words on the outage, not the model's
+				}
+			} else {
+				sign()
+				if !interrupting {
+					watch.progress()
+				}
+			}
 			for _, claudeBlockValue := range blocks {
 				switch claudeBlockValue.Type {
 				case "text":
+					unfinished.Reset()
 					if !sawText && claudeBlockValue.Text != "" { // no partial messages: show it whole
 						emit("delta", claudeBlockValue.Text)
 					}
@@ -1339,6 +1429,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				if b.Type != "tool_result" || p == nil {
 					continue
 				}
+				watch.progress()
 				delete(calls, b.ToolUseID)
 				queue = slices.DeleteFunc(queue, func(q *pending) bool { return q == p })
 				p.outcome.Output, p.outcome.Images = claudeResult(b.Content)
@@ -1394,6 +1485,25 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					learnWindow(cfg.ConnectionID, cfg.Model, u.ContextWindow)
 				}
 			}
+			if interrupting {
+				// The stuck request is over: the model goes on in its session.
+				interrupting = false
+				for _, p := range queue { // a search that will never answer
+					p.outcome.Err, p.outcome.Elapsed = errConnectionCut, time.Since(p.started)
+					emit("tool_result", p.outcome)
+				}
+				clear(calls)
+				queue = nil
+				goOn()
+				break
+			}
+			if !claudeEventValue.IsError {
+				sign() // a turn that ended well, whatever was thought of its connection
+			}
+			if claudeEventValue.IsError && failure == nil && !command && claudeEventValue.APIError == 0 && networkText(claudeEventValue.Result) && watch.turnFailed() {
+				platform.Devf("claude", "the turn ended on the connection: %s", platform.DevText(claudeEventValue.Result, 160))
+				break // told to go on once the connection is back
+			}
 			if claudeEventValue.IsError && failure == nil {
 				text := claudeEventValue.Result
 				if text == "" {
@@ -1439,6 +1549,11 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if watch.out() { // it left during an outage
+		keepUnfinished()
+		emit("history", append([]Message(nil), messages...))
+		return errNotResumed
 	}
 	if lines == nil && process.readErr != nil {
 		emit("history", append([]Message(nil), messages...))

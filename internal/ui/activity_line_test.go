@@ -31,6 +31,30 @@ func TestLongCommandSaysItRuns(t *testing.T) {
 	current.handle(uiEvent{"activity", agent.Activity{State: "think"}}) // ends the counting
 }
 
+// During an outage the line says so, with the time it has lasted, then that
+// the task resumes.
+func TestOutageCountsUp(t *testing.T) {
+	ui, chat := perfWindow(t, 4)
+	current := ui.newTurn(chat, chat.Config)
+	line := func() (label, mark string) {
+		fyne.DoAndWait(func() { label, mark = ui.thinkLabel.text, ui.workMark.state })
+		return label, mark
+	}
+	current.handle(uiEvent{"activity", agent.Activity{State: "offline", Since: time.Now().Add(-time.Minute)}})
+	first, mark := line()
+	if !strings.HasPrefix(first, "Connection lost, waiting for the internet: 1 min 0") || mark != "wait" {
+		t.Fatalf("line: %q, ring %q", first, mark)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if later, _ := line(); later == first {
+		t.Errorf("the line still says %q a second later", first)
+	}
+	current.handle(uiEvent{"activity", agent.Activity{State: "reconnect"}})
+	if back, mark := line(); back != "Connection back, resuming the task…" || mark != "wait" {
+		t.Errorf("once back: %q, ring %q", back, mark)
+	}
+}
+
 // A usage limit wait says what it waits for and counts the time left
 // down, the line under the chat and the note alike.
 func TestUsageLimitWaitCountsDown(t *testing.T) {

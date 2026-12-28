@@ -1208,9 +1208,9 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 			run.mark = agent.CallMark(status.Tool)
 		case "question":
 			run.mark = "approval"
-		case "background":
+		case "background", "reconnect":
 			run.mark = "wait"
-		case "limit":
+		case "limit", "offline": // counted each second
 			run.mark, run.limit = "wait", status
 			go server.countLimitDown(chat, run, status)
 		}

@@ -599,6 +599,7 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 		}
 		ui.pinned, ui.sideRank, ui.chatFolders = order.Pinned, order.Rank, order.ChatFolders
 		ui.save()
+		ui.startFolderChanged()
 		ui.renderChats()
 		server.chatsChanged()
 		out = ui.phoneSidebar()

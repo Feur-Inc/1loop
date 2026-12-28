@@ -572,6 +572,7 @@ func (ui *desktopUI) forgetLocalWorktree(project, folder string) {
 			}
 			chat.tasks.StopAll()
 			agent.DropClaudeChat(chat.ID)
+			ui.chatFolders.Forget(chat.ID)
 			chat.disposePanel()
 			continue
 		}

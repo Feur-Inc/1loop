@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,5 +254,113 @@ func TestServerFolders(t *testing.T) {
 	}
 	if len(ui.chatFolders.Folders) != 0 {
 		t.Errorf("a server's folder was kept here: %+v", ui.chatFolders)
+	}
+}
+
+// A folder picked on a server whose connection has not answered yet is the
+// one its link listed: the chat goes in it.
+func TestNewChatInFolderWhileConnecting(t *testing.T) {
+	held := newHeldServer(200)
+	close(held.release)
+	ui, remote, _ := serverWindow(t, held.handle)
+	ui.links = []*serverLink{{address: remote.client.address, answered: true, listing: serverListing{name: "box", projects: []string{"/srv/api"},
+		folders: &remoteapi.ChatFolders{Folders: []remoteapi.ChatFolder{{ID: "f1", Project: remoteapi.ProjectKey("/srv/api"), Name: "Bugs", Color: "red"}}}}}}
+	remote.live.answered = false // useServer, a moment ago
+	ui.cfg.Workspace, ui.newIn = "/srv/api", "f1"
+	ui.renderChats()
+	if label := ui.folderLabel(); label != "api › Bugs" {
+		t.Errorf("the start screen says %q", label)
+	}
+	remote.post("", "hello", "send", nil, nil, "sending:1")
+	untilDrained(t, "the message to be sent", func() bool { return held.count("/api/send") == 1 })
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	if folder := held.bodies["/api/send"][0]["folder"]; folder != "f1" {
+		t.Errorf("the chat was sent to folder %v", folder)
+	}
+}
+
+// The reply to a change is older than the server's events come since: it
+// must not bring the folders back to what they were.
+func TestFolderReplyAfterNewerEvent(t *testing.T) {
+	folder := func(id string) remoteapi.ChatFolder {
+		return remoteapi.ChatFolder{ID: id, Project: remoteapi.ProjectKey("/srv/api"), Name: id, Color: "blue"}
+	}
+	listed := func(folders ...remoteapi.ChatFolder) remoteapi.SidebarOrder {
+		return remoteapi.SidebarOrder{ChatFolders: remoteapi.ChatFolders{Folders: folders}.Clone()}
+	}
+	asked, answer := make(chan bool), make(chan bool)
+	ui, remote, _ := serverWindow(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/sidebar" {
+			w.Write([]byte("{}"))
+			return
+		}
+		asked <- true
+		<-answer
+		json.NewEncoder(w).Encode(map[string]any{"sidebar": listed(folder("f1"))})
+	})
+	change := func() { // draws the sidebar once its reply came
+		t.Helper()
+		ui.changeFolders(serverTarget(remote.client.address.URL), remoteapi.SidebarChange{Action: "addFolder", Key: remoteapi.ProjectKey("/srv/api"), Name: "f1", Color: "blue"})
+		<-asked
+	}
+	old := listed()
+	remote.takeFolders(&old)
+	change()
+	answer <- true
+	untilDrained(t, "the reply", func() bool { return len(remote.folders.Folders) == 1 })
+
+	change()
+	data, _ := json.Marshal(map[string]any{"chats": remote.chats, "sidebar": listed(folder("f1"), folder("f2"))})
+	remote.apply(serverEvent{"chats", 20, string(data)}) // another device made f2
+	drawn := make(chan bool)
+	go func() {
+		answer <- true
+		time.Sleep(300 * time.Millisecond) // the reply is read and applied
+		fyne.Do(func() { close(drawn) })
+	}()
+	untilDrained(t, "the reply", func() bool {
+		select {
+		case <-drawn:
+			return true
+		default:
+			return false
+		}
+	})
+	if len(remote.folders.Folders) != 2 {
+		t.Errorf("after the reply: %+v", remote.folders.Folders)
+	}
+}
+
+// The start screen says so when its folder is renamed or removed from a phone.
+func TestFolderChangedElsewhere(t *testing.T) {
+	ui, bugs, _ := foldersUI(t)
+	ui.folder, ui.header = newRow("", nil, styleChip, nil), newFitLabel("", 14, colText)
+	ui.cfg.Workspace, ui.newIn = "/home/u/app", bugs
+	ui.setDevices([]remoteapi.PairedDevice{{Name: "Pixel", TokenHash: remoteapi.TokenHash("pixel")}})
+	server := &remoteServer{ui: ui, hub: remoteapi.NewEvents(ui.ctx), dirty: map[*conversation]map[int]bool{}, meta: map[*conversation]bool{}}
+	routes := remoteapi.NewMux(server, false)
+	for _, change := range []struct{ body, label string }{
+		{`{"action":"editFolder","folder":"` + bugs + `","name":"Issues","color":"red"}`, "app › Issues"},
+		{`{"action":"removeFolder","folder":"` + bugs + `"}`, "app"},
+	} {
+		req := httptest.NewRequest("POST", "/api/sidebar", strings.NewReader(change.body))
+		req.Header.Set("Authorization", "Bearer pixel")
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		if rec.Code != 200 || ui.folder.text != change.label {
+			t.Errorf("%s: %d, the start screen says %q, want %q", change.body, rec.Code, ui.folder.text, change.label)
+		}
+	}
+}
+
+func TestRemovedWorktreeLeavesNoFolderEntry(t *testing.T) {
+	ui, bugs, _ := foldersUI(t)
+	ui.statePath = filepath.Join(t.TempDir(), "state.json")
+	ui.worktrees = map[string]string{"/home/u/app-fix": "/home/u/app"}
+	ui.chats[0].Config.Workspace = "/home/u/app-fix" // filed in Bugs, as is part 2
+	ui.forgetLocalWorktree("/home/u/app", "/home/u/app-fix")
+	if len(ui.chatFolders.Filed) != 1 || ui.chatFolders.Filed[chatKey("", "part 2")] != bugs {
+		t.Errorf("filed: %+v", ui.chatFolders.Filed)
 	}
 }

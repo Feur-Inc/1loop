@@ -132,13 +132,25 @@ func (ui *desktopUI) startFolder() remoteapi.ChatFolder {
 	}
 	group := targetGroup{target: ui.activeTarget(), folders: &ui.chatFolders}
 	if ui.server != nil {
-		group.folders = ui.server.folders
+		group.folders = ui.serverFolders(ui.server)
 	}
 	if group.folders == nil {
 		return remoteapi.ChatFolder{}
 	}
 	folder, _ := group.folders.In(group.bookKey(ui.projectOf(ui.cfg.Workspace)), ui.newIn)
 	return folder
+}
+
+// serverFolders are the folders the sidebar shows of the server a window
+// works on: until its connection has answered, those its link last read
+// (serverGroup), or a chat started in one meanwhile went in none.
+func (ui *desktopUI) serverFolders(remote *remoteDesktop) *remoteapi.ChatFolders {
+	if !remote.live.answered && remote.folders == nil {
+		if link := ui.linkTo(remote.client.address.URL); link != nil && link.answered {
+			return link.listing.folders
+		}
+	}
+	return remote.folders
 }
 
 // startFolderChanged names the start screen's folder again: it may be
@@ -421,6 +433,12 @@ func (ui *desktopUI) changeFolders(target projectTarget, change remoteapi.Sideba
 		ui.notice("Chat folders", err.Error())
 		return
 	}
+	// Every pane on the server hears of the change in a "chats" event too,
+	// maybe with later ones: the reply is older than any event come since.
+	asked := map[*remoteDesktop]uint64{}
+	for _, remote := range ui.connectionsTo(target.id) {
+		asked[remote] = remote.live.seqs["chats"]
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(ui.ctx, 30*time.Second)
 		defer cancel()
@@ -432,10 +450,13 @@ func (ui *desktopUI) changeFolders(target projectTarget, change remoteapi.Sideba
 				return
 			}
 			folders := foldersOf(reply.Sidebar)
-			if live := ui.serverInUse(target.id); live != nil {
-				live.folders = folders
+			inUse := ui.connectionsTo(target.id)
+			for _, remote := range inUse {
+				if seq, ok := asked[remote]; ok && seq == remote.live.seqs["chats"] {
+					remote.folders = folders
+				}
 			}
-			if link := ui.linkTo(target.id); link != nil {
+			if link := ui.linkTo(target.id); link != nil && (len(inUse) == 0 || !inUse[0].live.answered) { // else handOver
 				link.listing.folders = folders
 			}
 			ui.startFolderChanged()

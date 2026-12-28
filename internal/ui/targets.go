@@ -292,6 +292,17 @@ func (ui *desktopUI) serverInUse(address string) *remoteDesktop {
 	return nil
 }
 
+// connectionsTo are the connections of every pane that works on a server.
+func (ui *desktopUI) connectionsTo(address string) []*remoteDesktop {
+	var all []*remoteDesktop
+	for _, view := range append([]*desktopUI{ui}, ui.allPanes()...) {
+		if remote := view.server; remote != nil && remote.client.address.URL == address && !slices.Contains(all, remote) {
+			all = append(all, remote)
+		}
+	}
+	return all
+}
+
 // serverListing is what a server lists of itself for the sidebar.
 type serverListing struct {
 	name      string

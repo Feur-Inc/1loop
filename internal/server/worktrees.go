@@ -59,6 +59,7 @@ func (target gitTarget) Removed(project, worktree string) {
 	for _, chat := range server.chats {
 		if chat.Config.Workspace == worktree {
 			gone = append(gone, chat)
+			server.sidebar.Forget(chat.ID)
 		} else {
 			kept = append(kept, chat)
 		}

@@ -258,6 +258,10 @@ func TestInstallInTheVolume(t *testing.T) {
 		if want := filepath.Join(dir, "1loop-server-"+version); err != nil || installed != want || Installed() != want {
 			t.Fatalf("%s installed as %q, starts %q: %v", version, installed, Installed(), err)
 		}
+		if installing.TryLock() {
+			t.Error("another installation may start before the restart")
+		}
+		installing.Unlock() // the restart
 	}
 	if files, _ := os.ReadDir(dir); len(files) != 1 {
 		t.Errorf("the versions before stay: %v", files)

@@ -25,38 +25,28 @@ func TestUpdatesPage(t *testing.T) {
 	ui.updates.notified = "0.5.0" // no dialog here
 
 	answers := make(chan update.Status)
-	asked := make(chan bool, 1)
 	before := checkRelease
 	defer func() { checkRelease = before }()
 	checkRelease = func(context.Context, string) (update.Status, update.Manifest) {
-		asked <- true
 		return <-answers, update.Manifest{}
-	}
-	lines := func() (out []*flowText) {
-		for _, object := range test.LaidOutObjects(ui.window.Content()) {
-			if flow, ok := object.(*flowText); ok && len(flow.spans) > 0 && flow.Visible() {
-				out = append(out, flow)
-			}
-		}
-		return out
 	}
 	shows := func(text string) *flowText {
 		t.Helper()
 		var all []string
-		for _, line := range lines() {
-			if strings.Contains(line.spans[0].text, text) {
-				return line
+		for _, object := range test.LaidOutObjects(ui.window.Content()) {
+			if flow, ok := object.(*flowText); ok && len(flow.spans) > 0 && flow.Visible() {
+				if strings.Contains(flow.spans[0].text, text) {
+					return flow
+				}
+				all = append(all, flow.spans[0].text)
 			}
-			all = append(all, line.spans[0].text)
 		}
 		t.Fatalf("the page does not show %q but %q", text, all)
 		return nil
 	}
 
 	ui.checkUpdates() // the automatic check
-	<-asked
-	ui.settings()
-	ui.prefs.show("Updates")
+	ui.prefs.openOn("Updates")
 	status := shows("Checking the release page")
 	position := fyne.CurrentApp().Driver().AbsolutePositionForObject
 	if title := shows("1loop updates"); position(status).X != position(title).X {
@@ -70,7 +60,6 @@ func TestUpdatesPage(t *testing.T) {
 	shows("Version 0.5.0 is available")
 
 	ui.checkUpdates()
-	<-asked
 	answer(update.Status{Problem: "The release page did not answer"})
 	shows("The release page did not answer")
 	shows("Version 0.5.0 is available")
@@ -81,4 +70,7 @@ func TestUpdatesPage(t *testing.T) {
 	ui.updates.installer = true
 	ui.prefs.show("Updates")
 	shows("Downloading and checking 0.5.0")
+	if ui.checkUpdates(); ui.updates.checking {
+		t.Error("a check runs during the installation")
+	}
 }

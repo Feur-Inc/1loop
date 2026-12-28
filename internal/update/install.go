@@ -46,11 +46,15 @@ var installing sync.Mutex // one Install at a time: two would replace the same f
 // Archives (.tar.gz, .zip) replace the files they contain; a single binary
 // replaces the running one. It returns the binary to restart: the new
 // version, at the running one's path (or in volume).
-func Install(ctx context.Context, manifest Manifest, kind string) (string, error) {
+func Install(ctx context.Context, manifest Manifest, kind string) (binary string, err error) {
 	if !installing.TryLock() {
 		return "", fmt.Errorf("An update is already being installed")
 	}
-	defer installing.Unlock()
+	defer func() {
+		if err != nil { // else until the restart: another one would remove the new version
+			installing.Unlock()
+		}
+	}()
 	if Packaged != "" && volume() == "" {
 		return "", fmt.Errorf("%s", packagedProblem())
 	}

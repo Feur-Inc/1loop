@@ -64,7 +64,7 @@ func (ui *desktopUI) watchUpdates() {
 
 // checkUpdates reads the release page.
 func (ui *desktopUI) checkUpdates() {
-	if ui.updates.checking {
+	if ui.updates.checking || ui.updates.installer {
 		return
 	}
 	ui.updates.checking = true

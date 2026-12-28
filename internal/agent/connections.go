@@ -130,14 +130,15 @@ func TierName(choice ModelChoice, tier string) string {
 
 func (conn Connection) Config(workspace string) Config {
 	return Config{
-		ConnectionID: conn.ID,
-		AuthProfile:  conn.AuthProfile,
-		ClaudeHome:   conn.ClaudeHome(),
-		Provider:     conn.Provider,
-		BaseURL:      conn.BaseURL,
-		Workspace:    workspace,
-		Routing:      conn.Routing,
-		Parameters:   conn.Parameters,
+		ConnectionID:   conn.ID,
+		ConnectionName: conn.Name,
+		AuthProfile:    conn.AuthProfile,
+		ClaudeHome:     conn.ClaudeHome(),
+		Provider:       conn.Provider,
+		BaseURL:        conn.BaseURL,
+		Workspace:      workspace,
+		Routing:        conn.Routing,
+		Parameters:     conn.Parameters,
 	}
 }
 

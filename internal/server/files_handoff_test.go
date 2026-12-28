@@ -107,3 +107,23 @@ func TestSendAsksForHandoff(t *testing.T) {
 		t.Fatalf("with the choice the message goes: %d %s", code, data)
 	}
 }
+
+// The plan names the accounts apart from the models: a model's label on a
+// server holds its connection's name, which no model may read.
+func TestHandoffPlanNamesAccounts(t *testing.T) {
+	server, root, _ := testServer(t)
+	connection := func(id, name string) agent.ModelChoice {
+		return agent.ModelChoice{ID: "opus", Name: "Opus", Connection: agent.Connection{ID: id, Name: name, Provider: "claudecode", Enabled: true, AllModels: true}}
+	}
+	perso, work := connection("perso", "Perso"), connection("work", "Work")
+	server.choices = map[string]agent.ModelChoice{"opus · Perso": perso, "opus · Work": work}
+	previous := server.configFor(perso, agent.Config{Workspace: root})
+	ran := agent.IdentityOf(previous)
+	previous.RanWith = &ran
+	cfg := server.configFor(work, previous)
+	chat := &serverChat{ID: "c1", Config: cfg}
+	plan, _ := server.handoffPlanLocked(chat, cfg, []agent.Message{{Role: "user", Content: "hi"}})
+	if plan.From != "Opus · Claude Code" || plan.To != plan.From || plan.FromAccount != "Perso" || plan.ToAccount != "Work" {
+		t.Fatalf("from %q (%q) to %q (%q)", plan.From, plan.FromAccount, plan.To, plan.ToAccount)
+	}
+}

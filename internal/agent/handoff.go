@@ -12,9 +12,12 @@ package agent
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +31,47 @@ type RunIdentity struct {
 	ConnectionID string `json:"connectionId,omitempty"`
 	AuthProfile  string `json:"authProfile,omitempty"`
 	Model        string `json:"model,omitempty"`
+	// HarnessModel is the model such a CLI last ran, to name it and call it
+	// again. RanAs alone sets it, and it is never compared.
+	HarnessModel string `json:"harnessModel,omitempty"`
+}
+
+// RanAs is the RanWith of a chat whose turn runs with cfg.
+func RanAs(cfg Config) *RunIdentity {
+	identity := IdentityOf(cfg)
+	if CLIHarness(cfg.Provider) {
+		identity.HarnessModel = cfg.Model
+	}
+	return &identity
+}
+
+// RanChoice is the model a chat last ran with, if choices still list it. A
+// chat saved before 1loop kept a CLI's model takes the chat's current one,
+// the usual case of a chat that only changes account.
+func RanChoice(ran *RunIdentity, current string, choices map[string]ModelChoice) (ModelChoice, bool) {
+	if ran == nil {
+		return ModelChoice{}, false
+	}
+	wanted := []string{ran.Model}
+	if ran.Model == "" {
+		wanted = []string{ran.HarnessModel, current}
+	}
+	for _, model := range wanted {
+		for _, choice := range choices {
+			if model != "" && choice.ID == model && choice.Connection.ID == ran.ConnectionID {
+				return choice, true
+			}
+		}
+	}
+	if ran.Model != "" {
+		return ModelChoice{}, false
+	}
+	for _, label := range slices.Sorted(maps.Keys(choices)) {
+		if choice := choices[label]; choice.Connection.ID == ran.ConnectionID && !choice.IsDefaultPreset() {
+			return choice, true
+		}
+	}
+	return ModelChoice{}, false
 }
 
 func IdentityOf(cfg Config) RunIdentity {
@@ -45,6 +89,7 @@ func HandoffNeeded(cfg Config, history []Message) bool {
 		return false
 	}
 	previous, next := *cfg.RanWith, IdentityOf(cfg)
+	previous.HarnessModel = ""
 	if previous == next {
 		return false
 	}
@@ -77,6 +122,8 @@ type HandoffLevel struct {
 type HandoffSummarizer struct {
 	ID      string `json:"id"` // "previous" or "next"
 	Name    string `json:"name"`
+	Account string `json:"account,omitempty"` // the connection's name, for the dialog only
+	Left    string `json:"left,omitempty"`    // what is left of the account's usage
 	Cached  bool   `json:"cached"`
 	Window  int    `json:"window"`
 	Tokens  int    `json:"tokens"` // what it reads when cached
@@ -93,9 +140,14 @@ type HandoffChoice struct {
 
 type HandoffPlan struct {
 	Target      RunIdentity         `json:"target"`
-	From        string              `json:"from"`
+	From        string              `json:"from"` // models read From and To (handoffPrompt): never an account
 	To          string              `json:"to"`
-	Window      int                 `json:"window"` // the new model's
+	FromAccount string              `json:"fromAccount,omitempty"` // for the dialog only
+	ToAccount   string              `json:"toAccount,omitempty"`
+	FromLeft    string              `json:"fromLeft,omitempty"`
+	ToLeft      string              `json:"toLeft,omitempty"`
+	Resumes     bool                `json:"resumes,omitempty"` // the new one kept a session of this chat: it reads only what it missed
+	Window      int                 `json:"window"`            // the new model's
 	AsIsTokens  int                 `json:"asIsTokens"`
 	AsIsNote    string              `json:"asIsNote"`
 	AsIsProblem string              `json:"asIsProblem,omitempty"`
@@ -105,6 +157,69 @@ type HandoffPlan struct {
 	Reason      string              `json:"reason"`
 	configs     map[string]Config
 	models      map[string]string // summarizer ID → sameModel key
+	accounts    map[string]Config // summarizer ID → its connection and model, for ShowLeft
+}
+
+// SameModel says the chat only changes account.
+func (plan HandoffPlan) SameModel() bool {
+	return strings.EqualFold(plan.From, plan.To) && plan.FromAccount != plan.ToAccount
+}
+
+// ModelOnAccount names a model with its account, which says more than the
+// CLI that ModelChoice.Display adds.
+func ModelOnAccount(model, account string) string {
+	if account == "" {
+		return model
+	}
+	for _, harness := range []string{" · Claude Code", " · Antigravity"} {
+		model = strings.TrimSuffix(model, harness)
+	}
+	return model + " · " + account
+}
+
+// ShowLeft adds what is left of each account's usage, by connection, and
+// the accounts at their limit.
+func (plan *HandoffPlan) ShowLeft(limits map[string]AccountLimits) {
+	now := time.Now()
+	for i := range plan.Summarizers {
+		entry := &plan.Summarizers[i]
+		cfg, known := plan.accounts[entry.ID]
+		if !known {
+			continue
+		}
+		entry.Left = limits[cfg.ConnectionID].leftText(cfg.Model, now)
+		switch entry.ID {
+		case "previous":
+			plan.FromLeft = entry.Left
+		case "next":
+			plan.ToLeft = entry.Left
+		}
+	}
+}
+
+// leftText is what is left of an account for a model: its two tightest
+// windows, in the provider's order.
+func (limits AccountLimits) leftText(model string, now time.Time) string {
+	var windows []AccountLimitWindow
+	for _, window := range limits.Windows {
+		if window.appliesTo(model, limits.Windows) && (window.ResetAt.IsZero() || window.ResetAt.After(now)) {
+			windows = append(windows, window)
+		}
+	}
+	for len(windows) > 2 {
+		most := 0
+		for i, window := range windows {
+			if window.Remaining() >= windows[most].Remaining() {
+				most = i
+			}
+		}
+		windows = slices.Delete(windows, most, most+1)
+	}
+	var parts []string
+	for _, window := range windows {
+		parts = append(parts, fmt.Sprintf("%s %.0f %% left", strings.ReplaceAll(window.Label, " · ", " "), window.Remaining()))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // sameModel is what makes two summarizers the same model to the user, on
@@ -120,7 +235,8 @@ func sameModel(provider, model string) string {
 // MergeSameModels shows each model once: of the summarizers that are the
 // same model, it keeps the one that can run, then the one that holds the
 // conversation, then the first listed. Call it once their availability is
-// known, before RecommendAvailable.
+// known, before RecommendAvailable. The previous and the new account both
+// stay: which of the two writes the summary is the user's choice.
 func (plan *HandoffPlan) MergeSameModels() {
 	kept := map[string]int{} // model key → index in out
 	var out []HandoffSummarizer
@@ -128,8 +244,8 @@ func (plan *HandoffPlan) MergeSameModels() {
 	for _, entry := range plan.Summarizers {
 		key := plan.models[entry.ID]
 		at, seen := kept[key]
-		if key == "" || !seen {
-			if key != "" {
+		if key == "" || !seen || entry.ID == "next" && out[at].ID == "previous" {
+			if key != "" && !seen {
 				kept[key] = len(out)
 			}
 			out = append(out, entry)
@@ -190,7 +306,17 @@ func handoffResumes(next Config) bool {
 // when the previous model is no longer available.
 func PlanHandoff(previous *Config, next Config, history []Message, items []ChatItem, from, to string) HandoffPlan {
 	window := ModelContextWindow(next)
-	plan := HandoffPlan{Target: IdentityOf(next), From: from, To: to, Window: window}
+	plan := HandoffPlan{Target: IdentityOf(next), From: from, To: to, Window: window, ToAccount: next.ConnectionName, Resumes: handoffResumes(next)}
+	plan.accounts = map[string]Config{"next": {ConnectionID: next.ConnectionID, Model: next.Model}}
+	if previous != nil {
+		plan.FromAccount = previous.ConnectionName
+		plan.accounts["previous"] = Config{ConnectionID: previous.ConnectionID, Model: previous.Model}
+	}
+	if plan.SameModel() { // only the accounts tell the two apart
+		from, to = cmp.Or(plan.FromAccount, "The previous account"), cmp.Or(plan.ToAccount, to)
+	} else {
+		from, to = ModelOnAccount(from, plan.FromAccount), ModelOnAccount(to, plan.ToAccount)
+	}
 	clean := forProvider(history, next)
 	if handoffResumes(next) {
 		end := len(items)
@@ -203,13 +329,13 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 		}
 	} else {
 		plan.AsIsTokens = HistoryEstimate(clean) + ContextOverhead(next)
-		plan.AsIsNote = fmt.Sprintf("Sends the whole conversation (~%s tokens) to %s, which has none of it in cache: its first request reads all of it at full price.", core.CompactCount(plan.AsIsTokens), to)
+		plan.AsIsNote = fmt.Sprintf("%s reads the whole conversation (~%s tokens) at full price once, and has every detail.", to, core.CompactCount(plan.AsIsTokens))
 		if plan.AsIsTokens > contextThreshold(next, .9) {
 			plan.AsIsProblem = fmt.Sprintf("This conversation (~%s tokens) does not fit in %s's %s window: choose a summary.", core.CompactCount(plan.AsIsTokens), to, core.CompactCount(window))
 		}
 	}
 	plan.Levels = handoffLevels(clean, window)
-	previousEntry := HandoffSummarizer{ID: "previous", Name: from}
+	previousEntry := HandoffSummarizer{ID: "previous", Name: plan.From, Account: plan.FromAccount}
 	switch {
 	case previous == nil:
 		previousEntry.Problem = from + " is not available any more."
@@ -225,14 +351,14 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 		previousEntry.Tokens = HistoryEstimate(history)
 		if CLIHarness(previous.Provider) {
 			previousEntry.Cached = true // Its session retains the input; provider cache billing is not guaranteed.
-			previousEntry.Note = "Writes in its retained session. Provider cache availability and billing may vary."
+			previousEntry.Note = "Already has the conversation in its session, so it has the least to read."
 		} else if previousEntry.Cached {
-			previousEntry.Note = "May reuse the previous request's cache. Provider retention and billing are not guaranteed."
+			previousEntry.Note = "Probably still has the conversation in cache, so reading it costs little."
 		} else {
-			previousEntry.Note = "Its cache has probably expired: it reads the conversation again at full price."
+			previousEntry.Note = "No longer has the conversation in cache: reads it again, at full price."
 		}
 	}
-	nextEntry := HandoffSummarizer{ID: "next", Name: to, Window: window, Note: "Has no cache for this conversation: reads the chosen level at full price."}
+	nextEntry := HandoffSummarizer{ID: "next", Name: plan.To, Account: plan.ToAccount, Window: window, Note: "Has to read the conversation first, at full price."}
 	plan.Summarizers = []HandoffSummarizer{previousEntry, nextEntry}
 	plan.models = map[string]string{"next": sameModel(next.Provider, next.Model)}
 	if previous != nil {
@@ -530,7 +656,7 @@ func (plan *HandoffPlan) RecommendAvailable() {
 			choice := HandoffChoice{Mode: "summary", Summarizer: entry.ID, Level: level.ID}
 			if plan.Problem(choice) == "" {
 				plan.Recommended = choice
-				plan.Reason = entry.Name + " can read this level; the other default is currently unavailable."
+				plan.Reason = ModelOnAccount(entry.Name, entry.Account) + " can write the summary now; the usual choice cannot."
 				return
 			}
 		}
@@ -564,9 +690,13 @@ func (plan *HandoffPlan) AddSummarizer(id, name string, cfg Config, problem stri
 		plan.models = map[string]string{}
 	}
 	plan.models[id] = sameModel(cfg.Provider, cfg.Model)
+	if plan.accounts == nil {
+		plan.accounts = map[string]Config{}
+	}
+	plan.accounts[id] = Config{ConnectionID: cfg.ConnectionID, Model: cfg.Model}
 	plan.Summarizers = append(plan.Summarizers, HandoffSummarizer{
-		ID: id, Name: name, Window: ModelContextWindow(cfg), Problem: problem,
-		Note: "No cache for this conversation: reads the selected level at full price.",
+		ID: id, Name: name, Account: cfg.ConnectionName, Window: ModelContextWindow(cfg), Problem: problem,
+		Note: "Has to read the conversation first, at full price.",
 	})
 }
 
@@ -659,6 +789,5 @@ func CopiedRanWith(cfg Config) *RunIdentity {
 	if cfg.Provider == "" {
 		return nil
 	}
-	identity := IdentityOf(cfg)
-	return &identity
+	return RanAs(cfg)
 }

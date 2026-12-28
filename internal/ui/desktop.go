@@ -1969,11 +1969,11 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 			}
 		}
 		if err == nil {
-			identity := agent.IdentityOf(cfg)
+			ran := agent.RanAs(cfg)
 			ui.onUI(ctx, func() {
-				chat.Config.RanWith = &identity
+				chat.Config.RanWith = ran
 				if view := ui.viewOf(chat); chat == view.current { // the model picker starts from ui.cfg: a later switch back is a handoff too
-					view.cfg.RanWith = &identity
+					view.cfg.RanWith = ran
 				}
 			})
 			err = ui.backend.Run(ctx, cfg, history, inboxValue, pump.emit)
@@ -2015,8 +2015,7 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 	// A Claude Code chat imported before 1loop had a Claude Code connection
 	// goes on with the first one it runs with: its session is the same.
 	if ran := chat.Config.RanWith; ran != nil && ran.Provider == "claudecode" && ran.ConnectionID == "" && chat.Config.Provider == "claudecode" {
-		identity := agent.IdentityOf(chat.Config)
-		chat.Config.RanWith = &identity
+		chat.Config.RanWith = agent.RanAs(chat.Config)
 	}
 	cfg := ui.resolveModel(chat.Config)
 	for _, conn := range ui.connectionsList {
@@ -2114,9 +2113,8 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 	}
 	cfg.ResumeSwitched = func(ctx context.Context, next agent.Config) error {
 		ui.onUI(ctx, func() {
-			identity := agent.IdentityOf(next)
 			chat.Config = agent.ResumeStoredConfig(next)
-			chat.Config.RanWith = &identity
+			chat.Config.RanWith = agent.RanAs(next)
 			if chat == ui.current {
 				ui.cfg = chat.Config
 				ui.showChatModel()

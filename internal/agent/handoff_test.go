@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func longHistory(rounds, size int) []Message {
@@ -193,5 +195,94 @@ func TestMergeSameModels(t *testing.T) {
 	}
 	if got := strings.Join(ids, " "); got != "model:home|GPT-6.1-Sol next model:other|o5" {
 		t.Fatalf("each model once, the available one kept: %s", got)
+	}
+}
+
+// Two accounts of one provider offer the same model: the dialog tells them
+// apart, and nothing a model reads names them.
+func TestHandoffNamesAccounts(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "Perso") || strings.Contains(string(body), "Work") {
+			t.Errorf("a model reads an account's name: %s", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Goal.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+	account := func(id, name string) Config {
+		cfg := Connection{ID: id, Name: name, Provider: "compatible", BaseURL: server.URL}.Config("")
+		cfg.Model = "m"
+		return cfg
+	}
+	previous, next := account("perso", "Perso"), account("work", "Work")
+	learnWindow("work", "m", 50000)
+	learnWindow("perso", "m", 50000)
+	history := longHistory(20, 3000)
+	plan := PlanHandoff(&previous, next, history, nil, "GPT", "GPT")
+	plan.AddSummarizer("model:third|m", "GPT", account("third", "Third"), "")
+	now := time.Now()
+	plan.ShowLeft(map[string]AccountLimits{
+		"perso": {Windows: []AccountLimitWindow{NewAccountLimitWindow("5h", 4, now.Add(time.Hour)), NewAccountLimitWindow("7d", 60, now.Add(time.Hour))}},
+		"work":  {Windows: []AccountLimitWindow{NewAccountLimitWindow("5h", 0, now.Add(-time.Hour)), NewAccountLimitWindow("7d", 90, now.Add(time.Hour))}},
+	})
+	plan.MergeSameModels()
+	if !plan.SameModel() || plan.FromAccount != "Perso" || plan.ToAccount != "Work" {
+		t.Fatalf("accounts: %+v", plan)
+	}
+	if plan.FromLeft != "5h 4 % left · 7d 60 % left" || plan.ToLeft != "7d 90 % left" {
+		t.Errorf("left: %q, %q", plan.FromLeft, plan.ToLeft)
+	}
+	if len(plan.Summarizers) != 2 || plan.Summarizers[0].Account != "Perso" || plan.Summarizers[1].Account != "Work" {
+		t.Errorf("both accounts can write the summary, a third one adds nothing: %+v", plan.Summarizers)
+	}
+	if !strings.HasPrefix(plan.AsIsNote, "Work reads") || strings.Contains(plan.Reason, "GPT") {
+		t.Errorf("texts that do not tell the accounts apart: %q, %q", plan.AsIsNote, plan.Reason)
+	}
+	result, err := (&App{}).ApplyHandoff(context.Background(), &previous, next, history, HandoffChoice{Mode: "summary", Summarizer: "next", Level: LevelMessages}, plan, func(string, any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Note
+	for _, message := range result.History {
+		text += message.Content
+	}
+	if strings.Contains(text, "Perso") || strings.Contains(text, "Work") {
+		t.Error("the conversation names an account")
+	}
+	if got := ModelOnAccount("Opus 5.6 · Claude Code", "Work"); got != "Opus 5.6 · Work" {
+		t.Errorf("name: %q", got)
+	}
+}
+
+// A CLI's model is not part of who the chat ran with, and is still the one
+// named and called for the summary.
+func TestRanChoice(t *testing.T) {
+	choices := map[string]ModelChoice{}
+	for _, account := range []string{"perso", "work"} {
+		for _, model := range []string{"fable", "opus", "sonnet"} {
+			choices[model+account] = ModelChoice{ID: model, Connection: Connection{ID: account, Provider: "claudecode"}}
+		}
+	}
+	cfg := Config{Provider: "claudecode", ConnectionID: "perso", Model: "sonnet"}
+	ran := RanAs(cfg)
+	cfg.RanWith = ran
+	if cfg.Model = "opus"; HandoffNeeded(cfg, []Message{{Role: "user", Content: "hi"}}) {
+		t.Error("a model change inside Claude Code needs no handoff")
+	}
+	for range 20 { // a map's order changes
+		if choice, ok := RanChoice(ran, "opus", choices); !ok || choice.ID != "sonnet" || choice.Connection.ID != "perso" {
+			t.Fatalf("ran with %+v", choice)
+		}
+		if choice, _ := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso"}, "opus", choices); choice.ID != "opus" {
+			t.Fatalf("an older chat ran with %+v", choice)
+		}
+		if choice, _ := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso"}, "gone", choices); choice.ID != "fable" {
+			t.Fatalf("neither known: %+v", choice)
+		}
+	}
+	if _, ok := RanChoice(&RunIdentity{Provider: "openai", ConnectionID: "perso", Model: "gone"}, "opus", choices); ok {
+		t.Error("a model that is gone is not replaced")
 	}
 }

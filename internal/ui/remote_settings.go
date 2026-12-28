@@ -227,10 +227,7 @@ func (remote *remoteDesktop) updateSettings(head serverHead) fyne.CanvasObject {
 	status := widget.NewLabel("Checking the server's version…")
 	status.Wrapping = fyne.TextWrapWord
 	notes := newMarkdownView("")
-	install := newRow("Update the server", nil, stylePrimary, func() {
-		remote.updateServer()
-		status.SetText("Downloading its update; this page reconnects when done.")
-	})
+	install := newRow("Update the server", nil, stylePrimary, func() { remote.updateServerTelling(status.SetText) })
 	install.Hide()
 	check := newRow("Check now", nil, styleOutline, nil)
 	check.onTap = func() {

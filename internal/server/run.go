@@ -25,12 +25,17 @@ import (
 	"1loop/internal/core"
 	"1loop/internal/crash"
 	"1loop/internal/extensions"
+	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 	"1loop/internal/sshmachine"
+	"1loop/internal/update"
 )
 
 // Main runs the headless server.
 func Main() {
+	if newer := update.Installed(); newer != "" { // in Docker: over the image's
+		log.Printf("Cannot start %s: %v", newer, platform.RestartProcess(newer))
+	}
 	workspace := flag.String("workspace", ".", "Workspace allowed for remote conversations")
 	listen := flag.String("listen", ":47101", "HTTPS listen address")
 	plainListen := flag.String("http-listen", "", "Plain-HTTP listen address for a reverse proxy with a real certificate, such as 127.0.0.1:47100 (optional; refused on a public address)")
@@ -262,6 +267,9 @@ func Main() {
 	crash.Clean()
 	if err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+	if server.restartInto != "" {
+		log.Fatal("Restart after the update failed: ", platform.RestartProcess(server.restartInto))
 	}
 }
 

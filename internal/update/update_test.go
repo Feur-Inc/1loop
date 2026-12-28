@@ -207,3 +207,63 @@ func TestPackagedBuildsDoNotReplaceThemselves(t *testing.T) {
 		t.Fatalf("Install from a package: got %v", err)
 	}
 }
+
+// One installation at a time, and what one cut off midway left is removed.
+func TestInstallAloneAndClean(t *testing.T) {
+	exe, err := running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(installDir(exe), ".1loop-update-123")
+	if err := os.WriteFile(left, []byte("half a download"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var second error
+	manifest := Manifest{Files: map[string]File{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, second = Install(context.Background(), manifest, "server")
+		w.Header().Set("Content-Length", "10")
+		w.Write([]byte("cut")) // the line breaks here
+	}))
+	defer server.Close()
+	manifest.Files[Platform("server")] = File{URL: server.URL + "/1loop-server", Size: 10}
+	if _, err := Install(context.Background(), manifest, "server"); err == nil || !strings.Contains(err.Error(), "Download failed") {
+		t.Errorf("a download cut short: got %v", err)
+	}
+	if second == nil || !strings.Contains(second.Error(), "already being installed") {
+		t.Errorf("a second installation meanwhile: got %v", second)
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the earlier download is still there: %v", err)
+	}
+}
+
+// In Docker, the new server goes to the data volume, alone with the running
+// one, and is started over the image's only while it is newer.
+func TestInstallInTheVolume(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "update")
+	t.Setenv("ONELOOP_UPDATE_DIR", dir)
+	defer func(version string) { Version, Packaged = version, "" }(Version)
+	Version, Packaged = "0.4.0", "Docker"
+	content := []byte("the new server")
+	sum := sha256.Sum256(content)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(content) }))
+	defer server.Close()
+	if Installed() != "" {
+		t.Error("a version is installed before any update")
+	}
+	for _, version := range []string{"0.5.0", "0.6.0"} {
+		installed, err := Install(context.Background(), Manifest{Version: version, Files: map[string]File{
+			Platform("server"): {URL: server.URL + "/server", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}}}, "server")
+		if want := filepath.Join(dir, "1loop-server-"+version); err != nil || installed != want || Installed() != want {
+			t.Fatalf("%s installed as %q, starts %q: %v", version, installed, Installed(), err)
+		}
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 1 {
+		t.Errorf("the versions before stay: %v", files)
+	}
+	Version = "0.6.0" // a newer image
+	if Installed() != "" {
+		t.Error("the volume's version is started over an image as new")
+	}
+}

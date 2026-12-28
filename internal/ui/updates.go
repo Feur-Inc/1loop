@@ -9,11 +9,12 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/widget"
+	"fyne.io/fyne/v2/layout"
 
 	"1loop/internal/platform"
 	registry "1loop/internal/settings"
@@ -27,6 +28,7 @@ type updateState struct {
 	checking  bool
 	notified  string // the version already announced
 	installer bool   // an installation is running
+	render    func() // draws the Updates page again, nil until it is opened
 }
 
 // checkRelease reads the release page's manifest. Tests replace it
@@ -34,7 +36,8 @@ type updateState struct {
 // "dev" and opens its dialog in whatever test runs then.
 var checkRelease = update.Check
 
-// watchUpdates checks shortly after start, then every six hours.
+// watchUpdates checks shortly after start, then every six hours, or after
+// ten minutes when the release page did not answer.
 func (ui *desktopUI) watchUpdates() {
 	go func() {
 		select {
@@ -42,10 +45,14 @@ func (ui *desktopUI) watchUpdates() {
 			return
 		case <-time.After(20 * time.Second):
 		}
-		ticker := time.NewTicker(6 * time.Hour)
+		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for {
-			fyne.Do(func() { ui.checkUpdates(nil) })
+			fyne.Do(func() {
+				if time.Since(ui.updates.checked) > 6*time.Hour {
+					ui.checkUpdates()
+				}
+			})
 			select {
 			case <-ui.ctx.Done():
 				return
@@ -55,8 +62,8 @@ func (ui *desktopUI) watchUpdates() {
 	}()
 }
 
-// checkUpdates reads the release page; done runs on the window's thread.
-func (ui *desktopUI) checkUpdates(done func()) {
+// checkUpdates reads the release page.
+func (ui *desktopUI) checkUpdates() {
 	if ui.updates.checking {
 		return
 	}
@@ -67,7 +74,11 @@ func (ui *desktopUI) checkUpdates(done func()) {
 		status, manifest := checkRelease(ctx, "desktop")
 		fyne.Do(func() {
 			ui.updates.checking = false
-			ui.updates.status, ui.updates.manifest, ui.updates.checked = status, manifest, time.Now()
+			if status.Latest != "" {
+				ui.updates.status, ui.updates.manifest, ui.updates.checked = status, manifest, time.Now()
+			} else { // no answer: the version already found stays offered
+				ui.updates.status.Problem = status.Problem
+			}
 			platform.Devf("update", "current %s latest %s available %v problem %q", status.Current, status.Latest, status.Available, status.Problem)
 			if status.Available && ui.updates.notified != status.Latest {
 				ui.updates.notified = status.Latest
@@ -82,8 +93,8 @@ func (ui *desktopUI) checkUpdates(done func()) {
 				prompt = ui.modal("1loop "+status.Latest+" is available", note("Review the release notes, then install when ready. Chats are kept."), 520, nil, later, view)
 			}
 			ui.showUpdateRow()
-			if done != nil {
-				done()
+			if ui.updates.render != nil {
+				ui.updates.render()
 			}
 		})
 	}()
@@ -114,8 +125,7 @@ func (ui *desktopUI) drawUpdateRow() {
 
 // updateSettings is Settings → Updates.
 func (ui *desktopUI) updateSettings() fyne.CanvasObject {
-	status := widget.NewLabel("")
-	status.Wrapping = fyne.TextWrapWord
+	status := container.New(layout.NewCustomPaddedVBoxLayout(3))
 	notes := newMarkdownView("")
 	box := container.NewVBox()
 	var render func()
@@ -125,6 +135,8 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 		state := ui.updates.status
 		text := "This is 1loop " + update.Version + "."
 		switch {
+		case ui.updates.installer:
+			text += " Downloading and checking " + state.Latest + "…"
 		case ui.updates.checking:
 			text += " Checking the release page…"
 		case ui.updates.checked.IsZero():
@@ -140,7 +152,10 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 		if !ui.updates.checked.IsZero() {
 			text += "\nLast checked " + ui.updates.checked.Format("15:04") + "."
 		}
-		status.SetText(text)
+		status.RemoveAll()
+		for _, line := range strings.Split(text, "\n") {
+			status.Add(plainFlow(line, 13, colText))
+		}
 		notes.ParseMarkdown(state.Notes)
 		if state.CanUpdate && !ui.updates.installer {
 			install.Show()
@@ -153,10 +168,10 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 			check.Enable()
 		}
 	}
-	check.onTap = func() { ui.checkUpdates(render); render() }
+	ui.updates.render = render
+	check.onTap = func() { ui.checkUpdates(); render() }
 	install.onTap = func() {
-		ui.updates.installer = true
-		status.SetText("Downloading and checking 1loop " + ui.updates.status.Latest + "…")
+		ui.updates.installer, ui.updates.status.Problem = true, ""
 		render()
 		manifest := ui.updates.manifest
 		go func() {
@@ -167,7 +182,7 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 				if err != nil {
 					ui.updates.installer = false
 					ui.updates.status.Problem = err.Error()
-					render()
+					ui.updates.render()
 					return
 				}
 				ui.restartInto(exe) // the new version starts in place of this one
@@ -177,11 +192,11 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 	box.Add(ui.prefs.pageTitle("Updates", "", nil))
 	box.Add(ui.prefs.intro(registry.Updates))
 	box.Add(card(ui.prefs.mark("updates.check", settingStack("1loop updates", "Checks the release page every six hours. Verified by signature.",
-		container.NewVBox(status, container.NewHBox(check, install))))))
+		container.NewVBox(status, padded(8, 0, 0, 0, container.NewHBox(check, install)))))))
 	box.Add(notes.box)
-	render()
 	if ui.updates.checked.IsZero() {
-		ui.checkUpdates(render)
+		ui.checkUpdates()
 	}
+	render()
 	return box
 }

@@ -232,7 +232,11 @@ func Check(ctx context.Context, kind string) (Status, Manifest) {
 	}
 	status.Latest, status.Notes, status.Page = manifest.Version, manifest.Notes, manifest.Page
 	status.Available = Newer(manifest.Version, Version)
-	if _, ok := manifest.Files[Platform(kind)]; !ok {
+	if !status.Available {
+		return status, manifest // up to date: how this build updates does not matter
+	}
+	_, ok := manifest.Files[Platform(kind)]
+	if !ok && Packaged == "" {
 		status.Problem = "No download for " + Platform(kind) + " in this release: download it from the release page."
 		return status, manifest
 	}
@@ -240,11 +244,11 @@ func Check(ctx context.Context, kind string) (Status, Manifest) {
 		status.Problem = "This is a development build: it does not update itself."
 		return status, manifest
 	}
-	if Packaged != "" {
+	if Packaged != "" && (volume() == "" || !ok) {
 		status.Problem = packagedProblem()
 		return status, manifest
 	}
-	status.CanUpdate = status.Available
+	status.CanUpdate = true
 	return status, manifest
 }
 
@@ -272,7 +276,7 @@ func Download(ctx context.Context, file File, destination string) error {
 	closeErr := out.Close()
 	switch {
 	case copyErr != nil:
-		err = copyErr
+		err = fmt.Errorf("Download failed: %w", copyErr)
 	case closeErr != nil:
 		err = closeErr
 	case written != file.Size:

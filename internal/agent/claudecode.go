@@ -1067,6 +1067,14 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			emit("message_end", nil)
 		}
 	}
+	dropSearches := func() { // they will never answer
+		for _, p := range queue {
+			p.outcome.Err, p.outcome.Elapsed = errConnectionCut, time.Since(p.started)
+			emit("tool_result", p.outcome)
+		}
+		clear(calls)
+		queue = nil
+	}
 	goOn := func() {
 		message := continueAfterOutage(unfinished.String())
 		keepUnfinished()
@@ -1128,11 +1136,13 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					send(`{"type":"control_request","request_id":"1loop-outage","request":{"subtype":"interrupt"}}`)
 				}
 			case outageRestart:
+				dropSearches()
 				keepUnfinished()
 				failure = errNotResumed
 			}
 			if watch.out() { // cut off from its model: nothing more is asked of it
-				if cfg.Pause.asked() && len(calls) == 0 {
+				if cfg.Pause.asked() && len(calls) == 0 && failure == nil {
+					keepUnfinished()
 					failure = ErrPaused
 				}
 				continue
@@ -1485,15 +1495,12 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					learnWindow(cfg.ConnectionID, cfg.Model, u.ContextWindow)
 				}
 			}
-			if interrupting {
+			stuck := interrupting
+			interrupting = false
+			if stuck && (claudeEventValue.IsError || claudeEventValue.Subtype != "success") {
 				// The stuck request is over: the model goes on in its session.
-				interrupting = false
-				for _, p := range queue { // a search that will never answer
-					p.outcome.Err, p.outcome.Elapsed = errConnectionCut, time.Since(p.started)
-					emit("tool_result", p.outcome)
-				}
-				clear(calls)
-				queue = nil
+				// (A success is a turn that ended by itself just before.)
+				dropSearches()
 				goOn()
 				break
 			}

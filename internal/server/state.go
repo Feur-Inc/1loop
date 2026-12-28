@@ -1182,7 +1182,14 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		return
 	}
 	index := -1
-	run.limit = agent.Activity{} // anything new ends the countdown
+	switch kind {
+	case "message_end", "history", "context_note", "note", "usage", "context_usage", "session", "session_synced", "goal":
+		if run.limit.State != "offline" { // it goes on under these: the line still says so
+			run.limit = agent.Activity{}
+		}
+	default:
+		run.limit = agent.Activity{} // anything new ends the countdown
+	}
 	switch kind {
 	case "delta":
 		if run.index < 0 {

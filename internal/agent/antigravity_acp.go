@@ -121,6 +121,16 @@ func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
 	return conn, nil
 }
 
+// gone says agy has left: it writes nothing more.
+func (c *acpConn) gone() bool {
+	select {
+	case <-c.readDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *acpConn) readLoop(stdout io.Reader) {
 	defer close(c.readDone)
 	scanner := core.NewLineReader(stdout, 64<<20)
@@ -952,7 +962,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	// An outage (outage_harness.go): the stuck prompt is canceled, then the
 	// model is told to go on in the same session.
 	watch := newHarnessWatch(ctx, cfg)
-	interrupting := false
+	interrupting, late := false, false // late: the model spoke since the cancel
 	goOn := func() {
 		message := continueAfterOutage(text.String())
 		flushText()
@@ -962,7 +972,8 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 	sign := func() {
 		if interrupting {
-			return // the rest of the prompt being canceled
+			late = true // the rest of the prompt being canceled, or its end
+			return
 		}
 		if watch.out() {
 			status.last = Activity{} // the line under the chat says "offline"
@@ -1220,7 +1231,14 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	defer steerTick.Stop()
 
 	for inFlight > 0 || watch.out() {
+		var gone <-chan struct{} // nothing else tells that agy left between two prompts
+		if inFlight == 0 {
+			gone = conn.readDone
+		}
 		select {
+		case <-gone:
+			flushText()
+			return errNotResumed
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
 			return ctx.Err()
@@ -1230,7 +1248,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				if watch.ended {
 					goOn()
 				} else {
-					interrupting = true
+					interrupting, late = true, false
 					conn.notify("session/cancel", map[string]any{"sessionId": session})
 				}
 			case outageRestart:
@@ -1259,6 +1277,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			if res.err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
+				}
+				if conn.gone() && watch.out() { // it left during the outage: restarted after it
+					flushText()
+					return errNotResumed
 				}
 				if inFlight > 0 && interrupting {
 					continue // the other prompts of the turn being canceled
@@ -1293,7 +1315,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 				continue
 			}
+			ended := interrupting && late // by itself, just before it was canceled
 			interrupting = false
+			if ended {
+				sign()
+			}
 			if inFlight == 0 && watch.out() && watch.turnFailed() {
 				continue // it gave up during the outage: not a real end
 			}

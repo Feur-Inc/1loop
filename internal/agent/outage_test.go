@@ -335,7 +335,8 @@ func TestOutageWaitEnds(t *testing.T) {
 
 // outageClaude puts on PATH a claude cut in the middle of its first answer.
 // how: "stuck" stays silent until it is interrupted, "gives-up" ends its
-// turn on the error, "dead" answers nothing more.
+// turn on the error, "dead" answers nothing more, "late" ends its answer by
+// itself as it is interrupted, "search" was searching the web.
 func outageClaude(t *testing.T, how string) (dir string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -366,18 +367,24 @@ for line in sys.stdin:
         said("one two ")
         out(type="user", message={"content": [{"type": "text", "text": "[Request interrupted by user]"}]})
         out(type="result", subtype="error_during_execution", is_error=True, result="", session_id="s1")
+    elif request == "interrupt" and how == "late":
+        delta("three four")
+        said("one two three four")
+        out(type="result", subtype="success", is_error=False, result="one two three four", session_id="s1")
     elif event.get("type") == "user":
         prompts += 1
         log("prompts", line)
         out(type="system", subtype="init", session_id="s1", apiKeySource="none")
         if prompts == 1 and not restarted:
             out(type="stream_event", event={"type": "message_start", "message": {"id": "m", "model": "claude-x"}})
+            if how == "search":
+                out(type="assistant", message={"id": "s", "model": "claude-x", "content": [{"type": "tool_use", "id": "t1", "name": "WebSearch", "input": {"query": "x"}}]})
             delta("one two ")
             if how == "gives-up":
                 out(type="system", subtype="api_retry", attempt=1, error_status=None)
                 said("API Error: Unable to connect to API (ConnectionRefused)", "<synthetic>")
                 out(type="result", subtype="success", is_error=True, result="API Error: Unable to connect to API (ConnectionRefused)", session_id="s1")
-        elif how != "dead" or restarted:
+        elif how not in ("dead", "search") or restarted:
             delta("three four")
             said("three four")
             out(type="result", subtype="success", is_error=False, result="three four", session_id="s1")
@@ -401,17 +408,23 @@ func TestClaudeCodeResumesAfterAnOutage(t *testing.T) {
 	for _, c := range []struct {
 		how    string
 		starts int
-	}{{"stuck", 1}, {"gives-up", 1}, {"dead", 2}} {
+	}{{"stuck", 1}, {"gives-up", 1}, {"dead", 2}, {"late", 1}, {"search", 2}} {
 		t.Run(c.how, func(t *testing.T) {
 			fastOutages(t)
 			dir := outageClaude(t, c.how)
 			line := newCable(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-			answeredHosts.Store(line.address, true)
-			t.Setenv("ANTHROPIC_BASE_URL", line.url())
+			t.Setenv("ANTHROPIC_BASE_URL", line.url()) // known from the answer it was giving
 			run := &outageRun{}
 			cfg := Config{Provider: "claudecode", ConnectionID: "claude", Model: "sonnet", Workspace: t.TempDir(), ContextKey: "outage-" + c.how}
 			t.Cleanup(func() { DropClaudeProcess(cfg.ContextKey) })
+			searching := 0
 			err := run.do(t, context.Background(), cfg, func(kind string, value any) {
+				switch kind {
+				case "tool":
+					searching++
+				case "tool_result":
+					searching--
+				}
 				if kind == "delta" && value == "one two " {
 					line.cut()
 				}
@@ -426,11 +439,18 @@ func TestClaudeCodeResumesAfterAnOutage(t *testing.T) {
 				t.Errorf("on screen: %q", run.text.String())
 			}
 			run.resumedOnce(t)
+			if searching != 0 {
+				t.Error("a search cut off still shows as running")
+			}
 			if starts := fileLines(filepath.Join(dir, "starts")); len(starts) != c.starts || c.starts == 2 && !strings.Contains(starts[1], "--resume s1") {
 				t.Errorf("claude started %d times, want %d: %q", len(starts), c.starts, starts)
 			}
 			prompts := fileLines(filepath.Join(dir, "prompts"))
-			if last := prompts[len(prompts)-1]; !strings.Contains(last, "The connection was lost") {
+			if c.how == "late" {
+				if len(prompts) != 1 {
+					t.Errorf("a turn that had ended was asked for again: %q", prompts)
+				}
+			} else if last := prompts[len(prompts)-1]; !strings.Contains(last, "The connection was lost") {
 				t.Errorf("the model was not told to go on: %s", last)
 			}
 		})
@@ -441,12 +461,12 @@ func TestAntigravityResumesAfterAnOutage(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell script")
 	}
-	for _, how := range []string{"stuck", "gives-up", "dead"} {
+	for _, how := range []string{"stuck", "gives-up", "dead", "late", "leaves", "gives-up and leaves"} {
 		t.Run(how, func(t *testing.T) {
 			fastOutages(t)
 			dir := t.TempDir()
 			script := `#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 here, how = ` + fmt.Sprintf("%q, %q", dir, how) + `
 def send(**frame):
     print(json.dumps(dict(jsonrpc="2.0", **frame)), flush=True)
@@ -466,15 +486,21 @@ for line in sys.stdin:
     elif method == "session/cancel":
         if stuck and how == "stuck":
             send(id=stuck, result={"stopReason": "cancelled"})
+        elif stuck and how == "late":
+            say("three four")
+            send(id=stuck, result={"stopReason": "end_turn"})
     elif method == "session/prompt":
-        if "connection was lost" in line and (how != "dead" or restarted):
+        if "connection was lost" in line and (how in ("stuck", "gives-up") or restarted):
             say("three four")
             send(id=id, result={"stopReason": "end_turn"})
         else:
             stuck = id
             say("one two ")
-            if how == "gives-up":
+            if how.startswith("gives-up"):
                 send(id=id, error={"code": -32603, "message": "Post https://x: dial tcp: lookup x: no such host"})
+            if how.endswith("leaves"):
+                time.sleep(0.6 if how == "leaves" else 0)
+                sys.exit(0)
     elif id is not None:
         send(id=id, result={})
 `
@@ -506,8 +532,11 @@ for line in sys.stdin:
 			}
 			run.resumedOnce(t)
 			log, _ := os.ReadFile(filepath.Join(dir, "log"))
-			if resumes := strings.Count(string(log), `"session/resume"`); resumes != map[string]int{"dead": 1}[how] {
+			if resumes := strings.Count(string(log), `"session/resume"`); resumes != map[string]int{"dead": 1, "leaves": 1, "gives-up and leaves": 1}[how] {
 				t.Errorf("%d restarts of the session", resumes)
+			}
+			if asked := strings.Count(string(log), `"session/prompt"`); how == "late" && asked != 1 {
+				t.Errorf("a turn that had ended was asked for again: %s", log)
 			}
 		})
 	}
@@ -565,5 +594,126 @@ func TestOutageWords(t *testing.T) {
 	long, _ := json.Marshal(continueAfterOutage(strings.Repeat("é", 5000)).Content)
 	if !json.Valid(long) || strings.Count(string(long), "é") != 2000 {
 		t.Error("the unfinished text is cut to its end")
+	}
+}
+
+// A server that never answered (an address with a mistake, a proxy not
+// started) is an error to show, not an outage to wait for.
+func TestClaudeCodeServerNeverSeen(t *testing.T) {
+	fastOutages(t)
+	outageClaude(t, "gives-up")
+	line := newCable(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	line.cut()
+	t.Setenv("ANTHROPIC_BASE_URL", line.url())
+	script := filepath.Join(os.Getenv("PATH")[:strings.IndexByte(os.Getenv("PATH"), os.PathListSeparator)], "claude")
+	data, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	silent := strings.Replace(string(data), `            delta("one two ")`, "", 1) // the model never said a word
+	silent = strings.Replace(silent, `            out(type="stream_event", event={"type": "message_start", "message": {"id": "m", "model": "claude-x"}})`, "", 1)
+	if err := os.WriteFile(script, []byte(silent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := &outageRun{}
+	cfg := Config{Provider: "claudecode", ConnectionID: "claude", Model: "sonnet", Workspace: t.TempDir(), ContextKey: "outage-never"}
+	t.Cleanup(func() { DropClaudeProcess(cfg.ContextKey) })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = run.do(t, ctx, cfg, func(string, any) {})
+	if err == nil || !strings.Contains(err.Error(), "Unable to connect") || strings.Contains(strings.Join(run.states, " "), "offline") {
+		t.Errorf("ended with %v, after %q", err, run.states)
+	}
+}
+
+// Paused during an outage, the chat keeps what the model had written.
+func TestClaudeCodePausedDuringAnOutage(t *testing.T) {
+	fastOutages(t)
+	outageClaude(t, "stuck")
+	line := newCable(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Setenv("ANTHROPIC_BASE_URL", line.url())
+	run := &outageRun{}
+	cfg := Config{Provider: "claudecode", ConnectionID: "claude", Model: "sonnet", Workspace: t.TempDir(), ContextKey: "outage-pause", Pause: NewPauseSignal()}
+	t.Cleanup(func() { DropClaudeProcess(cfg.ContextKey) })
+	err := run.do(t, context.Background(), cfg, func(kind string, value any) {
+		if kind == "delta" {
+			line.cut()
+		}
+		if kind == "activity" && value.(Activity).State == "offline" {
+			cfg.Pause.Ask()
+		}
+	})
+	if last := run.history[len(run.history)-1]; !errors.Is(err, ErrPaused) || last.Role != "assistant" || last.Content != "one two " {
+		t.Errorf("ended with %v, history %+v", err, run.history)
+	}
+}
+
+// Lost again before the model answered, the chat says so again.
+func TestOutageAgainBeforeTheAnswer(t *testing.T) {
+	fastOutages(t)
+	var requests []string
+	var mu sync.Mutex
+	var line *cable
+	line = newCable(t, countingModel(&requests, &mu, func(call int, w http.ResponseWriter, r *http.Request) {
+		switch call {
+		case 1:
+			sayChunk(w, "one ")
+		case 2:
+			line.cut()
+			time.AfterFunc(400*time.Millisecond, line.plug)
+		default:
+			streamAnswer(w, "two")
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	run := &outageRun{}
+	cfg := Config{Provider: "compatible", BaseURL: line.url() + "/v1", Model: "mock", Workspace: t.TempDir()}
+	var once sync.Once
+	if err := run.do(t, context.Background(), cfg, func(kind string, value any) {
+		if kind == "delta" && value == "one " {
+			line.cut()
+		}
+		if kind == "activity" && value.(Activity).State == "offline" {
+			once.Do(func() { time.AfterFunc(250*time.Millisecond, line.plug) })
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	states := strings.Join(run.states, " ")
+	if _, after, _ := strings.Cut(states, "reconnect"); !strings.Contains(after, "offline") {
+		t.Errorf("the second loss was not told: %s", states)
+	}
+}
+
+// A review cut off by an outage is made again once it is over, with all the
+// chat; one the server refuses is not asked again and again.
+func TestReviewAfterAnOutage(t *testing.T) {
+	fastOutages(t)
+	var bodies []string
+	var mu sync.Mutex
+	server := httptest.NewServer(countingModel(&bodies, &mu, func(call int, w http.ResponseWriter, r *http.Request) {
+		if call == 1 {
+			http.Error(w, `{"error":{"message":"bad request"}}`, http.StatusBadRequest)
+			return
+		}
+		streamAnswer(w, `{"outcome":"allow"}`)
+	}))
+	defer server.Close()
+	cfg := Config{Provider: "compatible", BaseURL: server.URL + "/v1", Model: "mock", Workspace: t.TempDir(), Review: &ReviewSession{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ctx = withOutages(ctx, cfg, func(string, any) {})
+	outagesOf(ctx).lost(outageTarget(cfg)) // the server is back, the model has not answered yet
+	review := (&App{}).autoReviewer(cfg, func() []Message { return []Message{{Role: "user", Content: "keep the database"}} })
+	if allow, _ := review(ctx, func(string, any) {}, "Run command?", "workspace\n\n$ dropdb"); allow || len(bodies) != 1 {
+		t.Errorf("refused by the server: allowed %v after %d requests", allow, len(bodies))
+	}
+	allow, _ := review(ctx, func(string, any) {}, "Run command?", "workspace\n\n$ dropdb")
+	if !allow || len(bodies) != 2 || !strings.Contains(bodies[1], "keep the database") {
+		t.Errorf("the next review: allowed %v, sent %q", allow, bodies[1:])
 	}
 }

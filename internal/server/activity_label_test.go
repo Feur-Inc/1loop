@@ -59,6 +59,13 @@ func TestServerLineSaysWhatIsAwaited(t *testing.T) {
 	if label, mark := line(); !strings.HasPrefix(label, "Connection lost, waiting for the internet: 1 min 0") || mark != "wait" {
 		t.Errorf("offline: %q (%s)", label, mark)
 	}
+	server.emit(chat, run, "message_end", nil) // what is saved meanwhile does not stop it
+	server.emit(chat, run, "history", []agent.Message{})
+	first, _ := line()
+	time.Sleep(1200 * time.Millisecond)
+	if later, _ := line(); later == first {
+		t.Errorf("offline: still %q a second later", later)
+	}
 	server.emit(chat, run, "activity", agent.Activity{State: "reconnect"})
 	if label, mark := line(); label != "Connection back, resuming the task…" || mark != "wait" {
 		t.Errorf("back: %q (%s)", label, mark)

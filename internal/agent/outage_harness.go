@@ -69,6 +69,7 @@ type harnessWatch struct {
 	ended    bool // the harness's turn is over: it only waits to be told to go on
 	suspect  bool // the harness says its connection fails: no need for silence first
 	checking bool
+	proven   bool         // its server is known to exist (answeredHosts)
 	checks   chan [2]bool // connected, answered
 }
 
@@ -78,6 +79,10 @@ func newHarnessWatch(ctx context.Context, cfg Config) *harnessWatch {
 
 // sign is called on anything that can only come from the model.
 func (watch *harnessWatch) sign() {
+	if !watch.proven {
+		watch.proven = true
+		answeredHosts.Store(watch.target.host(), true)
+	}
 	watch.heard, watch.suspect, watch.failures = time.Now(), false, 0
 	watch.state, watch.ended = harnessUp, false
 	watch.report.resumed() // also after a restart, whose watch is a new one
@@ -91,9 +96,9 @@ func (watch *harnessWatch) out() bool { return watch.state != harnessUp }
 
 // turnFailed takes a turn the harness ended on a network failure: it will
 // be told to go on once its server answers. It reports false when that was
-// already done too many times for nothing.
+// already done too many times for nothing, or for a server that may not exist.
 func (watch *harnessWatch) turnFailed() bool {
-	if watch.report == nil || watch.nudges >= maxNudges {
+	if watch.report == nil || watch.nudges >= maxNudges || !watch.target.worthWaiting() {
 		return false
 	}
 	if watch.state != harnessDown {
@@ -141,7 +146,7 @@ func (watch *harnessWatch) tick(now time.Time, waiting bool) outageStep {
 			watch.heard, watch.failures = now, 0
 			return outageNothing
 		}
-		if !watch.suspect && now.Sub(watch.heard) < outageQuiet {
+		if !watch.suspect && now.Sub(watch.heard) < outageQuiet || !watch.target.worthWaiting() {
 			return outageNothing
 		}
 		switch {
@@ -258,6 +263,9 @@ func (backend *App) runThroughOutages(ctx context.Context, cfg Config, history [
 			if connected, _ := target.check(ctx); connected {
 				return err
 			}
+		}
+		if !target.worthWaiting() {
+			return err
 		}
 		platform.Devf("net", "the agent ended on %q: restarting it once %s answers", err, target.host())
 		report.lost(target)

@@ -181,6 +181,7 @@ type outageReport struct {
 	quiet time.Time // the last byte before it was lost, when known
 	since time.Time // when it was lost; zero while all is well
 	noted bool      // the chat has a note about it
+	stale bool      // the line under the chat no longer says it is lost
 }
 
 type outageContextKey struct{}
@@ -211,6 +212,8 @@ func (report *outageReport) lost(target netTarget) {
 	since := report.since
 	note := !report.noted && time.Since(since) >= outageNoteAfter
 	report.noted = report.noted || note
+	say := started || note || report.stale
+	report.stale = false
 	report.mu.Unlock()
 	if started {
 		platform.Devf("net", "outage: %s cannot be reached", target.host())
@@ -218,7 +221,7 @@ func (report *outageReport) lost(target netTarget) {
 	if note {
 		report.emit("note", outageNote(target))
 	}
-	if started || note {
+	if say {
 		report.emit("activity", offlineActivity(target, since))
 	}
 }
@@ -232,6 +235,9 @@ func (report *outageReport) silentSince(at time.Time) {
 
 // back says the server answers again; the model has yet to.
 func (report *outageReport) back() {
+	report.mu.Lock()
+	report.stale = true // lost again before the model answered, it says so again
+	report.mu.Unlock()
 	report.emit("activity", Activity{State: "reconnect"})
 }
 

@@ -266,7 +266,9 @@ type remoteDesktop struct {
 	mentionList      []agent.Mention
 	chats            []remoteapi.Chat
 	projects         []string
-	worktrees        map[string]string // the server's worktrees: folder → project
+	worktrees        map[string]string      // the server's worktrees: folder → project
+	folders          *remoteapi.ChatFolders // its projects' chat folders, nil from a server too old (sidebar_folders.go)
+	foldersChanged   bool                   // since the sidebar was last drawn from them (show)
 	meta             remoteapi.Meta
 	models           []remoteapi.Model
 	accounts         []remoteapi.Account
@@ -592,6 +594,7 @@ func (remote *remoteDesktop) post(chat, text, mode string, handoff *agent.Handof
 	workspace := ui.cfg.Workspace
 	ui.touchOrder(ui.activeTarget(), workspace, chat) // the sidebar lists it first (sidebar_order.go)
 	draft := ui.draftKey()                            // where its files go back if it fails
+	folder := ui.startFolder().ID                     // of the chat folders, a new chat's
 	// With files, the server may spend up to 2 minutes copying them to an SSH
 	// machine's project before it answers: a follow-up must not time out here
 	// while the server takes it (#545).
@@ -613,6 +616,9 @@ func (remote *remoteDesktop) post(chat, text, mode string, handoff *agent.Handof
 		body := map[string]any{"chat": chat, "text": text, "mode": mode, "attachments": files}
 		if chat == "" && workspace != "" {
 			body["workspace"] = workspace
+			if folder != "" {
+				body["folder"] = folder
+			}
 		}
 		if handoff != nil {
 			body["handoff"] = handoff
@@ -725,9 +731,13 @@ func (remote *remoteDesktop) show(name, workspace string, chats []remoteapi.Chat
 		remote.connected = status
 		remote.status.SetText(status)
 	}
-	if !first && slices.Equal(remote.chats, chats) && slices.Equal(remote.projects, projects) {
+	if !first && !remote.foldersChanged && slices.Equal(remote.chats, chats) && slices.Equal(remote.projects, projects) {
 		return
 	}
+	if remote.foldersChanged {
+		ui.startFolderChanged()
+	}
+	remote.foldersChanged = false
 	remote.limits.noteTurns(remote.chats, chats)
 	remote.chats, remote.projects = chats, projects
 	for _, chat := range chats {
@@ -758,7 +768,7 @@ func (remote *remoteDesktop) projectMenu(anchor fyne.CanvasObject) {
 
 func (remote *remoteDesktop) selectProject(path string) {
 	ui := remote.parent
-	if path == ui.cfg.Workspace && ui.current == nil {
+	if path == ui.cfg.Workspace && ui.current == nil && ui.startFolder().ID == "" {
 		return
 	}
 	ui.cfg.Workspace = path

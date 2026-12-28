@@ -89,8 +89,9 @@ done
 			tools = args[i+1]
 		}
 	}
-	if tools != "WebSearch" {
-		t.Errorf("Claude Code's own tools: --tools %q, want only WebSearch", tools)
+	// Without ToolSearch, every MCP tool's schema is in every request.
+	if tools != "WebSearch,ToolSearch" {
+		t.Errorf("Claude Code's own tools: --tools %q, want only WebSearch and ToolSearch", tools)
 	}
 	if prompt := string(data); !strings.Contains(prompt, "gpu-box") || !strings.Contains(prompt, "Use 1loop's MCP tools for all project work") {
 		t.Error("the system prompt does not send project work to 1loop's tools on the machine")

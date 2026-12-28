@@ -16,13 +16,14 @@ func TestClaudeCommandPhoneToolsNoDuplicate(t *testing.T) {
 	keptClaude(t)
 	t.Setenv("ONELOOP_PROJECT_LAUNCHER", "/bin/true")
 
-	// Normal coding chat on the phone: gets WebSearch and --disable-slash-commands.
+	// Normal coding chat on the phone: gets WebSearch, ToolSearch (without it,
+	// every MCP tool's schema is in every request) and --disable-slash-commands.
 	cmd, err := claudeCommand(context.Background(), "", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if countFlag(cmd.Args, "--tools") != 1 || !hasFlagPair(cmd.Args, "--tools", "WebSearch") {
-		t.Fatalf("coding chat on phone should get one --tools WebSearch, got %q", cmd.Args)
+	if countFlag(cmd.Args, "--tools") != 1 || !hasFlagPair(cmd.Args, "--tools", "WebSearch,ToolSearch") {
+		t.Fatalf("coding chat on phone should get one --tools WebSearch,ToolSearch, got %q", cmd.Args)
 	}
 	if !slices.Contains(cmd.Args, "--disable-slash-commands") {
 		t.Fatalf("coding chat on phone should get --disable-slash-commands, got %q", cmd.Args)

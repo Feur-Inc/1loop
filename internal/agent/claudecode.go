@@ -171,6 +171,13 @@ type PlanUsage struct {
 //     (#808). claudeEnv also sets CLAUDE_CODE_DISABLE_ARTIFACT.
 const claudeDisabledTools = "Task,Agent,SendMessage,ListAgents,Workflow,CronCreate,CronDelete,CronList,ScheduleWakeup,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree,RemoteTrigger,PushNotification,ReportFindings,DesignSync,ShareOnboardingGuide,PublishPlugin,Artifact,ArtifactComments,ArtifactData"
 
+// claudeHostedTools are the only Claude Code tools kept where 1loop's MCP
+// tools do the project work: on an SSH machine and on the phone. WebSearch
+// runs on Anthropic's servers. ToolSearch loads MCP tools on demand: without
+// it, Claude Code puts the schema of every tool of every MCP server in each
+// request.
+const claudeHostedTools = "WebSearch,ToolSearch"
+
 // claudeEntrypoint is the entry point Claude Code reports with each request
 // it makes for 1loop, instead of "sdk-cli", the one it gives itself when
 // started with -p (anthropics/claude-code#97074).
@@ -217,7 +224,7 @@ func claudeCommand(ctx context.Context, home, dir string, extra ...string) (*exe
 		// by driving the browser (#161). Avoid duplicating --tools when
 		// the caller already passed it (#785).
 		if !slices.Contains(extra, "--tools") {
-			args = append(args, "--tools", "WebSearch")
+			args = append(args, "--tools", claudeHostedTools)
 		}
 		args = append(args, "--disable-slash-commands")
 	}
@@ -776,8 +783,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	}
 	args := append([]string{"--include-partial-messages", "--permission-prompt-tool", "stdio"}, claudePermissionArgs(cfg)...)
 	if cfg.Machine != nil && os.Getenv("ONELOOP_PROJECT_LAUNCHER") == "" {
-		// WebSearch runs on Anthropic's servers, as on the phone (claudeCommand).
-		args = append(args, "--tools", "WebSearch")
+		// As on the phone (claudeCommand).
+		args = append(args, "--tools", claudeHostedTools)
 	}
 	if cfg.Assistant != nil { // its tools are the host's plus Anthropic's WebSearch
 		args = append(args, "--tools", "WebSearch")

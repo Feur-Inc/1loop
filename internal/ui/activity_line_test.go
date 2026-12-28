@@ -95,3 +95,20 @@ func walkObjects(root fyne.CanvasObject, visit func(fyne.CanvasObject)) {
 		}
 	}
 }
+
+// Usage back before its time: a phone too stops counting down.
+func TestUsageBackEarlyReachesPhones(t *testing.T) {
+	ui, chat := perfWindow(t, 4)
+	current := ui.newTurn(chat, chat.Config)
+	current.handle(uiEvent{"wait_note", agent.ChatItem{Kind: "note", Text: "Rate limit reached on opus. Waiting 2 h 0 min before continuing.", Until: time.Now().Add(2 * time.Hour).UnixMilli()}})
+	fyne.DoAndWait(func() { // flushing: what changed stays to be read here
+		ui.remote = &remoteServer{ui: ui, flushing: true, dirty: map[*conversation]map[int]bool{}, meta: map[*conversation]bool{}}
+	})
+	current.handle(uiEvent{"wait_over", nil})
+	fyne.DoAndWait(func() {
+		if at := len(chat.Items) - 1; !ui.remote.dirty[chat][at] || chat.Items[at].Until > time.Now().UnixMilli() {
+			t.Errorf("changed for phones: %v, the note ends at %v", ui.remote.dirty[chat], chat.Items[at].Until)
+		}
+		ui.remote = nil
+	})
+}

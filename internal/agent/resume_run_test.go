@@ -623,3 +623,203 @@ func TestClaudeSessionCopyLosesNothing(t *testing.T) {
 		t.Errorf("the other conversation is now %q", data)
 	}
 }
+
+// A plan's other model may be Default: once it cannot run, it is not tried
+// again and again under that name.
+func TestResumeDefaultModelThatCannot(t *testing.T) {
+	step := ResumeStep{Action: "switch", ConnectionID: "z", Model: "default", Handoff: "as_is"}
+	plan := newFakePlan(t, AutoResume{Enabled: true, Steps: []ResumeStep{step}, Plan: &ResumePlan{}},
+		map[string]*fakeAccount{"a": {left: 80}, "z": {left: 80, broken: true}})
+	plan.limit("a", time.Hour)
+	asked := 0
+	cfg := plan.config("a", "opus", "")
+	cfg.ResumeModel = func(_ context.Context, step ResumeStep) (Config, error) {
+		if step.ConnectionID != "z" {
+			return plan.config(step.ConnectionID, step.Model, step.Effort), nil
+		}
+		if asked++; asked > 20 {
+			return Config{}, errors.New("asked again and again")
+		}
+		next := plan.config("z", "sonnet", "")
+		selected := next
+		selected.Model, selected.DefaultPreset = "default", true
+		next.presetSelection = &selected
+		return next, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
+	err := plan.backend.Run(ctx, cfg, []Message{{Role: "user", Content: "hi"}}, inbox, func(string, any) {})
+	if err == nil || ctx.Err() != nil || asked > 3 {
+		t.Errorf("asked for Default %d times, ended with %v", asked, err)
+	}
+}
+
+// A chat that changes Claude account before a message sends it once, and
+// it is not lost when that account cannot run.
+func TestResumeSendsTheMessageOnce(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		dir := fakeClaude(t, `    folder="$CLAUDE_CONFIG_DIR/projects/-work"; mkdir -p "$folder"
+    if [ -e "$(dirname "$0")/broken-$(basename "$CLAUDE_CONFIG_DIR")" ]; then echo "signed out" >&2; exit 1; fi
+    printf '{"entry":"%s"}\n' "$(basename "$CLAUDE_CONFIG_DIR")" >> "$folder/s1.jsonl"
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"s1","apiKeySource":"none"}'
+    printf '%s\n' '{"type":"assistant","message":{"id":"m1","model":"x","content":[{"type":"text","text":"done"}]}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1"}'`)
+		work := t.TempDir()
+		first := filepath.Join(ClaudeAccountsDir(), "aa", "projects", "-work")
+		if err := errors.Join(os.MkdirAll(first, 0o700), os.WriteFile(filepath.Join(first, "s1.jsonl"), []byte("{\"entry\":\"aa\"}\n"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if broken {
+			os.WriteFile(filepath.Join(dir, "broken-bb"), nil, 0o600)
+		}
+		policy := waitPolicy(ResumePlan{Accounts: []string{"aa", "bb"}, Early: 10})
+		chat := Config{ConnectionID: "aa", ClaudeHome: filepath.Join(ClaudeAccountsDir(), "aa"), Session: "s1@aa", SessionMark: 2}
+		items := []ChatItem{{Kind: "user", Text: "earlier"}, {Kind: "assistant", Text: "answer"}, {Kind: "user", Text: "the new message"}}
+		var config func(id string) Config
+		config = func(id string) Config {
+			cfg := Config{Provider: "claudecode", ConnectionID: id, ConnectionName: id, Model: "opus", Effort: "high", Workspace: work,
+				ClaudeHome: filepath.Join(ClaudeAccountsDir(), id), AutoResume: &policy, Home: chat.Home}
+			cfg.InheritSession(chat)
+			cfg.Recall = func(context.Context) ([]ChatItem, error) { return append([]ChatItem(nil), items...), nil }
+			cfg.ResumeLimits = func(_ context.Context, id string) (AccountLimits, error) {
+				left := map[string]float64{"aa": 5, "bb": 80}[id]
+				return AccountLimits{Windows: []AccountLimitWindow{NewAccountLimitWindow("5h", left, time.Now().Add(time.Hour))}}, nil
+			}
+			cfg.ResumeModel = func(_ context.Context, step ResumeStep) (Config, error) { return config(step.ConnectionID), nil }
+			cfg.ResumeSwitched = func(_ context.Context, next Config) error { chat = ResumeStoredConfig(next); return nil }
+			return cfg
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
+		var history []Message
+		err := (&App{}).Run(ctx, config("aa"), []Message{{Role: "user", Content: "earlier"}, {Role: "assistant", Content: "answer"}, {Role: "user", Content: "the new message"}}, inbox, func(kind string, value any) {
+			switch kind {
+			case "history":
+				history = value.([]Message)
+			case "wait_note":
+				items = append(items, value.(ChatItem))
+			case "session":
+				chat.SetClaudeSession(value.(string))
+			case "session_synced":
+				chat.SyncClaudeSession(len(items))
+			}
+		})
+		if want := map[bool]string{false: "bb", true: "aa"}[broken]; err != nil || chat.ConnectionID != want {
+			t.Fatalf("broken %v: on %q, %v", broken, chat.ConnectionID, err)
+		}
+		data, _ := os.ReadFile(filepath.Join(dir, "input.jsonl"))
+		var sent []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, `"role":"user"`) {
+				sent = append(sent, line)
+			}
+		}
+		last := ""
+		if len(sent) > 0 {
+			last = sent[len(sent)-1]
+		}
+		if strings.Count(last, "the new message") != 1 || strings.Contains(last, "another model") || strings.Contains(last, resumeText) {
+			t.Errorf("broken %v: sent %q", broken, sent)
+		}
+		asked := 0
+		for _, message := range history {
+			if message.Content == "the new message" {
+				asked++
+			}
+		}
+		if asked != 1 {
+			t.Errorf("broken %v: %d times in the history: %+v", broken, asked, history)
+		}
+	}
+}
+
+// What a harness is told it missed ends before the prompt it gets.
+func TestMissedUntil(t *testing.T) {
+	user, note, answer := ChatItem{Kind: "user"}, ChatItem{Kind: "note"}, ChatItem{Kind: "assistant"}
+	for _, test := range []struct {
+		items    []ChatItem
+		internal bool
+		want     int
+	}{
+		{[]ChatItem{answer, user}, false, 1},
+		{[]ChatItem{answer, user, note, note}, false, 1},
+		{[]ChatItem{answer, user, note}, true, 3}, // told to go on: it has to read that message
+		{[]ChatItem{user, answer, note}, false, 3},
+		{[]ChatItem{note}, false, 1},
+		{nil, false, 0},
+	} {
+		if got := missedUntil(test.items, Message{Internal: test.internal}); got != test.want {
+			t.Errorf("%+v, internal %v: %d, want %d", test.items, test.internal, got, test.want)
+		}
+	}
+}
+
+// Accounts that share the work keep a ChatGPT chat where its cache is, though
+// the account's number is only known once a request is under way.
+func TestResumeSharedChatGPTKeepsItsCache(t *testing.T) {
+	plan := newFakePlan(t, waitPolicy(ResumePlan{Accounts: []string{"a", "b"}, Share: true}), map[string]*fakeAccount{"a": {left: 40}, "b": {left: 80}})
+	account := func(id string) Config {
+		cfg := plan.config(id, "gpt-5", "")
+		cfg.Provider = "openai"
+		return cfg
+	}
+	for age, want := range map[time.Duration]string{time.Second: "a", 2 * time.Hour: "b"} {
+		used := account("a")
+		used.AccountID = "number"
+		cache := &ContextCache{}
+		cache.record(used, time.Now().Add(-age))
+		cfg := account("a")
+		cfg.Cache = cache
+		cfg.ResumeModel = func(_ context.Context, step ResumeStep) (Config, error) { return account(step.ConnectionID), nil }
+		run := &resumeRun{backend: plan.backend, policy: plan.policy, plan: *plan.policy.Plan, emit: func(string, any) {}, limits: cfg.ResumeLimits, blocked: map[string]bool{}}
+		next, _ := run.start(context.Background(), cfg, []Message{{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}, {Role: "user", Content: "three"}})
+		if next.ConnectionID != want {
+			t.Errorf("%v after its last request, the chat is on %q, want %q", age, next.ConnectionID, want)
+		}
+	}
+}
+
+// A run paused to go back to its own model, which then cannot take the
+// conversation, goes on with the one it was on, or ends on its limit: never
+// as if the user had paused it.
+func TestResumeWayHomeFails(t *testing.T) {
+	for _, limited := range []bool{false, true} {
+		step := ResumeStep{Action: "switch", ConnectionID: "z", Model: "other", Handoff: "as_is"}
+		plan := newFakePlan(t, AutoResume{Enabled: true, Steps: []ResumeStep{step}, Plan: &ResumePlan{}}, map[string]*fakeAccount{"a": {left: 80}, "z": {left: 80}})
+		plan.limit("a", 150*time.Millisecond)
+		steps := 0
+		plan.answer = func(w http.ResponseWriter, account string) {
+			if steps++; steps > 3 {
+				streamAnswer(w, "from "+account)
+				return
+			}
+			time.Sleep(150 * time.Millisecond) // a has usage again
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c%d\",\"function\":{\"name\":\"list_directory\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]}}]}\n\n", steps)
+			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		}
+		cfg := plan.config("a", "m", "high")
+		failed := 0
+		host := cfg.ResumeSwitched
+		cfg.ResumeSwitched = func(ctx context.Context, next Config) error {
+			if next.ConnectionID == "a" {
+				failed++
+				if limited {
+					plan.limit("z", time.Hour)
+				}
+				return errors.New("disk full")
+			}
+			return host(ctx, next)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
+		err := plan.backend.Run(ctx, cfg, []Message{{Role: "user", Content: "go"}}, inbox, func(string, any) {})
+		var limit *RateLimitError
+		if failed != 1 || errors.As(err, &limit) != limited || !limited && (err != nil || steps != 4) {
+			t.Errorf("limited %v: ended with %v after %d steps, %d tries to go back", limited, err, steps, failed)
+		}
+	}
+}

@@ -1583,6 +1583,7 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 			if view := ui.viewOf(currentTurn.chat); currentTurn.chat == view.current {
 				view.reloadChat(currentTurn.chat)
 			}
+			ui.remote.itemChanged(currentTurn.chat, at)
 			ui.save()
 		}
 	case "todo":

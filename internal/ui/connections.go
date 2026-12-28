@@ -110,6 +110,9 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 		identity := agent.IdentityOf(previous)
 		cfg.RanWith = &identity
 	}
+	if cfg.ConnectionID == previous.ConnectionID && cfg.Model == previous.Model {
+		cfg.Home = previous.Home // not another choice: the chat still goes back to its own
+	}
 
 	ui.cfg = cfg
 	display := choice.Display()

@@ -79,6 +79,7 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 		cfg.SetClaudeSession(session)
 		answered := produced
 		mu.Unlock()
+		whole := run.whole // before this request
 		run.whole = cfg.ClaudeSession() != "" && cfg.Provider == "claudecode"
 		if err == nil {
 			if CLIHarness(cfg.Provider) && cfg.Cache != nil {
@@ -91,30 +92,31 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 		}
 		var limit *RateLimitError
 		var target *resumeCandidate
-		text := resumeText
+		ask := Message{Role: "user", Internal: true, Content: resumeText}
 		switch {
 		case errors.Is(err, ErrPaused):
 			if host.asked() {
 				return err
 			}
 			run.syncSession(ctx, &cfg)
-			own := run.ownAccounts(ctx, cfg)
-			run.measure(ctx, own, false)
-			target = run.pickAccount(own, 0)
-			if target == nil { // gone again meanwhile
-				target = &resumeCandidate{next: cfg, current: true}
-			}
+			target = run.wayHome(ctx, cfg)
 		case errors.As(err, &limit):
 			run.syncSession(ctx, &cfg)
 			run.backend.holds.refuse(holdKey(cfg.ConnectionID, cfg.Model), limit.Reset, time.Now())
 			if len(limit.Cut) > 0 {
-				text += "\nThe usage limit cut these tool calls off before they gave a result. They may have done part of their work: check before running them again.\n- " + strings.Join(limit.Cut, "\n- ")
+				ask.Content += "\nThe usage limit cut these tool calls off before they gave a result. They may have done part of their work: check before running them again.\n- " + strings.Join(limit.Cut, "\n- ")
 			}
 		case moved && !answered:
 			// The account it just went to cannot run it (signed out, model
 			// refused…): the others still can.
 			run.blocked[holdKey(cfg.ConnectionID, cfg.Model)] = true
 			run.note("%s could not go on: %s", accountName(cfg), FirstLine(err.Error()))
+			// It may not even have read the message, which is then in no
+			// Claude Code session: the next account is sent that message.
+			run.whole = whole
+			if last := len(current) - 1; last >= 0 && current[last].Role == "user" {
+				ask, current = current[last], current[:last]
+			}
 		default:
 			return err
 		}
@@ -139,15 +141,30 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 			}
 			run.blocked[target.key()] = true
 			forward("context_note", "Could not transfer context: "+moveErr.Error())
+			if errors.Is(err, ErrPaused) { // it was at work, and still can be
+				target = run.wayHome(ctx, cfg)
+				continue
+			}
 			var stop error
 			if target, stop = run.next(ctx, cfg, err); stop != nil {
 				return stop
 			}
 		}
-		current = append(current, Message{Role: "user", Internal: true, Content: text})
+		current = append(current, ask)
 		forward("history", current)
 		retry = true
 	}
+}
+
+// wayHome is what a run paused by watchHome goes on with: the chat's own
+// model, or the one it is on when that has no usage again meanwhile.
+func (run *resumeRun) wayHome(ctx context.Context, cfg Config) *resumeCandidate {
+	own := run.ownAccounts(ctx, cfg)
+	run.measure(ctx, own, false)
+	if target := run.pickAccount(own, 0); target != nil {
+		return target
+	}
+	return &resumeCandidate{next: cfg, current: true}
 }
 
 // next is what the run goes on with after a limit: at once when something
@@ -374,7 +391,7 @@ func (run *resumeRun) start(ctx context.Context, cfg Config, history []Message) 
 	for _, message := range before {
 		fresh = fresh && message.Internal
 	}
-	resting := cfg.Cache != nil && !cfg.Cache.snapshot().LastCall.IsZero() && cacheStale(cfg, time.Now()) != ""
+	resting := cfg.Cache != nil && !cfg.Cache.snapshot().LastCall.IsZero() && !cacheWarm(cfg, time.Now())
 	forked := cfg.ForkSession != "" && cfg.ClaudeSession() == "" // its first turn reads its parent's session
 	share := run.plan.Share && (fresh || resting) && !forked
 	if home == nil && !share && run.plan.Early == 0 {

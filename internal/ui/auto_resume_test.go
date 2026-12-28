@@ -182,3 +182,48 @@ func TestAccountLeft(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A saved account signed out or turned off leaves one that nothing can take
+// over from: the choice of accounts is hidden, kept, and the rest is saved.
+func TestResumeDialogKeepsAccountsAway(t *testing.T) {
+	ui := settingsUI(t)
+	policy := agent.AutoResume{Enabled: true, Steps: []agent.ResumeStep{{Action: "wait"}}, Plan: &agent.ResumePlan{Accounts: []string{"work", "away"}, Share: true, MaxWait: 90}}
+	source, saved := resumeTestSource(&policy)
+	source.models = func() []resumeModel {
+		return []resumeModel{{label: "Opus · Work", name: "Opus", account: "work", id: "opus"}}
+	}
+	if got := source.summary(policy); strings.Contains(got, "shares") {
+		t.Errorf("summary %q", got)
+	}
+	fyne.DoAndWait(func() {
+		ui.configureAutoResume(source, func() {})
+		walkObjects(ui.window.Canvas().Overlays().Top(), func(object fyne.CanvasObject) {
+			if row, ok := object.(*tapRow); ok && row.text == "Save" && row.Visible() {
+				row.Tapped(nil)
+			}
+		})
+	})
+	if !reflect.DeepEqual(*saved, policy) {
+		t.Errorf("saved %+v %+v", *saved, saved.Plan)
+	}
+}
+
+// The model chosen again as it is, at each start or for another effort, does
+// not make the chat forget the model it goes back to; another one does.
+func TestSameModelKeepsTheWayHome(t *testing.T) {
+	ui := settingsUI(t)
+	home := &agent.ResumeHome{ConnectionID: "a", Model: "opus", At: "b", AtModel: "opus"}
+	account := agent.Connection{ID: "b", Name: "B", Provider: "claudecode", Enabled: true}
+	fyne.DoAndWait(func() {
+		ui.current = &conversation{ID: "c1", Config: agent.Config{ConnectionID: "b", Provider: "claudecode", Model: "opus", Effort: "high", Home: home}}
+		ui.cfg = ui.current.Config
+		ui.selectModel(agent.ModelChoice{Connection: account, ID: "opus", Name: "Opus", Efforts: []string{"high"}, DefaultEffort: "high"})
+		if ui.current.Config.Home != home {
+			t.Errorf("the same model: %+v", ui.current.Config.Home)
+		}
+		ui.selectModel(agent.ModelChoice{Connection: account, ID: "sonnet", Name: "Sonnet", Efforts: []string{"high"}, DefaultEffort: "high"})
+		if ui.current.Config.Home != nil {
+			t.Errorf("another model: %+v", ui.current.Config.Home)
+		}
+	})
+}

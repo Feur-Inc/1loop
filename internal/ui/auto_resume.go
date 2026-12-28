@@ -278,6 +278,10 @@ func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
 			next.Steps = append(next.Steps, agent.ResumeStep{Action: "wait"})
 		}
 		kept := plan
+		if len(accounts) < 2 { // nothing to choose from (render): as it was
+			next.Plan = &kept
+			return next
+		}
 		kept.Accounts, kept.Share = nil, mode == accountsShare
 		if mode != accountsOff {
 			for _, account := range accounts {
@@ -443,7 +447,7 @@ func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
 	save := newRow("Save", nil, stylePrimary, nil)
 	save.onTap = func() {
 		next := result()
-		if mode != accountsOff && len(next.Plan.Accounts) < 2 {
+		if mode != accountsOff && len(accounts) > 1 && len(next.Plan.Accounts) < 2 {
 			say("Turn on at least two accounts, or choose Off.")
 			return
 		}
@@ -526,7 +530,9 @@ func (source resumeSource) summary(policy agent.AutoResume) string {
 	var steps []string
 	var names []string
 	for _, id := range policy.Plan.Accounts {
-		names = append(names, source.account(id))
+		if name := source.account(id); name != "" { // else gone or off
+			names = append(names, name)
+		}
 	}
 	switch {
 	case len(names) < 2:

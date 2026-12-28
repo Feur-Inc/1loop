@@ -257,6 +257,9 @@ func (run *resumeRun) ownAccounts(ctx context.Context, cfg Config) []*resumeCand
 				next.Effort = ""
 			}
 			candidate.next = next
+			if run.blocked[candidate.key()] { // Default, which is that model now
+				continue
+			}
 		}
 		if provider == "" {
 			provider = candidate.next.Provider
@@ -269,9 +272,12 @@ func (run *resumeRun) ownAccounts(ctx context.Context, cfg Config) []*resumeCand
 // otherModels are the plan's other models, in order.
 func (run *resumeRun) otherModels(ctx context.Context, cfg Config, own []*resumeCandidate) []*resumeCandidate {
 	var candidates []*resumeCandidate
+	known := func(key string) bool {
+		return run.blocked[key] || slices.ContainsFunc(own, func(candidate *resumeCandidate) bool { return candidate.key() == key })
+	}
 	for _, step := range run.policy.Models() {
 		key := holdKey(step.ConnectionID, step.Model)
-		if run.blocked[key] || slices.ContainsFunc(own, func(candidate *resumeCandidate) bool { return candidate.key() == key }) {
+		if known(key) {
 			continue
 		}
 		if step.ConnectionID == cfg.ConnectionID && step.Model == cfg.Model {
@@ -289,7 +295,16 @@ func (run *resumeRun) otherModels(ctx context.Context, cfg Config, own []*resume
 			run.blocked[key] = true // said once
 			continue
 		}
-		candidates = append(candidates, &resumeCandidate{next: next, step: step})
+		// Default is a model like another: what failed, or is there already,
+		// goes by the model it stands for.
+		candidate := &resumeCandidate{next: next, step: step}
+		switch {
+		case known(candidate.key()):
+			continue
+		case next.ConnectionID == cfg.ConnectionID && next.Model == cfg.Model:
+			candidate.next, candidate.current = cfg, true
+		}
+		candidates = append(candidates, candidate)
 	}
 	return candidates
 }

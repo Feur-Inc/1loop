@@ -892,8 +892,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	var text strings.Builder
 	usage := 0
 	var contextFollowed time.Time // when the window by category was last read
-	followContext := func() {
-		counted, err := agyContextUsage(ctx, cfg, session, usage)
+	mcpTools := listAgyTools(func() []ContextTool { return agyMCPTools(cfg) })
+	followContext := func(patience time.Duration) { // for the list of its tools
+		counted, err := agyContextUsage(ctx, cfg, session, usage, mcpTools.take(ctx, patience))
 		if err != nil {
 			platform.Devf("agy", "no context breakdown for session %s: %v", session, err)
 			return
@@ -995,7 +996,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				usage = u.Used
 				emit("usage", usage)
 				if time.Since(contextFollowed) > contextFollowEvery {
-					followContext()
+					followContext(50 * time.Millisecond)
 				}
 			}
 		case "tool_call", "tool_call_update":
@@ -1232,7 +1233,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			}
 			inFlight--
 			if usage > 0 {
-				followContext()
+				followContext(time.Second)
 			}
 			if res.err != nil {
 				if ctx.Err() != nil {

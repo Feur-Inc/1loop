@@ -37,7 +37,8 @@ var errAgyContext = errors.New("agy saved no context breakdown")
 // last model call used this many tokens. It fails when agy has not saved a
 // breakdown, or saves it in another way than 1.6 does: the total is then all
 // there is to show.
-func agyContextUsage(ctx context.Context, cfg Config, session string, used int) (ContextUsage, error) {
+// tools are the session's MCP tools (listAgyTools).
+func agyContextUsage(ctx context.Context, cfg Config, session string, used int, tools []ContextTool) (ContextUsage, error) {
 	dir, err := agyGeminiDir()
 	if err != nil {
 		return ContextUsage{}, err
@@ -71,7 +72,7 @@ func agyContextUsage(ctx context.Context, cfg Config, session string, used int) 
 		return ContextUsage{}, errors.New("the model's context window is unknown")
 	}
 	usage.Categories = append(usage.Categories, ContextCategory{"free_space", "Free space", max(0, usage.Window-usage.Used), "free"})
-	if usage.MCPTools = agyMCPTools(cfg); len(usage.MCPTools) > 0 {
+	if usage.MCPTools = tools; len(usage.MCPTools) > 0 {
 		schemas := 0
 		for _, tool := range usage.MCPTools {
 			schemas += tool.Tokens
@@ -79,6 +80,35 @@ func agyContextUsage(ctx context.Context, cfg Config, session string, used int) 
 		usage.Categories = append(usage.Categories, ContextCategory{"mcp_tools_deferred", "MCP tools (deferred)", schemas, "deferred"})
 	}
 	return usage, nil
+}
+
+// agyToolList is a turn's MCP tools, listed apart from the turn: with the
+// GitHub connector, that may ask GitHub, which can take half a minute.
+type agyToolList struct {
+	tools []ContextTool
+	done  chan struct{}
+}
+
+func listAgyTools(list func() []ContextTool) *agyToolList {
+	listing := &agyToolList{done: make(chan struct{})}
+	go func() {
+		defer close(listing.done)
+		listing.tools = list()
+	}()
+	return listing
+}
+
+// take is the list, none while it is still being made after that long.
+func (listing *agyToolList) take(ctx context.Context, patience time.Duration) []ContextTool {
+	timer := time.NewTimer(patience)
+	defer timer.Stop()
+	select {
+	case <-listing.done:
+		return listing.tools
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return nil
 }
 
 // agyMCPTools are the tools of 1loop's MCP server, the only one an

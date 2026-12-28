@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func protoNumber(field, value uint64) []byte {
@@ -159,14 +160,34 @@ func TestAntigravityContextUnreadable(t *testing.T) {
 	saveAgyCalls(t, "other", protoData(1, protoData(9, protoNumber(10, 3))))
 	saveAgyCalls(t, "good", good)
 	for _, session := range []string{"", "missing", "../conversations/good", "none", "cut", "other"} {
-		if usage, err := agyContextUsage(context.Background(), cfg, session, 8); err == nil {
+		if usage, err := agyContextUsage(context.Background(), cfg, session, 8, nil); err == nil {
 			t.Errorf("session %q: %+v", session, usage)
 		}
 	}
-	if usage, err := agyContextUsage(context.Background(), cfg, "good", 8); err != nil || usage.Used != 8 {
+	if usage, err := agyContextUsage(context.Background(), cfg, "good", 8, nil); err != nil || usage.Used != 8 {
 		t.Errorf("good: %+v, %v", usage, err)
 	}
 	for i := range good { // cut anywhere, it never panics
 		parseAgyContext(good[:i])
+	}
+}
+
+// The tools are listed apart from the turn: a GitHub that does not answer
+// holds neither the turn nor its Stop.
+func TestAntigravityToolsListedApart(t *testing.T) {
+	answer := make(chan struct{})
+	listing := listAgyTools(func() []ContextTool { <-answer; return []ContextTool{{Name: "a"}} })
+	started := time.Now()
+	if tools := listing.take(context.Background(), 20*time.Millisecond); tools != nil || time.Since(started) > time.Second {
+		t.Errorf("%v after %v", tools, time.Since(started))
+	}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if tools := listing.take(stopped, time.Minute); tools != nil || time.Since(started) > 2*time.Second {
+		t.Errorf("stopped: %v after %v", tools, time.Since(started))
+	}
+	close(answer)
+	if tools := listing.take(context.Background(), time.Minute); len(tools) != 1 {
+		t.Errorf("listed: %v", tools)
 	}
 }

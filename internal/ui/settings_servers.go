@@ -76,9 +76,10 @@ func serverPages() []serverPage {
 		return found
 	}
 	return []serverPage{
-		{name: "Connections", scoped: true, find: same("models.connections"),
-			build: func(_ *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
-				return remote.connectionSettings(head)
+		{name: "Connections", scoped: true, find: same("models.connections", registry.KeyAutoResume),
+			build: func(view *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
+				return container.NewVBox(remote.connectionSettings(head),
+					sectionTitle("Rate limits"), card(view.ui.resumeRow(remote.resumeSettings())))
 			}},
 		{name: "Chat names", scoped: true, find: same(registry.KeyNamingModel),
 			build: func(_ *settingsView, remote *remoteDesktop, _ string, head serverHead) fyne.CanvasObject {
@@ -235,6 +236,7 @@ type serverSettingsState struct {
 	Tier                        string
 	AutoMode                    bool // the server's model has an Auto mode
 	NamingModel                 *agent.NamingModel
+	AutoResume                  *agent.AutoResume
 	Loading                     bool // its accounts' models are still being read
 }
 
@@ -246,7 +248,7 @@ func (remote *remoteDesktop) takeSettings(settings serverSettingsState) {
 	remote.accounts, remote.defaultPresets = settings.Accounts, settings.DefaultPresets
 	remote.model, remote.effort, remote.tier = settings.Model, settings.Effort, settings.Tier
 	remote.approvalMode, remote.autoMode = settings.ApprovalMode, settings.AutoMode
-	remote.namingModel = settings.NamingModel
+	remote.namingModel, remote.autoResume = settings.NamingModel, settings.AutoResume
 }
 
 // dial opens the settings' connection to a server: a client of its own,

@@ -779,14 +779,6 @@ func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 		id := core.Identifier()
 		ui.connectionEditor(agent.Connection{ID: id, AuthProfile: id, Name: "New connection", Provider: "compatible", Enabled: true, AllModels: true})
 	})
-	resume := ui.autoResume != nil && ui.autoResume.Enabled
-	resumeToggle := newToggle(resume, nil)
-	resumeToggle.onChange = func(on bool) {
-		if err := ui.setAutoResume(on); err != nil {
-			resumeToggle.set(!on)
-			ui.configureAutoResume() // no steps yet: they are chosen there
-		}
-	}
 	return container.NewVBox(
 		view.pageTitle("Models & accounts", "", nil),
 		view.intro(registry.Models),
@@ -795,9 +787,7 @@ func (ui *desktopUI) modelSettings() fyne.CanvasObject {
 		padded(0, 10, 2, 0, plainFlow("Each enabled connection's models appear in the composer.", 13, colMuted)),
 		view.mark("models.connections", ui.connectionRows()),
 		sectionTitle("Rate limits"),
-		card(view.mark(registry.KeyAutoResume, settingRow("Automatic resumption",
-			"Waits for the reset, or switches model in your order.",
-			container.New(layout.NewCustomPaddedHBoxLayout(14), container.NewCenter(resumeToggle), newRow("Configure…", nil, styleOutline, ui.configureAutoResume))))),
+		card(view.mark(registry.KeyAutoResume, ui.resumeRow(ui.resumeHere()))),
 		sectionTitle("Chat names"),
 		card(view.mark(registry.KeyNamingModel, ui.namingSetting())),
 	)

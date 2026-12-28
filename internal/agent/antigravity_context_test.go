@@ -21,9 +21,12 @@ func protoData(field uint64, parts ...[]byte) []byte {
 	return append(binary.AppendUvarint(binary.AppendUvarint(nil, field<<3|2), uint64(len(data))), data...)
 }
 
-func agyGroup(name string, kind, tokens uint64, part string) []byte {
-	return protoData(1, protoData(1, []byte(name)), protoNumber(2, kind), protoNumber(3, 1), protoNumber(4, tokens),
-		protoData(5, protoData(1, []byte(part)), protoNumber(3, tokens)))
+func agyGroup(name string, kind, tokens uint64, parts ...string) []byte {
+	group := [][]byte{protoData(1, []byte(name)), protoNumber(2, kind), protoNumber(3, 1), protoNumber(4, tokens)}
+	for _, part := range parts {
+		group = append(group, protoData(5, protoData(1, []byte(part)), protoNumber(3, tokens/uint64(len(parts)))))
+	}
+	return protoData(1, group...)
 }
 
 // agyCall is a model call's metadata as agy 1.6.4 saves it, with fields
@@ -77,7 +80,7 @@ func TestAntigravityContextByCategory(t *testing.T) {
 		agyGroup("Mcp Tools", 4, 4, "mcp_servers"),
 		agyGroup("Unspecified", 0, 10, "acp_system_prompt"),
 		agyGroup("Workflows", 9, 3, "w"),
-		agyGroup("Tools", 2, 16, "read_file"),
+		agyGroup("Tools", 2, 16, "run_command", "mcp_1loop_todo_recall", "call_mcp_tool"),
 		agyGroup("Chat Messages", 7, 31, "0: USER_INPUT")))
 	backend := &App{Approvals: map[string]chan ApprovalAnswer{}}
 	cfg := Config{Provider: "antigravity", Model: "gemini-4-neon", Workspace: t.TempDir()}
@@ -97,6 +100,20 @@ func TestAntigravityContextByCategory(t *testing.T) {
 	if len(counts) != 2 { // during the turn, then at its end
 		t.Fatalf("%d counts, want 2", len(counts))
 	}
+	// Its own tools by name, and those of 1loop's MCP server, none of which
+	// is in the window.
+	if got := counts[1].AgyTools; !slices.Equal(got, []string{"call_mcp_tool", "run_command"}) {
+		t.Errorf("Antigravity's tools %q", got)
+	}
+	schemas := 0
+	for _, tool := range counts[1].MCPTools {
+		if schemas += tool.Tokens; tool.Server != "1loop_todo" || tool.Tokens <= 0 || tool.Loaded {
+			t.Errorf("MCP tool %+v", tool)
+		}
+	}
+	if !slices.ContainsFunc(counts[1].MCPTools, func(tool ContextTool) bool { return tool.Name == "mcp__1loop_todo__edit_file" }) {
+		t.Errorf("MCP tools %+v", counts[1].MCPTools)
+	}
 	window := ModelContextWindow(cfg)
 	want := []ContextCategory{
 		{"messages", "Messages", 16, "used"}, // agy estimates 84 in all: twice the model's count
@@ -106,6 +123,7 @@ func TestAntigravityContextByCategory(t *testing.T) {
 		{"client_instructions", "1loop instructions", 5, "used"},
 		{"workflows", "Workflows", 1, "used"},
 		{"free_space", "Free space", window - 42, "free"},
+		{"mcp_tools_deferred", "MCP tools (deferred)", schemas, "deferred"},
 	}
 	if got := counts[1]; got.Used != 42 || got.Window != window || got.Provider != "antigravity" || !slices.Equal(got.Categories, want) {
 		t.Errorf("counted %+v\nwant %+v", got, want)

@@ -25,6 +25,8 @@ type ContextUsage struct {
 	// init lists them: what makes "System tools" (#808). Claude Code counts
 	// them as one category, not tool by tool.
 	ClaudeTools []string `json:"claudeTools,omitempty"`
+	// AgyTools are Antigravity's own tools in its last request, by name.
+	AgyTools []string `json:"agyTools,omitempty"`
 	// Provider is the CLI harness whose count this is ("" in the chats saved
 	// before it was noted: Claude Code). A chat that moves to another one
 	// does not keep it.

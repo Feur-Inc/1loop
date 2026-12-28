@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -70,7 +71,29 @@ func agyContextUsage(ctx context.Context, cfg Config, session string, used int) 
 		return ContextUsage{}, errors.New("the model's context window is unknown")
 	}
 	usage.Categories = append(usage.Categories, ContextCategory{"free_space", "Free space", max(0, usage.Window-usage.Used), "free"})
+	if usage.MCPTools = agyMCPTools(cfg); len(usage.MCPTools) > 0 {
+		schemas := 0
+		for _, tool := range usage.MCPTools {
+			schemas += tool.Tokens
+		}
+		usage.Categories = append(usage.Categories, ContextCategory{"mcp_tools_deferred", "MCP tools (deferred)", schemas, "deferred"})
+	}
 	return usage, nil
+}
+
+// agyMCPTools are the tools of 1loop's MCP server, the only one an
+// Antigravity session gets, with the size of their schemas. None is in the
+// window: agy tells the model which servers there are, and the model reads a
+// tool's schema when it needs it.
+func agyMCPTools(cfg Config) []ContextTool {
+	var tools []ContextTool
+	for _, tool := range claudeMCPToolList(claudeMCPWithRules(cfg, claudeMCPDefinitions(cfg))) {
+		definition := tool.(map[string]any)
+		name, _ := definition["name"].(string)
+		tools = append(tools, ContextTool{Name: "mcp__1loop_todo__" + name, Server: "1loop_todo", Tokens: schemaTokens([]map[string]any{definition})})
+	}
+	slices.SortFunc(tools, func(a, b ContextTool) int { return strings.Compare(a.Name, b.Name) })
+	return tools
 }
 
 // scale brings estimated categories to the tokens the model really counted.
@@ -90,7 +113,8 @@ func (usage *ContextUsage) scale(used int) {
 // parseAgyContext reads the breakdown in a model call's metadata, a protobuf
 // message: field 1 (the call), 9 (its request), 10 (its context window), 3
 // (the breakdown). That holds groups (1), each with a name (1), a kind (2), a
-// size (4) and its parts (5).
+// size (4) and its parts (5), each with a name (1): for the tools, one part a
+// tool.
 func parseAgyContext(call []byte) (ContextUsage, error) {
 	breakdown := call
 	for _, number := range []uint64{1, 9, 10, 3} {
@@ -109,7 +133,8 @@ func parseAgyContext(call []byte) (ContextUsage, error) {
 		if field != 1 || group == nil {
 			return
 		}
-		var name, part string
+		var name string
+		var parts []string
 		var kind, tokens uint64
 		protoFields(group, func(field, value uint64, data []byte) {
 			switch field {
@@ -122,7 +147,7 @@ func parseAgyContext(call []byte) (ContextUsage, error) {
 			case 5:
 				protoFields(data, func(field, _ uint64, data []byte) {
 					if field == 1 {
-						part = string(data)
+						parts = append(parts, string(data))
 					}
 				})
 			}
@@ -133,10 +158,15 @@ func parseAgyContext(call []byte) (ContextUsage, error) {
 		category, known := agyCategories[kind]
 		switch {
 		case known:
-		case part == "acp_system_prompt": // what 1loop adds to agy's instructions
+		case slices.Contains(parts, "acp_system_prompt"): // what 1loop adds to agy's instructions
 			category = ContextCategory{ID: "client_instructions", Name: "1loop instructions"}
 		default:
 			category = ContextCategory{ID: strings.ReplaceAll(strings.ToLower(name), " ", "_"), Name: name}
+		}
+		if category.ID == "system_tools" {
+			// Some sessions declare the MCP tools here too: they have their list.
+			usage.AgyTools = slices.DeleteFunc(parts, func(name string) bool { return strings.HasPrefix(name, "mcp_") })
+			slices.Sort(usage.AgyTools)
 		}
 		category.Tokens, category.Kind = int(tokens), "used"
 		usage.Used += category.Tokens

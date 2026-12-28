@@ -155,3 +155,32 @@ func TestContextAfterAutomaticSwitch(t *testing.T) {
 		t.Errorf("Gemini counted: %+v", usage)
 	}
 }
+
+// A Gemini chat lists its MCP tools and Antigravity's own, as a Claude Code
+// one does, in rows that take no more room than the categories.
+func TestContextListsHarnessTools(t *testing.T) {
+	test.NewTempApp(t)
+	usage := &agent.ContextUsage{Used: 10, Window: 100, Provider: "antigravity",
+		Categories: []agent.ContextCategory{{ID: "messages", Name: "Messages", Tokens: 10, Kind: "used"}},
+		MCPTools:   []agent.ContextTool{{Name: "mcp__1loop_todo__edit_file", Server: "1loop_todo", Tokens: 7}},
+		AgyTools:   []string{"call_mcp_tool", "run_command"}}
+	state := &contextUsageState{}
+	view := func() fyne.CanvasObject { return contextUsageView(usage, state, nil, func() {}) }
+	closed := drawnText(view())
+	if !strings.Contains(closed, "MCP tools · 1") || !strings.Contains(closed, "Antigravity tools · 2") || strings.Contains(closed, "run_command") {
+		t.Errorf("closed: %q", closed)
+	}
+	folded := view().MinSize().Height
+	state.toolsOpen, state.harnessToolsOpen = true, true
+	if open := drawnText(view()); !strings.Contains(open, "mcp__1loop_todo__edit_file") || !strings.Contains(open, "run_command") {
+		t.Errorf("open: %q", open)
+	}
+	usage.MCPTools, usage.AgyTools = nil, nil
+	if rows := folded - view().MinSize().Height; rows > 50 {
+		t.Errorf("the two closed lists take %v px", rows)
+	}
+	usage.ClaudeTools = []string{"Bash"}
+	if text := drawnText(view()); !strings.Contains(text, "Claude Code tools · 1") {
+		t.Errorf("Claude Code: %q", text)
+	}
+}

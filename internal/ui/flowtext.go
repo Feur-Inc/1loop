@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
@@ -72,14 +73,20 @@ type flowText struct {
 // textSizer gives a text's size and its baseline, as measureText.
 type textSizer func(text string, size float32, style fyne.TextStyle) (width, height, base float32)
 
-// flowSize is what laying a block out at a width measures.
-type flowSize struct{ width, height, natural, widest float32 }
+// flowSize is what laying a block out at a width measures, with a margin
+// (hang) and in the fonts of that moment (measuresFonts).
+type flowSize struct {
+	width, height, natural, widest float32
+	hang                           float32
+	fonts                          uint64
+}
 
-// sizeAt is the block's size at a width, if it was found ahead. Code does
-// not wrap: its size is the same at any width.
+// sizeAt is the block's size at a width, if it was found ahead and still
+// holds: neither the fonts nor its margin are others. Code does not wrap:
+// its size is the same at any width.
 func (flow *flowText) sizeAt(width float32) (flowSize, bool) {
 	for _, size := range flow.sizes {
-		if size.width == width || flow.mono {
+		if (size.width == width || flow.mono) && size.hang == flow.hang && size.fonts == measuresFonts.Load() {
 			return size, true
 		}
 	}
@@ -159,7 +166,18 @@ type measured struct{ width, height, base float32 }
 var (
 	measuresMu sync.Mutex
 	measures   = map[measureKey]measured{}
+	// measuresFonts changes with the fonts: what was measured beside the
+	// interface (chat_warm.go) in those before is worth nothing any more.
+	measuresFonts atomic.Uint64
 )
+
+// forgetMeasures is called when the fonts change.
+func forgetMeasures() {
+	measuresMu.Lock()
+	measuresFonts.Add(1)
+	clear(measures)
+	measuresMu.Unlock()
+}
 
 // textSize is fyne.MeasureText through the same cache. Fyne's own cache
 // reads the clock at every lookup, which costs microseconds on machines

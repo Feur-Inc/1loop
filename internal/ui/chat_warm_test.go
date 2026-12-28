@@ -4,6 +4,8 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 
 	"1loop/internal/agent"
+	"1loop/internal/palette"
 )
 
 // warmAnswers are answers with every kind of block and style.
@@ -169,5 +172,101 @@ func TestReadAheadStopsWithTheLoad(t *testing.T) {
 	ui.openLocalChat(&conversation{ID: "third", Items: perfItems(4)})
 	if !warm.stopped.Load() {
 		t.Fatal("still reading a chat that was left")
+	}
+}
+
+// swapFonts makes a theme whose two fonts are the default ones, exchanged.
+func swapFonts(t *testing.T) (id string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string][]byte{
+		"text.ttf":  theme.DefaultTextMonospaceFont().Content(),
+		"mono.ttf":  theme.DefaultTextFont().Content(),
+		"swap.toml": []byte("name = \"Swap\"\nfont = \"text.ttf\"\nfont_mono = \"mono.ttf\"\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := themesDir
+	themesDir = dir
+	loadThemeFiles()
+	t.Cleanup(func() {
+		loadThemeFonts(palette.ThemeFonts{})
+		forgetMeasures()
+		themesDir = before
+		loadThemeFiles()
+	})
+	return "file:swap"
+}
+
+// The fonts change while a chat is read ahead: what was measured in those
+// before is neither given to the rows still to come nor to the interface.
+func TestFontsChangeWhileReadAhead(t *testing.T) {
+	ui, _ := perfWindow(t, 4)
+	swap := swapFonts(t)
+	text := strings.Repeat("iiiiiiiiii ", 50)
+	long := &conversation{ID: "long", Title: "Long"}
+	for range chatLoadThreshold + 50 {
+		long.Items = append(long.Items, agent.ChatItem{Kind: "assistant", Text: text})
+	}
+	ui.chats = append(ui.chats, long)
+	ui.openLocalChat(long)
+	ui.loadingChat.warm.stop()
+	ui.loadingChat.warm = readAll(t, long.Items, ui.transcriptWidth())
+	late := &warmWords{fonts: measuresFonts.Load(), known: map[measureKey]measured{}} // a reader still at work
+	word := measureKey{"iiiiiiiiii", 14, fyne.TextStyle{}}
+	late.known[word], late.fresh = measured{1, 1, 1}, []measureKey{word}
+
+	ui.setTheme(swap)
+	late.share()
+	if width, _, _ := measureText(word.text, word.size, word.style); width == 1 {
+		t.Error("a size in the old font reached the interface")
+	}
+	for ui.loadingChat != nil {
+		ui.advanceChatLoad()
+	}
+	fresh := newMarkdownView(text)
+	fresh.box.Hide()
+	if got, want := ui.items.rows[chatLoadThreshold].size.Height, measureRow(fresh.box, ui.items.width).Height; got != want {
+		t.Errorf("a row loaded after the change is %v high, want %v", got, want)
+	}
+}
+
+// The fonts change once the chat is open: its rows out of sight, measured
+// again at another width then at the first one, are as high as new ones.
+func TestFontsChangeAfterReadAhead(t *testing.T) {
+	ui, _ := perfWindow(t, 4)
+	swap := swapFonts(t)
+	texts := []string{strings.Repeat("iiiiiiiiii ", 60), "```go\n" + strings.Repeat("iiiiiiiii", 10) + "\n```"}
+	long := &conversation{ID: "long", Title: "Long"}
+	for i := range chatLoadThreshold + 20 {
+		text := "short"
+		if i < len(texts) {
+			text = texts[i]
+		}
+		long.Items = append(long.Items, agent.ChatItem{Kind: "assistant", Text: text})
+	}
+	ui.chats = append(ui.chats, long)
+	ui.openLocalChat(long)
+	ui.loadingChat.warm.stop()
+	ui.loadingChat.warm = readAll(t, long.Items, ui.transcriptWidth())
+	for ui.loadingChat != nil {
+		ui.advanceChatLoad()
+	}
+	size := ui.window.Canvas().Size()
+	ui.setTheme(swap)
+	for _, width := range []float32{size.Width - 100, size.Width} {
+		ui.window.Resize(fyne.NewSize(width, size.Height))
+		for range chatLoadThreshold {
+			ui.remeasure()
+		}
+		for i, text := range texts {
+			fresh := newMarkdownView(text)
+			fresh.box.Hide()
+			if got, want := ui.items.rows[i].size.Height, measureRow(fresh.box, ui.items.width).Height; got != want {
+				t.Errorf("window %v, row %d is %v high, want %v", width, i, got, want)
+			}
+		}
 	}
 }

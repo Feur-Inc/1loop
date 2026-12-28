@@ -40,6 +40,7 @@ type chatWarm struct {
 	padding  float32 // theme.InnerPadding
 	gap      float32 // theme.Padding
 	fonts    map[fyne.TextStyle]fyne.Resource
+	round    uint64 // measuresFonts, for these fonts
 }
 
 // warmText is a message's text: strings do not change, the chat's items may.
@@ -60,6 +61,7 @@ func warmChat(items []agent.ChatItem, width float32) *chatWarm {
 	warm := &chatWarm{
 		texts: make([]warmText, len(items)), reads: make([]atomic.Pointer[readMarkdown], len(items)),
 		width: width, textSize: theme.TextSize(), padding: theme.InnerPadding(), gap: theme.Padding(), fonts: map[fyne.TextStyle]fyne.Resource{},
+		round: measuresFonts.Load(),
 	}
 	for i := range items {
 		if kind := items[i].Kind; kind == "assistant" || kind == "user" && items[i].From == nil {
@@ -96,8 +98,8 @@ func (warm *chatWarm) take(index int) *readMarkdown {
 }
 
 func (warm *chatWarm) run() {
-	words := &warmWords{measure: fynedriver.TextMeasurer(warm.fonts), known: map[measureKey]measured{}}
-	for !warm.stopped.Load() {
+	words := &warmWords{measure: fynedriver.TextMeasurer(warm.fonts), fonts: warm.round, known: map[measureKey]measured{}}
+	for !warm.stopped.Load() && measuresFonts.Load() == warm.round {
 		i := int(warm.next.Add(1)) - 1
 		if i >= len(warm.texts) {
 			return
@@ -227,6 +229,7 @@ func (warm *chatWarm) block(words *warmWords, node ast.Node, source []byte, widt
 // the interface (measures).
 type warmWords struct {
 	measure fynedriver.TextMeasure
+	fonts   uint64                  // measuresFonts, for the fonts it measures with
 	known   map[measureKey]measured // met by this goroutine
 	fresh   []measureKey            // of them, those not shared yet
 	missed  bool                    // a word only the interface can measure was met
@@ -265,18 +268,21 @@ func (words *warmWords) flow(flow *flowText, width float32) (size flowSize, ok b
 	words.missed = false
 	flow.measuring, flow.sizer = true, words.size
 	flow.flow(width)
-	return flowSize{width, flow.height, flow.natural, flow.widest}, !words.missed
+	return flowSize{width, flow.height, flow.natural, flow.widest, flow.hang, words.fonts}, !words.missed
 }
 
 // share gives the interface the sizes found since the last time, at once:
-// it holds the lock for as little as it can.
+// it holds the lock for as little as it can. Those of fonts that changed
+// meanwhile are dropped.
 func (words *warmWords) share() {
 	if len(words.fresh) == 0 {
 		return
 	}
 	measuresMu.Lock()
-	for _, key := range words.fresh {
-		keepMeasure(key, words.known[key])
+	if measuresFonts.Load() == words.fonts {
+		for _, key := range words.fresh {
+			keepMeasure(key, words.known[key])
+		}
 	}
 	measuresMu.Unlock()
 	words.fresh = words.fresh[:0]

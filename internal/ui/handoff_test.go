@@ -84,3 +84,23 @@ func TestHandoffDialogNamesAccounts(t *testing.T) {
 		t.Errorf("chosen %+v", got)
 	}
 }
+
+// Another account that stands for the previous one in the list does not make
+// that one available.
+func TestHandoffDialogPreviousAway(t *testing.T) {
+	ui := settingsUI(t)
+	plan := agent.HandoffPlan{From: "GPT", To: "GPT", FromAccount: "Perso", ToAccount: "Work",
+		Summarizers: []agent.HandoffSummarizer{{ID: "model:third|m", Name: "GPT", Account: "Third", Window: 200000}, {ID: "next", Name: "GPT", Account: "Work", Window: 200000}},
+		Levels:      []agent.HandoffLevel{{ID: agent.LevelEverything, Name: "Everything", Tokens: 1000}},
+		Recommended: agent.HandoffChoice{Mode: "summary", Summarizer: "model:third|m", Level: agent.LevelEverything}}
+	showHandoffDialog(ui.window, plan, func(agent.HandoffChoice) {}, nil)
+	var texts []string
+	for _, object := range test.LaidOutObjects(ui.window.Canvas().Overlays().Top()) {
+		if text, ok := object.(*canvas.Text); ok {
+			texts = append(texts, text.Text)
+		}
+	}
+	if !slices.Contains(texts, "Not available now") || slices.Contains(texts, "Has the conversation") {
+		t.Errorf("shown: %q", texts)
+	}
+}

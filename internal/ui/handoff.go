@@ -158,10 +158,10 @@ func showHandoffDialog(window fyne.Window, plan agent.HandoffPlan, done func(age
 		}
 		return settingRow(name, detail, textLine(state, 12.5, colMuted))
 	}
-	has := "Has the conversation"
+	has := "Not available now" // also when another account's stands for it in the list
 	for _, entry := range plan.Summarizers {
-		if entry.ID == "previous" && entry.Problem != "" {
-			has = "Not available now"
+		if entry.ID == "previous" && entry.Problem == "" {
+			has = "Has the conversation"
 		}
 	}
 	starts := "Has not read it yet"

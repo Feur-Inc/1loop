@@ -69,7 +69,7 @@ fun HandoffDialog(ask: RemoteApp.HandoffAsk) {
         title = { Text(if (sameModel) "Continue on $toAccount" else "Continue with $to", style = Type.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val gone = summarizers.any { it.id == "previous" && it.problem.isNotEmpty() }
+                val gone = summarizers.none { it.id == "previous" && it.problem.isEmpty() } // also when another account's stands for it in the list
                 Side("Until now", from, plan.optString("fromLeft"), if (gone) "Not available now" else "Has the conversation")
                 Side("From now on", to, plan.optString("toLeft"), if (plan.optBoolean("resumes")) "Has read the start of it" else "Has not read it yet")
                 Text((if (sameModel) "Same model, another account. " else "") + "Choose what $who gets of this conversation.", style = Type.small)

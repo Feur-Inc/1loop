@@ -56,9 +56,15 @@ func RanChoice(ran *RunIdentity, current string, choices map[string]ModelChoice)
 	if ran.Model == "" {
 		wanted = []string{ran.HarnessModel, current}
 	}
+	labels := slices.Sorted(maps.Keys(choices))
 	for _, model := range wanted {
 		for _, choice := range choices {
 			if model != "" && choice.ID == model && choice.Connection.ID == ran.ConnectionID {
+				return choice, true
+			}
+		}
+		for _, label := range labels { // an imported chat knows "claude-opus-5-5", not "opus"
+			if choice := choices[label]; ran.Model == "" && choice.standsFor(model) && choice.Connection.ID == ran.ConnectionID && choice.ID != "default" {
 				return choice, true
 			}
 		}
@@ -66,12 +72,19 @@ func RanChoice(ran *RunIdentity, current string, choices map[string]ModelChoice)
 	if ran.Model != "" {
 		return ModelChoice{}, false
 	}
-	for _, label := range slices.Sorted(maps.Keys(choices)) {
+	for _, label := range labels {
 		if choice := choices[label]; choice.Connection.ID == ran.ConnectionID && !choice.IsDefaultPreset() {
 			return choice, true
 		}
 	}
 	return ModelChoice{}, false
+}
+
+// standsFor says whether an alias ("opus") is the model of that full name,
+// which may end with its date.
+func (choice ModelChoice) standsFor(model string) bool {
+	full := strings.TrimSuffix(choice.Resolved, "[1m]")
+	return full != "" && (strings.EqualFold(model, full) || strings.HasPrefix(strings.ToLower(model), strings.ToLower(full)+"-20"))
 }
 
 func IdentityOf(cfg Config) RunIdentity {
@@ -261,7 +274,17 @@ func (plan *HandoffPlan) MergeSameModels() {
 	plan.Summarizers = out
 	for id, ok := renamed[plan.Recommended.Summarizer]; ok; id, ok = renamed[id] {
 		plan.Recommended.Summarizer = id
+		for _, entry := range out {
+			if entry.ID == id { // not the one the reason was about
+				plan.Reason = insteadReason(entry)
+			}
+		}
 	}
+}
+
+// insteadReason is why another model than the usual one is recommended.
+func insteadReason(entry HandoffSummarizer) string {
+	return ModelOnAccount(entry.Name, entry.Account) + " can write the summary now; the usual choice cannot."
 }
 
 // LevelFits tells whether a summarizer without cache can read a level: its
@@ -331,7 +354,7 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 		plan.AsIsTokens = HistoryEstimate(clean) + ContextOverhead(next)
 		plan.AsIsNote = fmt.Sprintf("%s reads the whole conversation (~%s tokens) at full price once, and has every detail.", to, core.CompactCount(plan.AsIsTokens))
 		if plan.AsIsTokens > contextThreshold(next, .9) {
-			plan.AsIsProblem = fmt.Sprintf("This conversation (~%s tokens) does not fit in %s's %s window: choose a summary.", core.CompactCount(plan.AsIsTokens), to, core.CompactCount(window))
+			plan.AsIsProblem = fmt.Sprintf("This conversation (~%s tokens) does not fit in %s's %s window: choose a summary.", core.CompactCount(plan.AsIsTokens), plan.To, core.CompactCount(window))
 		}
 	}
 	plan.Levels = handoffLevels(clean, window)
@@ -656,13 +679,13 @@ func (plan *HandoffPlan) RecommendAvailable() {
 			choice := HandoffChoice{Mode: "summary", Summarizer: entry.ID, Level: level.ID}
 			if plan.Problem(choice) == "" {
 				plan.Recommended = choice
-				plan.Reason = ModelOnAccount(entry.Name, entry.Account) + " can write the summary now; the usual choice cannot."
+				plan.Reason = insteadReason(entry)
 				return
 			}
 		}
 	}
 	if plan.AsIsProblem == "" {
-		plan.Recommended = HandoffChoice{Mode: "as_is"}
+		plan.Recommended, plan.Reason = HandoffChoice{Mode: "as_is"}, plan.AsIsNote
 	}
 }
 

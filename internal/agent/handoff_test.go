@@ -286,3 +286,59 @@ func TestRanChoice(t *testing.T) {
 		t.Error("a model that is gone is not replaced")
 	}
 }
+
+// The previous account at its limit, another one may write the summary in
+// its place: the reason speaks of that one, and with none left, of what is
+// recommended instead.
+func TestHandoffReasonFollowsTheChoice(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	account := func(id, name string) Config {
+		learnWindow(id, "m", 200000)
+		cfg := Connection{ID: id, Name: name, Provider: "compatible"}.Config("")
+		cfg.Model = "m"
+		return cfg
+	}
+	previous, next, third := account("perso", "Perso"), account("work", "Work"), account("third", "Third")
+	for _, both := range []bool{false, true} {
+		plan := PlanHandoff(&previous, next, longHistory(30, 10000), nil, "GPT", "GPT")
+		if !strings.HasPrefix(plan.Reason, "Perso writes") {
+			t.Fatalf("usually: %q", plan.Reason)
+		}
+		plan.Summarizers[0].Problem = "At its limit."
+		if both {
+			plan.Summarizers[1].Problem = "At its limit."
+		} else {
+			plan.AddSummarizer("model:third|m", "GPT", third, "")
+		}
+		plan.MergeSameModels()
+		plan.RecommendAvailable()
+		if plan.Problem(plan.Recommended) != "" || strings.Contains(plan.Reason, "Perso") {
+			t.Errorf("recommended %+v, because %q", plan.Recommended, plan.Reason)
+		}
+		if both != (plan.Recommended.Mode == "as_is") {
+			t.Errorf("both at their limit %v: recommended %+v", both, plan.Recommended)
+		}
+	}
+	// This error ends in a note of the chat, which models read.
+	huge := longHistory(80, 10000)
+	plan := PlanHandoff(&previous, next, huge, nil, "GPT", "GPT")
+	if _, err := (&App{}).ApplyHandoff(context.Background(), &previous, next, huge, HandoffChoice{Mode: "as_is"}, plan, func(string, any) {}); err == nil || strings.Contains(err.Error(), "Work") {
+		t.Errorf("too long: %v", err)
+	}
+}
+
+// An imported Claude Code chat knows its model by its full name.
+func TestRanChoiceOfAnImportedChat(t *testing.T) {
+	account := Connection{ID: "perso", Provider: "claudecode"}
+	choices := map[string]ModelChoice{
+		"Default": {Connection: account, ID: "default", Resolved: "claude-opus-5-5[1m]"},
+		"Opus":    {Connection: account, ID: "opus", Resolved: "claude-opus-5-5[1m]"},
+		"Sonnet":  {Connection: account, ID: "sonnet", Resolved: "claude-sonnet-5-5"},
+	}
+	for ran, want := range map[string]string{"claude-opus-5-5": "opus", "claude-opus-5-5-20260301": "opus", "claude-sonnet-5-5": "sonnet", "claude-opus-5": "haiku"} {
+		choices["Haiku"] = ModelChoice{Connection: account, ID: "haiku"}
+		if choice, ok := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso", HarnessModel: ran}, "haiku", choices); !ok || choice.ID != want {
+			t.Errorf("%s: %q, want %q", ran, choice.ID, want)
+		}
+	}
+}

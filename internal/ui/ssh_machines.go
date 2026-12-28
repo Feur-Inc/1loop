@@ -119,11 +119,11 @@ func (ui *desktopUI) targetLabel() string { return ui.targetLabelOf(ui.cfg.Machi
 
 // useMachine makes an SSH machine the target: connected first, then its
 // first project, or none until one is made.
-func (ui *desktopUI) useMachine(id string) { ui.useMachineOn(id, "") }
+func (ui *desktopUI) useMachine(id string) { ui.useMachineOn(id, "", "") }
 
 // useMachineOn makes an SSH machine the target on one of its projects ("":
 // its first). The sidebar marks it offline when it cannot be reached.
-func (ui *desktopUI) useMachineOn(id, project string) {
+func (ui *desktopUI) useMachineOn(id, project, folder string) {
 	machine := ui.machineFor(id)
 	if machine == nil || ui.server == nil && ui.cfg.MachineID == id {
 		return
@@ -157,7 +157,7 @@ func (ui *desktopUI) useMachineOn(id, project string) {
 			ui.machine.SetText(machine.Label())
 			ui.current = nil
 			ui.save()
-			ui.startNew()
+			ui.startNewIn(folder)
 		})
 	}()
 }
@@ -233,7 +233,11 @@ func (ui *desktopUI) folderLabel() string {
 	if ui.cfg.Workspace == "" {
 		return "No project"
 	}
-	return ui.projectName(ui.cfg.Workspace)
+	name := ui.projectName(ui.cfg.Workspace)
+	if folder := ui.startFolder(); folder.ID != "" { // where the new chat goes
+		name += " › " + folder.Name
+	}
+	return name
 }
 
 // projectName is a project as the sidebar names it.

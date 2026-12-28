@@ -38,6 +38,14 @@ class FoldersTest {
         assertEquals(listOf("b", "d"), ids(loose))
     }
 
+    // A new chat goes in a folder only while it is one of its project's.
+    @Test
+    fun findsAProjectsFolder() {
+        assertEquals("Bugs", order.folders!!.folderIn(app, "f1")?.name)
+        assertNull(order.folders!!.folderIn(app, "f2"))
+        assertNull(order.folders!!.folderIn(app, "gone"))
+    }
+
     // Whatever the sort, the pinned chats come first on the open target.
     @Test
     fun sortsAProjectsChats() {

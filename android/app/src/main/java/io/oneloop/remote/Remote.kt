@@ -418,6 +418,8 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var returnTo by mutableStateOf<String?>(null) // the target open before linking another: Back goes there
         private set
     private var pendingNew = false // a new chat was asked for: the target's current chat is not opened
+    private var pendingFolder: String? = null // the chat folder it goes in
+    private var newIn by mutableStateOf<String?>(null) // the chat folder the start screen's chat goes in (startFolder)
     private val targetsRead = Mutex()
 
     val linked: List<LinkedTarget> get() = linkedTargets(phoneLinked, "This phone", servers)
@@ -486,17 +488,19 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     /**
      * Opens a target's project (a new chat in it), one of its chats, or a new
      * chat with no folder ([NO_FOLDER]): the target opens first when it is not
-     * the open one.
+     * the open one. The project's new chat goes in [folder], one of its chat
+     * folders, when given.
      */
-    fun openOn(key: String, project: String? = null, chat: String? = null) {
+    fun openOn(key: String, project: String? = null, chat: String? = null, folder: String? = null) {
         if (key == server?.key) {
             when {
                 chat != null -> open(chat)
-                project != null -> selectProject(project)
+                project != null -> selectProject(project, folder)
                 else -> open(null)
             }
             return
         }
+        pendingFolder = folder
         project?.let { prefs.edit { putString("project:$key", it) } }
         pendingChat = chat
         pendingNew = chat == null
@@ -1003,6 +1007,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         items.clear()
         meta = null
         current = null
+        newIn = null
         approvals.clear()
         questions.clear()
         questionsOpen.clear()
@@ -1108,7 +1113,9 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             pendingChat = null
             // Opened for a new chat (a project's, or one with no folder): none of its chats is opened.
             if (current == null && !pendingNew) current = state.optString("current").ifEmpty { null } ?: chats.firstOrNull { it.workspace == selectedProject }?.id
+            if (pendingNew) newIn = pendingFolder
             pendingNew = false
+            pendingFolder = null
             liveLoaded = true
             reaches[target.key] = Reach.Online
             listings.remove(target.key)
@@ -1242,6 +1249,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             followEnd = true
         }
         current = id
+        newIn = null
         chats.firstOrNull { it.id == id }?.let { if (it.scratch) NO_FOLDER else it.workspace }?.let {
             selectedProject = it
             server?.let { target -> prefs.edit { putString("project:${target.key}", it) } }
@@ -1402,6 +1410,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             .put("workspace", project ?: chats.firstOrNull { it.id == current }?.workspace ?: selectedProject ?: workspace)
         if (current == null && body.optString("workspace") == NO_FOLDER) body.put("workspace", "").put("noFolder", true)
         if (sent.isNotEmpty()) body.put("attachments", JSONArray(sent.map { it.ready }))
+        startFolder()?.let { body.put("folder", it.id) }
         handoff?.let { body.put("handoff", it) }
         val pending = "sending:${java.util.UUID.randomUUID()}|$draft"
         drafts.save(pending, text)
@@ -1506,11 +1515,20 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
-    fun selectProject(path: String) {
+    /** The chat folder the start screen's chat goes in, one of the project's; null for none, or while a chat is open. */
+    fun startFolder(): ChatFolder? {
+        val id = newIn?.takeIf { current == null } ?: return null
+        val project = selectedProject ?: workspace
+        return sidebar.folders?.folderIn(SidebarOrder.projectKey(worktrees[project] ?: project), id)
+    }
+
+    /** Opens a new chat in a project; it goes in [folder], one of its chat folders, when given. */
+    fun selectProject(path: String, folder: String? = null) {
         if (path !in projects && path !in worktrees && path != NO_FOLDER) return
         selectedProject = path
         server?.let { target -> prefs.edit { putString("project:${target.key}", path) } }
         open(null)
+        newIn = folder
     }
 
     /** Folders to choose a project from: the target's own, or an SSH machine's (its ID). */

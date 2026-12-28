@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2/test"
+
+	"1loop/internal/remoteapi"
 )
 
 // untilDrained waits for done, running what goroutines handed to the window.
@@ -160,4 +162,29 @@ func TestServerSendOncePerClick(t *testing.T) {
 	}
 	close(held.release)
 	untilDrained(t, "Send to come back", func() bool { return !ui.send.disabled })
+}
+
+// A new chat started in a chat folder tells the server which; a message in
+// an open chat does not.
+func TestServerNewChatSaysItsFolder(t *testing.T) {
+	held := newHeldServer(200)
+	close(held.release)
+	ui, remote, _ := serverWindow(t, held.handle)
+	project := ui.projectOf(ui.cfg.Workspace)
+	if project == "" {
+		project = "/srv/api"
+		ui.cfg.Workspace = project
+	}
+	remote.folders = &remoteapi.ChatFolders{Folders: []remoteapi.ChatFolder{{ID: "f1", Project: remoteapi.ProjectKey(project), Name: "Bugs", Color: "red"}}}
+	remote.current, ui.current, ui.newIn = "", nil, "f1"
+	remote.post("", "first", "send", nil, nil, "sending:1")
+	untilDrained(t, "the new chat to reach the server", func() bool { return held.count("/api/send") == 1 })
+	openRead(remote, "c1", 1)
+	remote.post("c1", "second", "send", nil, nil, "sending:2")
+	untilDrained(t, "the message to reach the server", func() bool { return held.count("/api/send") == 2 })
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	if sent := held.bodies["/api/send"]; sent[0]["folder"] != "f1" || sent[1]["folder"] != nil {
+		t.Errorf("sent %v", sent)
+	}
 }

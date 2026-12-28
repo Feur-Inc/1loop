@@ -449,7 +449,7 @@ func (ui *desktopUI) openProjectOn(target projectTarget, project string) {
 			ui.selectProject(project)
 			return
 		}
-		ui.useMachineOn(target.id, project)
+		ui.useMachineOn(target.id, project, "")
 	case targetServer:
 		if remote := ui.server; remote != nil && remote.client.address.URL == target.id {
 			remote.selectProject(project)

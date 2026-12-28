@@ -29,7 +29,7 @@ package ui
 //   GET  /api/state                     projects, chats, settings
 //   GET  /api/chats/{id}                one chat with its items
 //   GET  /api/events                    server-sent events (remoteapi.Events)
-//   POST /api/send       {chat,text,mode,workspace}  mode: send, queue or steer
+//   POST /api/send       {chat,text,mode,workspace,folder}  mode: send, queue or steer; folder: the chat folder of a new chat
 //   POST /api/stop       {chat}
 //   POST /api/next-step/dismiss {chat,index}     closes a next-step card, nothing sent (#869)
 //   POST /api/approve    {id,allow,note,files,denied}
@@ -973,6 +973,7 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 		Mode        string                 `json:"mode"`
 		Workspace   string                 `json:"workspace"`
 		NoFolder    bool                   `json:"noFolder"` // a new chat in a folder 1loop makes for it
+		Folder      string                 `json:"folder"`   // the chat folder a new chat goes in
 		Attachments []agent.FileAttachment `json:"attachments"`
 	}
 	if core.ReadJSON(req, &body) != nil || strings.TrimSpace(body.Text) == "" && len(body.Attachments) == 0 {
@@ -1005,7 +1006,7 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 	// /goal is 1loop's, as typed in the window (goal.go).
 	if command, ok := agent.ParseGoalCommand(body.Text); ok && len(body.Attachments) == 0 {
 		var problem, chatID string
-		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, root, command) })
+		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, root, body.Folder, command) })
 		if problem != "" {
 			core.Fail(writer, http.StatusBadRequest, problem)
 			return
@@ -1020,7 +1021,7 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 	}
 	var problem, chatID string
 	server.onUI(func() {
-		chatID, problem = server.ui.remoteSend(body.Chat, body.Mode, root, message)
+		chatID, problem = server.ui.remoteSend(body.Chat, body.Mode, root, body.Folder, message)
 	})
 	if problem != "" {
 		core.Fail(writer, http.StatusConflict, problem)
@@ -1031,7 +1032,8 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 
 // remoteSend sends a phone's message as if it had been typed in the window:
 // the chat opens on the computer and the message is sent, queued or steered.
-func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue agent.Message) (string, string) {
+// A new chat goes in folder, one of its project's chat folders or "".
+func (ui *desktopUI) remoteSend(chatID, mode, workspace, folder string, messageValue agent.Message) (string, string) {
 	if ui.server == nil && ui.cfg.MachineID != "" { // the phone works on this computer's chats
 		ui.leaveMachine()
 	}
@@ -1054,7 +1056,7 @@ func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue age
 				ui.ensureProject(root)
 			}
 		}
-		ui.startNew()
+		ui.startNewIn(folder)
 	}
 	if chat != nil && chat.run != nil {
 		// As in the window: "send" or "queue" waits for the end of the

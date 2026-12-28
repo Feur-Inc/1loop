@@ -452,6 +452,7 @@ type tapRow struct {
 	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
 	clipped   bool          // the text was cut short at the last layout
 	covered   bool          // its ⋯ is shown over the trailing text (withMore)
+	steady    bool          // its trailing text sits beside the ⋯, not under it, and stays while hovered
 	hover     float32
 	alpha     float32 // whole-row opacity, used by menu fades
 	pill      bool    // selected, with the fill drawn by its list (glideLayout), which slides it from row to row
@@ -786,7 +787,11 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 		if left >= textSize("ab…", trailingSize, fyne.TextStyle{}).Width {
 			renderer.trailing.Text = fitText(renderer.row.trailing, trailingSize, fyne.TextStyle{}, left)
 			width := renderer.trailing.MinSize().Width
-			renderer.trailing.Move(fyne.NewPos(size.Width-padX-trailingWidth-width, (size.Height-renderer.trailing.MinSize().Height)/2))
+			right := size.Width - padX - trailingWidth
+			if renderer.row.steady {
+				right -= renderer.row.endInset
+			}
+			renderer.trailing.Move(fyne.NewPos(right-width, (size.Height-renderer.trailing.MinSize().Height)/2))
 			trailingWidth += width + gap
 		}
 	}
@@ -1030,7 +1035,7 @@ func (renderer *tapRowRenderer) Refresh() {
 	renderer.label.TextSize = row.size
 	renderer.trailing.TextSize = row.size - 1
 	trailingInk := text(colFaint)
-	if row.endInset > 0 { // the row's ⋯ takes its place while hovered
+	if row.endInset > 0 && !row.steady { // the row's ⋯ takes its place while hovered
 		trailingInk.A = uint8(float32(trailingInk.A) * (1 - row.hover))
 		if row.covered { // the pointer is on the ⋯ itself, so off the row
 			trailingInk.A = 0

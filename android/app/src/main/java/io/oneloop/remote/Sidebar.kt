@@ -92,7 +92,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     var chatMenu by remember(app.server) { mutableStateOf<TargetChat?>(null) }
     var groupMenu by remember(app.server) { mutableStateOf<String?>(null) } // a group's key
     var filing by remember(app.server) { mutableStateOf<Pair<String, ChatSummary>?>(null) } // a chat to put in a folder, with its project
-    var folderMenu by remember(app.server) { mutableStateOf<ChatFolder?>(null) }
+    var folderMenu by remember(app.server) { mutableStateOf<Pair<DrawerGroup, ChatFolder>?>(null) }
     var folderEdit by remember(app.server) { mutableStateOf<FolderEdit?>(null) }
     var sorting by remember(app.server) { mutableStateOf<String?>(null) } // the project whose sort is chosen
     var worktreeActions by remember(app.server) { mutableStateOf<Pair<String, Worktree>?>(null) }
@@ -136,7 +136,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                 val hasMenu = group.project != null || group.key == SCRATCH_GROUP
                 NavRow(
                     group.name, null,
-                    selected = app.current == null && (if (group.key == SCRATCH_GROUP) app.selectedProject == NO_FOLDER else onOpenTarget && group.project != null && group.project == app.selectedProject),
+                    selected = app.current == null && (if (group.key == SCRATCH_GROUP) app.selectedProject == NO_FOLDER else onOpenTarget && group.project != null && group.project == app.selectedProject && app.startFolder() == null),
                     chevron = if (folded) Icons.chevronRight else Icons.chevron,
                     mark = if (target?.active == true && group.project != null && app.sidebar.pinned(SidebarOrder.projectKey(group.project))) Icons.bookmark
                         else markIcon(target?.let { projectMark(it.target.kind) }),
@@ -161,7 +161,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                                 style = Type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 26.dp, top = 6.dp, bottom = 6.dp),
                             )
                         } else {
-                            GroupChats(app, group, side, shownInFull, onPicked, onMenu = { chatMenu = it }, onFolderMenu = { folderMenu = it })
+                            GroupChats(app, group, side, shownInFull, onPicked, onMenu = { chatMenu = it }, onFolderMenu = { folderMenu = group to it })
                         }
                         // Its worktrees, after its chats, while the project is the open one.
                         if (onOpenTarget && group.project != null && group.project == opened) {
@@ -229,7 +229,16 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     filing?.let { (project, chat) ->
         FileChatSheet(app, project, chat, onNew = { folderEdit = FolderEdit(SidebarOrder.projectKey(project), chat = SidebarOrder.chatKey(chat.id)) }) { filing = null }
     }
-    folderMenu?.let { folder -> FolderMenuSheet(app, folder, onEdit = { folderEdit = FolderEdit(folder.project, folder) }) { folderMenu = null } }
+    folderMenu?.let { (group, folder) ->
+        val target = group.target
+        FolderMenuSheet(app, folder, onOpenTarget = target?.active == true, onNewChat = {
+            if (target != null) {
+                app.fold(target.target.key, folderKey(folder.id), false) // the chat shows there
+                app.openOn(target.target.key, group.project, folder = folder.id)
+                onPicked()
+            }
+        }, onEdit = { folderEdit = FolderEdit(folder.project, folder) }) { folderMenu = null }
+    }
     folderEdit?.let { edit -> FolderSheet(app, edit) { folderEdit = null } }
     sorting?.let { project -> SortSheet(app, project) { sorting = null } }
     worktreeActions?.let { (project, worktree) -> WorktreeSheet(app, project, worktree) { worktreeActions = null } }
@@ -262,10 +271,10 @@ private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, show
             val target = group.target?.target?.key ?: ""
             val folded = app.folded(target, folderKey(folder.id))
             val hue = folderHue(folder.color)
-            val menu = if (group.target?.active == true) ({ onFolderMenu(folder) }) else null // changed on the open target only
+            val menu = { onFolderMenu(folder) }
             NavRow(
-                folder.name, null, selected = false, chevron = if (folded) Icons.folder else Icons.folderOpen, chevronTint = hue,
-                running = folded && inside.any { side.workingHere(it) }, trailing = inside.size.takeIf { it > 0 }?.toString(),
+                folder.name, null, selected = group.target?.active == true && app.startFolder() == folder, chevron = if (folded) Icons.folder else Icons.folderOpen, chevronTint = hue,
+                running = folded && inside.any { side.workingHere(it) }, trailing = inside.size.takeIf { folded && it > 0 }?.toString(),
                 onLongClick = menu, longClickLabel = "Folder menu", onMore = menu, moreLabel = "Menu of ${folder.name}",
             ) { app.fold(target, folderKey(folder.id), !folded) }
             // No further in than the other chats, to leave the titles the room: a line of the folder's colour runs down from its icon.

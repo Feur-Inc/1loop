@@ -85,6 +85,15 @@ func (folders ChatFolders) Of(project string) []ChatFolder {
 	return of
 }
 
+// In is the folder of that ID, when it is one of the project's.
+func (folders ChatFolders) In(project, id string) (ChatFolder, bool) {
+	at := folders.index(id)
+	if at < 0 || folders.Folders[at].Project != project {
+		return ChatFolder{}, false
+	}
+	return folders.Folders[at], true
+}
+
 // SortOf is how a project's chats sort.
 func (folders ChatFolders) SortOf(project string) string {
 	return cmp.Or(folders.Sorts[project], SortRecent)
@@ -169,6 +178,14 @@ func (folders *ChatFolders) file(chat, folder string) {
 		folders.Filed = map[string]string{}
 	}
 	folders.Filed[chat] = folder
+}
+
+// FileNew puts a chat just made in the folder it was started in, when that
+// is still one of its project's: the chat is made all the same.
+func (folders *ChatFolders) FileNew(chat, project, folder string) {
+	if _, ok := folders.In(project, folder); ok {
+		folders.file(chat, folder)
+	}
 }
 
 // move puts the folder at index at to place to among its project's; the

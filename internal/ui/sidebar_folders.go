@@ -120,11 +120,46 @@ func (group targetGroup) folderOf(project, chat string) string {
 		return ""
 	}
 	id := group.folders.Filed[remoteapi.ChatKey(chat)]
-	key := group.bookKey(project)
-	if id != "" && slices.ContainsFunc(group.folders.Folders, func(folder remoteapi.ChatFolder) bool { return folder.ID == id && folder.Project == key }) {
-		return id
+	folder, _ := group.folders.In(group.bookKey(project), id)
+	return folder.ID
+}
+
+// startFolder is the chat folder the start screen's chat goes in, one of the
+// project's; none (ID "") while a chat is open.
+func (ui *desktopUI) startFolder() remoteapi.ChatFolder {
+	if ui.newIn == "" || ui.current != nil {
+		return remoteapi.ChatFolder{}
 	}
-	return ""
+	group := targetGroup{target: ui.activeTarget(), folders: &ui.chatFolders}
+	if ui.server != nil {
+		group.folders = ui.server.folders
+	}
+	if group.folders == nil {
+		return remoteapi.ChatFolder{}
+	}
+	folder, _ := group.folders.In(group.bookKey(ui.projectOf(ui.cfg.Workspace)), ui.newIn)
+	return folder
+}
+
+// startFolderChanged names the start screen's folder again: it may be
+// renamed, or gone.
+func (ui *desktopUI) startFolderChanged() {
+	if ui.newIn != "" {
+		ui.updateHeader()
+	}
+}
+
+// startInFolder shows the start screen for a chat of a project that goes in
+// one of its folders, unfolded to show it there.
+func (ui *desktopUI) startInFolder(target projectTarget, project, folder string) {
+	if ui.foldedProjects[folderKey(folder)] {
+		ui.foldProject(folderKey(folder), false)
+	}
+	if target.kind == targetSSH && (ui.server != nil || ui.cfg.MachineID != target.id) {
+		ui.useMachineOn(target.id, project, folder) // once connected
+		return
+	}
+	ui.openProjectThen(target, project, func() { ui.startNewIn(folder) })
 }
 
 // rootFolder is the folder a chat shows in: its own, or for a subchat, the
@@ -196,7 +231,7 @@ func (ui *desktopUI) addFolders(group targetGroup, project string, header fyne.C
 		siblings = append(siblings, folderKey(folder.ID))
 	}
 	for _, folder := range filed {
-		row := ui.addFolderRow(group, folder, siblings)
+		row := ui.addFolderRow(group, project, folder, siblings)
 		if !ui.foldedProjects[folderKey(folder.ID)] {
 			inside := list
 			inside.place.rail = railInk(folder.Color)
@@ -217,7 +252,7 @@ func (ui *desktopUI) addFolders(group targetGroup, project string, header fyne.C
 }
 
 // addFolderRow lists a folder's own row: a click folds it.
-func (ui *desktopUI) addFolderRow(group targetGroup, folder folderChats, siblings []string) fyne.CanvasObject {
+func (ui *desktopUI) addFolderRow(group targetGroup, project string, folder folderChats, siblings []string) fyne.CanvasObject {
 	key := folderKey(folder.ID)
 	folded := ui.foldedProjects[key]
 	icon := iconFolderOpen
@@ -226,8 +261,9 @@ func (ui *desktopUI) addFolderRow(group targetGroup, folder folderChats, sibling
 	}
 	row := newRow(folder.Name, icon, styleNav, func() { ui.foldProject(key, !folded) })
 	row.accent, row.truncate, row.iconInk = true, true, folderHue(folder.Color)
-	if len(folder.chats) > 0 {
-		row.trailing = strconv.Itoa(len(folder.chats))
+	row.selected = group.active && ui.startFolder().ID == folder.ID
+	if folded && len(folder.chats) > 0 { // unfolded, they show
+		row.trailing, row.steady = strconv.Itoa(len(folder.chats)), true
 	}
 	if folded && groupRunning(folder.chats) {
 		row.badge = iconDot // a hidden chat is at work
@@ -235,19 +271,21 @@ func (ui *desktopUI) addFolderRow(group targetGroup, folder folderChats, sibling
 	ui.dragRow(row, key, siblings)
 	ui.sideFolders[key] = group.target
 	object := ui.reuseRow(key, row, nil, func(anchor fyne.CanvasObject) *sheet {
-		return showMenu(ui.window, anchor, ui.folderActions(group, folder, siblings))
+		return showMenu(ui.window, anchor, ui.folderActions(group, project, folder, siblings))
 	})
 	ui.addSide(key, object)
 	return object
 }
 
 // folderActions are a folder's menu.
-func (ui *desktopUI) folderActions(group targetGroup, folder folderChats, siblings []string) []menuAction {
+func (ui *desktopUI) folderActions(group targetGroup, project string, folder folderChats, siblings []string) []menuAction {
 	change := func(change remoteapi.SidebarChange) func() {
 		change.Folder = folder.ID
 		return func() { ui.changeFolders(group.target, change) }
 	}
-	actions := []menuAction{{label: "Name and colour…", icon: iconRename, run: func() {
+	actions := []menuAction{{label: "New chat in " + folder.Name, icon: iconPlus, run: func() {
+		ui.startInFolder(group.target, project, folder.ID)
+	}}, {label: "Name and colour…", icon: iconRename, run: func() {
 		ui.folderDialog("Chat folder", "Save", folder.Name, folder.Color, func(name, colour string) {
 			change(remoteapi.SidebarChange{Action: "editFolder", Name: name, Color: colour})()
 		})
@@ -374,6 +412,7 @@ func (ui *desktopUI) changeFolders(target projectTarget, change remoteapi.Sideba
 		}
 		ui.chatFolders = order.ChatFolders
 		ui.save()
+		ui.startFolderChanged()
 		ui.renderChats()
 		return
 	}
@@ -399,6 +438,7 @@ func (ui *desktopUI) changeFolders(target projectTarget, change remoteapi.Sideba
 			if link := ui.linkTo(target.id); link != nil {
 				link.listing.folders = folders
 			}
+			ui.startFolderChanged()
 			ui.renderChats()
 		})
 	}()

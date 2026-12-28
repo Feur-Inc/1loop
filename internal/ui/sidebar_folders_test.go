@@ -65,7 +65,7 @@ func wantRows(t *testing.T, ui *desktopUI, when string, want ...string) {
 func TestSidebarListsFolders(t *testing.T) {
 	ui, bugs, _ := foldersUI(t)
 	wantRows(t, ui, "at first", "app", "Bugs", "Part 10", "part 2", "Ideas", "Zoom", "About")
-	if row := ui.sideRows[folderKey(bugs)].row; row.iconInk != folderHue("red") || row.trailing != "2" {
+	if row := ui.sideRows[folderKey(bugs)].row; row.iconInk != folderHue("red") || row.trailing != "" {
 		t.Errorf("the folder's row: ink %v, count %q", row.iconInk, row.trailing)
 	}
 	inside, outside := ui.sideRows[chatKey("", "part 2")].row, ui.sideRows[chatKey("", "Zoom")].row
@@ -89,6 +89,9 @@ func TestSidebarListsFolders(t *testing.T) {
 
 	ui.foldProject(folderKey(bugs), true)
 	wantRows(t, ui, "folded", "app", "Bugs", "Ideas", "About", "Zoom")
+	if row := ui.sideRows[folderKey(bugs)].row; row.trailing != "2" || !row.steady {
+		t.Errorf("folded, the folder's count is %q, kept while hovered: %v", row.trailing, row.steady)
+	}
 	hidden := ui.sideChats[slices.IndexFunc(ui.sideChats, func(chat sideChat) bool { return chat.id == "part 2" })]
 	ui.unfoldTo(hidden) // Search, or the next chat's shortcut
 	ui.renderChats()
@@ -133,6 +136,43 @@ func TestDragChatIntoFolder(t *testing.T) {
 	}
 	dragTo(ui, folderKey(ideas), middle(folderKey(bugs))-4)
 	wantRows(t, ui, "Ideas first", "app", "Ideas", "Bugs", "Part 10", "part 2", "About", "Zoom")
+}
+
+// A folder's menu starts a chat that goes in it, once sent; the folder is
+// only for the start screen it was chosen on, and for its project.
+func TestNewChatInFolder(t *testing.T) {
+	ui, bugs, ideas := foldersUI(t)
+	ui.cfg.Workspace = "/home/u/app"
+	if folder := ui.startFolder(); folder.ID != "" {
+		t.Fatalf("a chat starts in %q", folder.Name)
+	}
+	ui.newIn = bugs
+	ui.renderChats()
+	if !ui.sideRows[folderKey(bugs)].row.selected || ui.sideRows[projectKey(localTarget, "/home/u/app")].row.selected {
+		t.Error("the sidebar does not show the chat's folder as the place it starts in")
+	}
+	if label := ui.folderLabel(); label != "app › Bugs" {
+		t.Errorf("the start screen says %q", label)
+	}
+	ui.worktrees = map[string]string{"/home/u/app-fix": "/home/u/app"}
+	ui.cfg.Workspace = "/home/u/app-fix"
+	if ui.startFolder().ID != bugs {
+		t.Error("a worktree's chat is not in its project's folder")
+	}
+	ui.cfg.Workspace = "/home/u/web"
+	if folder := ui.startFolder(); folder.ID != "" {
+		t.Errorf("another project's chat starts in %q", folder.Name)
+	}
+	ui.cfg.Workspace = "/home/u/app"
+	ui.current = ui.chats[0]
+	if folder := ui.startFolder(); folder.ID != "" {
+		t.Errorf("with a chat open: %q", folder.Name)
+	}
+	ui.current, ui.newIn = nil, ideas
+	ui.chatFolders.Folders = ui.chatFolders.Folders[:1]
+	if folder := ui.startFolder(); folder.ID != "" {
+		t.Errorf("a folder removed meanwhile: %q", folder.Name)
+	}
 }
 
 // The folders are kept for the next start; the phone gets those of this

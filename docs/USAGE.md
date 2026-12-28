@@ -47,7 +47,8 @@ The project's **⋯** menu (a long press on the phone):
 - **New chat folder…** groups chats under a name and a colour. It is not a
   folder on the disk. Put a chat in it with the chat's menu → **Move to
   folder…**, or drag the chat there on the desktop; drag it below the folders
-  to take it out. Removing a folder keeps its chats.
+  to take it out. A folder's own menu → **New chat in …** starts a chat
+  directly in it. Removing a folder keeps its chats.
 - **Sort chats by…** lists them by last use, name or date created, in the
   folders too.
 

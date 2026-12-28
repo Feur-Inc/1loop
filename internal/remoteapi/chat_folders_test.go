@@ -55,6 +55,12 @@ func TestChatFolders(t *testing.T) {
 	if len(order.Filed) != 1 || order.Filed[ChatKey("b")] != bugs {
 		t.Errorf("filed = %v, want b alone", order.Filed)
 	}
+	order.FileNew(ChatKey("new"), app, bugs)
+	order.FileNew(ChatKey("elsewhere"), web, bugs) // not a folder of its project
+	order.FileNew(ChatKey("loose"), app, "")
+	if len(order.Filed) != 2 || order.Filed[ChatKey("new")] != bugs {
+		t.Errorf("filed = %v, want the new chat with b", order.Filed)
+	}
 	change(t, &order, SidebarChange{Action: "removeFolder", Folder: bugs})
 	if got := folderNames(order.Of(app)); got != "Done Ideas" || len(order.Filed) != 0 {
 		t.Errorf("after the removal: %q, filed %v", got, order.Filed)

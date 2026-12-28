@@ -279,7 +279,7 @@ func (ui *desktopUI) selectProject(path string) {
 		ui.server.selectProject(path)
 		return
 	}
-	if path == ui.cfg.Workspace {
+	if path == ui.cfg.Workspace && ui.startFolder().ID == "" { // else the project, out of the folder
 		return
 	}
 	platform.Devf("ui", "project %s", path)

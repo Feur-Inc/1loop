@@ -143,7 +143,7 @@ suspend fun RemoteApp.createWorktree(project: String, request: JSONObject, draft
     val reply = extensionsCall("/api/git/worktrees", request.put("project", project), timeout = 120000)
     val path = reply.getString("path")
     worktrees = worktrees + (path to project)
-    selectProject(path)
+    selectProject(path, startFolder()?.id) // the chat being written keeps its chat folder
     if (draft != null) server?.let { drafts.restore("${it.key}|new:$path", draft) }
     loadRepository(project, true)
 }

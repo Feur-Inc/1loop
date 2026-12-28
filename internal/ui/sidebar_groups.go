@@ -314,7 +314,7 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 		if p != "" {
 			ui.dragRow(header, "project:"+key, ui.projectSiblings(group, "project:"+key))
 		}
-		header.selected = group.active && p != "" && p == ui.cfg.Workspace && ui.current == nil
+		header.selected = group.active && p != "" && p == ui.cfg.Workspace && ui.current == nil && ui.startFolder().ID == ""
 		if group.reach.state == reachOffline {
 			header.trailing = offlineMark
 		} else if state := ui.repoStateOn(target, p); p != "" && state != nil && state.repo != nil {
@@ -400,11 +400,11 @@ func (ui *desktopUI) reuseRow(key string, fresh *tapRow, wrap func(fyne.CanvasOb
 		changed := row.text != fresh.text || row.icon != fresh.icon || row.selected != fresh.selected ||
 			row.accent != fresh.accent || row.truncate != fresh.truncate || row.trailing != fresh.trailing ||
 			row.detail != fresh.detail || row.badge != fresh.badge || row.mark != fresh.mark || row.markText != fresh.markText ||
-			row.ink != fresh.ink || row.iconInk != fresh.iconInk || row.size != fresh.size || row.endInset != fresh.endInset ||
+			row.ink != fresh.ink || row.iconInk != fresh.iconInk || row.size != fresh.size || row.endInset != fresh.endInset || row.steady != fresh.steady ||
 			kept.inks != currentRowInks()
 		row.text, row.icon, row.selected, row.accent, row.truncate = fresh.text, fresh.icon, fresh.selected, fresh.accent, fresh.truncate
 		row.trailing, row.detail, row.badge, row.mark, row.markText = fresh.trailing, fresh.detail, fresh.badge, fresh.mark, fresh.markText
-		row.ink, row.iconInk, row.size, row.endInset, row.tips = fresh.ink, fresh.iconInk, fresh.size, fresh.endInset, fresh.tips
+		row.ink, row.iconInk, row.size, row.endInset, row.steady, row.tips = fresh.ink, fresh.iconInk, fresh.size, fresh.endInset, fresh.steady, fresh.tips
 		row.onTap, row.onMiddle = fresh.onTap, fresh.onMiddle
 		row.onDrag, row.onDrop = fresh.onDrag, fresh.onDrop
 		kept.menu, kept.inks = menu, currentRowInks()

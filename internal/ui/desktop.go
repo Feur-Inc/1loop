@@ -132,6 +132,7 @@ type chatRun struct {
 type desktopUI struct {
 	*desktopApp
 	draftSuffix string // another window's start screen keeps a draft of its own (windows.go)
+	newIn       string // the chat folder the start screen's chat goes in (startFolder)
 	hiddenAlone bool   // the main window was closed while another stayed open
 
 	// The Loopy space (loopy_view.go): built once opened, on screen while
@@ -1306,7 +1307,12 @@ func (ui *desktopUI) draftKey() string {
 	return newChatDraft + ui.cfg.MachineID + ui.cfg.Workspace + ui.draftSuffix
 }
 
-func (ui *desktopUI) startNew() {
+func (ui *desktopUI) startNew() { ui.startNewIn("") }
+
+// startNewIn shows the start screen, for a chat of the project that goes in
+// folder, one of its chat folders ("" for none).
+func (ui *desktopUI) startNewIn(folder string) {
+	ui.newIn = folder
 	ui.cancelChatLoad()
 	platform.Devf("ui", "new chat screen (workspace %s)", ui.cfg.Workspace)
 	ui.syncProjectTheme()
@@ -1902,6 +1908,8 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 		if !ui.scratchChat(chat) {
 			return
 		}
+		folder := ui.startFolder()
+		ui.chatFolders.FileNew(remoteapi.ChatKey(chat.ID), folder.Project, folder.ID)
 		ui.chats = append([]*conversation{chat}, ui.chats...)
 		ui.current = chat
 		ui.prompt.renameDraft(chat.ID)

@@ -26,7 +26,8 @@ import java.text.Normalizer
 // The chat folders of a project (remoteapi/chat_folders.go): the user groups
 // its chats in named, coloured folders and chooses how they sort. The target
 // keeps them, so the desktop shows the same ones (internal/ui/sidebar_folders.go).
-// Only the open target's can be changed; the others' are listed.
+// Only the open target's can be changed; the others' are listed, and a new
+// chat can be started in them.
 
 const val SORT_RECENT = "recent"
 const val SORT_NAME = "name"
@@ -44,8 +45,11 @@ data class ChatFolders(val folders: List<ChatFolder> = emptyList(), val filed: M
 
     fun sortOf(project: String) = sorts[project] ?: SORT_RECENT
 
+    /** The folder of that ID, when it is one of the project's. */
+    fun folderIn(project: String, id: String): ChatFolder? = folders.firstOrNull { it.id == id && it.project == project }
+
     /** The project's folder a chat is in, null for none. */
-    fun folderOf(project: String, chat: String): ChatFolder? = filed[chat]?.let { id -> folders.firstOrNull { it.id == id && it.project == project } }
+    fun folderOf(project: String, chat: String): ChatFolder? = filed[chat]?.let { folderIn(project, it) }
 
     /** A project's chats split: those of each folder, then those in none, in the order they come. */
     fun split(project: String, chats: List<TargetChat>): Pair<List<FolderChats>, List<TargetChat>> {
@@ -149,13 +153,16 @@ internal fun FileChatSheet(app: RemoteApp, project: String, chat: ChatSummary, o
     ), onDone)
 }
 
-/** A folder's menu: its name and colour, its place among the project's, and its removal. */
+/** A folder's menu: a new chat in it, its name and colour, its place among the project's, and its removal. */
 @Composable
-internal fun FolderMenuSheet(app: RemoteApp, folder: ChatFolder, onEdit: () -> Unit, onDone: () -> Unit) {
+internal fun FolderMenuSheet(app: RemoteApp, folder: ChatFolder, onOpenTarget: Boolean, onNewChat: () -> Unit, onEdit: () -> Unit, onDone: () -> Unit) {
+    val newChat = SideAction("New chat in ${folder.name}", Icons.plus, run = onNewChat)
+    if (!onOpenTarget) return SideMenuSheet(folder.name, listOf(newChat), onDone) // the rest is changed on the open target only
     val siblings = app.sidebar.folders?.of(folder.project).orEmpty()
     val at = siblings.indexOfFirst { it.id == folder.id }
     fun move(to: Int) = app.changeSidebar(change("moveFolder").put("folder", folder.id).put("to", to))
     SideMenuSheet(folder.name, listOfNotNull(
+        newChat,
         SideAction("Name and colour", Icons.pencil, run = onEdit),
         if (at > 0) SideAction("Move up", Icons.chevronUp) { move(at - 1) } else null,
         if (at >= 0 && at < siblings.size - 1) SideAction("Move down", Icons.chevron) { move(at + 1) } else null,

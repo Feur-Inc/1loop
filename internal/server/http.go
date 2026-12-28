@@ -555,6 +555,7 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		Attachments                 []agent.FileAttachment
 		Images                      []core.ImagePart
 		Handoff                     *agent.HandoffChoice // the answer to a handoff the server asked for
+		Folder                      string               // the chat folder a new chat goes in
 	}
 	if core.ReadJSON(r, &args) != nil || strings.TrimSpace(args.Text) == "" && len(args.Attachments) == 0 && len(args.Images) == 0 {
 		core.Fail(w, 400, "Nothing to send")
@@ -722,6 +723,9 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 			project = owner
 		}
 		keys = append(keys, remoteapi.ProjectKey(project))
+		if args.Chat == "" {
+			server.sidebar.FileNew(remoteapi.ChatKey(chat.ID), remoteapi.ProjectKey(project), args.Folder)
+		}
 	}
 	server.sidebar.Touch(time.Now().UnixNano(), keys...)
 	if err := server.saveSettingsLocked(); err != nil {

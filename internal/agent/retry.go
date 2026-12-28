@@ -8,7 +8,8 @@ package agent
 // says; a stream that stays silent for streamIdleTimeout is cut; and an
 // answer whose stream breaks before anything was shown is asked again up
 // to streamRetries times. Once text is on screen it is not asked again:
-// the user would read it twice (Retry is there for that).
+// the user would read it twice; the agent loop goes on from it instead.
+// A server out of reach is another matter: it is waited for (outage.go).
 
 import (
 	"cmp"
@@ -235,18 +236,19 @@ func retryableStatus(status int, body string) bool {
 }
 
 // networkFailure is a connection or stream that broke, as opposed to an
-// answer from the model or the provider.
+// answer from the model or the provider. A connection that times out is one
+// too: callers look at their own context first.
 func networkFailure(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	var netErr net.Error
-	if errors.Is(err, errStreamIdle) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+	if errors.Is(err, errConnectionCut) || errors.Is(err, errStreamIdle) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EPIPE) || errors.As(err, &netErr) {
 		return true
 	}
 	text := err.Error()
-	for _, sign := range []string{"stream was interrupted", "connection reset", "unexpected EOF", "Incomplete OpenAI response", "http2: stream closed", "server sent GOAWAY", "TLS handshake timeout"} {
+	for _, sign := range []string{"stream was interrupted", "stream interrupted before", "connection reset", "unexpected EOF", "Incomplete OpenAI response", "http2: stream closed", "server sent GOAWAY", "TLS handshake timeout"} {
 		if strings.Contains(text, sign) {
 			return true
 		}
@@ -256,7 +258,7 @@ func networkFailure(err error) bool {
 
 // withStreamRetries runs one answer, and asks again when its stream broke
 // before anything reached the screen.
-func withStreamRetries(ctx context.Context, emit emitter, attempt func(context.Context, emitter) (Message, error)) (Message, error) {
+func withStreamRetries(ctx context.Context, target netTarget, emit emitter, attempt func(context.Context, emitter) (Message, error)) (Message, error) {
 	ctx = context.WithValue(ctx, retryNoticeKey{}, func(text string) { emit("notice", text) })
 	for n := 0; ; n++ {
 		shown := false
@@ -264,11 +266,24 @@ func withStreamRetries(ctx context.Context, emit emitter, attempt func(context.C
 			if kind == "delta" || kind == "note" {
 				shown = true
 			}
+			outagesOf(ctx).resumed() // the model sends something
 			emit(kind, value)
 		}
 		out, err := attempt(ctx, watch)
+		if err == nil {
+			outagesOf(ctx).resumed()
+		}
 		var exhausted requestFailed
-		if err == nil || shown || n >= streamRetries || ctx.Err() != nil || errors.As(err, &exhausted) || !networkFailure(err) {
+		if err == nil || shown || ctx.Err() != nil || errors.As(err, &exhausted) || !networkFailure(err) {
+			return out, err
+		}
+		if waited, waitErr := waitOutage(ctx, target, err); waitErr != nil {
+			return out, waitErr
+		} else if waited {
+			n = -1 // the retries are for a server that answers
+			continue
+		}
+		if n >= streamRetries {
 			return out, err
 		}
 		emit("notice", fmt.Sprintf("Connection lost, reconnecting (%d/%d)…", n+1, streamRetries))
@@ -280,28 +295,48 @@ func withStreamRetries(ctx context.Context, emit emitter, attempt func(context.C
 
 // send makes one request, retrying a failed connection or a temporary
 // error; build gives a fresh request each time (its body is read once).
+// During a run, it waits an outage out (waitOutage) and follows the request
+// until its body is closed (connectionWatch).
 func send(ctx context.Context, client *http.Client, build func() (*http.Request, error)) (*http.Response, error) {
 	for n := 0; ; n++ {
 		req, err := build()
 		if err != nil {
 			return nil, err
 		}
-		response, err := client.Do(req)
+		target := netTarget{req.URL.Scheme + "://" + req.URL.Host}
+		watched, watch := watchConnection(ctx, target)
+		response, err := client.Do(req.WithContext(watched))
+		err = watch.failure(err)
 		var header http.Header
 		failure := err
 		if err == nil {
+			answeredHosts.Store(req.URL.Host, true)
 			if response.StatusCode >= 200 && response.StatusCode < 300 {
+				if watch != nil {
+					response.Body = watchedBody{response.Body, watch}
+				}
 				return response, nil
 			}
 			text, _ := io.ReadAll(io.LimitReader(response.Body, 8192))
 			response.Body.Close()
+			watch.stop()
 			failure = rateLimitFailure(response.StatusCode, string(text), response.Header, &httpError{Status: response.StatusCode, Body: string(text)})
 			header = response.Header
 			if !retryableStatus(response.StatusCode, string(text)) {
 				return nil, requestFailed{failure}
 			}
-		} else if ctx.Err() != nil || !networkFailure(err) {
-			return nil, err
+		} else {
+			watch.stop()
+			if ctx.Err() != nil || !networkFailure(err) {
+				return nil, err
+			}
+			if waited, waitErr := waitOutage(ctx, target, err); waitErr != nil {
+				return nil, waitErr
+			} else if waited {
+				client.Transport = modelConnections()
+				n = -1
+				continue
+			}
 		}
 		wait := retryWait(n, header)
 		// A usage limit is not a lost connection: it is waited out until

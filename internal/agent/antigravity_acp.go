@@ -59,7 +59,7 @@ func (e *acpRPCError) Error() string {
 type acpConn struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
-	stderr  outputBuffer
+	stderr  lockedOutput
 	writeMu sync.Mutex
 	closed  bool
 
@@ -119,6 +119,16 @@ func startACPConn(ctx context.Context, cmd *exec.Cmd) (*acpConn, error) {
 
 	go conn.readLoop(stdout)
 	return conn, nil
+}
+
+// gone says agy has left: it writes nothing more.
+func (c *acpConn) gone() bool {
+	select {
+	case <-c.readDone:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *acpConn) readLoop(stdout io.Reader) {
@@ -949,6 +959,27 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		sendPrompt(msg, preface)
 	}
+	// An outage (outage_harness.go): the stuck prompt is canceled, then the
+	// model is told to go on in the same session.
+	watch := newHarnessWatch(ctx, cfg)
+	interrupting, late := false, false // late: the model spoke since the cancel
+	goOn := func() {
+		message := continueAfterOutage(text.String())
+		flushText()
+		messages = append(messages, message)
+		emit("history", append([]Message(nil), messages...))
+		sendPrompt(message, "")
+	}
+	sign := func() {
+		if interrupting {
+			late = true // the rest of the prompt being canceled, or its end
+			return
+		}
+		if watch.out() {
+			status.last = Activity{} // the line under the chat says "offline"
+		}
+		watch.sign()
+	}
 	pollSteer := func() bool {
 		if inboxValue.Steer == nil {
 			return false
@@ -970,9 +1001,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		u := envelope.Update
 		switch u.SessionUpdate {
 		case "agent_thought_chunk":
+			sign()
 			status.set(Activity{State: "think"})
 		case "agent_message_chunk":
 			if delta := acpTextContent(u.Content); delta != "" {
+				sign()
 				text.WriteString(delta)
 				status.last = Activity{State: "write"}
 				emit("delta", delta)
@@ -999,6 +1032,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			mcp, isMCP := unwrapACPMCPCall(rawName, input)
 			isMCP1loop := isMCP && mcp.Server == "1loop_todo"
 			if p == nil {
+				sign()
 				flushText()
 				tool, toolArgs := agyTool(cfg.Workspace, rawName, input)
 				p = &pendingCall{
@@ -1079,6 +1113,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					}
 					emit("tool", p.outcome)
 				}
+				watch.progress()
 				delete(calls, id)
 				doneCalls[id] = true
 				answered = true
@@ -1195,13 +1230,34 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	steerTick := time.NewTicker(100 * time.Millisecond)
 	defer steerTick.Stop()
 
-	for inFlight > 0 {
+	for inFlight > 0 || watch.out() {
+		var gone <-chan struct{} // nothing else tells that agy left between two prompts
+		if inFlight == 0 {
+			gone = conn.readDone
+		}
 		select {
+		case <-gone:
+			flushText()
+			return errNotResumed
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
 			return ctx.Err()
 		case <-steerTick.C:
-			pollSteer()
+			switch watch.tick(time.Now(), len(calls) == 0) {
+			case outageNudge:
+				if watch.ended {
+					goOn()
+				} else {
+					interrupting, late = true, false
+					conn.notify("session/cancel", map[string]any{"sessionId": session})
+				}
+			case outageRestart:
+				flushText()
+				return errNotResumed
+			}
+			if !watch.out() {
+				pollSteer()
+			}
 		case upd := <-conn.updates:
 			handleUpdate(upd.Params)
 		case req := <-conn.requests:
@@ -1222,6 +1278,22 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				if conn.gone() && watch.out() { // it left during the outage: restarted after it
+					flushText()
+					return errNotResumed
+				}
+				if inFlight > 0 && interrupting {
+					continue // the other prompts of the turn being canceled
+				}
+				if interrupting {
+					interrupting = false
+					goOn()
+					continue
+				}
+				if inFlight == 0 && networkText(res.err.Error()) && watch.turnFailed() {
+					platform.Devf("agy", "the turn ended on the connection: %v", res.err)
+					continue // told to go on once the connection is back
+				}
 				failure := res.err
 				if limited, ok := agyRateLimit(res.err.Error()); ok {
 					failure = &RateLimitError{Cause: failure, Reset: limited}
@@ -1235,6 +1307,21 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				tokens.CacheWrite = pr.Usage.CachedWriteTokens
 				tokens.Reasoning = pr.Usage.ThoughtTokens
 				recordUsage(cfg, spentTokens{tokens: tokens})
+			}
+			if interrupting && pr.StopReason == "cancelled" {
+				if inFlight == 0 {
+					interrupting = false
+					goOn()
+				}
+				continue
+			}
+			ended := interrupting && late // by itself, just before it was canceled
+			interrupting = false
+			if ended {
+				sign()
+			}
+			if inFlight == 0 && watch.out() && watch.turnFailed() {
+				continue // it gave up during the outage: not a real end
 			}
 			flushText()
 			if pr.StopReason == "cancelled" {

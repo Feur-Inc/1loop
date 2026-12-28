@@ -54,6 +54,23 @@ func TestServerLineSaysWhatIsAwaited(t *testing.T) {
 		t.Errorf("after the last result: %q", label)
 	}
 
+	// An outage counts up, until the connection is back.
+	server.emit(chat, run, "activity", agent.Activity{State: "offline", Since: time.Now().Add(-time.Minute)})
+	if label, mark := line(); !strings.HasPrefix(label, "Connection lost, waiting for the internet: 1 min 0") || mark != "wait" {
+		t.Errorf("offline: %q (%s)", label, mark)
+	}
+	server.emit(chat, run, "message_end", nil) // what is saved meanwhile does not stop it
+	server.emit(chat, run, "history", []agent.Message{})
+	first, _ := line()
+	time.Sleep(1200 * time.Millisecond)
+	if later, _ := line(); later == first {
+		t.Errorf("offline: still %q a second later", later)
+	}
+	server.emit(chat, run, "activity", agent.Activity{State: "reconnect"})
+	if label, mark := line(); label != "Connection back, resuming the task…" || mark != "wait" {
+		t.Errorf("back: %q (%s)", label, mark)
+	}
+
 	until := time.Now().Add(time.Hour + 30*time.Second)
 	server.emit(chat, run, "wait_note", agent.ChatItem{Kind: "note", Text: "Rate limit reached on opus. Waiting 1 h 1 min before continuing.", Until: until.UnixMilli()})
 	server.emit(chat, run, "activity", agent.Activity{State: "limit", Detail: "opus", Until: until})

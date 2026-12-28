@@ -1016,6 +1016,8 @@ func activityOf(activity agent.Activity) (state, label string) {
 		return "thinking", "Tidying up my thoughts"
 	case "limit":
 		return "waiting", "Waiting for usage to come back"
+	case "offline":
+		return "waiting", "Offline: I go on when the internet is back"
 	case "call":
 		return toolActivity(activity.Tool, activity.Detail)
 	}

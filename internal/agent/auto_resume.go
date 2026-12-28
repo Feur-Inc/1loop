@@ -120,7 +120,7 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 		input := append([]Message(nil), latest...)
 		cfg.SetClaudeSession(session)
 		historyMu.Unlock()
-		err := backend.runOnce(ctx, cfg, input, inbox, forward)
+		err := backend.runThroughOutages(ctx, cfg, input, inbox, forward)
 		historyMu.Lock()
 		current := append([]Message(nil), latest...)
 		cfg.SetClaudeSession(session)

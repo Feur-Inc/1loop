@@ -1659,8 +1659,8 @@ func (currentTurn *turn) show(activityValue agent.Activity) {
 		// running (Claude Code's background commands and monitors).
 		currentTurn.countWait(label, "wait", 0)
 		return
-	case "limit":
-		// A usage limit: the time left, counted down to the second.
+	case "limit", "offline":
+		// A usage limit's time left, an outage's time so far, to the second.
 		currentTurn.countDown(activityValue)
 		return
 	}
@@ -1668,8 +1668,11 @@ func (currentTurn *turn) show(activityValue agent.Activity) {
 	if activityValue.State == "call" {
 		currentTurn.mark = agent.CallMark(activityValue.Tool)
 	}
-	if activityValue.State == "question" {
+	switch activityValue.State {
+	case "question":
 		currentTurn.mark = "approval" // the ring's waiting-for-you glyph
+	case "reconnect":
+		currentTurn.mark = "wait"
 	}
 	currentTurn.view().applyActivity(currentTurn)
 }

@@ -3,8 +3,8 @@
 package agent
 
 // What the line under a working chat says, the same on the desktop, the
-// headless server and the phone: each state in words, and the usage limit
-// waits counted down to the second.
+// headless server and the phone: each state in words, the usage limit
+// waits counted down to the second and the outages counted up.
 
 import (
 	"fmt"
@@ -42,6 +42,17 @@ func ActivityLabel(activity Activity, now time.Time) string {
 			return "Waiting for the background task “" + FirstLine(activity.Detail) + "”"
 		}
 		return "Waiting for the background task"
+	case "offline":
+		label := "Connection lost, waiting for the internet"
+		if activity.Detail != "" {
+			label = "Connection lost, waiting for " + activity.Detail
+		}
+		if !activity.Since.IsZero() {
+			label += ": " + Countdown(now.Sub(activity.Since))
+		}
+		return label
+	case "reconnect":
+		return "Connection back, resuming the task"
 	case "limit":
 		label := "Waiting for usage to come back"
 		if activity.Detail != "" {

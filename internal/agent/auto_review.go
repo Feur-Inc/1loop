@@ -29,6 +29,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,6 +116,15 @@ func (backend *App) autoReviewer(cfg Config, chat func() []Message) func(context
 		emit("notice", "Reviewing the action…")
 		started := time.Now()
 		allow, reason, err := backend.autoReview(ctx, cfg, chat(), title, preview)
+		for errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && outagesOf(ctx).down() {
+			// The review's time ran out during an outage: it is made once
+			// the outage is over, rather than refuse the action. Any other
+			// error is an answer: asking again would not change it.
+			if waited, waitErr := waitOutage(ctx, outageTarget(cfg), errConnectionCut); !waited || waitErr != nil {
+				break
+			}
+			allow, reason, err = backend.autoReview(ctx, cfg, chat(), title, preview)
+		}
 		if err != nil {
 			platform.Devf("approval", "auto-review failed: %v", err)
 			return false, "The automatic review failed (" + err.Error() + ")."
@@ -155,6 +165,7 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 	}
 	// What the reviewer has not seen of the chat yet; all of it after a
 	// compaction, or when its own history grew too long.
+	known, seen, first := session.messages, session.seen, session.first
 	excerpt, fresh := session.update(chat)
 	if fresh {
 		session.messages = []Message{{Role: "system", Content: autoReviewInstructions()}}
@@ -180,7 +191,8 @@ func (backend *App) autoReview(ctx context.Context, cfg Config, chat []Message, 
 			session.ownModel = false
 			continue
 		}
-		if err != nil {
+		if err != nil { // the reviewer read nothing: the next review tells it all of this again
+			session.messages, session.seen, session.first = known, seen, first
 			return false, "", err
 		}
 		session.ownModel = session.ownModel || review.Model == AutoReviewModel

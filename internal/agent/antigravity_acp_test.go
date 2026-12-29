@@ -28,14 +28,14 @@ func fakeAgyACP(t *testing.T) (logPath string) {
 	bin := t.TempDir()
 	logPath = filepath.Join(bin, "acp.log")
 	script := `#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 
 log_path = ` + `"` + logPath + `"` + `
 def log(entry):
     with open(log_path, "a") as f:
         f.write(json.dumps(entry) + "\n")
 
-log({"argv": sys.argv[1:]})
+log({"argv": sys.argv[1:], "project_env": os.environ.get("TEST1LOOP")})
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")

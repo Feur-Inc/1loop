@@ -1585,9 +1585,7 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		ui.goalUpdated(currentTurn.chat)
 	case "usage":
 		currentTurn.usage = uiEventValue.data.(int)
-		if currentTurn.cfg.Provider == "claudecode" { // its own count comes when the turn ends
-			currentTurn.chat.ContextUsage = currentTurn.chat.ContextUsage.At(currentTurn.usage)
-		}
+		currentTurn.chat.ContextUsage = currentTurn.chat.ContextUsage.Counted(currentTurn.cfg, currentTurn.usage)
 		ui.remote.metaChanged(currentTurn.chat)
 		if currentTurn.chat == ui.current {
 			ui.setContextUsage(uiEventValue.data.(int), agent.ModelContextWindow(currentTurn.cfg))

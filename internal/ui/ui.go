@@ -444,6 +444,7 @@ type tapRow struct {
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
 	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
 	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
+	compact   bool          // a styleChip that lines up with the small text around it (contextListRow)
 	truncate  bool          // fills its column: truncates instead of forcing it wider
 	tips      *tipLayer     // optional: shows the whole text while hovered, when it is cut short
 	clipped   bool          // the text was cut short at the last layout
@@ -673,6 +674,9 @@ func (renderer *tapRowRenderer) metrics() (padX, padY, iconSize, gap float32) {
 	case styleNav:
 		return 10, 7, 18, 10
 	case styleChip:
+		if renderer.row.compact {
+			return 0, 1, 12, 2
+		}
 		return 7, 4, 16, 7
 	case styleIcon:
 		icon, pad := float32(18), float32(7)

@@ -666,16 +666,8 @@ func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 	for _, sub := range ui.subchatsOf(chat) {
 		remoteMetaValue.Subchats = append(remoteMetaValue.Subchats, ui.subchatInfo(sub))
 	}
-	for _, h := range chat.History {
-		remoteMetaValue.Used = max(remoteMetaValue.Used, h.Usage)
-	}
-	if chat.Config.Provider == "claudecode" && chat.ContextUsage != nil {
-		remoteMetaValue.Used = chat.ContextUsage.Used // Claude Code keeps its own history
-	}
+	remoteMetaValue.Used = ui.contextUsedBy(chat)
 	if run := chat.run; run != nil {
-		if run.turn.usage > 0 {
-			remoteMetaValue.Used = run.turn.usage
-		}
 		remoteMetaValue.Label, remoteMetaValue.Mark = run.turn.label, run.turn.mark
 		if run.approvalID != "" {
 			remoteMetaValue.Approval = &remoteapi.Approval{Chat: chat.ID, ID: run.approvalID, Title: run.approvalTitle, Preview: run.approvalPreview, Review: run.approvalReview}

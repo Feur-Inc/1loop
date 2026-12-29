@@ -309,7 +309,7 @@ func (server *headlessServer) chatContext(w http.ResponseWriter, r *http.Request
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	cfg := chat.Config
+	cfg := server.resolveModelLocked(chat.Config)
 	history := slices.Clone(chat.History)
 	cached := chat.ContextUsage
 	classic := server.classic

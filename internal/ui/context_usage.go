@@ -3,7 +3,8 @@ package ui
 // A chat's context window by category, under its task list (#106), as
 // Claude Code's /context shows it: the used share as a bar and a
 // percentage, a row per category with its tokens and share of the window,
-// the deferred tools apart, and the MCP tools in a list that opens.
+// the deferred tools apart, and the MCP tools and the harness's own in lists
+// that open.
 
 import (
 	"fmt"
@@ -28,10 +29,10 @@ func (ui *desktopUI) contextUsage(chat *conversation) *agent.ContextUsage {
 
 // contextUsageState is what the user opened, kept across redraws.
 type contextUsageState struct {
-	closed          bool // the rows put away under the header
-	toolsOpen       bool
-	tools           []agent.ContextTool // the MCP tools' list, when it comes apart from the usage
-	claudeToolsOpen bool                // Claude Code's own tools, closed until asked (#808)
+	closed           bool // the rows put away under the header
+	toolsOpen        bool
+	tools            []agent.ContextTool // the MCP tools' list, when it comes apart from the usage
+	harnessToolsOpen bool                // the harness's own tools, closed until asked (#808)
 }
 
 // contextColors are the categories' colors; the others are greys.
@@ -138,8 +139,8 @@ func contextUsageView(usage *agent.ContextUsage, state *contextUsageState, tools
 	if len(deferred.Objects) > 0 {
 		box.Add(padded(6, 0, 0, 0, deferred))
 	}
-	for _, part := range append(mcpToolsView(usage, state, tools, changed), claudeToolsView(usage, state, changed)...) {
-		box.Add(part)
+	if lists := append(mcpToolsView(usage, state, tools, changed), harnessToolsView(usage, state, changed)...); len(lists) > 0 {
+		box.Add(container.New(layout.NewCustomPaddedVBoxLayout(1), lists...))
 	}
 	return box
 }
@@ -155,19 +156,13 @@ func mcpToolsView(usage *agent.ContextUsage, state *contextUsageState, tools fun
 	if count == 0 {
 		return nil
 	}
-	var out []fyne.CanvasObject
-	chevron := iconChevronRight
-	if state.toolsOpen {
-		chevron = iconChevron
-	}
-	toggle := newRow(fmt.Sprintf("MCP tools · %d", count), chevron, styleChip, func() {
+	out := []fyne.CanvasObject{contextListRow("MCP tools", count, state.toolsOpen, func() {
 		state.toolsOpen = !state.toolsOpen
 		if state.toolsOpen && list == nil && tools != nil {
 			tools()
 		}
 		changed()
-	})
-	out = append(out, padded(4, 0, 0, 0, container.NewHBox(toggle)))
+	})}
 	if state.toolsOpen {
 		if list == nil {
 			out = append(out, textLine("Loading…", 12, colMuted))
@@ -180,39 +175,54 @@ func mcpToolsView(usage *agent.ContextUsage, state *contextUsageState, tools fun
 			}
 			names.Add(container.NewBorder(nil, nil, name, textLine(core.CompactCount(tool.Tokens), 11.5, colMuted)))
 		}
-		// The footer does not scroll with the tasks: a long list scrolls on
-		// its own instead of pushing the panel's top out.
-		scroll := container.NewVScroll(clearOfBar(names))
-		scroll.SetMinSize(fyne.NewSize(0, min(names.MinSize().Height, 180)))
-		out = append(out, scroll)
+		out = append(out, contextListScroll(names))
 	}
 	return out
 }
 
-// claudeToolsView is a small row naming Claude Code's own tools, the ones
-// its "System tools" count: closed by default, opened to see why a chat's
-// tools take what they take, which differs by system and setup (#808).
-func claudeToolsView(usage *agent.ContextUsage, state *contextUsageState, changed func()) []fyne.CanvasObject {
-	if len(usage.ClaudeTools) == 0 {
+// harnessToolsView is a small row naming the harness's own tools (Claude
+// Code's, Antigravity's), the ones its "System tools" count: closed by
+// default, opened to see why a chat's tools take what they take, which
+// differs by system and setup (#808).
+func harnessToolsView(usage *agent.ContextUsage, state *contextUsageState, changed func()) []fyne.CanvasObject {
+	title, tools := "Claude Code tools", usage.ClaudeTools
+	if len(tools) == 0 {
+		title, tools = "Antigravity tools", usage.AgyTools
+	}
+	if len(tools) == 0 {
 		return nil
 	}
-	chevron := iconChevronRight
-	if state.claudeToolsOpen {
-		chevron = iconChevron
-	}
-	toggle := newRow(fmt.Sprintf("Claude Code tools · %d", len(usage.ClaudeTools)), chevron, styleChip, func() {
-		state.claudeToolsOpen = !state.claudeToolsOpen
+	out := []fyne.CanvasObject{contextListRow(title, len(tools), state.harnessToolsOpen, func() {
+		state.harnessToolsOpen = !state.harnessToolsOpen
 		changed()
-	})
-	out := []fyne.CanvasObject{padded(2, 0, 0, 0, container.NewHBox(toggle))}
-	if state.claudeToolsOpen {
+	})}
+	if state.harnessToolsOpen {
 		names := container.New(layout.NewCustomPaddedVBoxLayout(3))
-		for _, name := range usage.ClaudeTools {
+		for _, name := range tools {
 			names.Add(textLine(name, 11.5, colMuted))
 		}
-		scroll := container.NewVScroll(clearOfBar(names))
-		scroll.SetMinSize(fyne.NewSize(0, min(names.MinSize().Height, 180)))
-		out = append(out, scroll)
+		out = append(out, contextListScroll(names))
 	}
 	return out
+}
+
+// contextListRow is the row that opens and closes a list of tools: small, its
+// chevron under the categories' colors and its text under their names.
+func contextListRow(title string, count int, open bool, toggle func()) fyne.CanvasObject {
+	chevron := iconChevronRight
+	if open {
+		chevron = iconChevron
+	}
+	row := newRow(fmt.Sprintf("%s · %d", title, count), chevron, styleChip, toggle)
+	row.compact, row.size = true, 12
+	return container.NewHBox(row)
+}
+
+// contextListScroll is an open list. The footer does not scroll with the
+// tasks: a long list scrolls on its own instead of pushing the panel's top
+// out.
+func contextListScroll(names *fyne.Container) fyne.CanvasObject {
+	scroll := container.NewVScroll(clearOfBar(names))
+	scroll.SetMinSize(fyne.NewSize(0, min(names.MinSize().Height, 180)))
+	return scroll
 }

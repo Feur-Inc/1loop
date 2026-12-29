@@ -65,10 +65,11 @@ func TestMarkdownTableMeasureAndRelease(t *testing.T) {
 func TestChatContextUsageSkipsAntigravity(t *testing.T) {
 	cfg := agent.Config{Provider: "antigravity", Model: "gemini-4-neon", Workspace: t.TempDir()}
 	history := []agent.Message{{Role: "user", Content: "hello"}}
-	if got := agent.ChatContextUsage(cfg, history, nil, false); got != nil {
-		t.Fatalf("ChatContextUsage(antigravity, nil) = %+v, want nil", got)
+	// Not counted yet: the messages alone, without 1loop's own tools.
+	if got := agent.ChatContextUsage(cfg, history, nil, false); got == nil || got.Used != agent.HistoryEstimate(history) || got.Provider != "antigravity" {
+		t.Fatalf("ChatContextUsage(antigravity, nil) = %+v", got)
 	}
-	want := &agent.ContextUsage{Used: 42000, Window: 1000000}
+	want := &agent.ContextUsage{Used: 42000, Window: 1000000, Provider: "antigravity"}
 	if got := agent.ChatContextUsage(cfg, history, want, false); got != want {
 		t.Fatalf("ChatContextUsage(antigravity, cached) = %+v, want %+v", got, want)
 	}

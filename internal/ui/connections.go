@@ -126,6 +126,7 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 		ui.model.relayout()
 	}
 	ui.updateHeader()
+	ui.refreshContextUsage() // another window, and another harness's count
 	if savedConfigs(ui) != before {
 		ui.save()
 	}

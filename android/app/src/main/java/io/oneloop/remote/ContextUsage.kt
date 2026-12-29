@@ -43,16 +43,16 @@ data class ContextCategory(val id: String, val name: String, val tokens: Int, va
 
 data class ContextTool(val name: String, val server: String, val tokens: Int, val loaded: Boolean)
 
-/** claudeTools: Claude Code's own tools in the session, by name (#808). */
+/** claudeTools, agyTools: Claude Code's own tools in the session (#808), or Antigravity's, by name. */
 data class ContextUsage(
     val used: Int, val window: Int, val categories: List<ContextCategory>, val mcpTools: List<ContextTool>, val mcpToolCount: Int,
-    val claudeTools: List<String> = emptyList(),
+    val claudeTools: List<String> = emptyList(), val agyTools: List<String> = emptyList(),
 ) {
     companion object {
         fun from(o: JSONObject): ContextUsage {
             val categories = o.optJSONArray("categories")
             val tools = o.optJSONArray("mcpTools")
-            val claude = o.optJSONArray("claudeTools")
+            fun names(key: String) = o.optJSONArray(key).let { list -> (0 until (list?.length() ?: 0)).map { list!!.optString(it) } }
             return ContextUsage(
                 o.optInt("used"), o.optInt("window"),
                 (0 until (categories?.length() ?: 0)).map { i ->
@@ -62,7 +62,7 @@ data class ContextUsage(
                     tools!!.getJSONObject(i).let { ContextTool(it.optString("name"), it.optString("server"), it.optInt("tokens"), it.optBoolean("loaded")) }
                 },
                 o.optInt("mcpToolCount"),
-                (0 until (claude?.length() ?: 0)).map { claude!!.optString(it) },
+                names("claudeTools"), names("agyTools"),
             )
         }
     }
@@ -85,7 +85,7 @@ fun ContextBreakdown(app: RemoteApp, chat: String, usage: ContextUsage) {
     val scope = rememberCoroutineScope()
     var closed by rememberSaveable { mutableStateOf(false) }
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
-    var claudeToolsOpen by rememberSaveable { mutableStateOf(false) }
+    var harnessToolsOpen by rememberSaveable { mutableStateOf(false) }
     var tools by remember(chat) { mutableStateOf<List<ContextTool>?>(null) }
     val window = maxOf(1, usage.window)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -143,14 +143,16 @@ fun ContextBreakdown(app: RemoteApp, chat: String, usage: ContextUsage) {
                 }
             }
         }
-        // Claude Code's own tools, the ones "System tools" counts: a small
+        // The harness's own tools, the ones "System tools" counts: a small
         // row, closed by default, to see why that share differs (#808).
-        if (usage.claudeTools.isNotEmpty()) {
-            Row(Modifier.padding(top = 2.dp).clip(RoundedCornerShape(6.dp)).clickable { claudeToolsOpen = !claudeToolsOpen }, verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (claudeToolsOpen) Icons.chevron else Icons.chevronRight, null, tint = Palette.muted, modifier = Modifier.size(14.dp))
-                Text("Claude Code tools · ${usage.claudeTools.size}", style = Type.caption.copy(color = Palette.text), modifier = Modifier.padding(start = 4.dp))
+        val harnessTools = usage.claudeTools.ifEmpty { usage.agyTools }
+        if (harnessTools.isNotEmpty()) {
+            val title = if (usage.claudeTools.isNotEmpty()) "Claude Code tools" else "Antigravity tools"
+            Row(Modifier.padding(top = 2.dp).clip(RoundedCornerShape(6.dp)).clickable { harnessToolsOpen = !harnessToolsOpen }, verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (harnessToolsOpen) Icons.chevron else Icons.chevronRight, null, tint = Palette.muted, modifier = Modifier.size(14.dp))
+                Text("$title · ${harnessTools.size}", style = Type.caption.copy(color = Palette.text), modifier = Modifier.padding(start = 4.dp))
             }
-            if (claudeToolsOpen) usage.claudeTools.forEach { Text(it, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (harnessToolsOpen) harnessTools.forEach { Text(it, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
 }

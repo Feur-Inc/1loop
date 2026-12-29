@@ -32,8 +32,11 @@ func (remote *remoteDesktop) checkServerUpdate() {
 	}()
 }
 
-func (remote *remoteDesktop) updateServer() {
-	remote.status.SetText("The server is downloading its update…")
+func (remote *remoteDesktop) updateServer() { remote.updateServerTelling(remote.status.SetText) }
+
+// updateServerTelling updates the server; tell shows how it goes.
+func (remote *remoteDesktop) updateServerTelling(tell func(string)) {
+	tell("The server is downloading its update…")
 	go func() {
 		ctx, cancel := context.WithTimeout(remote.ctx, 30*time.Minute)
 		defer cancel()
@@ -41,11 +44,11 @@ func (remote *remoteDesktop) updateServer() {
 		err := remote.client.json(ctx, "POST", "/api/update", map[string]any{}, &reply)
 		fyne.Do(func() {
 			if err != nil {
-				remote.status.SetText("Server update: " + err.Error())
+				tell("Server update: " + err.Error())
 				return
 			}
 			remote.update = nil
-			remote.status.SetText("The server restarts with " + reply.Version + "; 1loop reconnects by itself.")
+			tell("The server restarts with " + reply.Version + "; 1loop reconnects by itself.")
 		})
 	}()
 }

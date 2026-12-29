@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"1loop/internal/core"
 )
@@ -38,13 +39,23 @@ func installDir(exe string) string {
 	return dir
 }
 
+var installing sync.Mutex // one Install at a time: two would replace the same files
+
 // Install downloads this platform's file and puts it in place of the
 // running binaries. Each replaced file is kept beside it as name.old.
 // Archives (.tar.gz, .zip) replace the files they contain; a single binary
 // replaces the running one. It returns the binary to restart: the new
-// version, at the running one's path.
-func Install(ctx context.Context, manifest Manifest, kind string) (string, error) {
-	if Packaged != "" {
+// version, at the running one's path (or in volume).
+func Install(ctx context.Context, manifest Manifest, kind string) (binary string, err error) {
+	if !installing.TryLock() {
+		return "", fmt.Errorf("An update is already being installed")
+	}
+	defer func() {
+		if err != nil { // else until the restart: another one would remove the new version
+			installing.Unlock()
+		}
+	}()
+	if Packaged != "" && volume() == "" {
 		return "", fmt.Errorf("%s", packagedProblem())
 	}
 	file, ok := manifest.Files[Platform(kind)]
@@ -56,6 +67,23 @@ func Install(ctx context.Context, manifest Manifest, kind string) (string, error
 		return "", err
 	}
 	dir := installDir(exe)
+	stale := []string{".1loop-update-*"} // left by an update cut off before its end
+	target := exe
+	if volume() != "" {
+		dir, target = volume(), filepath.Join(volume(), volumeName+manifest.Version)
+		stale = append(stale, volumeName+"*") // the versions before the running one
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+	}
+	for _, pattern := range stale {
+		left, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, path := range left {
+			if strings.TrimSuffix(filepath.Base(path), volumeManifest) != filepath.Base(exe) {
+				os.RemoveAll(path)
+			}
+		}
+	}
 	probe, err := os.CreateTemp(dir, ".1loop-update-*")
 	if err != nil {
 		return "", fmt.Errorf("Cannot write in %s: update 1loop from the release page instead", dir)
@@ -80,17 +108,20 @@ func Install(ctx context.Context, manifest Manifest, kind string) (string, error
 	default:
 		// CreateTemp made the file 0600: the binary must be executable.
 		if err = os.Chmod(download, 0755); err == nil {
-			err = os.Rename(download, filepath.Join(staging, filepath.Base(exe)))
+			err = os.Rename(download, filepath.Join(staging, filepath.Base(target)))
+		}
+		if err == nil && volume() != "" { // what Installed checks it against
+			err = os.WriteFile(filepath.Join(staging, filepath.Base(target)+volumeManifest), manifest.published, 0600)
 		}
 		// A single binary replaces the running one where it is, even the
 		// software\ copy of the former Windows archive (installDir): its
 		// restart is this path.
-		dir = filepath.Dir(exe)
+		dir = filepath.Dir(target)
 	}
 	if err != nil {
 		return "", fmt.Errorf("Cannot unpack the update: %w", err)
 	}
-	return exe, replace(staging, dir)
+	return target, replace(staging, dir)
 }
 
 // replace moves every staged file over its installed copy, keeping the

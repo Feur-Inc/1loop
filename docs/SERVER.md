@@ -117,10 +117,13 @@ with Docker Compose. A bind-mounted projects folder must be writable by uid
 
 Tags: `latest` and the version (`0.3.3`) for a stable release, `alpha` and
 the version (`0.4.0-alpha.3`) for the alphas of `dev`, `beta` and the
-version for the betas of `main`. The server does not update itself
-in a container: pull the new image and recreate the container, and the
-volumes keep everything. To build it yourself: `docker build -t 1loop-server .`
-from the repository root.
+version for the betas of `main`. To update, pull the new image and recreate
+the container: the volumes keep everything. *Update server* in a client works
+too, on x86-64: the new server is kept in `/data/update` and started instead of
+the image's while it is newer, if it is the one the release signed (delete that
+folder to go back). The browser
+client, Chromium and Claude Code stay the image's. To build it yourself:
+`docker build -t 1loop-server .` from the repository root.
 
 The slim image, without Chromium or Claude Code, is a much smaller download
 for a server that needs neither Browser Use nor Claude Code connections: tags

@@ -66,6 +66,8 @@ type Manifest struct {
 	Notes       string          `json:"notes"`
 	Page        string          `json:"page"` // where to download by hand
 	Files       map[string]File `json:"files"`
+
+	published []byte // as Verify read it, signature included (volume.go keeps it)
 }
 
 // signed is the manifest as published: the exact bytes that were signed,
@@ -208,6 +210,7 @@ func Verify(data []byte, keyPEM string) (Manifest, error) {
 		manifest.AndroidCode != 0 && manifest.AndroidCode != AndroidCode(manifest.Version) {
 		return Manifest{}, fmt.Errorf("Invalid update version")
 	}
+	manifest.published = data
 	return manifest, nil
 }
 
@@ -232,7 +235,11 @@ func Check(ctx context.Context, kind string) (Status, Manifest) {
 	}
 	status.Latest, status.Notes, status.Page = manifest.Version, manifest.Notes, manifest.Page
 	status.Available = Newer(manifest.Version, Version)
-	if _, ok := manifest.Files[Platform(kind)]; !ok {
+	if !status.Available {
+		return status, manifest // up to date: how this build updates does not matter
+	}
+	_, ok := manifest.Files[Platform(kind)]
+	if !ok && Packaged == "" {
 		status.Problem = "No download for " + Platform(kind) + " in this release: download it from the release page."
 		return status, manifest
 	}
@@ -240,11 +247,11 @@ func Check(ctx context.Context, kind string) (Status, Manifest) {
 		status.Problem = "This is a development build: it does not update itself."
 		return status, manifest
 	}
-	if Packaged != "" {
+	if Packaged != "" && (volume() == "" || !ok) {
 		status.Problem = packagedProblem()
 		return status, manifest
 	}
-	status.CanUpdate = status.Available
+	status.CanUpdate = true
 	return status, manifest
 }
 
@@ -272,7 +279,7 @@ func Download(ctx context.Context, file File, destination string) error {
 	closeErr := out.Close()
 	switch {
 	case copyErr != nil:
-		err = copyErr
+		err = fmt.Errorf("Download failed: %w", copyErr)
 	case closeErr != nil:
 		err = closeErr
 	case written != file.Size:

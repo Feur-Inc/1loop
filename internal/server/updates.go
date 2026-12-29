@@ -10,11 +10,9 @@ package server
 import (
 	"context"
 	"net/http"
-	"os"
 	"time"
 
 	"1loop/internal/core"
-	"1loop/internal/platform"
 	"1loop/internal/update"
 )
 
@@ -57,11 +55,12 @@ func (server *headlessServer) installUpdate(w http.ResponseWriter, r *http.Reque
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
-	go func() {
-		time.Sleep(500 * time.Millisecond) // the answer leaves first
-		server.close()                     // chats saved, runs and tasks stopped
-		err := platform.RestartProcess(exe)
-		os.Stderr.WriteString("1loop server: restart after update failed: " + err.Error() + "\n")
-		os.Exit(1)
-	}()
+	time.AfterFunc(500*time.Millisecond, func() { // the answer leaves first
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		if server.ctx.Err() == nil { // not being stopped meanwhile
+			server.restartInto = exe // Main starts it
+			server.shutdown()
+		}
+	})
 }

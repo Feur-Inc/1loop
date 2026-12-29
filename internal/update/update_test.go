@@ -207,3 +207,106 @@ func TestPackagedBuildsDoNotReplaceThemselves(t *testing.T) {
 		t.Fatalf("Install from a package: got %v", err)
 	}
 }
+
+// One installation at a time, and what one cut off midway left is removed.
+func TestInstallAloneAndClean(t *testing.T) {
+	exe, err := running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(installDir(exe), ".1loop-update-123")
+	if err := os.WriteFile(left, []byte("half a download"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var second error
+	manifest := Manifest{Files: map[string]File{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, second = Install(context.Background(), manifest, "server")
+		w.Header().Set("Content-Length", "10")
+		w.Write([]byte("cut")) // the line breaks here
+	}))
+	defer server.Close()
+	manifest.Files[Platform("server")] = File{URL: server.URL + "/1loop-server", Size: 10}
+	if _, err := Install(context.Background(), manifest, "server"); err == nil || !strings.Contains(err.Error(), "Download failed") {
+		t.Errorf("a download cut short: got %v", err)
+	}
+	if second == nil || !strings.Contains(second.Error(), "already being installed") {
+		t.Errorf("a second installation meanwhile: got %v", second)
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the earlier download is still there: %v", err)
+	}
+}
+
+// In Docker, the new server goes to the data volume, alone with the running
+// one, and is started over the image's only while it is newer and as signed.
+func TestInstallInTheVolume(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "update")
+	t.Setenv("ONELOOP_UPDATE_DIR", dir)
+	defer func(version string) { Version, Packaged = version, "" }(Version)
+	Version, Packaged = "0.4.0", "Docker"
+	content := []byte("the new server")
+	sum := sha256.Sum256(content)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(content) }))
+	defer server.Close()
+	key, public := testKey(t)
+	if installed(public) != "" {
+		t.Error("a version is installed before any update")
+	}
+	for _, version := range []string{"0.5.0", "0.6.0"} {
+		manifest, err := Verify(sign(t, key, Manifest{Version: version, Code: Code(version), Files: map[string]File{
+			Platform("server"): {URL: server.URL + "/server", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}}}), public)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary, err := Install(context.Background(), manifest, "server")
+		if want := filepath.Join(dir, "1loop-server-"+version); err != nil || binary != want || installed(public) != want {
+			t.Fatalf("%s installed as %q, starts %q: %v", version, binary, installed(public), err)
+		}
+		if installing.TryLock() {
+			t.Error("another installation may start before the restart")
+		}
+		installing.Unlock() // the restart
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 2 { // the server and its manifest
+		t.Errorf("the versions before stay: %v", files)
+	}
+	Version = "0.6.0" // a newer image
+	if installed(public) != "" {
+		t.Error("the volume's version is started over an image as new")
+	}
+
+	Version = "0.4.0"
+	last := filepath.Join(dir, "1loop-server-0.6.0")
+	if Installed() != "" {
+		t.Error("a server signed by another key than the release's is started")
+	}
+	for _, suffix := range []string{"", volumeManifest} { // the same server, called newer than it is
+		data, _ := os.ReadFile(last + suffix)
+		os.WriteFile(filepath.Join(dir, "1loop-server-0.9.0"+suffix), data, 0755)
+	}
+	if got := installed(public); got != last {
+		t.Errorf("starts %q, not the version signed", got)
+	}
+	os.WriteFile(last, []byte("another binary"), 0755) // the same size
+	if got := installed(public); got != "" {
+		t.Errorf("%q is started though it is not the one signed", got)
+	}
+}
+
+// A server started from the volume does not look for another one there: one
+// that says it is older than its file's name would start itself forever.
+func TestStartedFromTheVolume(t *testing.T) {
+	exe, err := running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONELOOP_UPDATE_DIR", t.TempDir())
+	if inVolume() {
+		t.Error("a server of the image is taken for one of the volume")
+	}
+	t.Setenv("ONELOOP_UPDATE_DIR", filepath.Dir(exe))
+	if !inVolume() {
+		t.Error("a server started from the volume looks for another one there")
+	}
+}

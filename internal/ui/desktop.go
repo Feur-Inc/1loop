@@ -178,7 +178,8 @@ type desktopUI struct {
 	modelsLoading    bool
 	pendingGoal      *agent.GoalState // a /goal on the start screen, for the chat it makes
 
-	updateRow *tapRow // the sidebar's "Update available" row
+	updateRow  *tapRow // the sidebar's "Update available" row
+	updatePage func()  // draws the window's Updates page again, nil until it is opened
 
 	// Composer
 	editor          *promptEditor // the message box as a tall editor (prompt_editor.go)

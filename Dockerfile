@@ -80,6 +80,9 @@ ENV CLAUDE_CONFIG_DIR=/data/claude DISABLE_AUTOUPDATER=1 ONELOOP_BROWSER=none
 # "docker exec <container> 1loop-server pair <id> <code>" finds the running
 # server's admin socket in /data without -data-dir.
 ENV ONELOOP_DATA_DIR=/data
+# An update asked from a client is kept in /data, and started over this
+# image's server while it is newer (internal/update/volume.go).
+ENV ONELOOP_UPDATE_DIR=/data/update
 USER oneloop
 WORKDIR /projects
 VOLUME ["/data", "/projects"]

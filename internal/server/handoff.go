@@ -7,6 +7,7 @@ package server
 // sends the user's choice.
 
 import (
+	"cmp"
 	"sort"
 
 	"1loop/internal/agent"
@@ -54,8 +55,8 @@ func (server *headlessServer) handoffPlanLocked(chat *serverChat, cfg agent.Conf
 		prior.Computer, prior.Packages, prior.ProjectTools = cfg.Computer, cfg.Packages, cfg.ProjectTools
 		prior.Grants, prior.ClassicCompaction = cfg.Grants, cfg.ClassicCompaction
 		previous = &prior
-	} else if ran := chat.Config.RanWith; ran != nil && ran.Model != "" {
-		from = ran.Model
+	} else if ran := chat.Config.RanWith; ran != nil {
+		from = cmp.Or(ran.Model, ran.HarnessModel, from)
 	}
 	items := append([]agent.ChatItem(nil), chat.Items...)
 	plan := agent.PlanHandoff(previous, cfg, history, items, from, server.modelNameLocked(cfg))

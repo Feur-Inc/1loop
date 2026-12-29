@@ -59,7 +59,7 @@ func RanChoice(ran *RunIdentity, current string, choices map[string]ModelChoice)
 	labels := slices.Sorted(maps.Keys(choices))
 	for _, model := range wanted {
 		for _, choice := range choices {
-			if model != "" && choice.ID == model && choice.Connection.ID == ran.ConnectionID {
+			if model != "" && choice.ID == model && choice.Connection.ID == ran.ConnectionID && !choice.IsDefaultPreset() { // a preset is not a model
 				return choice, true
 			}
 		}
@@ -136,6 +136,7 @@ type HandoffSummarizer struct {
 	ID      string `json:"id"` // "previous" or "next"
 	Name    string `json:"name"`
 	Account string `json:"account,omitempty"` // the connection's name, for the dialog only
+	Model   string `json:"model,omitempty"`   // in a plan sent to a client: Name, which then holds the account too (ForClient)
 	Left    string `json:"left,omitempty"`    // what is left of the account's usage
 	Cached  bool   `json:"cached"`
 	Window  int    `json:"window"`
@@ -361,9 +362,9 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 	previousEntry := HandoffSummarizer{ID: "previous", Name: plan.From, Account: plan.FromAccount}
 	switch {
 	case previous == nil:
-		previousEntry.Problem = from + " is not available any more."
+		previousEntry.Problem = plan.From + " is not available any more." // an error row keeps it, which models read: no account
 	case CLIHarness(previous.Provider) && HarnessSession(*previous) == "":
-		previousEntry.Problem = from + " has no session for this conversation."
+		previousEntry.Problem = plan.From + " has no session for this conversation."
 	default:
 		previousEntry.Window = ModelContextWindow(*previous)
 		previousEntry.Cached = previous.Cache != nil && cacheStale(*previous, time.Now()) == ""
@@ -686,6 +687,34 @@ func (plan *HandoffPlan) RecommendAvailable() {
 	}
 	if plan.AsIsProblem == "" {
 		plan.Recommended, plan.Reason = HandoffChoice{Mode: "as_is"}, plan.AsIsNote
+		return
+	}
+	plan.Reason = "" // nothing works now: the dialog recommends nothing
+}
+
+// ForClient is the plan as a server sends it. A client from before Account
+// lists the summarizers by Name alone, and loses all but one of those with
+// the same: each gets a name of its own there.
+func (plan HandoffPlan) ForClient() HandoffPlan {
+	plan.Summarizers = slices.Clone(plan.Summarizers)
+	taken := map[string]bool{}
+	for i := range plan.Summarizers {
+		entry := &plan.Summarizers[i]
+		name := ModelOnAccount(entry.Name, entry.Account)
+		entry.Model, entry.Name = entry.Name, name
+		for n := 2; taken[entry.Name]; n++ { // two accounts of the same name
+			entry.Name = fmt.Sprintf("%s (%d)", name, n)
+		}
+		taken[entry.Name] = true
+	}
+	return plan
+}
+
+// FromServer undoes ForClient, on a client that knows Account.
+func (plan *HandoffPlan) FromServer() {
+	for i := range plan.Summarizers {
+		entry := &plan.Summarizers[i]
+		entry.Name, entry.Model = cmp.Or(entry.Model, entry.Name), ""
 	}
 }
 

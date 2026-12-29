@@ -99,6 +99,9 @@ func TestSendAsksForHandoff(t *testing.T) {
 	if code != 409 || reply.Handoff == nil || reply.Handoff.Recommended.Mode != "as_is" {
 		t.Fatalf("a model change first asks how to hand off: %d %s", code, data)
 	}
+	if first := reply.Handoff.Summarizers[0]; first.Model == "" {
+		t.Errorf("sent without ForClient: %+v", first)
+	}
 	if len(server.chats[0].History) != 2 {
 		t.Fatal("nothing is sent before the answer")
 	}
@@ -125,5 +128,10 @@ func TestHandoffPlanNamesAccounts(t *testing.T) {
 	plan, _ := server.handoffPlanLocked(chat, cfg, []agent.Message{{Role: "user", Content: "hi"}})
 	if plan.From != "Opus · Claude Code" || plan.To != plan.From || plan.FromAccount != "Perso" || plan.ToAccount != "Work" {
 		t.Fatalf("from %q (%q) to %q (%q)", plan.From, plan.FromAccount, plan.To, plan.ToAccount)
+	}
+	// The account it ran on was removed since: its model still has a name.
+	cfg.RanWith = &agent.RunIdentity{Provider: "claudecode", ConnectionID: "gone", HarnessModel: "opus"}
+	if plan, _ := server.handoffPlanLocked(&serverChat{ID: "c2", Config: cfg}, cfg, []agent.Message{{Role: "user", Content: "hi"}}); plan.From != "opus" {
+		t.Errorf("a removed account's model is named %q", plan.From)
 	}
 }

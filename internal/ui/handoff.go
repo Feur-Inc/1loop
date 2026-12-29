@@ -7,6 +7,7 @@ package ui
 // handoff.go). The remote desktop shows the same dialog for its server.
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -57,15 +58,15 @@ func (ui *desktopUI) previousName(chat *conversation) string {
 		return choice.Display()
 	}
 	if ran := chat.Config.RanWith; ran != nil {
-		if ran.Model != "" {
+		if model := cmp.Or(ran.Model, ran.HarnessModel); model != "" {
 			// Its account is gone: name the model as the picker does, if
 			// another account still lists it.
 			for _, choice := range ui.choices {
-				if strings.EqualFold(choice.ID, ran.Model) {
+				if strings.EqualFold(choice.ID, model) {
 					return choice.Display()
 				}
 			}
-			return ran.Model
+			return model
 		}
 		return ran.Provider
 	}
@@ -228,7 +229,7 @@ func showHandoffDialog(window fyne.Window, plan agent.HandoffPlan, done func(age
 	}
 	option := func(mode, title, detail string, pick func()) *questionOption {
 		heading := said(title, widget.MediumImportance)
-		if plan.Recommended.Mode == mode {
+		if plan.Recommended.Mode == mode && plan.Reason != "" { // without a reason, nothing works now
 			heading = container.NewBorder(nil, nil, nil, container.NewCenter(tag("Recommended", colAmber, withAlpha(colAmber, 0.14))), heading)
 			if mode == "as_is" {
 				detail = plan.Reason // it says what the note does

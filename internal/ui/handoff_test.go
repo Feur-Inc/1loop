@@ -100,6 +100,9 @@ func TestHandoffDialogPreviousAway(t *testing.T) {
 			texts = append(texts, text.Text)
 		}
 	}
+	if slices.Contains(texts, "Recommended") { // the plan gives no reason: nothing works
+		t.Error("a choice is marked as recommended without a reason")
+	}
 	if !slices.Contains(texts, "Not available now") || slices.Contains(texts, "Has the conversation") {
 		t.Errorf("shown: %q", texts)
 	}

@@ -36,7 +36,7 @@ fun HandoffDialog(ask: RemoteApp.HandoffAsk) {
     val plan = ask.plan
     val summarizers = remember(plan) {
         plan.optJSONArray("summarizers").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) } }
-            .map { Summarizer(it.optString("id"), it.optString("name"), it.optString("account"), it.optString("left"), it.optBoolean("cached"), it.optInt("window"), it.optString("note"), it.optString("problem")) }
+            .map { Summarizer(it.optString("id"), it.optString("model").ifEmpty { it.optString("name") }, it.optString("account"), it.optString("left"), it.optBoolean("cached"), it.optInt("window"), it.optString("note"), it.optString("problem")) }
     }
     val levels = remember(plan) {
         plan.optJSONArray("levels").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) } }
@@ -73,7 +73,7 @@ fun HandoffDialog(ask: RemoteApp.HandoffAsk) {
                 Side("Until now", from, plan.optString("fromLeft"), if (gone) "Not available now" else "Has the conversation")
                 Side("From now on", to, plan.optString("toLeft"), if (plan.optBoolean("resumes")) "Has read the start of it" else "Has not read it yet")
                 Text((if (sameModel) "Same model, another account. " else "") + "Choose what $who gets of this conversation.", style = Type.small)
-                val best = recommended.optString("mode")
+                val best = if (plan.optString("reason").isEmpty()) "" else recommended.optString("mode") // without a reason, nothing works now
                 ChoiceCard(mode == "as_is", multi = false, onClick = { mode = "as_is" }) {
                     Heading("Everything", best == "as_is")
                     Text(plan.optString(if (best == "as_is") "reason" else "asIsNote"), style = Type.small)

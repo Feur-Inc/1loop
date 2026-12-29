@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -340,5 +341,65 @@ func TestRanChoiceOfAnImportedChat(t *testing.T) {
 		if choice, ok := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso", HarnessModel: ran}, "haiku", choices); !ok || choice.ID != want {
 			t.Errorf("%s: %q, want %q", ran, choice.ID, want)
 		}
+	}
+}
+
+// A preset stands for a model: a chat did not run with it.
+func TestRanChoiceIsNeverAPreset(t *testing.T) {
+	account := Connection{ID: "perso", Provider: "claudecode", DefaultModels: map[string]string{"medium": "opus"}}
+	choices := map[string]ModelChoice{"Default": {Connection: account, ID: "default"}, "Opus": {Connection: account, ID: "opus"}}
+	for _, ran := range []string{"", "default"} {
+		if choice, ok := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso", HarnessModel: ran}, "default", choices); !ok || choice.ID != "opus" {
+			t.Errorf("ran %q: %q, want opus", ran, choice.ID)
+		}
+	}
+}
+
+// The error of a handoff ends in a row of the chat, which models read.
+func TestHandoffErrorNamesNoAccount(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	previous := Connection{ID: "perso", Name: "Perso", Provider: "claudecode"}.Config("")
+	next := Connection{ID: "work", Name: "Work", Provider: "claudecode"}.Config("")
+	previous.Model, next.Model = "opus", "opus"
+	history := longHistory(30, 10000)
+	for _, left := range []*Config{&previous, nil} { // without its session, and gone
+		plan := PlanHandoff(left, next, history, nil, "Opus", "Opus")
+		_, err := (&App{}).ApplyHandoff(context.Background(), left, next, history, HandoffChoice{Mode: "summary", Summarizer: "previous", Level: LevelEverything}, plan, func(string, any) {})
+		if err == nil || strings.Contains(err.Error(), "Perso") || !strings.HasPrefix(err.Error(), "Opus ") {
+			t.Errorf("the error: %v", err)
+		}
+	}
+}
+
+// With no one to write the summary of a chat too long to send, nothing is
+// recommended.
+func TestHandoffRecommendsNothingUnavailable(t *testing.T) {
+	plan := HandoffPlan{AsIsProblem: "Too long.", Reason: "Perso writes the summary.",
+		Summarizers: []HandoffSummarizer{{ID: "previous", Problem: "At its limit."}, {ID: "next", Problem: "At its limit."}},
+		Levels:      []HandoffLevel{{ID: LevelEverything}}, Recommended: HandoffChoice{Mode: "summary", Summarizer: "previous", Level: LevelEverything}}
+	if plan.RecommendAvailable(); plan.Reason != "" {
+		t.Errorf("still says %q", plan.Reason)
+	}
+}
+
+// A client from before Account tells the summarizers apart by Name alone.
+func TestHandoffPlanForAnyClient(t *testing.T) {
+	plan := HandoffPlan{Summarizers: []HandoffSummarizer{{ID: "previous", Name: "Opus · Claude Code", Account: "Perso"}, {ID: "next", Name: "Opus · Claude Code", Account: "Work"},
+		{ID: "a", Name: "Opus · Claude Code", Account: "Work"}, {ID: "b", Name: "GPT"}}}
+	sent := plan.ForClient()
+	names := map[string]bool{}
+	for _, entry := range sent.Summarizers {
+		names[entry.Name] = true
+	}
+	if len(names) != len(plan.Summarizers) || !names["Opus · Work"] || !names["Opus · Work (2)"] {
+		t.Errorf("an older client lists %v", names)
+	}
+	sent.FromServer()
+	if !slices.Equal(sent.Summarizers, plan.Summarizers) {
+		t.Errorf("read back as %+v", sent.Summarizers)
+	}
+	old := HandoffPlan{Summarizers: []HandoffSummarizer{{ID: "next", Name: "Opus"}}} // an older server's
+	if old.FromServer(); old.Summarizers[0].Name != "Opus" {
+		t.Errorf("an older server's name became %q", old.Summarizers[0].Name)
 	}
 }

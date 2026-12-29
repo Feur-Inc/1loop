@@ -501,10 +501,11 @@ func claudeTurnNote(cfg Config, prompt Message) string {
 }
 
 // harnessBaseInstructions are the 1loop rules shared by CLI harnesses
-// (Claude Code and Antigravity): workspace AGENTS.md, scratch, citations,
-// calculations, TODOs, goals, wrap-up, subchat context and model identity.
+// (Claude Code and Antigravity): workspace AGENTS.md, the names of the
+// project's environment variables, scratch, citations, calculations,
+// TODOs, goals, wrap-up, subchat context and model identity.
 func harnessBaseInstructions(cfg Config) string {
-	return mobileInstructions(cfg) + workspaceInstructions(cfg) + scratchInstructions(cfg) + citationInstructions + calculationInstructions + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + subchatParentInstructions(cfg) + modelNote(cfg)
+	return mobileInstructions(cfg) + workspaceInstructions(cfg) + projectEnvInstructions(cfg) + scratchInstructions(cfg) + citationInstructions + calculationInstructions + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + subchatParentInstructions(cfg) + modelNote(cfg)
 }
 
 // claudeCodeGuidance settles where Claude Code's own instructions and 1loop's

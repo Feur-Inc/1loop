@@ -676,10 +676,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			},
 		}}
 
-		// Derive processCtx from Background so a cleanly completed turn can
-		// park the subprocess for the chat's next prompt.
+		// The turn's end does not stop the process, so it can be parked for
+		// the chat's next prompt; it keeps the project's variables (ctx).
 		var processCtx context.Context
-		processCtx, stopProcess = context.WithCancel(context.Background())
+		processCtx, stopProcess = context.WithCancel(context.WithoutCancel(ctx))
 
 		args, err := agyIsolatedArgs(profile)
 		if err != nil {

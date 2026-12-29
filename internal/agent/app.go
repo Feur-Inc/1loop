@@ -82,7 +82,8 @@ type Config struct {
 	MachineID      string         `json:"machine,omitempty"` // the SSH machine the workspace is on, "" for this computer
 	Machine        Machine        `json:"-"`                 // that machine, for a run (machine.go)
 	// Env is the project's environment variables (#408), for the commands
-	// the run starts. Never saved with the chat nor sent to the model.
+	// the run starts. Never saved with the chat; the model is told their
+	// names, never their values (projectEnvInstructions).
 	Env     map[string]string `json:"-"`
 	Session string            `json:"session,omitempty"` // Claude Code connection: the chat's session there (see ClaudeSession)
 	// ClaudeHome is the Claude Code connection's CLAUDE_CONFIG_DIR, "" for

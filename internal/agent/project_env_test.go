@@ -12,14 +12,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"1loop/internal/platform"
 )
 
 // A project's environment variables (#408) reach the shell tool and its
-// background tasks, and are neither saved with the chat nor written in
-// the model's instructions.
-func TestProjectEnvReachesShellNotModel(t *testing.T) {
+// background tasks, and are not saved with the chat; their values are not
+// in the model's instructions.
+func TestProjectEnvReachesShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bash commands")
 	}
@@ -52,32 +50,56 @@ func TestProjectEnvReachesShellNotModel(t *testing.T) {
 	if strings.Contains(string(saved), "s3cr") || strings.Contains(string(saved), "ONELOOP_TEST_TOKEN") {
 		t.Fatalf("the variables are saved with the chat: %s", saved)
 	}
-	if prompt := systemInstructions(cfg); strings.Contains(prompt, "s3cr") || strings.Contains(prompt, "ONELOOP_TEST_TOKEN") {
-		t.Fatal("the variables are in the model's instructions")
+	if strings.Contains(systemInstructions(cfg), "s3cr") {
+		t.Fatal("a variable's value is in the model's instructions")
 	}
 }
 
-// Antigravity CLI runs receive the project's environment variables (#408)
-// through agyProcess, just like Claude Code and the built-in shell tool.
-func TestProjectEnvReachesAntigravityProcess(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script stub")
+// Every harness's model is told the names of the project's variables, once
+// and without their values; a project without any adds nothing.
+func TestProjectEnvNamesReachModel(t *testing.T) {
+	cfg := Config{Workspace: t.TempDir(), Env: map[string]string{"B_TOKEN": "s3cret=1\nline", "A_URL": "hidden-url", "bad name": "x"}}
+	bare := cfg
+	bare.Env = nil
+	for name, build := range map[string]func(Config) string{
+		"compatible":  systemInstructions,
+		"claudecode":  harnessBaseInstructions,
+		"antigravity": func(cfg Config) string { return agySystemAppend(cfg, agyProfile(cfg)) },
+	} {
+		prompt := build(cfg)
+		if strings.Count(prompt, "available to your commands: A_URL, B_TOKEN. They may hold sensitive data") != 1 {
+			t.Errorf("%s: the variables' names are not in the instructions once", name)
+		}
+		for _, hidden := range []string{"s3cret", "hidden-url", "bad name"} {
+			if strings.Contains(prompt, hidden) {
+				t.Errorf("%s: %q is in the instructions", name, hidden)
+			}
+		}
+		if strings.Contains(build(bare), "Project environment variables") {
+			t.Errorf("%s: a project without variables mentions them", name)
+		}
 	}
-	bin := t.TempDir()
-	stub := filepath.Join(bin, "agy")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"), 0o755); err != nil {
+}
+
+// An Antigravity turn's process has the project's variables (#408), as its
+// model is told, and the messages sent to it do not hold their values.
+func TestProjectEnvReachesAntigravityTurn(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("ONELOOP_PROJECT_LAUNCHER", "")
+	t.Setenv("ONELOOP_FLATPAK", "")
+	logPath := fakeAgyACP(t)
+	cfg := Config{Provider: "antigravity", Workspace: t.TempDir(), ApprovalMode: "yolo", Env: map[string]string{"TEST1LOOP": "s3cret"}}
+	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
+	if err := (&App{}).runAntigravity(context.Background(), cfg, []Message{{Role: "user", Content: "list"}}, inbox, func(string, any) {}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("ONELOOP_FLATPAK", "")
-
-	ctx := platform.WithProjectEnv(context.Background(), map[string]string{"TEST1LOOP": "hello-env"})
-	cmd, err := agyACPCommand(ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("agyACPCommand: %v", err)
+	raw, _ := os.ReadFile(logPath)
+	log := string(raw)
+	if !strings.Contains(log, `"project_env": "s3cret"`) {
+		t.Error("the turn's process does not have the project's variable")
 	}
-	if !slices.Contains(cmd.Env, "TEST1LOOP=hello-env") {
-		t.Fatalf("agyACPCommand env missing TEST1LOOP=hello-env")
+	if !strings.Contains(log, "available to your commands: TEST1LOOP.") || strings.Count(log, "s3cret") != 1 {
+		t.Errorf("the model must be told the variable's name only:\n%s", log)
 	}
 }
 

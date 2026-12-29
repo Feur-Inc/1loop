@@ -254,7 +254,7 @@ func systemInstructions(cfg Config) string {
 		prompt = strings.Replace(prompt, "Shell commands and file edits require user approval; never bypass a refusal.", auto, 1)
 	}
 	prompt += userPreferenceInstructions(cfg)
-	prompt += mobileInstructions(cfg) + workspaceInstructions(cfg)
+	prompt += mobileInstructions(cfg) + workspaceInstructions(cfg) + projectEnvInstructions(cfg)
 	shell := platform.ShellDescription()
 	if cfg.Machine != nil {
 		shell = "bash (else sh) on " + cfg.Machine.Label()
@@ -264,6 +264,18 @@ func systemInstructions(cfg Config) string {
 		workspace = "a folder 1loop made for this chat (the project root of your tools)"
 	}
 	return prompt + scratchInstructions(cfg) + "\nWorkspace: " + workspace + "\nShell: " + shell + "." + citationInstructions + calculationInstructions + skillInstructions(cfg) + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + contextInstructions(cfg) + subchatParentInstructions(cfg) + toolSearchInstructions(cfg)
+}
+
+// projectEnvInstructions names the project's environment variables, never
+// their values, so the model knows from the first message what its commands
+// can use. In the instructions rather than in a message: nothing shows in
+// the chat, and a compaction neither loses nor repeats it.
+func projectEnvInstructions(cfg Config) string {
+	names := platform.EnvNames(cfg.Env)
+	if len(names) == 0 {
+		return ""
+	}
+	return "\n\nProject environment variables, set by the user and already available to your commands: " + strings.Join(names, ", ") + ". They may hold sensitive data: use them without reading their values, unless the user asks."
 }
 
 type approvalContextKey struct{}

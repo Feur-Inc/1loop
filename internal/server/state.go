@@ -131,7 +131,7 @@ type headlessServer struct {
 	closing                    bool
 	ctx                        context.Context
 	shutdown                   context.CancelFunc
-	restartInto                string // the updated binary to start once stopped (updates.go)
+	restartInto                string // the updated binary to start once stopped, under mu (updates.go)
 	backend                    *agent.App
 	engine                     *browser.Engine
 	lenders                    *browserLenders // the paired clients lending their browser (lent_browser.go)

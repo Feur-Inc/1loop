@@ -66,6 +66,8 @@ type Manifest struct {
 	Notes       string          `json:"notes"`
 	Page        string          `json:"page"` // where to download by hand
 	Files       map[string]File `json:"files"`
+
+	published []byte // as Verify read it, signature included (volume.go keeps it)
 }
 
 // signed is the manifest as published: the exact bytes that were signed,
@@ -208,6 +210,7 @@ func Verify(data []byte, keyPEM string) (Manifest, error) {
 		manifest.AndroidCode != 0 && manifest.AndroidCode != AndroidCode(manifest.Version) {
 		return Manifest{}, fmt.Errorf("Invalid update version")
 	}
+	manifest.published = data
 	return manifest, nil
 }
 

@@ -28,7 +28,6 @@ type updateState struct {
 	checking  bool
 	notified  string // the version already announced
 	installer bool   // an installation is running
-	render    func() // draws the Updates page again, nil until it is opened
 }
 
 // checkRelease reads the release page's manifest. Tests replace it
@@ -68,6 +67,7 @@ func (ui *desktopUI) checkUpdates() {
 		return
 	}
 	ui.updates.checking = true
+	ui.showUpdates()
 	go func() {
 		ctx, cancel := context.WithTimeout(ui.ctx, 30*time.Second)
 		defer cancel()
@@ -92,19 +92,19 @@ func (ui *desktopUI) checkUpdates() {
 				})
 				prompt = ui.modal("1loop "+status.Latest+" is available", note("Review the release notes, then install when ready. Chats are kept."), 520, nil, later, view)
 			}
-			ui.showUpdateRow()
-			if ui.updates.render != nil {
-				ui.updates.render()
-			}
+			ui.showUpdates()
 		})
 	}()
 }
 
-// showUpdateRow shows the sidebar's "Update available" row when there is
-// one, in every window.
-func (ui *desktopUI) showUpdateRow() {
+// showUpdates draws, in every window, the sidebar's "Update available" row
+// when there is one, and the Updates page.
+func (ui *desktopUI) showUpdates() {
 	for _, view := range ui.allWindows() {
 		view.drawUpdateRow()
+		if view.updatePage != nil {
+			view.updatePage()
+		}
 	}
 }
 
@@ -139,7 +139,7 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 			text += " Downloading and checking " + state.Latest + "…"
 		case ui.updates.checking:
 			text += " Checking the release page…"
-		case ui.updates.checked.IsZero():
+		case ui.updates.checked.IsZero() && state.Problem == "":
 			text += " Not checked yet."
 		case state.Available:
 			text += fmt.Sprintf(" Version %s is available.", state.Latest)
@@ -162,17 +162,22 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 		} else {
 			install.Hide()
 		}
-		if ui.updates.installer {
-			check.Disable()
-		} else {
-			check.Enable()
+		for _, button := range []*tapRow{check, install} { // one at a time, whichever window asked
+			if ui.updates.installer || ui.updates.checking {
+				button.Disable()
+			} else {
+				button.Enable()
+			}
 		}
 	}
-	ui.updates.render = render
-	check.onTap = func() { ui.checkUpdates(); render() }
+	ui.windowOf().updatePage = render
+	check.onTap = ui.checkUpdates
 	install.onTap = func() {
+		if ui.updates.installer || ui.updates.checking {
+			return
+		}
 		ui.updates.installer, ui.updates.status.Problem = true, ""
-		render()
+		ui.showUpdates()
 		manifest := ui.updates.manifest
 		go func() {
 			ctx, cancel := context.WithTimeout(ui.ctx, 30*time.Minute)
@@ -182,7 +187,7 @@ func (ui *desktopUI) updateSettings() fyne.CanvasObject {
 				if err != nil {
 					ui.updates.installer = false
 					ui.updates.status.Problem = err.Error()
-					ui.updates.render()
+					ui.showUpdates()
 					return
 				}
 				ui.restartInto(exe) // the new version starts in place of this one

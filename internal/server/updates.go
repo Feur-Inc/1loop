@@ -56,6 +56,8 @@ func (server *headlessServer) installUpdate(w http.ResponseWriter, r *http.Reque
 		flusher.Flush()
 	}
 	time.AfterFunc(500*time.Millisecond, func() { // the answer leaves first
+		server.mu.Lock()
+		defer server.mu.Unlock()
 		if server.ctx.Err() == nil { // not being stopped meanwhile
 			server.restartInto = exe // Main starts it
 			server.shutdown()

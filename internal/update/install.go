@@ -79,7 +79,7 @@ func Install(ctx context.Context, manifest Manifest, kind string) (binary string
 	for _, pattern := range stale {
 		left, _ := filepath.Glob(filepath.Join(dir, pattern))
 		for _, path := range left {
-			if filepath.Base(path) != filepath.Base(exe) {
+			if strings.TrimSuffix(filepath.Base(path), volumeManifest) != filepath.Base(exe) {
 				os.RemoveAll(path)
 			}
 		}
@@ -109,6 +109,9 @@ func Install(ctx context.Context, manifest Manifest, kind string) (binary string
 		// CreateTemp made the file 0600: the binary must be executable.
 		if err = os.Chmod(download, 0755); err == nil {
 			err = os.Rename(download, filepath.Join(staging, filepath.Base(target)))
+		}
+		if err == nil && volume() != "" { // what Installed checks it against
+			err = os.WriteFile(filepath.Join(staging, filepath.Base(target)+volumeManifest), manifest.published, 0600)
 		}
 		// A single binary replaces the running one where it is, even the
 		// software\ copy of the former Windows archive (installDir): its

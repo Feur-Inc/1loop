@@ -268,8 +268,11 @@ func Main() {
 	if err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
-	if server.restartInto != "" {
-		log.Fatal("Restart after the update failed: ", platform.RestartProcess(server.restartInto))
+	server.mu.Lock()
+	updated := server.restartInto
+	server.mu.Unlock()
+	if updated != "" {
+		log.Fatal("Restart after the update failed: ", platform.RestartProcess(updated))
 	}
 }
 

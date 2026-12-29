@@ -85,30 +85,31 @@ func agyContextUsage(ctx context.Context, cfg Config, session string, used int, 
 // agyToolList is a turn's MCP tools, listed apart from the turn: with the
 // GitHub connector, that may ask GitHub, which can take half a minute.
 type agyToolList struct {
-	tools []ContextTool
+	local []ContextTool // those 1loop knows without asking a server
+	tools []ContextTool // all, once done
 	done  chan struct{}
 }
 
-func listAgyTools(list func() []ContextTool) *agyToolList {
-	listing := &agyToolList{done: make(chan struct{})}
+func listAgyTools(cfg Config) *agyToolList {
+	local := cfg
+	local.localTools = true
+	listing := &agyToolList{local: agyMCPTools(local), done: make(chan struct{})}
 	go func() {
 		defer close(listing.done)
-		listing.tools = list()
+		listing.tools = agyMCPTools(cfg)
 	}()
 	return listing
 }
 
-// take is the list, none while it is still being made after that long.
-func (listing *agyToolList) take(ctx context.Context, patience time.Duration) []ContextTool {
-	timer := time.NewTimer(patience)
-	defer timer.Stop()
+// take is the list, or its local part while a server does not answer: the
+// turn waits for neither.
+func (listing *agyToolList) take() []ContextTool {
 	select {
 	case <-listing.done:
 		return listing.tools
-	case <-timer.C:
-	case <-ctx.Done():
+	case <-time.After(50 * time.Millisecond):
+		return listing.local
 	}
-	return nil
 }
 
 // agyMCPTools are the tools of 1loop's MCP server, the only one an

@@ -6,6 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -173,21 +176,37 @@ func TestAntigravityContextUnreadable(t *testing.T) {
 }
 
 // The tools are listed apart from the turn: a GitHub that does not answer
-// holds neither the turn nor its Stop.
+// holds neither the turn nor its Stop, and hides none of 1loop's own tools.
 func TestAntigravityToolsListedApart(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
 	answer := make(chan struct{})
-	listing := listAgyTools(func() []ContextTool { <-answer; return []ContextTool{{Name: "a"}} })
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-answer
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer github.Close()
+	address, _ := url.Parse(github.URL)
+	transport := http.DefaultTransport.(*http.Transport)
+	proxy := transport.Proxy
+	transport.Proxy = http.ProxyURL(address)
+	defer func() { transport.Proxy = proxy }()
+	os.MkdirAll(filepath.Join(home, "1loop"), 0o700)
+	os.WriteFile(filepath.Join(home, "1loop", "github-connector.json"), []byte(`{"clientId":"c","login":"u","token":"t","refreshToken":"r","expires":"2020-01-01T00:00:00Z","enabled":true}`), 0o600)
+
 	started := time.Now()
-	if tools := listing.take(context.Background(), 20*time.Millisecond); tools != nil || time.Since(started) > time.Second {
-		t.Errorf("%v after %v", tools, time.Since(started))
+	listing := listAgyTools(Config{Provider: "antigravity", Workspace: t.TempDir()})
+	select {
+	case <-listing.done:
+		t.Error("GitHub was not asked")
+	default:
 	}
-	stopped, stop := context.WithCancel(context.Background())
-	stop()
-	if tools := listing.take(stopped, time.Minute); tools != nil || time.Since(started) > 2*time.Second {
-		t.Errorf("stopped: %v after %v", tools, time.Since(started))
+	if tools := listing.take(); len(tools) == 0 || time.Since(started) > 5*time.Second {
+		t.Errorf("while GitHub does not answer: %d tools after %v", len(tools), time.Since(started))
 	}
 	close(answer)
-	if tools := listing.take(context.Background(), time.Minute); len(tools) != 1 {
-		t.Errorf("listed: %v", tools)
+	<-listing.done
+	if tools := listing.take(); len(tools) == 0 {
+		t.Error("no tools once GitHub answered")
 	}
 }

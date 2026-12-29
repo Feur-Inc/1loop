@@ -171,11 +171,13 @@ func availableToolGroups(cfg Config) []toolGroup {
 func builtinToolGroups(cfg Config) []toolGroup {
 	var groups []toolGroup
 	candidates := toolGroups()
-	if group := githubGroup(cfg); group != nil {
-		candidates = append(candidates, *group)
-	}
-	if group := gitForgeGroup(cfg); group != nil {
-		candidates = append(candidates, *group)
+	if !cfg.localTools { // these two may ask their server
+		if group := githubGroup(cfg); group != nil {
+			candidates = append(candidates, *group)
+		}
+		if group := gitForgeGroup(cfg); group != nil {
+			candidates = append(candidates, *group)
+		}
 	}
 	for _, group := range candidates {
 		if group.name == appToolGroup && CLIHarness(cfg.Provider) {

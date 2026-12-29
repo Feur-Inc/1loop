@@ -62,6 +62,7 @@ type Config struct {
 	Grants            *PermissionGrants                         `json:"-"`
 	Review            *ReviewSession                            `json:"-"` // the Auto mode reviewer's conversation for the chat
 	toolSet           []map[string]any                          // replaces the agent's tools (the reviewer's)
+	localTools        bool                                      // only the tools known without asking a server (listAgyTools)
 	Computer          PanelToolHandler                          `json:"-"`
 	Terminal          PanelToolHandler                          `json:"-"`
 	Browser           PanelToolHandler                          `json:"-"`

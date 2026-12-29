@@ -6,10 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func longHistory(rounds, size int) []Message {
@@ -193,5 +196,210 @@ func TestMergeSameModels(t *testing.T) {
 	}
 	if got := strings.Join(ids, " "); got != "model:home|GPT-6.1-Sol next model:other|o5" {
 		t.Fatalf("each model once, the available one kept: %s", got)
+	}
+}
+
+// Two accounts of one provider offer the same model: the dialog tells them
+// apart, and nothing a model reads names them.
+func TestHandoffNamesAccounts(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "Perso") || strings.Contains(string(body), "Work") {
+			t.Errorf("a model reads an account's name: %s", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Goal.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+	account := func(id, name string) Config {
+		cfg := Connection{ID: id, Name: name, Provider: "compatible", BaseURL: server.URL}.Config("")
+		cfg.Model = "m"
+		return cfg
+	}
+	previous, next := account("perso", "Perso"), account("work", "Work")
+	learnWindow("work", "m", 50000)
+	learnWindow("perso", "m", 50000)
+	history := longHistory(20, 3000)
+	plan := PlanHandoff(&previous, next, history, nil, "GPT", "GPT")
+	plan.AddSummarizer("model:third|m", "GPT", account("third", "Third"), "")
+	now := time.Now()
+	plan.ShowLeft(map[string]AccountLimits{
+		"perso": {Windows: []AccountLimitWindow{NewAccountLimitWindow("5h", 4, now.Add(time.Hour)), NewAccountLimitWindow("7d", 60, now.Add(time.Hour))}},
+		"work":  {Windows: []AccountLimitWindow{NewAccountLimitWindow("5h", 0, now.Add(-time.Hour)), NewAccountLimitWindow("7d", 90, now.Add(time.Hour))}},
+	})
+	plan.MergeSameModels()
+	if !plan.SameModel() || plan.FromAccount != "Perso" || plan.ToAccount != "Work" {
+		t.Fatalf("accounts: %+v", plan)
+	}
+	if plan.FromLeft != "5h 4 % left · 7d 60 % left" || plan.ToLeft != "7d 90 % left" {
+		t.Errorf("left: %q, %q", plan.FromLeft, plan.ToLeft)
+	}
+	if len(plan.Summarizers) != 2 || plan.Summarizers[0].Account != "Perso" || plan.Summarizers[1].Account != "Work" {
+		t.Errorf("both accounts can write the summary, a third one adds nothing: %+v", plan.Summarizers)
+	}
+	if !strings.HasPrefix(plan.AsIsNote, "Work reads") || strings.Contains(plan.Reason, "GPT") {
+		t.Errorf("texts that do not tell the accounts apart: %q, %q", plan.AsIsNote, plan.Reason)
+	}
+	result, err := (&App{}).ApplyHandoff(context.Background(), &previous, next, history, HandoffChoice{Mode: "summary", Summarizer: "next", Level: LevelMessages}, plan, func(string, any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Note
+	for _, message := range result.History {
+		text += message.Content
+	}
+	if strings.Contains(text, "Perso") || strings.Contains(text, "Work") {
+		t.Error("the conversation names an account")
+	}
+	if got := ModelOnAccount("Opus 5.6 · Claude Code", "Work"); got != "Opus 5.6 · Work" {
+		t.Errorf("name: %q", got)
+	}
+}
+
+// A CLI's model is not part of who the chat ran with, and is still the one
+// named and called for the summary.
+func TestRanChoice(t *testing.T) {
+	choices := map[string]ModelChoice{}
+	for _, account := range []string{"perso", "work"} {
+		for _, model := range []string{"fable", "opus", "sonnet"} {
+			choices[model+account] = ModelChoice{ID: model, Connection: Connection{ID: account, Provider: "claudecode"}}
+		}
+	}
+	cfg := Config{Provider: "claudecode", ConnectionID: "perso", Model: "sonnet"}
+	ran := RanAs(cfg)
+	cfg.RanWith = ran
+	if cfg.Model = "opus"; HandoffNeeded(cfg, []Message{{Role: "user", Content: "hi"}}) {
+		t.Error("a model change inside Claude Code needs no handoff")
+	}
+	for range 20 { // a map's order changes
+		if choice, ok := RanChoice(ran, "opus", choices); !ok || choice.ID != "sonnet" || choice.Connection.ID != "perso" {
+			t.Fatalf("ran with %+v", choice)
+		}
+		if choice, _ := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso"}, "opus", choices); choice.ID != "opus" {
+			t.Fatalf("an older chat ran with %+v", choice)
+		}
+		if choice, _ := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso"}, "gone", choices); choice.ID != "fable" {
+			t.Fatalf("neither known: %+v", choice)
+		}
+	}
+	if _, ok := RanChoice(&RunIdentity{Provider: "openai", ConnectionID: "perso", Model: "gone"}, "opus", choices); ok {
+		t.Error("a model that is gone is not replaced")
+	}
+}
+
+// The previous account at its limit, another one may write the summary in
+// its place: the reason speaks of that one, and with none left, of what is
+// recommended instead.
+func TestHandoffReasonFollowsTheChoice(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	account := func(id, name string) Config {
+		learnWindow(id, "m", 200000)
+		cfg := Connection{ID: id, Name: name, Provider: "compatible"}.Config("")
+		cfg.Model = "m"
+		return cfg
+	}
+	previous, next, third := account("perso", "Perso"), account("work", "Work"), account("third", "Third")
+	for _, both := range []bool{false, true} {
+		plan := PlanHandoff(&previous, next, longHistory(30, 10000), nil, "GPT", "GPT")
+		if !strings.HasPrefix(plan.Reason, "Perso writes") {
+			t.Fatalf("usually: %q", plan.Reason)
+		}
+		plan.Summarizers[0].Problem = "At its limit."
+		if both {
+			plan.Summarizers[1].Problem = "At its limit."
+		} else {
+			plan.AddSummarizer("model:third|m", "GPT", third, "")
+		}
+		plan.MergeSameModels()
+		plan.RecommendAvailable()
+		if plan.Problem(plan.Recommended) != "" || strings.Contains(plan.Reason, "Perso") {
+			t.Errorf("recommended %+v, because %q", plan.Recommended, plan.Reason)
+		}
+		if both != (plan.Recommended.Mode == "as_is") {
+			t.Errorf("both at their limit %v: recommended %+v", both, plan.Recommended)
+		}
+	}
+	// This error ends in a note of the chat, which models read.
+	huge := longHistory(80, 10000)
+	plan := PlanHandoff(&previous, next, huge, nil, "GPT", "GPT")
+	if _, err := (&App{}).ApplyHandoff(context.Background(), &previous, next, huge, HandoffChoice{Mode: "as_is"}, plan, func(string, any) {}); err == nil || strings.Contains(err.Error(), "Work") {
+		t.Errorf("too long: %v", err)
+	}
+}
+
+// An imported Claude Code chat knows its model by its full name.
+func TestRanChoiceOfAnImportedChat(t *testing.T) {
+	account := Connection{ID: "perso", Provider: "claudecode"}
+	choices := map[string]ModelChoice{
+		"Default": {Connection: account, ID: "default", Resolved: "claude-opus-5-5[1m]"},
+		"Opus":    {Connection: account, ID: "opus", Resolved: "claude-opus-5-5[1m]"},
+		"Sonnet":  {Connection: account, ID: "sonnet", Resolved: "claude-sonnet-5-5"},
+	}
+	for ran, want := range map[string]string{"claude-opus-5-5": "opus", "claude-opus-5-5-20260301": "opus", "claude-sonnet-5-5": "sonnet", "claude-opus-5": "haiku"} {
+		choices["Haiku"] = ModelChoice{Connection: account, ID: "haiku"}
+		if choice, ok := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso", HarnessModel: ran}, "haiku", choices); !ok || choice.ID != want {
+			t.Errorf("%s: %q, want %q", ran, choice.ID, want)
+		}
+	}
+}
+
+// A preset stands for a model: a chat did not run with it.
+func TestRanChoiceIsNeverAPreset(t *testing.T) {
+	account := Connection{ID: "perso", Provider: "claudecode", DefaultModels: map[string]string{"medium": "opus"}}
+	choices := map[string]ModelChoice{"Default": {Connection: account, ID: "default"}, "Opus": {Connection: account, ID: "opus"}}
+	for _, ran := range []string{"", "default"} {
+		if choice, ok := RanChoice(&RunIdentity{Provider: "claudecode", ConnectionID: "perso", HarnessModel: ran}, "default", choices); !ok || choice.ID != "opus" {
+			t.Errorf("ran %q: %q, want opus", ran, choice.ID)
+		}
+	}
+}
+
+// The error of a handoff ends in a row of the chat, which models read.
+func TestHandoffErrorNamesNoAccount(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	previous := Connection{ID: "perso", Name: "Perso", Provider: "claudecode"}.Config("")
+	next := Connection{ID: "work", Name: "Work", Provider: "claudecode"}.Config("")
+	previous.Model, next.Model = "opus", "opus"
+	history := longHistory(30, 10000)
+	for _, left := range []*Config{&previous, nil} { // without its session, and gone
+		plan := PlanHandoff(left, next, history, nil, "Opus", "Opus")
+		_, err := (&App{}).ApplyHandoff(context.Background(), left, next, history, HandoffChoice{Mode: "summary", Summarizer: "previous", Level: LevelEverything}, plan, func(string, any) {})
+		if err == nil || strings.Contains(err.Error(), "Perso") || !strings.HasPrefix(err.Error(), "Opus ") {
+			t.Errorf("the error: %v", err)
+		}
+	}
+}
+
+// With no one to write the summary of a chat too long to send, nothing is
+// recommended.
+func TestHandoffRecommendsNothingUnavailable(t *testing.T) {
+	plan := HandoffPlan{AsIsProblem: "Too long.", Reason: "Perso writes the summary.",
+		Summarizers: []HandoffSummarizer{{ID: "previous", Problem: "At its limit."}, {ID: "next", Problem: "At its limit."}},
+		Levels:      []HandoffLevel{{ID: LevelEverything}}, Recommended: HandoffChoice{Mode: "summary", Summarizer: "previous", Level: LevelEverything}}
+	if plan.RecommendAvailable(); plan.Reason != "" {
+		t.Errorf("still says %q", plan.Reason)
+	}
+}
+
+// A client from before Account tells the summarizers apart by Name alone.
+func TestHandoffPlanForAnyClient(t *testing.T) {
+	plan := HandoffPlan{Summarizers: []HandoffSummarizer{{ID: "previous", Name: "Opus · Claude Code", Account: "Perso"}, {ID: "next", Name: "Opus · Claude Code", Account: "Work"},
+		{ID: "a", Name: "Opus · Claude Code", Account: "Work"}, {ID: "b", Name: "GPT"}}}
+	sent := plan.ForClient()
+	names := map[string]bool{}
+	for _, entry := range sent.Summarizers {
+		names[entry.Name] = true
+	}
+	if len(names) != len(plan.Summarizers) || !names["Opus · Work"] || !names["Opus · Work (2)"] {
+		t.Errorf("an older client lists %v", names)
+	}
+	sent.FromServer()
+	if !slices.Equal(sent.Summarizers, plan.Summarizers) {
+		t.Errorf("read back as %+v", sent.Summarizers)
+	}
+	old := HandoffPlan{Summarizers: []HandoffSummarizer{{ID: "next", Name: "Opus"}}} // an older server's
+	if old.FromServer(); old.Summarizers[0].Name != "Opus" {
+		t.Errorf("an older server's name became %q", old.Summarizers[0].Name)
 	}
 }

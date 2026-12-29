@@ -97,6 +97,7 @@ func (client *remoteClient) requestTagged(ctx context.Context, method, path stri
 			problem.Error = response.Status
 		}
 		if problem.Handoff != nil {
+			problem.Handoff.FromServer()
 			return nil, handoffRequired{problem.Error, *problem.Handoff}
 		}
 		return nil, remoteError{response.StatusCode, problem.Error}

@@ -7,6 +7,7 @@ package server
 // sends the user's choice.
 
 import (
+	"cmp"
 	"sort"
 
 	"1loop/internal/agent"
@@ -19,23 +20,16 @@ type pendingHandoff struct {
 }
 
 // previousChoiceLocked is the model the chat last ran with, if still listed.
-func (server *headlessServer) previousChoiceLocked(chat *serverChat) (string, agent.ModelChoice, bool) {
-	ran := chat.Config.RanWith
-	if ran == nil {
-		return "", agent.ModelChoice{}, false
-	}
-	for label, choice := range server.choices {
-		if choice.Connection.ID == ran.ConnectionID && (ran.Model == "" || choice.ID == ran.Model) {
-			return label, choice, true
-		}
-	}
-	return "", agent.ModelChoice{}, false
+func (server *headlessServer) previousChoiceLocked(chat *serverChat) (agent.ModelChoice, bool) {
+	return agent.RanChoice(chat.Config.RanWith, chat.Config.Model, server.choices)
 }
 
-func (server *headlessServer) modelLabelLocked(cfg agent.Config) string {
-	for label, choice := range server.choices {
+// modelNameLocked is the model alone: the plan's names reach the models,
+// and a label holds the connection's name.
+func (server *headlessServer) modelNameLocked(cfg agent.Config) string {
+	for _, choice := range server.choices {
 		if choice.Connection.ID == cfg.ConnectionID && choice.ID == cfg.Model {
-			return label
+			return choice.Display()
 		}
 	}
 	if cfg.Model != "" {
@@ -49,8 +43,8 @@ func (server *headlessServer) modelLabelLocked(cfg agent.Config) string {
 func (server *headlessServer) handoffPlanLocked(chat *serverChat, cfg agent.Config, history []agent.Message) (agent.HandoffPlan, *agent.Config) {
 	var previous *agent.Config
 	from := "the previous model"
-	if label, choice, ok := server.previousChoiceLocked(chat); ok {
-		from = label
+	if choice, ok := server.previousChoiceLocked(chat); ok {
+		from = choice.Display()
 		prior := server.configFor(choice, chat.Config)
 		prior.Effort = choice.DefaultEffort
 		prior.APIKey = server.keys[prior.ConnectionID]
@@ -61,11 +55,11 @@ func (server *headlessServer) handoffPlanLocked(chat *serverChat, cfg agent.Conf
 		prior.Computer, prior.Packages, prior.ProjectTools = cfg.Computer, cfg.Packages, cfg.ProjectTools
 		prior.Grants, prior.ClassicCompaction = cfg.Grants, cfg.ClassicCompaction
 		previous = &prior
-	} else if ran := chat.Config.RanWith; ran != nil && ran.Model != "" {
-		from = ran.Model
+	} else if ran := chat.Config.RanWith; ran != nil {
+		from = cmp.Or(ran.Model, ran.HarnessModel, from)
 	}
 	items := append([]agent.ChatItem(nil), chat.Items...)
-	plan := agent.PlanHandoff(previous, cfg, history, items, from, server.modelLabelLocked(cfg))
+	plan := agent.PlanHandoff(previous, cfg, history, items, from, server.modelNameLocked(cfg))
 	labels := make([]string, 0, len(server.choices))
 	for label := range server.choices {
 		labels = append(labels, label)
@@ -82,7 +76,7 @@ func (server *headlessServer) handoffPlanLocked(chat *serverChat, cfg agent.Conf
 		}
 		candidate.ClearSessions()
 		candidate.APIKey = server.keys[candidate.ConnectionID]
-		plan.AddSummarizer("model:"+candidate.ConnectionID+"|"+candidate.Model, label, candidate, agent.HandoffAvailability("", server.limitsCache[candidate.ConnectionID], candidate.Model))
+		plan.AddSummarizer("model:"+candidate.ConnectionID+"|"+candidate.Model, choice.Display(), candidate, agent.HandoffAvailability("", server.limitsCache[candidate.ConnectionID], candidate.Model))
 	}
 	for i := range plan.Summarizers {
 		entry := &plan.Summarizers[i]
@@ -96,6 +90,7 @@ func (server *headlessServer) handoffPlanLocked(chat *serverChat, cfg agent.Conf
 			}
 		}
 	}
+	plan.ShowLeft(server.limitsCache)
 	plan.MergeSameModels()
 	plan.RecommendAvailable()
 	return plan, previous

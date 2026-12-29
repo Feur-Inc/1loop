@@ -696,7 +696,7 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		if cfg := server.runConfigLocked(chat, nil); agent.HandoffNeeded(cfg, chat.History) {
 			plan, previous := server.handoffPlanLocked(chat, cfg, chat.History)
 			if args.Handoff == nil || args.Handoff.Target != nil && *args.Handoff.Target != agent.IdentityOf(cfg) {
-				core.WriteJSON(w, 409, map[string]any{"error": "Choose how " + plan.To + " receives this conversation", "handoff": plan})
+				core.WriteJSON(w, 409, map[string]any{"error": "Choose how " + plan.To + " receives this conversation", "handoff": plan.ForClient()})
 				return
 			}
 			if problem := plan.Problem(*args.Handoff); problem != "" {

@@ -305,7 +305,7 @@ func (ui *desktopUI) addImportedChat(session agent.ImportSession, read agent.Imp
 	ran := agent.RunIdentity{Provider: session.Source, Model: read.Model}
 	if session.Source == "claudecode" {
 		cfg.Session, cfg.SessionMark = agent.ClaudeSessionFor(session.Home, session.ID), len(read.Items)
-		ran = agent.RunIdentity{Provider: "claudecode", ConnectionID: claudeConnection}
+		ran = agent.RunIdentity{Provider: "claudecode", ConnectionID: claudeConnection, HarnessModel: read.Model}
 		for _, conn := range ui.connectionsList {
 			if conn.ID == claudeConnection {
 				ran.AuthProfile = conn.AuthProfile

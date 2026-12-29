@@ -107,8 +107,7 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 	cfg.InheritSession(previous)   // the chat keeps its Claude Code session across model changes
 	cfg.RanWith = previous.RanWith // its next turn knows the model changed
 	if cfg.RanWith == nil && previous.Provider != "" && previous.Model != "" {
-		identity := agent.IdentityOf(previous)
-		cfg.RanWith = &identity
+		cfg.RanWith = agent.RanAs(previous)
 	}
 
 	ui.cfg = cfg

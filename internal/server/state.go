@@ -615,8 +615,7 @@ func (server *headlessServer) configFor(choice agent.ModelChoice, previous agent
 	cfg.InheritSession(previous)
 	cfg.RanWith = previous.RanWith // its next turn knows the model changed
 	if cfg.RanWith == nil && previous.Provider != "" && previous.Model != "" {
-		identity := agent.IdentityOf(previous)
-		cfg.RanWith = &identity
+		cfg.RanWith = agent.RanAs(previous)
 	}
 
 	if !agent.Contains(choice.Efforts, cfg.Effort) {
@@ -1022,9 +1021,8 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		identity := agent.IdentityOf(next)
 		chat.Config = agent.ResumeStoredConfig(next)
-		chat.Config.RanWith = &identity
+		chat.Config.RanWith = agent.RanAs(next)
 		server.changedLocked(chat, -1)
 		server.scheduleSaveLocked()
 		return nil
@@ -1096,10 +1094,9 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 			}
 		}
 		if err == nil {
-			identity := agent.IdentityOf(cfg)
 			server.mu.Lock()
 			if chat.run == run {
-				chat.Config.RanWith = &identity
+				chat.Config.RanWith = agent.RanAs(cfg)
 			}
 			server.mu.Unlock()
 			err = server.backend.Run(ctx, cfg, history, inboxValue, emit)

@@ -94,6 +94,7 @@ func (chat Chat) Portable() Chat {
 			identity = *cfg.RanWith
 		}
 		identity.AuthProfile = ""
+		identity.HarnessModel = "" // versions made before it existed must still match; Model says it
 		return agent.Config{Provider: cfg.Provider, Model: cfg.Model, Workspace: cfg.Workspace, RanWith: &identity}
 	}
 	cleanHistory := func(history []agent.Message) []agent.Message {

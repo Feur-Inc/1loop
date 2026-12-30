@@ -326,7 +326,7 @@ func awayForPhone(chat *conversation) *remoteapi.Away {
 	if chat.Away == nil {
 		return nil
 	}
-	return &remoteapi.Away{Device: chat.Away.Device, State: chat.Away.State}
+	return &remoteapi.Away{Device: chat.Away.Device, State: chat.Away.State, Folder: chat.Away.Folder, Chat: chat.Away.Chat}
 }
 
 // arrivedConfig is what a chat that comes works with here: the account of

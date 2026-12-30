@@ -75,6 +75,9 @@ type Chat struct {
 type Away struct {
 	Device string `json:"device"`
 	State  string `json:"state"` // leaving, away or arriving
+	// The project's folder there, and the chat's identity: to bring it back.
+	Folder string `json:"folder,omitempty"`
+	Chat   string `json:"chat,omitempty"`
 }
 
 type Item struct {

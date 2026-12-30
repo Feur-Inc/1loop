@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package io.oneloop.remote
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TransferTest {
+    private val desk = Server("Desk", "192.168.1.20", 47101, token = "t", fingerprint = "aa")
+
+    @Test
+    fun asksForAChatAProjectOrEveryAgentAtWork() {
+        val chat = TransferOffer("One", "/p/app", "chat-1").body(desk, keep = true, all = false)
+        assertEquals("push", chat.getString("direction"))
+        assertEquals("https://192.168.1.20:47101", chat.getJSONObject("peer").getString("url"))
+        assertEquals("chat-1", chat.getJSONArray("items").getJSONObject(0).getJSONArray("chats").getString(0))
+
+        val project = TransferOffer("app", "/srv/app", from = desk).body(desk, keep = false, all = true)
+        assertEquals("pull", project.getString("direction"))
+        assertTrue(project.getJSONArray("items").getJSONObject(0).isNull("chats")) // null: with all its chats
+        assertFalse(project.getBoolean("keep"))
+
+        val working = TransferOffer("Running work", "", working = true).body(desk, keep = true, all = false)
+        assertTrue(working.getBoolean("working"))
+        assertEquals(0, working.getJSONArray("items").length())
+    }
+
+    @Test
+    fun saysHowTheTransfersGo() {
+        fun one(id: String, phase: String, finished: Boolean) =
+            """{"state":{"id":"$id","title":"$id","to":"Desk","phase":"$phase","cancel":${!finished}},"text":"…","finished":$finished}"""
+        val going = Transfers.from(JSONObject("""{"transfers":[${one("a", "done", true)},${one("b", "sending", false)}],"part":0.5,"busy":true,"working":1}"""))
+        assertEquals("Transferring to Desk · 50 %", going.headline)
+        assertTrue(going.list[1].cancel)
+        assertEquals("1 of 2 transferred to Desk", Transfers.from(JSONObject("""{"transfers":[${one("a", "done", true)},${one("b", "failed", true)}],"part":1}""")).headline)
+        assertEquals("Transferred to Desk", Transfers.from(JSONObject("""{"transfers":[${one("a", "done", true)}],"part":1}""")).headline)
+    }
+
+    @Test
+    fun aChatThatLeftSaysWhereItIs() {
+        val chat = ChatSummary("c", "Chat", "/p", false, status = "Tests pass")
+        assertEquals("Tests pass", chat.under)
+        assertEquals("On Desk", chat.copy(away = Away("Desk", "away")).under)
+        assertEquals("Tests pass", chat.copy(away = Away("Desk", "leaving")).under)
+        assertNull(chat.away)
+    }
+}

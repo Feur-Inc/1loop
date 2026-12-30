@@ -612,5 +612,5 @@ func awayOf(chat *serverChat) *remoteapi.Away {
 	if chat.Away == nil {
 		return nil
 	}
-	return &remoteapi.Away{Device: strings.TrimSpace(chat.Away.Device), State: chat.Away.State}
+	return &remoteapi.Away{Device: strings.TrimSpace(chat.Away.Device), State: chat.Away.State, Folder: chat.Away.Folder, Chat: chat.Away.Chat}
 }

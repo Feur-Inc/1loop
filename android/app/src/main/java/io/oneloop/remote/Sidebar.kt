@@ -85,7 +85,6 @@ private fun markIcon(kind: TargetKind?) = when (kind) {
 internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) {
     var deleting by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var renaming by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
-    var moving by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var chatMenu by remember(app.server) { mutableStateOf<TargetChat?>(null) }
     var groupMenu by remember(app.server) { mutableStateOf<String?>(null) } // a group's key
     var worktreeActions by remember(app.server) { mutableStateOf<Pair<String, Worktree>?>(null) }
@@ -170,6 +169,12 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Spacer(Modifier.height(8.dp))
+        TransferStrip(app)
+        // This phone's agents at work, all at once: to turn it off, or to leave them a faster machine.
+        val atWork = targets.firstOrNull { it.target.key == PHONE_TARGET }?.let { here -> groups.filter { it.target?.target?.key == here.target.key }.flatMap { it.chats }.count { it.chat.running } } ?: 0
+        if (atWork > 0) NavRow(if (atWork == 1) "Transfer the chat at work" else "Transfer $atWork chats at work", Icons.server, selected = false) {
+            app.transfers.offer = TransferOffer("Running work", "", working = true)
+        }
         // Projects come from every linked target: another one is linked here, none is switched to.
         NavRow("Link a target", Icons.plus, selected = false) { app.linkTarget() }
         // As the desktop's sidebar, Usage has its own entry (#701, #415).
@@ -212,7 +217,9 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                     *orderActions(app, SidebarOrder.chatKey(chat.id),
                         groups.firstOrNull { group -> group.chats.any { it.chat.id == chat.id } }?.chats.orEmpty()
                             .filter { it.chat.parent.isEmpty() }.map { SidebarOrder.chatKey(it.chat.id) }).toTypedArray(),
-                    if (!chat.scratch && chat.workspace.isNotEmpty()) SideAction("Move to another device", Icons.server) { moving = chat } else null,
+                    if (chat.workspace.isNotEmpty() && chat.away == null) SideAction(if (app.server?.localPhone == true) "Transfer to another device" else "Transfer to this phone", Icons.server) {
+                        app.transfers.offer = TransferOffer(chat.title, chat.workspace, chat.id, app.server?.takeIf { !it.localPhone })
+                    } else null,
                     SideAction("Delete", Icons.trash, danger = true) { deleting = chat },
                 ),
             ) { chatMenu = null }
@@ -220,7 +227,6 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     }
     worktreeActions?.let { (project, worktree) -> WorktreeSheet(app, project, worktree) { worktreeActions = null } }
     newWorktree?.let { project -> NewWorktreeSheet(app, project) { newWorktree = null } }
-    moving?.let { chat -> MoveChatSheet(app, chat) { moving = null } }
     renaming?.let { chat -> RenameChatSheet(app, chat) { renaming = null } }
     deleting?.let { chat -> DeleteChatSheet(app, chat) { deleting = null } }
 }
@@ -247,7 +253,7 @@ private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, full
                 (app.repositories[group.project]?.worktrees?.takeIf { onOpenTarget }?.firstOrNull { it.path == chat.workspace }?.label ?: projectName(chat.workspace)).substringAfterLast('/')
             } else null
             NavRow(
-                chat.title, null, selected = app.isOpen(entry), running = chat.running, status = chat.status, blocked = chat.blocked,
+                chat.title, null, selected = app.isOpen(entry), running = chat.running, status = chat.under, blocked = chat.blocked,
                 trailing = branch, onLongClick = { onMenu(entry) }, longClickLabel = "Chat menu", onMore = { onMenu(entry) }, moreLabel = "Menu of ${chat.title}",
                 mark = if (onOpenTarget && app.sidebar.pinned(SidebarOrder.chatKey(chat.id))) Icons.bookmark else null, markLabel = "Pinned",
             ) { app.openOn(entry.target, chat = chat.id); onPicked() }
@@ -306,56 +312,6 @@ internal fun SideMenuSheet(title: String, actions: List<SideAction>, onDone: () 
                     Text(action.label, style = Type.body.copy(color = ink))
                 }
             }
-        }
-    }
-}
-
-/** Moves a chat, its agent at work, between this phone and a paired device (#18). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MoveChatSheet(app: RemoteApp, chat: ChatSummary, onDone: () -> Unit) {
-    val here = app.server
-    val onPhone = here?.localPhone == true
-    val peers = if (onPhone) app.servers.filter { !it.localPhone && it.token.isNotEmpty() } else emptyList()
-    val name = chat.workspace.replace('\\', '/').substringAfterLast('/')
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    fun move(peer: Server, pull: Boolean, to: String) {
-        busy = true
-        status = if (chat.running) "Waiting for the agent to finish its step, then copying…" else "Copying…"
-        scope.launch {
-            try {
-                app.moveChat(peer, pull, if (pull) name else chat.workspace, if (pull) chat.workspace else name, chat.id)
-                status = "Moved to $to."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                status = failure.message ?: "Could not move the chat."
-            } finally {
-                busy = false
-            }
-        }
-    }
-    GlassBackdrop()
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDone() }, containerColor = Palette.surface, scrimColor = GlassScrim,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Move “${chat.title}”", style = Type.title)
-            Text(
-                "Moves this conversation, its tasks and the project's changed files. An agent at work finishes its step, pauses, and goes on there with that device's model. Commands left running, terminals, browser tabs, ignored files and secrets stay here.",
-                style = Type.small,
-            )
-            if (onPhone) {
-                if (peers.isEmpty()) Text("Pair a desktop or a server first: it then appears here.", style = Type.small.copy(color = Palette.danger))
-                for (peer in peers) Pill("Move to ${peer.name}", enabled = !busy) { move(peer, false, peer.name) }
-            } else if (here != null) {
-                Pill("Move to this phone", enabled = !busy) { move(here, true, "this phone") }
-            }
-            status?.let { Text(it, style = Type.small) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Pill("Close", enabled = !busy, onClick = onDone) }
         }
     }
 }

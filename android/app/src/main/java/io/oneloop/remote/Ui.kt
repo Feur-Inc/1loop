@@ -544,6 +544,7 @@ fun ChatScreen(app: RemoteApp) {
     PairingRequestDialog(app) // a device asking to use this phone, or the server
     app.handoffAsk?.let { HandoffDialog(it) } // the chat continues with another model
     SharedFilesDialog(app) // files shared to 1loop from another app
+    TransferSheets(app)
     val page = app.repositoryOpen?.let { ChatPage("repository", it) }
         ?: if (app.searchOpen) ChatPage("search")
         else if (app.usageOpen) ChatPage("usage") // from Settings or from the drawer (#701)
@@ -1173,6 +1174,7 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                 }
             }
         }
+        meta?.away?.let { away -> if (app.current != null) { AwayTray(app, app.current!!, away); Spacer(Modifier.height(8.dp)) } }
         if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
         // The chat's question waits here, above the composer; Answer opens its sheet.
         app.current?.let { app.questions[it] }?.takeIf { it.id !in app.questionsOpen }?.let { request ->

@@ -178,6 +178,10 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                     Pill("Environment variables", icon = Icons.terminal) { action = "env" }
                     Pill("Default model", icon = Icons.sliders) { action = "model" }
                     Pill("Project memory", icon = Icons.document) { action = "memory" }
+                    Pill(if (app.server?.localPhone == true) "Transfer to another device" else "Transfer to this phone", icon = Icons.server) {
+                        onDone()
+                        app.transfers.offer = TransferOffer(projectName(path), path, from = app.server?.takeIf { !it.localPhone })
+                    }
                     if (app.projectActions) {
                         Pill("Rename") { action = "rename" }
                         Pill("Delete project") { action = "delete" }

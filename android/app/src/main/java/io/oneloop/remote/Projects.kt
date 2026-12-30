@@ -133,7 +133,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                 "delete" -> "Delete project?"
                 else -> projectName(path)
             }, style = Type.title)
-            Text(path, style = Type.small)
+            Text(projectPlace(path, app.machineOf(path)), style = Type.small)
             when (action) {
                 "theme" -> {
                     // A theme of the project's own (#704): its chats use it while on screen.

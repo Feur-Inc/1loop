@@ -292,14 +292,15 @@ func (ui *desktopUI) projectModelEditor(title string, options []modelOption, cur
 }
 
 // readProjectModel is GET /api/projects/model?path=: the default model of
-// a project of this computer, for the phone.
+// a project of this computer or of an SSH machine, for the phone.
 func (server *remoteServer) readProjectModel(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	known := false
 	var model remoteapi.ProjectModel
 	server.onUI(func() {
-		if known = slices.Contains(server.ui.projects, path); known {
-			model, _ = server.ui.projectModelOf(localTarget, path)
+		target, project, ok := server.ui.phoneProject(path)
+		if known = ok; known {
+			model, _ = server.ui.projectModelOf(target, project)
 		}
 	})
 	if !known {
@@ -320,7 +321,8 @@ func (server *remoteServer) saveProjectModel(w http.ResponseWriter, r *http.Requ
 	}
 	problem := ""
 	server.onUI(func() {
-		if !slices.Contains(server.ui.projects, args.Path) {
+		target, project, known := server.ui.phoneProject(args.Path)
+		if !known {
 			problem = "Choose a registered project"
 			return
 		}
@@ -335,7 +337,7 @@ func (server *remoteServer) saveProjectModel(w http.ResponseWriter, r *http.Requ
 				return
 			}
 		}
-		server.ui.keepProjectModel(localTarget, args.Path, args)
+		server.ui.keepProjectModel(target, project, args)
 	})
 	if problem != "" {
 		core.Fail(w, http.StatusBadRequest, problem)

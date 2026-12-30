@@ -5,8 +5,9 @@ package io.oneloop.remote
 import org.json.JSONArray
 
 /**
- * An SSH machine of the headless server: a project can be a folder of it, so
- * the agent's commands, files and terminals run there (docs/SERVER.md).
+ * An SSH machine of a headless server (docs/SERVER.md) or of a desktop: a
+ * project can be a folder of it, so the agent's commands, files and terminals
+ * run there.
  */
 data class SshMachine(val id: String, val label: String, val projects: String)
 
@@ -22,3 +23,11 @@ internal fun projectMachine(machines: List<SshMachine>, projectMachines: Map<Str
     val id = projectMachines[project ?: return null] ?: return null
     return machines.firstOrNull { it.id == id } ?: SshMachine(id, "a removed SSH machine", "")
 }
+
+/**
+ * Where a project is, in words: its folder, and its machine. A desktop's
+ * project on a machine is named "ssh:<machine>|<folder>", since the desktop
+ * can have a folder of the same path.
+ */
+internal fun projectPlace(project: String, machine: SshMachine?): String =
+    if (machine == null) project else "${project.removePrefix("ssh:${machine.id}|")} · on ${machine.label}"

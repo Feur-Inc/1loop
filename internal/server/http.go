@@ -627,7 +627,7 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 	var m agent.Message
 	if machine != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		m, err = machineAttachedMessage(ctx, machine, workspace, args.Text, args.Attachments)
+		m, err = remoteapi.MachineAttachedMessage(ctx, machine, workspace, args.Text, args.Attachments)
 		cancel()
 	} else {
 		m, err = remoteapi.AttachedMessage(workspace, args.Text, args.Attachments)
@@ -1185,7 +1185,7 @@ func (server *headlessServer) uploadAttachment(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if machine != nil {
-		uploadMachineAttachment(w, r, machine, workspace)
+		remoteapi.UploadMachineAttachment(w, r, machine, workspace)
 		return
 	}
 	remoteapi.UploadAttachment(w, r, workspace)

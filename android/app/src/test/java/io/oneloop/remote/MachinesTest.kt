@@ -24,4 +24,12 @@ class MachinesTest {
         assertNull(projectMachine(machines, projectMachines, null))
         assertEquals("a removed SSH machine", projectMachine(machines, projectMachines, "/home/mopi/dev/gone")?.label)
     }
+
+    @Test
+    fun saysWhereAProjectIs() {
+        assertEquals("/projects/app", projectPlace("/projects/app", null))
+        assertEquals("/srv/app · on Host", projectPlace("/srv/app", machines[0]))
+        assertEquals("/srv/app · on Host", projectPlace("ssh:ssh-1|/srv/app", machines[0]))
+        assertEquals("app", projectName("ssh:ssh-1|/srv/app"))
+    }
 }

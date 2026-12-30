@@ -54,17 +54,21 @@ func (ui *desktopUI) touchOrder(target projectTarget, project, chatID string) {
 	ui.remote.chatsChanged() // the phones list them in the same order (#699)
 }
 
+// chatTarget is where a local or SSH chat works.
+func chatTarget(chat *conversation) projectTarget {
+	if chat.Config.MachineID != "" {
+		return sshTarget(chat.Config.MachineID)
+	}
+	return localTarget
+}
+
 // touchChatOrder ranks a local or SSH chat, and its project, first.
 func (ui *desktopUI) touchChatOrder(chat *conversation) {
-	target := localTarget
-	if chat.Config.MachineID != "" {
-		target = sshTarget(chat.Config.MachineID)
-	}
 	project := ""
 	if !chat.Config.InScratch() {
 		project = ui.projectOf(chat.Config.Workspace)
 	}
-	ui.touchOrder(target, project, chat.ID)
+	ui.touchOrder(chatTarget(chat), project, chat.ID)
 }
 
 // sortByRank orders items as the sidebar lists them: by rank, the ones

@@ -6,6 +6,7 @@ import (
 	"1loop/internal/core"
 	"1loop/internal/remoteapi"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -78,9 +79,18 @@ func (server *remoteServer) setDynamicCompaction(w http.ResponseWriter, r *http.
 }
 
 func (server *remoteServer) projectFolders(w http.ResponseWriter, r *http.Request) {
+	if id := r.URL.Query().Get("machine"); id != "" {
+		server.machineFolders(w, r, id)
+		return
+	}
 	var roots []string
 	var path string
-	server.onUI(func() { roots = append(roots, server.ui.projects...); path = server.ui.cfg.Workspace })
+	server.onUI(func() {
+		roots = append(roots, server.ui.projects...)
+		if path = server.ui.cfg.Workspace; server.ui.cfg.MachineID != "" {
+			path = server.ui.lastLocalWorkspace()
+		}
+	})
 	if requested := r.URL.Query().Get("path"); requested != "" {
 		path = requested
 	}
@@ -96,11 +106,16 @@ func (server *remoteServer) projectFolders(w http.ResponseWriter, r *http.Reques
 
 func (server *remoteServer) addProject(w http.ResponseWriter, r *http.Request) {
 	var args struct {
-		Path   string
-		Create bool
+		Path    string
+		Create  bool
+		Machine string // an SSH machine's ID: the folder is there
 	}
 	if core.ReadJSON(r, &args) != nil || args.Path == "" {
 		core.Fail(w, 400, "Choose a project folder")
+		return
+	}
+	if args.Machine != "" {
+		server.addMachineProject(w, r, args.Machine, args.Path, args.Create)
 		return
 	}
 	var roots []string
@@ -110,15 +125,17 @@ func (server *remoteServer) addProject(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		var projects []string
+		var reply map[string]any
 		server.onUI(func() {
 			server.ui.ensureProject(folder)
 			server.ui.renderChats()
 			server.ui.save()
-			projects = append(projects, server.ui.projects...)
+			reply = server.ui.phoneProjects()
 		})
-		server.broadcast("projects", map[string]any{"projects": projects})
-		core.WriteJSON(w, 200, map[string]any{"workspace": folder, "projects": projects})
+		server.broadcast("projects", reply)
+		reply = maps.Clone(reply) // the event is written meanwhile
+		reply["workspace"] = folder
+		core.WriteJSON(w, 200, reply)
 		return
 	}
 	core.Fail(w, 403, "Choose a folder within a project authorized on the desktop")
@@ -132,7 +149,13 @@ func (server *remoteServer) changeProject(w http.ResponseWriter, r *http.Request
 	}
 	var err error
 	var reply map[string]any
-	server.onUI(func() { reply, err = server.ui.changeProject(r.PathValue("action"), args) })
+	server.onUI(func() {
+		if target, _ := phonePlace(args.Path); target.kind == targetSSH {
+			err = server.ui.notOnMachine(target, "rename or delete its folder there")
+			return
+		}
+		reply, err = server.ui.changeProject(r.PathValue("action"), args)
+	})
 	if err != nil {
 		core.Fail(w, 400, err.Error())
 		return
@@ -155,8 +178,11 @@ func (ui *desktopUI) changeProject(action string, args remoteapi.ProjectChange) 
 			}
 		}
 	}
+	inside := func(chat *conversation) bool { // not an SSH machine's folder of the same path
+		return chat.Config.MachineID == "" && remoteapi.ProjectWithin(args.Path, chat.Config.Workspace)
+	}
 	for _, chat := range ui.chats {
-		if !remoteapi.ProjectWithin(args.Path, chat.Config.Workspace) {
+		if !inside(chat) {
 			continue
 		}
 		busy := chat.run != nil
@@ -190,7 +216,7 @@ func (ui *desktopUI) changeProject(action string, args remoteapi.ProjectChange) 
 	ui.moveProjectEnv(args.Path, destination)
 	// Copy before removing chats: removeChat updates the live slice and panel.
 	for _, chat := range append([]*conversation{}, ui.chats...) {
-		if !remoteapi.ProjectWithin(args.Path, chat.Config.Workspace) {
+		if !inside(chat) {
 			continue
 		}
 		if destination != "" {
@@ -206,11 +232,15 @@ func (ui *desktopUI) changeProject(action string, args remoteapi.ProjectChange) 
 			delete(ui.remote.meta, chat)
 		}
 	}
-	ui.cfg.Workspace = remoteapi.MovedProject(args.Path, destination, ui.cfg.Workspace)
-	if !slices.Contains(projects, ui.cfg.Workspace) {
-		ui.cfg.Workspace = ""
+	workspace := &ui.cfg.Workspace
+	if ui.cfg.MachineID != "" { // the window works on an SSH machine: this computer's is the one to come back to
+		workspace = &ui.localWorkspace
+	}
+	*workspace = remoteapi.MovedProject(args.Path, destination, *workspace)
+	if !slices.Contains(projects, *workspace) {
+		*workspace = ""
 		if len(projects) > 0 {
-			ui.cfg.Workspace = projects[0]
+			*workspace = projects[0]
 		}
 	}
 	if destination != "" {
@@ -239,7 +269,8 @@ func (ui *desktopUI) changeProject(action string, args remoteapi.ProjectChange) 
 	ui.updateHeader()
 	ui.saveNow()
 	ui.renderChats()
-	reply := map[string]any{"workspace": destination, "previous": args.Path, "projects": projects}
+	reply := ui.phoneProjects()
+	reply["workspace"], reply["previous"] = destination, args.Path
 	if ui.remote != nil {
 		ui.remote.broadcast("projects", reply)
 	}

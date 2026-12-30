@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -26,13 +27,16 @@ import (
 // that leads the transfer, when it is not this one.
 var leaseLimit = 2 * time.Minute
 
+// transferID names folders too.
+var transferID = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+
 // Open starts a transfer on this side, or reads the project again for one
 // already started.
 func (local *Local) Open(ctx context.Context, opening Opening) (Opened, error) {
 	if local.Host == nil || local.Transfers == nil {
 		return Opened{}, fmt.Errorf("Transfers are not available here")
 	}
-	if len(opening.ID) < 8 || strings.ContainsAny(opening.ID, `/\.`) {
+	if !transferID.MatchString(opening.ID) {
 		return Opened{}, fmt.Errorf("Invalid transfer")
 	}
 	if opening.Leaves {
@@ -114,13 +118,18 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 		}
 	}
 	if !opening.Keep && opening.Chats == nil {
-		if err := local.Host.Removable(root); err != nil {
+		if err := local.removable(root, trees); err != nil {
 			return Opened{}, err
 		}
 	}
 	kept, err := local.opened(opening, root)
 	if err != nil {
 		return Opened{}, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	if kept.State != stateOpen {
+		return Opened{}, ErrReturned
 	}
 	inventory, err := takeInventory(root, scope, local.Transfers.cache(kept.Root), ctx.Done())
 	if err != nil {
@@ -142,6 +151,16 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 		}
 	}
 	return result, err
+}
+
+// removable says why a project cannot be deleted here with its worktrees.
+func (local *Local) removable(root string, trees []Worktree) error {
+	for _, folder := range foldersOf(root, trees) {
+		if err := local.Host.Removable(folder); err != nil && (folder == root || !errors.Is(err, os.ErrNotExist)) {
+			return err
+		}
+	}
+	return nil
 }
 
 // choose picks the asked chats and the subchats under them, or all of them.
@@ -184,7 +203,7 @@ func (local *Local) Fetch(ctx context.Context, id string, wants []Want, w io.Wri
 		return ErrReturned
 	}
 	trees := worktreesOf(kept.Root)
-	places := layout{kept.Root, trees}
+	places := layout{kept.Root, trees, nil}
 	archive := tar.NewWriter(w)
 	buffer := make([]byte, 0, 64<<10)
 	for _, want := range wants {
@@ -443,8 +462,12 @@ func (local *Local) Release(_ context.Context, id string, placed Placed, base Ba
 	kept.mu.Lock()
 	defer kept.mu.Unlock()
 	switch kept.State {
-	case stateReleased, stateErasing, stateErased:
-		return nil // asked again: the answer was lost
+	case stateReleased, stateErasing, stateErased: // asked again: the answer was lost
+		local.wake(id, kept.Beside, "")
+		if kept.Placed == nil { // stopped before it wrote it (recover)
+			return local.Transfers.change(kept, func() { kept.Placed = &placed })
+		}
+		return nil
 	case stateHeld:
 	default:
 		return ErrReturned
@@ -459,19 +482,27 @@ func (local *Local) Release(_ context.Context, id string, placed Placed, base Ba
 	if err := local.Host.Mark(state); err != nil {
 		return err // nothing left: the disk does not say so
 	}
-	err = local.Transfers.change(kept, func() { kept.State, kept.Placed = stateReleased, &placed })
+	err = local.Transfers.change(kept, func() {
+		kept.State, kept.Placed = stateReleased, &placed
+		if kept.Keep {
+			kept.Files = nil // only what is removed is compared again
+		}
+	})
 	if local.Bases != nil {
 		local.Bases.Put(kept.Between, kept.Root, kept.Between, placed.Folder, base)
 	}
-	local.wake(kept.Beside, "")
+	local.wake(id, kept.Beside, "")
 	os.RemoveAll(local.spool(id))
 	return err
 }
 
-// wake lets chats go on here.
-func (local *Local) wake(ids []string, problem string) {
-	for _, chat := range ids {
-		local.Host.Resume(chat, func(away Away) agent.Message {
+// wake lets the chats this transfer holds go on here.
+func (local *Local) wake(id string, chats []string, problem string) {
+	for _, chat := range local.Host.Passengers(nil, chats) {
+		if chat.Away == nil || chat.Away.Transfer != id || chat.Away.State != Leaving {
+			continue
+		}
+		local.Host.Resume(chat.ID, func(away Away) agent.Message {
 			if problem == "" {
 				problem = "another conversation of the project left, and its files were read meanwhile"
 			}
@@ -502,15 +533,10 @@ func (local *Local) giveBack(id, problem string, late bool) error {
 	default:
 		return fmt.Errorf("The work already went on to %s", kept.Device)
 	}
-	held := kept.State == stateHeld
-	if err := local.Transfers.change(kept, func() { kept.State = stateReturned }); err != nil && !held {
-		return err
-	}
+	// They go on first: stopped before it is written, it is done again.
+	local.wake(id, append(slices.Clone(kept.Seats), kept.Beside...), problem)
 	os.RemoveAll(local.spool(id))
-	if held {
-		local.wake(append(slices.Clone(kept.Seats), kept.Beside...), problem)
-	}
-	return nil
+	return local.Transfers.change(kept, func() { kept.State, kept.Files = stateReturned, nil })
 }
 
 // Erase removes what left from this device: the chats, and for a whole
@@ -536,7 +562,7 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 		if err := local.Host.Forget("", nil, kept.Seats); err != nil {
 			return Erased{}, err
 		}
-		return Erased{}, local.Transfers.change(kept, func() { kept.State = stateErased })
+		return Erased{}, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
 	}
 	folders := foldersOf(kept.Root, kept.Worktrees)
 	if kept.State == stateReleased {
@@ -581,13 +607,16 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 			return erased, err
 		}
 	}
-	return erased, local.Transfers.change(kept, func() { kept.State = stateErased })
+	return erased, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
 }
 
 // stays says what of a project that left is still only here.
 func (local *Local) stays(ctx context.Context, kept *record, folders []string) (string, error) {
-	if err := local.Host.Removable(kept.Root); err != nil {
+	if err := local.removable(kept.Root, kept.Worktrees); err != nil {
 		return err.Error(), nil
+	}
+	if kept.Placed == nil {
+		return "it is not known what arrived", nil
 	}
 	if skipped := kept.Placed.Skipped; len(skipped) > 0 {
 		return fmt.Sprintf("%d file(s) cannot exist on %s (%s)", len(skipped), kept.Device, skipped[0]), nil

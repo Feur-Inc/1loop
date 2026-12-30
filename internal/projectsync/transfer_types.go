@@ -194,6 +194,9 @@ type Seat struct {
 	Item     Item                 `json:"item"`
 	Session  *agent.TravelSession `json:"session,omitempty"`
 	Files    []Item               `json:"files,omitempty"` // the session's
+	// Here is the revision of the chat the target has, which this one
+	// replaces: "" when it has none.
+	Here string `json:"here,omitempty"`
 	// CopyID is set when the chat changed on the target too: it arrives
 	// beside that one, under this identity.
 	CopyID string `json:"copyId,omitempty"`
@@ -210,7 +213,8 @@ type Packed struct {
 	Scratch   bool              `json:"scratch,omitempty"`
 }
 
-// Order is what the target puts in place once it has everything.
+// Order is what the target puts in place once it has everything. Its plan
+// has no Copy: every file that comes is in Files.
 type Order struct {
 	Plan      Plan              `json:"plan"`
 	Files     []Item            `json:"files"`
@@ -298,7 +302,7 @@ type record struct {
 	Files     map[string]string `json:"files,omitempty"`     // source: what left, by hash
 	Worktrees []Worktree        `json:"worktrees,omitempty"` // source: those that left
 	New       bool              `json:"new,omitempty"`       // target: the project was not here
-	Known     []string          `json:"known,omitempty"`     // target: the chats that were
+	Known     map[string]*Away  `json:"known,omitempty"`     // target: the chats that were, with their away
 	At        time.Time         `json:"at"`
 
 	paths   map[string]string // source: where each item is, but the project's files

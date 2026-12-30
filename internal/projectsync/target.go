@@ -79,7 +79,9 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 		}
 	}
 	result.Inventory.Folder = root
+	known := map[string]*Away{}
 	for _, chat := range local.Host.Passengers(nil, opening.Chats) {
+		known[chat.ID] = chat.Away
 		state := ChatState{Title: chat.Title, Revision: chat.Chat.Revision()}
 		if chat.Running {
 			state.Revision = "at work" // never what the source has: it arrives beside
@@ -101,9 +103,8 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 		}
 	}
 	return result, local.Transfers.change(kept, func() {
-		kept.New, kept.Known = result.New, nil
-		for id := range result.Chats {
-			kept.Known = append(kept.Known, id)
+		if kept.State == stateOpen { // else those of the order are in place
+			kept.New, kept.Known = result.New, known
 		}
 	})
 }
@@ -246,8 +247,13 @@ func (local *Local) Commit(ctx context.Context, id string, order Order) (Placed,
 
 // prepare checks the order against what is here and makes each file ready to
 // be renamed to its place. It changes nothing in the project.
-func (local *Local) prepare(ctx context.Context, kept *record, order Order) error {
+func (local *Local) prepare(ctx context.Context, kept *record, order Order) (err error) {
 	os.RemoveAll(kept.bench())
+	defer func() {
+		if err != nil {
+			kept.reclaim(order)
+		}
+	}()
 	if err := os.MkdirAll(filepath.Join(kept.bench(), "ready"), 0700); err != nil {
 		return err
 	}
@@ -268,22 +274,38 @@ func (local *Local) prepare(ctx context.Context, kept *record, order Order) erro
 		if err != nil {
 			return err
 		}
+		if info, err := os.Lstat(folder); err == nil && !info.IsDir() {
+			return fmt.Errorf("%s is not a folder on this device", tree.Prefix)
+		}
 		written.Trees = append(written.Trees, Worktree{Name: tree.Name, Prefix: tree.Prefix, Folder: folder})
 	}
-	places := layout{kept.Root, written.Trees}
+	if err := order.links(); err != nil {
+		return err
+	}
+	places := layout{kept.Root, written.Trees, map[string]error{}}
 	check := func(name string) (string, error) {
 		if !validName(name) || !kept.Scope.carried(name, written.Trees) {
 			return "", fmt.Errorf("Invalid file in the transfer: %s", name)
 		}
 		return places.path(name)
 	}
-	for _, name := range slices.Concat(order.Plan.Copy, order.Plan.Conflicts, order.Plan.Delete) {
+	names := slices.Clone(order.Plan.Delete)
+	for _, item := range order.Files {
+		names = append(names, item.Name)
+	}
+	cache := local.Transfers.cache(kept.Root)
+	for _, name := range names {
 		full, err := check(name)
 		if err != nil {
 			return err
 		}
-		if now := stateAt(full); now != order.Plan.TargetHashes[name] {
+		if now := stateAt(full, cache); now != order.Plan.TargetHashes[name] {
 			return fmt.Errorf("%w (%s)", ErrChanged, name)
+		}
+	}
+	for _, name := range order.Plan.Conflicts {
+		if _, err := check(name); err != nil {
+			return err
 		}
 	}
 
@@ -311,9 +333,6 @@ func (local *Local) prepare(ctx context.Context, kept *record, order Order) erro
 	}
 	for i, item := range order.Files {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if _, err := check(item.Name); err != nil {
 			return err
 		}
 		ready := filepath.Join(kept.bench(), "ready", strconv.Itoa(i))
@@ -361,6 +380,51 @@ func (local *Local) prepare(ctx context.Context, kept *record, order Order) erro
 	return nil
 }
 
+// links refuses an order that would write through a link it brings.
+func (order Order) links() error {
+	links := map[string]bool{}
+	for _, item := range order.Files {
+		if item.Link != "" {
+			if gitLink(item.Name) {
+				return fmt.Errorf("Invalid file in the transfer: %s", item.Name)
+			}
+			links[item.Name] = true
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	through := func(name string) bool {
+		for ; name != "."; name = path.Dir(name) {
+			if links[name] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tree := range order.Worktrees {
+		if through(path.Clean(tree.Prefix)) {
+			return fmt.Errorf("Invalid worktree in the transfer: %s", tree.Name)
+		}
+	}
+	for _, item := range order.Files {
+		if through(path.Dir(item.Name)) {
+			return fmt.Errorf("Invalid file in the transfer: %s", item.Name)
+		}
+	}
+	return nil
+}
+
+// reclaim puts the pieces of an order given up back with those that arrived:
+// the next try does not ask for them again.
+func (kept *record) reclaim(order Order) {
+	for i, item := range order.Files {
+		if pieces := item.pieces(); len(pieces) == 1 && isHash(pieces[0]) {
+			os.Rename(filepath.Join(kept.bench(), "ready", strconv.Itoa(i)), filepath.Join(kept.blobs(), pieces[0]))
+		}
+	}
+}
+
 func validName(name string) bool {
 	return name != "" && path.Clean(name) == name && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
 }
@@ -404,7 +468,7 @@ func (reader *pieceReader) Read(p []byte) (int, error) {
 
 // stateAt is the hash of what is at a path: "" for nothing, or for a folder
 // with something in it, whose files count one by one.
-func stateAt(full string) string {
+func stateAt(full string, cache *hashCache) string {
 	info, err := os.Lstat(full)
 	switch {
 	case err != nil:
@@ -418,6 +482,9 @@ func stateAt(full string) string {
 		}
 		return folderHash
 	}
+	if known, ok := cache.get(full, info); ok {
+		return known.Hash
+	}
 	hash, err := fileHash(full)
 	if err != nil {
 		return "unreadable"
@@ -425,25 +492,12 @@ func stateAt(full string) string {
 	return hash
 }
 
-// moves are renames that can be taken back.
-type moves [][2]string
-
-func (done *moves) do(from, to string) error {
+// moveTo is moveFile in a folder made for it.
+func moveTo(from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0755); err != nil {
 		return err
 	}
-	if err := moveFile(from, to); err != nil {
-		return err
-	}
-	*done = append(*done, [2]string{from, to})
-	return nil
-}
-
-func (done moves) undo() {
-	for _, move := range slices.Backward(done) {
-		os.MkdirAll(filepath.Dir(move[0]), 0755)
-		moveFile(move[1], move[0])
-	}
+	return moveFile(from, to)
 }
 
 // moveFile renames a file; to another disk (a worktree may be on one), it
@@ -487,14 +541,15 @@ func (local *Local) place(kept *record) (Placed, error) {
 	}
 	order := written.Order
 	placed := Placed{Folder: kept.Root, Chats: map[string]string{}, Skipped: written.Skipped}
-	var done moves
-	conflicts, packed, err := kept.install(written, &done)
+	placed.Conflicts, err = kept.install(written)
 	if err != nil {
-		done.undo()
+		if undoErr := kept.undo(written); undoErr != nil {
+			return Placed{}, errors.Join(err, undoErr) // it goes forward the next time
+		}
+		kept.reclaim(order)
 		local.Transfers.change(kept, func() { kept.State = stateOpen })
 		return Placed{}, fmt.Errorf("Nothing was changed on the other device: %w", err)
 	}
-	placed.Conflicts = conflicts
 	for _, tree := range written.Trees {
 		if slices.ContainsFunc(order.Worktrees, func(other Worktree) bool { return other.Name == tree.Name }) {
 			if err := linkWorktree(kept.Root, tree); err != nil {
@@ -509,7 +564,7 @@ func (local *Local) place(kept *record) (Placed, error) {
 			}
 		}
 		head := header{From: kept.Device, RefBases: order.Plan.RefBases, PackedRefs: order.Packed}
-		branches, err := settleRefs(kept.Root, gitRefs{written.Loose, written.Refs}, head, packed, written.Stamp)
+		branches, err := settleRefs(kept.Root, gitRefs{written.Loose, written.Refs}, head, slices.Contains(order.Plan.Conflicts, ".git/packed-refs"), written.Stamp)
 		if err != nil {
 			return Placed{}, err
 		}
@@ -521,6 +576,7 @@ func (local *Local) place(kept *record) (Placed, error) {
 		}
 	}
 
+	local.beside(kept, order.Seats)
 	arrivals, err := local.arrivals(kept, written, placed.Chats)
 	if err != nil {
 		return Placed{}, err
@@ -568,41 +624,53 @@ func (local *Local) place(kept *record) (Placed, error) {
 	return placed, nil
 }
 
-// install renames the files into place. It says which versions of this device
-// were kept aside, and whether packed-refs is one.
-func (kept *record) install(written journal, done *moves) (conflicts []string, packed bool, err error) {
-	order, places := written.Order, layout{kept.Root, written.Trees}
-	old := filepath.Join(kept.bench(), "old")
-	replaced := func(name, full string) error { return done.do(full, filepath.Join(old, filepath.FromSlash(name))) }
+// aside is where this device's version of a file goes when the source's takes
+// its place: next to it when both changed (kept), else on its way to the trash.
+func (kept *record) aside(name, full, stamp string) (to string, both bool, err error) {
+	if !strings.HasPrefix(name, ".git/") {
+		return conflictName(full, kept.Device, stamp), true, nil
+	}
+	if ref := refConflict(name, refSuffix(kept.Device, stamp)); ref != "" {
+		to, err = inside(kept.Root, ref)
+		return to, true, err
+	}
+	return kept.old(name), false, nil
+}
+
+func (kept *record) old(name string) string {
+	return filepath.Join(kept.bench(), "old", filepath.FromSlash(name))
+}
+
+func (kept *record) ready(i int) string {
+	return filepath.Join(kept.bench(), "ready", strconv.Itoa(i))
+}
+
+// install renames the files into place: what was done before a cut is seen
+// on the disk and skipped. It says which versions of this device were kept
+// aside.
+func (kept *record) install(written journal) (conflicts []string, err error) {
+	order, places := written.Order, layout{kept.Root, written.Trees, nil}
 	aside := func(name, full string) error {
-		if strings.HasPrefix(name, ".git/") {
-			packed = packed || name == ".git/packed-refs"
-			ref := refConflict(name, refSuffix(kept.Device, written.Stamp))
-			if ref == "" {
-				return replaced(name, full)
-			}
-			target, err := inside(kept.Root, ref)
-			if err != nil {
-				return err
-			}
-			conflicts = append(conflicts, "Git "+strings.TrimPrefix(ref, ".git/refs/"))
-			return done.do(full, target)
+		to, both, err := kept.aside(name, full, written.Stamp)
+		if err != nil {
+			return err
 		}
-		target := conflictName(full, kept.Device, written.Stamp)
-		conflicts = append(conflicts, path.Join(path.Dir(name), filepath.Base(target)))
-		return done.do(full, target)
+		if both {
+			conflicts = append(conflicts, path.Join(path.Dir(name), filepath.Base(to)))
+		}
+		return moveTo(full, to)
 	}
 
 	for _, name := range order.Plan.Delete {
 		full, err := places.path(name)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		if !exists(full) || stateAt(full) != order.Plan.TargetHashes[name] {
+		if !exists(full) || stateAt(full, nil) != order.Plan.TargetHashes[name] {
 			continue // before the cut
 		}
-		if err := replaced(name, full); err != nil {
-			return nil, false, err
+		if err := moveTo(full, kept.old(name)); err != nil {
+			return nil, err
 		}
 		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root; parent = filepath.Dir(parent) {
 			if os.Remove(parent) != nil { // it has something else
@@ -610,24 +678,32 @@ func (kept *record) install(written journal, done *moves) (conflicts []string, p
 			}
 		}
 	}
-	twice := map[string]bool{}
+	twice, skipped := map[string]bool{}, map[string]bool{}
 	for _, name := range order.Plan.Conflicts {
 		twice[name] = true
 	}
+	for _, name := range written.Skipped {
+		skipped[name] = true
+	}
 	for i, item := range order.Files {
-		if slices.Contains(written.Skipped, item.Name) {
+		if skipped[item.Name] {
 			continue
 		}
-		ready := filepath.Join(kept.bench(), "ready", strconv.Itoa(i))
+		ready := kept.ready(i)
 		full, err := places.path(item.Name)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if !exists(ready) {
-			if exists(full) {
-				continue // before the cut
+			if !exists(full) {
+				return nil, fmt.Errorf("%s was lost", item.Name)
 			}
-			return nil, false, fmt.Errorf("%s was lost", item.Name)
+			if twice[item.Name] { // before the cut
+				if to, both, err := kept.aside(item.Name, full, written.Stamp); err == nil && both {
+					conflicts = append(conflicts, path.Join(path.Dir(item.Name), filepath.Base(to)))
+				}
+			}
+			continue
 		}
 		// A file of this device where the source has a folder.
 		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root; parent = filepath.Dir(parent) {
@@ -635,31 +711,129 @@ func (kept *record) install(written journal, done *moves) (conflicts []string, p
 				if !info.IsDir() {
 					rel, _ := filepath.Rel(kept.Root, parent)
 					if err := aside(filepath.ToSlash(rel), parent); err != nil {
-						return nil, false, err
+						return nil, err
 					}
 				}
 				break
 			}
 		}
 		if info, err := os.Lstat(full); err == nil {
-			folder := info.IsDir() && stateAt(full) != folderHash // with files of its own
+			folder := info.IsDir() && stateAt(full, nil) != folderHash // with files of its own
 			switch {
 			case item.Dir && info.IsDir():
 				continue
 			case twice[item.Name] || folder:
 				err = aside(item.Name, full)
 			default:
-				err = replaced(item.Name, full)
+				err = moveTo(full, kept.old(item.Name))
 			}
 			if err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
-		if err := done.do(ready, full); err != nil {
-			return nil, false, err
+		if err := moveTo(ready, full); err != nil {
+			return nil, err
 		}
 	}
-	return conflicts, packed, nil
+	return conflicts, nil
+}
+
+// undo takes back what install did, before a cut too: where each file is
+// says it.
+func (kept *record) undo(written journal) error {
+	order, places := written.Order, layout{kept.Root, written.Trees, nil}
+	// back returns this device's version to its place.
+	back := func(name, full string) error {
+		if exists(full) {
+			return nil
+		}
+		if old := kept.old(name); exists(old) {
+			return moveTo(old, full)
+		}
+		if to, both, err := kept.aside(name, full, written.Stamp); err == nil && both && exists(to) {
+			return moveTo(to, full)
+		}
+		return nil
+	}
+	seen := map[string]bool{}
+	for i, item := range slices.Backward(order.Files) {
+		full, err := places.path(item.Name)
+		if err != nil {
+			return err
+		}
+		if ready := kept.ready(i); !exists(ready) && exists(full) && !slices.Contains(written.Skipped, item.Name) {
+			if item.Dir {
+				os.Remove(full) // unless something is in it since
+				err = os.Mkdir(ready, 0755)
+			} else {
+				err = moveFile(full, ready)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err := back(item.Name, full); err != nil {
+			return err
+		}
+		// A file that gave its place to a folder.
+		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root && !seen[parent]; parent = filepath.Dir(parent) {
+			seen[parent] = true
+			rel, _ := filepath.Rel(kept.Root, parent)
+			if to, both, err := kept.aside(filepath.ToSlash(rel), parent, written.Stamp); err == nil && both && exists(to) {
+				seen[parent] = false // until the last file of the folder is out
+				if removeEmpty(parent) {
+					if err := moveTo(to, parent); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	for _, name := range order.Plan.Delete {
+		full, err := places.path(name)
+		if err == nil {
+			err = back(name, full)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeEmpty removes a folder if there are only folders in it.
+func removeEmpty(folder string) bool {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !removeEmpty(filepath.Join(folder, entry.Name())) {
+			return false
+		}
+	}
+	return os.Remove(folder) == nil
+}
+
+// beside gives an identity of its own to a chat that would replace one that
+// was written to, or began to work, since both devices were compared.
+func (local *Local) beside(kept *record, seats []Seat) {
+	for _, chat := range local.Host.Passengers(nil, seatIDs(seats)) {
+		i := slices.IndexFunc(seats, func(seat Seat) bool { return seat.ID == chat.ID })
+		arrived := chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Arriving
+		if seats[i].CopyID == "" && !arrived && (chat.Running || chat.Chat.Revision() != seats[i].Here) {
+			sum := sha256.Sum256([]byte(kept.ID + "/" + chat.ID)) // the same after a cut
+			seats[i].CopyID = hex.EncodeToString(sum[:8])
+		}
+	}
+}
+
+func seatIDs(seats []Seat) []string {
+	ids := make([]string, 0, len(seats))
+	for _, seat := range seats {
+		ids = append(ids, seat.ID)
+	}
+	return ids
 }
 
 // linkWorktree tells a worktree and its repository where the other is.
@@ -717,7 +891,8 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 				arrival.Folder = tree.Folder
 			}
 		}
-		if folder := local.Host.SessionFolder(seat.Session, arrival.Folder); seat.Session != nil && folder != "" {
+		// A copy goes on from its messages: the session is the other's.
+		if folder := local.Host.SessionFolder(seat.Session, arrival.Folder); seat.Session != nil && seat.CopyID == "" && folder != "" {
 			for _, file := range seat.Files {
 				full := filepath.Join(folder, filepath.FromSlash(strings.TrimPrefix(file.Name, sessionsPrefix)))
 				if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
@@ -755,7 +930,7 @@ func (local *Local) Verify(ctx context.Context, id string, expected map[string]s
 			continue
 		}
 		if hash == folderHash { // it may have files here
-			if full, err := (layout{kept.Root, now.Worktrees}).path(name); err == nil {
+			if full, err := (layout{kept.Root, now.Worktrees, nil}).path(name); err == nil {
 				if info, err := os.Stat(full); err == nil && info.IsDir() {
 					continue
 				}
@@ -782,12 +957,23 @@ func (local *Local) Start(_ context.Context, id string) error {
 	default:
 		return ErrReturned
 	}
-	for _, chat := range kept.Seats {
-		if err := local.Host.Resume(chat, kept.welcome); err != nil {
+	if err := local.start(kept); err != nil {
+		return err
+	}
+	return local.Transfers.change(kept, func() { kept.State = stateStarted })
+}
+
+// start lets go on the chats that are still asleep.
+func (local *Local) start(kept *record) error {
+	for _, chat := range local.Host.Passengers(nil, kept.Seats) {
+		if chat.Away == nil || chat.Away.Transfer != kept.ID || chat.Away.State != Arriving {
+			continue
+		}
+		if err := local.Host.Resume(chat.ID, kept.welcome); err != nil {
 			return err
 		}
 	}
-	return local.Transfers.change(kept, func() { kept.State = stateStarted })
+	return nil
 }
 
 // welcome is what an agent is told when it goes on here.
@@ -821,8 +1007,8 @@ func (local *Local) Drop(_ context.Context, id string, forget bool) error {
 		var fresh []string
 		back := map[string]*Away{}
 		for _, chat := range local.Host.Passengers(nil, kept.Seats) {
-			if slices.Contains(kept.Known, chat.ID) {
-				back[chat.ID] = nil
+			if away, known := kept.Known[chat.ID]; known {
+				back[chat.ID] = away
 			} else {
 				fresh = append(fresh, chat.ID)
 			}
@@ -830,15 +1016,19 @@ func (local *Local) Drop(_ context.Context, id string, forget bool) error {
 		if err := local.Host.Mark(back); err != nil {
 			return err
 		}
-		folder := ""
-		if kept.New {
+		// A project that was made for it goes, unless it is used since.
+		folder, fromHere := "", false
+		for _, chat := range local.Host.Passengers(foldersOf(kept.Root, worktreesOf(kept.Root)), nil) {
+			fromHere = fromHere || !slices.Contains(kept.Seats, chat.ID)
+		}
+		if kept.New && !fromHere {
 			folder = kept.Root
 		}
 		if err := local.Host.Forget(folder, worktreesOf(kept.Root), fresh); err != nil {
 			return err
 		}
-		if kept.New {
-			if err := removeAll(kept.Root); err != nil {
+		if folder != "" {
+			if err := removeAll(folder); err != nil {
 				return err
 			}
 		}

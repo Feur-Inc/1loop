@@ -3,6 +3,8 @@
 package projectsync
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -610,6 +613,8 @@ func TestTransferCutAtEachStep(t *testing.T) {
 						t.Fatal("given up, but the agent does not work")
 					}
 					// The network is back, and the leading device was restarted.
+					cancel()
+					transfer.after.Wait()
 					cut.dead = nil
 					lead.restart(t)
 					if push {
@@ -907,4 +912,232 @@ func TestUnusableNames(t *testing.T) {
 	if got := unusable(files, "linux"); got != nil {
 		t.Fatal(got)
 	}
+}
+
+// What an order may not do on the target, whoever sent it.
+func TestOrderWritesNowhereElse(t *testing.T) {
+	outside := t.TempDir()
+	target := func(t *testing.T) (*device, string) {
+		b := newDevice(t, "B")
+		_, err := b.Open(t.Context(), Opening{ID: "transfer-1", Project: "p", Device: "A", Between: "a+b", Folder: "/a/p", Scope: Scope{All: true, Worktrees: []string{"wt"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, filepath.Join(b.host.base, "p")
+	}
+	link := func(name string) Item { return Item{Name: name, FileState: linkState(outside)} }
+	file := Item{Name: "escape/keys", FileState: FileState{Hash: folderHash, Dir: true, Mode: 0755}}
+	for name, order := range map[string]Order{
+		"through a link":              {Files: []Item{link("escape"), file}},
+		"through a link, before it":   {Files: []Item{file, link("escape")}},
+		"a worktree that is a link":   {Files: []Item{link("escape")}, Worktrees: []Worktree{{Name: "wt", Prefix: "escape"}}},
+		"a worktree under a link":     {Files: []Item{link("escape")}, Worktrees: []Worktree{{Name: "wt", Prefix: "escape/in"}}},
+		"a repository that is a link": {Files: []Item{link(".git")}},
+		"refs that are a link":        {Files: []Item{link(".git/refs")}},
+		"above the project":           {Files: []Item{{Name: "../x", FileState: file.FileState}}},
+		"a worktree above it":         {Worktrees: []Worktree{{Name: "wt", Prefix: "../x"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, root := target(t)
+			if _, err := b.Commit(t.Context(), "transfer-1", order); err == nil {
+				t.Fatal("it was accepted")
+			}
+			if entries, _ := os.ReadDir(outside); len(entries) > 0 || exists(filepath.Join(root, "escape")) || exists(filepath.Join(root, ".git")) {
+				t.Fatal("it wrote")
+			}
+		})
+	}
+}
+
+// A device that stopped between two writes of the same step.
+func TestTransferStoppedBetweenTwoWrites(t *testing.T) {
+	t.Run("they left, but the transfer does not say so", func(t *testing.T) {
+		a, b := newDevice(t, "A"), newDevice(t, "B")
+		root := a.project(t, "p", map[string]string{"f": "1"})
+		a.chat("chat-1", "One", root, true)
+		late := &lateWriter{End: b.Local, change: func() {}}
+		transfer := send(a, b, root, nil, false)
+		transfer.remote = late
+		late.change = func() { // the chats are marked, then the power goes
+			for _, chat := range a.host.Chats {
+				chat.Away.State = Gone
+			}
+			a.host.save()
+			a.restart(t)
+			a.Local.recover()
+			transfer.Local = a.Local
+		}
+		run(t, transfer)
+		if chat := b.host.Chats["chat-1"]; chat == nil || !chat.Running {
+			t.Fatal("it does not go on")
+		}
+	})
+	t.Run("given back or started, but not saved with the chats", func(t *testing.T) {
+		a := newDevice(t, "A")
+		root := a.project(t, "p", nil)
+		for id, away := range map[string]Away{"back": {Transfer: "transfer-1", State: Leaving, Working: true}, "beside": {Transfer: "transfer-2", State: Leaving, Working: true},
+			"here": {Transfer: "transfer-3", State: Arriving, Working: true}, "there": {Transfer: "transfer-2", State: Gone}} {
+			a.chat(id, id, root, false).Away = &away
+		}
+		a.Transfers.loadLocked()
+		a.Transfers.records = map[string]*record{
+			"transfer-1": {Opening: Opening{ID: "transfer-1", Leaves: true}, State: stateReturned, Seats: []string{"back"}, At: time.Now()},
+			"transfer-2": {Opening: Opening{ID: "transfer-2", Leaves: true}, State: stateReleased, Seats: []string{"there"}, Beside: []string{"beside"}, At: time.Now()},
+			"transfer-3": {Opening: Opening{ID: "transfer-3"}, State: stateStarted, Seats: []string{"here"}, At: time.Now()},
+		}
+		a.Local.recover()
+		for _, id := range []string{"back", "beside", "here"} {
+			if chat := a.host.Chats[id]; !chat.Running || chat.Away != nil {
+				t.Errorf("%s sleeps for ever: %+v", id, chat)
+			}
+		}
+		if chat := a.host.Chats["there"]; chat.Running || chat.Away == nil {
+			t.Error("it works on both devices")
+		}
+	})
+}
+
+// A file refuses to be replaced after a restart: what was done before it is
+// taken back too, and nothing of this device is lost.
+func TestTransferUndoesAfterARestart(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	b := newDevice(t, "B")
+	before := map[string]string{"a": "old a", "both": "mine", "gone": "bye", "folder": "a file", "z/locked": "old z"}
+	root := b.project(t, "p", before)
+	b.chat("chat-1", "One", root, false)
+	opened, err := b.Open(t.Context(), Opening{ID: "transfer-1", Project: "p", Device: "A", Between: "a+b", Folder: "/a/p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := Order{Plan: Plan{Conflicts: []string{"both"}, Delete: []string{"gone"}, TargetHashes: map[string]string{}}}
+	for name, state := range opened.Inventory.Files {
+		order.Plan.TargetHashes[name] = state.Hash
+	}
+	var archive bytes.Buffer
+	pieces := tar.NewWriter(&archive)
+	for _, name := range []string{"a", "both", "folder/in", "z/locked"} {
+		data := []byte("new " + name)
+		sum := sha256.Sum256(data)
+		item := Item{Name: name, FileState: FileState{Hash: hex.EncodeToString(sum[:]), Mode: 0644, Size: int64(len(data))}}
+		order.Files = append(order.Files, item)
+		pieces.WriteHeader(&tar.Header{Name: item.Hash, Size: item.Size, Mode: 0600, Typeflag: tar.TypeReg})
+		pieces.Write(data)
+	}
+	pieces.Close()
+	if _, err := b.Put(t.Context(), "transfer-1", &archive); err != nil {
+		t.Fatal(err)
+	}
+	kept := b.Transfers.records["transfer-1"]
+	if err := b.prepare(t.Context(), kept, order); err != nil {
+		t.Fatal(err)
+	}
+	b.Transfers.change(kept, func() { kept.State = statePlacing })
+	var written journal
+	json.Unmarshal([]byte(content(t, kept.bench(), "order.json")), &written)
+	os.Chmod(filepath.Join(root, "z"), 0555)
+	defer os.Chmod(filepath.Join(root, "z"), 0755)
+	if _, err := kept.install(written); err == nil { // stopped there
+		t.Fatal("the locked file was replaced")
+	}
+	if content(t, root, "a") != "new a" || content(t, root, "folder", "in") != "new folder/in" {
+		t.Fatal("nothing was done before the cut")
+	}
+
+	b.restart(t)
+	if _, err := b.Commit(t.Context(), "transfer-1", order); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("it says: %v", err)
+	}
+	now := map[string]string{}
+	filepath.WalkDir(root, func(full string, entry fs.DirEntry, _ error) error {
+		if entry.Name() == transferFolder {
+			return filepath.SkipDir
+		}
+		if !entry.IsDir() {
+			rel, _ := filepath.Rel(root, full)
+			now[rel] = content(t, full)
+		}
+		return nil
+	})
+	if !maps.Equal(now, before) {
+		t.Fatalf("not as it was: %v", now)
+	}
+
+	// The file lets go: nothing is asked again.
+	os.Chmod(filepath.Join(root, "z"), 0755)
+	placed, err := b.Commit(t.Context(), "transfer-1", order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content(t, root, "z/locked") != "new z/locked" || content(t, root, "both") != "new both" || exists(filepath.Join(root, "gone")) || len(placed.Conflicts) != 2 {
+		t.Fatalf("placed: %+v", placed)
+	}
+}
+
+// The target's chat was written to while the source's came.
+func TestTransferKeepsAChatWrittenMeanwhile(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"f": "1"})
+	a.chat("chat-1", "One", root, false)
+	run(t, send(a, b, root, []string{"chat-1"}, true))
+	a.host.Chats["chat-1"].Away = nil // the user went on there
+	a.host.Chats["chat-1"].Chat.History = append(a.host.Chats["chat-1"].Chat.History, agent.Message{Role: "user", Content: "more"})
+	fill(t, root, map[string]string{"f": "2"})
+
+	transfer := send(a, b, root, []string{"chat-1"}, true)
+	transfer.remote = &beforeCommit{b.Local, func() {
+		b.host.mu.Lock()
+		defer b.host.mu.Unlock()
+		b.host.Chats["chat-1"].Chat.History = append(b.host.Chats["chat-1"].Chat.History, agent.Message{Role: "user", Content: "written there"})
+	}}
+	run(t, transfer)
+	mine := b.host.Chats["chat-1"].Chat.History
+	if len(b.host.Chats) != 2 || mine[len(mine)-1].Content != "written there" {
+		t.Fatalf("the message was lost: %+v", b.host.Chats)
+	}
+}
+
+type beforeCommit struct {
+	End
+	change func()
+}
+
+func (before *beforeCommit) Commit(ctx context.Context, id string, order Order) (Placed, error) {
+	before.change()
+	return before.End.Commit(ctx, id, order)
+}
+
+// A file the target deleted since the last time is no error, and a stalled
+// connection is asked again.
+func TestTransferForGoodAfterADeletion(t *testing.T) {
+	defer func(was time.Duration) { stall = was }(stall)
+	stall = 100 * time.Millisecond
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"f": "1", "g": "1"})
+	a.chat("chat-1", "One", root, false)
+	run(t, send(a, b, root, []string{"chat-1"}, true))
+	os.Remove(filepath.Join(b.host.base, "p", "g"))
+	fill(t, root, map[string]string{"f": "2"})
+	a.host.Chats["chat-1"].Away = nil
+
+	transfer := send(a, b, root, nil, false)
+	transfer.remote = &stuckOnce{End: b.Local}
+	run(t, transfer)
+	if exists(root) || exists(filepath.Join(b.host.base, "p", "g")) || content(t, b.host.base, "p", "f") != "2" {
+		t.Fatalf("report: %s", transfer.Progress().Report)
+	}
+}
+
+type stuckOnce struct {
+	End
+	once sync.Once
+}
+
+func (stuck *stuckOnce) Put(ctx context.Context, id string, r io.Reader) (out []string, err error) {
+	stuck.once.Do(func() { <-ctx.Done(); err = ctx.Err() })
+	if err != nil {
+		return nil, err
+	}
+	return stuck.End.Put(ctx, id, r)
 }

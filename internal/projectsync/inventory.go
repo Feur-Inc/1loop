@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"1loop/internal/core"
 	"1loop/internal/gitrepo"
 )
 
@@ -141,15 +142,33 @@ func MainFolder(folder string) string {
 type layout struct {
 	root  string
 	trees []Worktree
+	// checked are the folders known to lead nowhere outside, while nothing
+	// is changed in them; nil looks each time.
+	checked map[string]error
 }
 
 func (l layout) path(name string) (string, error) {
+	root := l.root
 	for _, tree := range l.trees {
 		if rest, ok := strings.CutPrefix(name, tree.Prefix+"/"); ok {
-			return inside(tree.Folder, rest)
+			root, name = tree.Folder, rest
+			break
 		}
 	}
-	return inside(l.root, name)
+	if l.checked == nil {
+		return inside(root, name)
+	}
+	full, err := placeOf(root, name)
+	if err != nil {
+		return "", err
+	}
+	folder := filepath.Dir(full)
+	problem, known := l.checked[folder]
+	if !known {
+		_, problem = core.NewPath(root, folder)
+		l.checked[folder] = problem
+	}
+	return full, problem
 }
 
 // carried says whether a name is part of the scope. trees are the worktrees
@@ -174,6 +193,12 @@ func (scope Scope) carried(name string, trees []Worktree) bool {
 		}
 	}
 	return scope.All || !excluded(name)
+}
+
+// gitLink says whether a link of that name is one of Git's own files: 1loop
+// writes in .git, and would write where it leads. Hooks are only read.
+func gitLink(name string) bool {
+	return name == ".git" || strings.HasPrefix(name, ".git/") && !strings.HasPrefix(name, ".git/hooks/")
 }
 
 // gitFile leaves out what Git only holds while it works.
@@ -294,7 +319,7 @@ const folderHash = "folder"
 // it early.
 func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struct{}) (Inventory, error) {
 	result := Inventory{Folder: root, Files: map[string]FileState{}, Worktrees: worktreesOf(root), Left: map[string]int64{}, Refused: map[string]string{}}
-	places := layout{root, result.Worktrees}
+	places := layout{root, result.Worktrees, map[string]error{}}
 	type found struct {
 		name, full string
 		info       fs.FileInfo
@@ -322,6 +347,10 @@ func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struc
 		case info.Mode().IsRegular():
 			regular = append(regular, found{name, full, info})
 		case info.Mode()&fs.ModeSymlink != 0:
+			if gitLink(name) {
+				result.Refused[name] = "it is a link in the repository"
+				return nil
+			}
 			target, err := os.Readlink(full)
 			if err != nil {
 				return err
@@ -340,7 +369,8 @@ func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struc
 	// walk lists everything under folder, whose files are named from prefix.
 	var walk func(folder, prefix string, git bool) error
 	walk = func(folder, prefix string, git bool) error {
-		return filepath.WalkDir(folder, func(full string, entry fs.DirEntry, err error) error {
+		empty := "" // the last folder, until something is found in it
+		err := filepath.WalkDir(folder, func(full string, entry fs.DirEntry, err error) error {
 			select {
 			case <-stop:
 				return errStopped
@@ -351,6 +381,13 @@ func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struc
 			}
 			rel, _ := filepath.Rel(folder, full)
 			name := path.Join(prefix, filepath.ToSlash(rel))
+			last := empty
+			empty = ""
+			if last != "" && last != name && !strings.HasPrefix(name, last+"/") {
+				if err := add(last); err != nil {
+					return err
+				}
+			}
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					return nil
@@ -368,12 +405,10 @@ func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struc
 				if name != ".git/worktrees" && !scope.carried(name+"/x", result.Worktrees) {
 					return filepath.SkipDir
 				}
-				if children, err := os.ReadDir(full); err == nil && len(children) == 0 {
-					return add(name) // without refs, however empty, it is no repository
-				}
+				empty = name // without refs, however empty, it is no repository
 				return nil
 			}
-			if name == ".git" && prefix == "" || name == transferFolder || trees[full] || trees[realFolder(full)] {
+			if name == ".git" && prefix == "" || name == transferFolder || len(trees) > 0 && trees[realFolder(full)] {
 				return filepath.SkipDir
 			}
 			if rebuilt(name) || cacheFolder(full) {
@@ -383,11 +418,13 @@ func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struc
 			if !scope.carried(name+"/x", result.Worktrees) && !scope.All {
 				return filepath.SkipDir
 			}
-			if children, err := os.ReadDir(full); err == nil && len(children) == 0 {
-				return add(name)
-			}
+			empty = name
 			return nil
 		})
+		if err == nil && empty != "" {
+			err = add(empty)
+		}
+		return err
 	}
 	// checkout lists a checkout: all of it, or what Git sees.
 	var checkout func(folder, prefix string) error

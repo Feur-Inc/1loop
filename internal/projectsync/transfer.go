@@ -58,6 +58,8 @@ type Progress struct {
 	Error  string `json:"error,omitempty"`
 	Report string `json:"report,omitempty"` // once it is done
 	Folder string `json:"folder,omitempty"` // the project's on the target
+	// Moved says that the work is on the target, even if a last step failed.
+	Moved bool `json:"moved,omitempty"`
 }
 
 // Finished says that nothing more will happen.
@@ -108,6 +110,9 @@ func (progress Progress) Text() string {
 		text = progress.Report
 	case PhaseFailed:
 		text = "Not transferred: " + progress.Error + ". The work goes on on " + progress.From + "."
+		if progress.Moved {
+			text = "Now on " + progress.To + ", but the transfer could not end: " + progress.Error + "."
+		}
 	}
 	if progress.Trouble != "" {
 		text = progress.Trouble
@@ -168,8 +173,9 @@ type Transfer struct {
 	mu        sync.Mutex
 	state     Progress
 	rate      rate
-	last      atomic.Int64 // when a piece last arrived, in Unix nanoseconds
-	remote    End          // tests: the peer, without a network
+	last      atomic.Int64   // when a piece last arrived, in Unix nanoseconds
+	after     sync.WaitGroup // the last steps, when a device did not answer in time
+	remote    End            // tests: the peer, without a network
 }
 
 // Preview is what a transfer would do.
@@ -517,6 +523,7 @@ func (transfer *Transfer) Forget() {
 // it was. It returns nil once the work left the source, even if a last step
 // waits for a device that does not answer: Resume takes it up again.
 func (transfer *Transfer) Run(ctx context.Context) error {
+	app := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	transfer.mu.Lock()
@@ -541,20 +548,25 @@ func (transfer *Transfer) Run(ctx context.Context) error {
 		}
 		task.Placed, task.Problem = nil, err.Error()
 		transfer.phase(PhaseReturning)
-		transfer.finish(later, task, 30*time.Second)
-		transfer.fail(err)
+		if transfer.finish(later, task, min(patience, 30*time.Second)) != nil {
+			transfer.after.Go(func() { transfer.Finish(app, task) }) // the other device hears of it later
+		}
+		transfer.fail(err, false)
 		return err
 	}
-	if err := transfer.finish(later, task, 3*time.Minute); err != nil && !task.Released {
-		transfer.fail(err)
+	switch err := transfer.finish(later, task, patience); {
+	case errors.Is(err, ErrReturned):
+		transfer.fail(err, false)
 		return err
+	case err != nil: // nobody works twice meanwhile: the source or the target waits
+		transfer.after.Go(func() { transfer.Finish(app, task) })
 	}
 	return nil
 }
 
-func (transfer *Transfer) fail(err error) {
+func (transfer *Transfer) fail(err error, moved bool) {
 	transfer.update(func(state *Progress) {
-		state.Phase, state.Error, state.Trouble, state.Waiting = PhaseFailed, err.Error(), "", nil
+		state.Phase, state.Error, state.Trouble, state.Waiting, state.Moved = PhaseFailed, err.Error(), "", nil, moved
 	})
 }
 
@@ -612,7 +624,9 @@ func (transfer *Transfer) prepare(ctx context.Context, task *errand) error {
 	defer release()
 	go func() {
 		for pause(held, leaseLimit/8) == nil {
-			from.Hold(held, task.ID, true)
+			asked, done := context.WithTimeout(held, max(10*time.Second, leaseLimit/8))
+			from.Hold(asked, task.ID, true)
+			done()
 		}
 	}()
 	return transfer.deliver(ctx, task, both.target.Accounts, fromName, toName, from, to)
@@ -640,7 +654,9 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 		both := &sides{source: Opened{Scope: packed.Scope, Modes: packed.Modes}, target: target}
 		both.compare(packed.Inventory)
 		order := Order{Plan: both.plan, Files: both.files, Settings: packed.Settings, Packed: packed.Packed, Base: both.base, Modes: packed.Modes}
-		order.Plan.Kept, order.Plan.SourceHashes = nil, nil // for reports only
+		order.Plan.Kept, order.Plan.SourceHashes, order.Plan.Copy = nil, nil, nil // for reports only
+		order.Plan.TargetHashes = maps.Clone(order.Plan.TargetHashes)
+		maps.DeleteFunc(order.Plan.TargetHashes, func(_, hash string) bool { return hash == "" }) // nothing is there
 		for _, tree := range packed.Inventory.Worktrees {
 			if slices.Contains(packed.Scope.Worktrees, tree.Name) {
 				order.Worktrees = append(order.Worktrees, tree)
@@ -664,6 +680,7 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 				}
 				seat.CopyID = copies[seat.ID]
 			}
+			seat.Here = here.Revision
 			order.Base.Chats[seat.ID] = seat.Revision
 			order.Seats = append(order.Seats, seat)
 			items = append(append(items, seat.Item), seat.Files...)
@@ -695,11 +712,17 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 		maps.Copy(placed.Chats, stay)
 		if !transfer.Keep {
 			transfer.phase(PhaseChecking)
-			expected := map[string]string{}
+			expected := map[string]string{} // what was sent, and what was the same already
+			for _, item := range order.Files {
+				expected[item.Name] = item.Hash
+			}
 			for name, state := range packed.Inventory.Files {
-				if !slices.Contains(both.plan.Kept, name) && !slices.Contains(placed.Skipped, name) && both.base.Files[name] == state.Hash {
+				if target.Inventory.Files[name].Hash == state.Hash {
 					expected[name] = state.Hash
 				}
+			}
+			for _, name := range placed.Skipped {
+				delete(expected, name)
 			}
 			if len(order.Worktrees) > 0 {
 				delete(expected, ".git/info/exclude") // where .worktrees was added
@@ -942,7 +965,8 @@ var stall = 45 * time.Second
 func (transfer *Transfer) batch(ctx context.Context, from, to End, batch []Want) (stored int, sent int64, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	silent := time.AfterFunc(stall, cancel)
+	var stalled atomic.Bool
+	silent := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
 	defer silent.Stop()
 	reader, writer := io.Pipe()
 	fetched := make(chan error, 1)
@@ -960,6 +984,9 @@ func (transfer *Transfer) batch(ctx context.Context, from, to End, batch []Want)
 	reader.CloseWithError(io.ErrClosedPipe)
 	if fetchErr := <-fetched; fetchErr != nil && !errors.Is(fetchErr, io.ErrClosedPipe) {
 		err = fetchErr // the cause, if both failed
+	}
+	if err != nil && stalled.Load() {
+		err = errCut
 	}
 	return len(hashes), through.Load(), err
 }
@@ -998,17 +1025,23 @@ func (local *Local) Resume(ctx context.Context, name string, told func(*Transfer
 
 // Finish asks for the last steps of a transfer until both devices did them.
 func (transfer *Transfer) Finish(ctx context.Context, task *errand) {
-	for wait := 5 * time.Second; ; wait = min(2*wait, 5*time.Minute) {
+	refused := 0
+	for wait := 10 * firstWait; ; wait = min(2*wait, 5*time.Minute) {
 		err := transfer.finish(ctx, task, patience)
-		if err == nil || errors.Is(err, ErrReturned) || ctx.Err() != nil {
-			if err != nil {
-				transfer.fail(err)
-			}
+		switch {
+		case err == nil || ctx.Err() != nil:
 			return
+		case errors.Is(err, ErrReturned):
+			transfer.fail(err, false)
+			return
+		case unreachable(err):
+			refused = 0
+		default:
+			refused++ // it answers, but cannot: a full disk may still be emptied
 		}
-		if time.Since(task.At) > recordLimit {
+		if refused > 8 || time.Since(task.At) > recordLimit {
 			transfer.Local.Transfers.setErrand(task.ID, nil)
-			transfer.fail(err)
+			transfer.fail(err, task.Released)
 			return
 		}
 		if pause(ctx, wait) != nil {
@@ -1032,9 +1065,16 @@ func (local *Local) recover() {
 			})
 			if gone { // stopped while it wrote that they left
 				store.change(kept, func() { kept.State = stateReleased })
+				local.wake(kept.ID, kept.Beside, "")
 				continue
 			}
 			local.giveBack(kept.ID, "1loop was closed during the transfer", false)
+		case kept.Leaves && kept.State == stateReturned: // stopped before the chats that went on were saved
+			local.wake(kept.ID, append(slices.Clone(kept.Seats), kept.Beside...), "1loop was closed during the transfer")
+		case kept.Leaves && kept.State == stateReleased:
+			local.wake(kept.ID, kept.Beside, "")
+		case kept.State == stateStarted:
+			local.start(kept)
 		case kept.State == stateErasing:
 			local.Erase(context.Background(), kept.ID)
 		case kept.State == statePlacing:

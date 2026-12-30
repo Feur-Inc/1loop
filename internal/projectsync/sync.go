@@ -230,7 +230,7 @@ func excluded(relative string) bool {
 
 // maxListing bounds what only lists a project's files with their hashes (a
 // plan, a checkpoint): about 150 bytes a file, so hundreds of thousands.
-const maxListing = 128 << 20
+const maxListing = 256 << 20
 
 // maxFile is the largest file a copy carries.
 const maxFile = 512 << 20
@@ -760,6 +760,21 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 
 // inside resolves an archive path in root, refusing any way out of it.
 func inside(root, relative string) (string, error) {
+	target, err := placeOf(root, relative)
+	if err != nil {
+		return "", err
+	}
+	// No link on the way may lead outside the project: its folder is
+	// resolved as agent.WorkspacePath does (core.NewPath). The path itself
+	// is kept as written, so a link of the project is read as a link.
+	if _, err := core.NewPath(root, filepath.Dir(target)); err != nil {
+		return "", fmt.Errorf("invalid path in the copy: %q", relative)
+	}
+	return target, nil
+}
+
+// placeOf is inside by the names alone.
+func placeOf(root, relative string) (string, error) {
 	if strings.ContainsAny(relative, `\\`) || filepath.IsAbs(relative) || filepath.VolumeName(relative) != "" {
 		return "", fmt.Errorf("invalid path in the copy: %q", relative)
 	}
@@ -768,13 +783,7 @@ func inside(root, relative string) (string, error) {
 		return "", fmt.Errorf("invalid path in the copy: %q", relative)
 	}
 	target := filepath.Join(root, filepath.FromSlash(clean))
-	// No link on the way may lead outside the project: its folder is
-	// resolved as agent.WorkspacePath does (core.NewPath). The path itself
-	// is kept as written, so a link of the project is read as a link.
 	if !core.Within(root, target) {
-		return "", fmt.Errorf("invalid path in the copy: %q", relative)
-	}
-	if _, err := core.NewPath(root, filepath.Dir(target)); err != nil {
 		return "", fmt.Errorf("invalid path in the copy: %q", relative)
 	}
 	return target, nil

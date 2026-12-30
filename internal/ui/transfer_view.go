@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -37,7 +38,7 @@ type transferOffer struct {
 	to    *serverAddress             // where it goes, nil: the user chooses
 	all   bool                       // every agent at work here
 	stays []string                   // of them, those that cannot go
-	open  func(server serverAddress) // shows it once it is there
+	open  func(server serverAddress) // shows it once it is there; nil: its project
 }
 
 func pairedPeer(address serverAddress) projectsync.Peer {
@@ -71,8 +72,7 @@ func (ui *desktopUI) transferChat(chat *conversation) {
 // transferProject offers to send a project of this computer with its chats.
 func (ui *desktopUI) transferProject(project string) {
 	name := filepath.Base(project)
-	ui.offerTransfer(transferOffer{title: "“" + name + "” with all its chats", whole: true, work: []projectsync.Work{{Project: project, Title: name}},
-		open: func(server serverAddress) { ui.openServer(server) }})
+	ui.offerTransfer(transferOffer{title: "“" + name + "” with all its chats", whole: true, work: []projectsync.Work{{Project: project, Title: name}}})
 }
 
 // bringProjectBack offers to take a whole project back from the device its
@@ -125,7 +125,11 @@ func (ui *desktopUI) transferRunning() {
 		ui.notice("Transfer running work", strings.Join(append([]string{"No agent at work on this computer can be transferred."}, stays...), "\n"))
 		return
 	}
-	ui.offerTransfer(transferOffer{title: "Every agent at work here goes on there: you can then turn this computer off.", all: true, work: work, stays: stays, open: func(server serverAddress) { ui.openServer(server) }})
+	offer := transferOffer{title: "Every agent at work here goes on there: you can then turn this computer off.", all: true, work: work, stays: stays}
+	if len(work) == 1 && len(work[0].Chats) == 1 {
+		offer.open = func(server serverAddress) { ui.openServerChat(server, work[0].Chats[0]) }
+	}
+	ui.offerTransfer(offer)
 }
 
 // bringBack offers to take a chat back from the device it is on.
@@ -174,7 +178,6 @@ func (ui *desktopUI) transferHere(server serverAddress, project, id, title strin
 		}
 	} else {
 		offer.title, offer.whole = offer.title+" with all its chats", true
-		offer.open = func(serverAddress) { ui.useComputer() }
 	}
 	offer.work = []projectsync.Work{work}
 	ui.offerTransfer(offer)
@@ -220,6 +223,9 @@ func (ui *desktopUI) openServerChat(address serverAddress, id string) {
 	}()
 }
 
+// muted is a line of a dialog that says more, still easy to read.
+func muted(text string) *flowText { return plainFlow(text, 13, colMuted) }
+
 const (
 	keepCopy   = "Keep a copy here"
 	freeSpace  = "Free the space here"
@@ -250,7 +256,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	keep, everything := true, false
 
 	what := container.New(layout.NewCustomPaddedVBoxLayout(4))
-	about := note("")
+	about := muted("")
 	mode := widget.NewRadioGroup([]string{keepCopy, freeSpace}, nil)
 	if !offer.whole {
 		mode.Options[1] = removeChat // the project's files stay: no space is made
@@ -291,7 +297,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		case !keep:
 			text = "The conversation is removed from " + source + " once it is " + there + ". The project's files stay: they may serve other chats."
 		}
-		about.SetText(text)
+		setFlow(about, text)
 		if offer.whole && !keep {
 			secrets.Hide()
 		} else {
@@ -312,7 +318,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	say := func(lines ...string) {
 		what.RemoveAll()
 		for _, line := range lines {
-			what.Add(note(line))
+			what.Add(muted(line))
 		}
 	}
 	compare := func() {
@@ -367,11 +373,18 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		started = true
 		server := peers[peerName]
 		for _, transfer := range transfers {
-			if offer.open != nil {
-				if ui.transferOpen == nil {
-					ui.transferOpen = map[string]func(){}
+			if ui.transferOpen == nil {
+				ui.transferOpen = map[string]func(string){}
+			}
+			ui.transferOpen[transfer.ID()] = func(folder string) {
+				switch {
+				case offer.open != nil:
+					offer.open(server)
+				case push:
+					ui.openProjectThen(serverTarget(server.URL), folder, func() {})
+				default:
+					ui.openProjectThen(localTarget, folder, func() {})
 				}
-				ui.transferOpen[transfer.ID()] = func() { offer.open(server) }
 			}
 		}
 		ui.transferAll = offer.all
@@ -384,7 +397,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	body := container.New(layout.NewCustomPaddedVBoxLayout(8), plainFlow(offer.title, 14, colText))
 	switch {
 	case !push:
-		body.Add(note("From " + peerName + " to this computer."))
+		body.Add(muted("From " + peerName + " to this computer."))
 	case len(names) > 1:
 		device := newPicker(ui.window, peerName, styleField, func(name string) { peerName = name; compare() })
 		device.Options = names
@@ -392,7 +405,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		body.Add(textLine("To", 13, colMuted))
 		body.Add(device.row)
 	default:
-		body.Add(note("To " + peerName + "."))
+		body.Add(muted("To " + peerName + "."))
 	}
 	body.Add(what)
 	if !offer.all { // to go on elsewhere is not to move out
@@ -467,6 +480,9 @@ func transferTexts(states []projectsync.Progress) (title, text string, part floa
 		}
 	}
 	last := states[len(states)-1]
+	if host, _ := os.Hostname(); host == last.To {
+		last.To, current.To = "this computer", "this computer"
+	}
 	switch {
 	case done < len(states):
 		title, text = fmt.Sprintf("Transferring to %s · %d %%", current.To, int(100*part)), current.Text()
@@ -546,7 +562,7 @@ func (ui *desktopUI) showTransfers() {
 	title := newFitLabel("", 14, colText)
 	bar := newTransferBar()
 	list := container.New(layout.NewCustomPaddedVBoxLayout(6))
-	hint := note("")
+	hint := muted("")
 	var dialog *sheet
 	hurry := newRow("Interrupt now", nil, styleOutline, func() {
 		for _, state := range ui.leader.Progress() {
@@ -564,7 +580,14 @@ func (ui *desktopUI) showTransfers() {
 	})
 	open := newRow("Open it", nil, stylePrimary, nil)
 	hide := newRow("Hide", nil, styleOutline, func() { dialog.dismiss() })
-	var rows []*widget.Label
+	var rows []*flowText
+	said := map[*flowText]string{} // drawn again only when it changes
+	say := func(line *flowText, text string) {
+		if said[line] != text {
+			said[line] = text
+			setFlow(line, text)
+		}
+	}
 	draw := func(states []projectsync.Progress) {
 		if len(states) == 0 {
 			return
@@ -573,16 +596,14 @@ func (ui *desktopUI) showTransfers() {
 		title.SetText(name)
 		bar.set(part)
 		for len(rows) < len(states) {
-			row := note("")
+			row := muted("")
 			rows = append(rows, row)
 			list.Add(row)
 		}
 		waiting, cancels, finished, moved, done := false, false, true, 0, 0
 		for i, state := range states {
 			text := state.Title + ": " + state.Text()
-			if rows[i].Text != text {
-				rows[i].SetText(text)
-			}
+			say(rows[i], text)
 			waiting = waiting || state.Phase == projectsync.PhaseWaiting
 			cancels = cancels || state.Cancel
 			finished = finished && state.Finished()
@@ -608,10 +629,7 @@ func (ui *desktopUI) showTransfers() {
 		case finished:
 			text = ""
 		}
-		if hint.Text != text {
-			hint.SetText(text)
-		}
-		show := func(row *tapRow, on bool) {
+		show := func(row fyne.CanvasObject, on bool) {
 			if on != row.Visible() {
 				if on {
 					row.Show()
@@ -620,11 +638,13 @@ func (ui *desktopUI) showTransfers() {
 				}
 			}
 		}
+		say(hint, text)
+		show(hint, text != "")
 		show(hurry, waiting)
 		show(stop, cancels)
 		run := ui.transferOpen[last.ID]
 		show(open, finished && moved > 0 && run != nil)
-		open.onTap = func() { dialog.dismiss(); run() }
+		open.onTap = func() { dialog.dismiss(); run(last.Folder) }
 		if finished && hide.text != "Close" {
 			hide.SetText("Close")
 		}
@@ -697,7 +717,7 @@ func (ui *desktopUI) renderAway() {
 		ui.awayBar.Hide()
 		return
 	}
-	text := "This chat goes on on " + device + "."
+	text := "This chat is now on " + device + "."
 	ui.awayActions.RemoveAll()
 	switch state {
 	case projectsync.Leaving:

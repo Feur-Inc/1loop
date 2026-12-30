@@ -467,7 +467,15 @@ func (server transferHost) Accounts() []agent.TravelAccount {
 
 // resumeTransfers ends the transfers the last stop interrupted.
 func (server *headlessServer) resumeTransfers() {
-	server.syncEngine().Resume(server.ctx, server.name, server.leader.Add)
+	server.syncEngine().Resume(server.ctx, server.transferName(), server.leader.Add)
+}
+
+// transferName is what the other device calls this one.
+func (server *headlessServer) transferName() string {
+	if server.local {
+		return "the phone" // "This phone" is what it is called on itself
+	}
+	return server.name
 }
 
 // transferRequest is what the phone's app asks for: work to send to a paired
@@ -498,7 +506,7 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 	}
 	engine := server.syncEngine()
 	make := func(project, title string, chats []string) *projectsync.Transfer {
-		return &projectsync.Transfer{Local: engine, Peer: args.Peer, Name: server.name, PeerName: args.PeerName, Push: args.Direction == "push",
+		return &projectsync.Transfer{Local: engine, Peer: args.Peer, Name: server.transferName(), PeerName: args.PeerName, Push: args.Direction == "push",
 			Project: project, Chats: chats, Keep: args.Keep, All: args.All, Title: title}
 	}
 	var transfers []*projectsync.Transfer

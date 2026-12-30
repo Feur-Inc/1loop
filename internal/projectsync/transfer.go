@@ -101,7 +101,7 @@ func (progress Progress) Text() string {
 	case PhaseChecking:
 		text = "Checking every file on " + progress.To + "…"
 	case PhaseStarting:
-		text = "Going on on " + progress.To + "…"
+		text = "Starting the work again on " + progress.To + "…"
 	case PhaseRemoving:
 		text = "Making room on " + progress.From + "…"
 	case PhaseReturning:
@@ -109,7 +109,7 @@ func (progress Progress) Text() string {
 	case PhaseDone:
 		text = progress.Report
 	case PhaseFailed:
-		text = "Not transferred: " + progress.Error + ". The work goes on on " + progress.From + "."
+		text = "Not transferred: " + progress.Error + ". The work continues on " + progress.From + "."
 		if progress.Moved {
 			text = "Now on " + progress.To + ", but the transfer could not end: " + progress.Error + "."
 		}
@@ -189,6 +189,7 @@ type Preview struct {
 	Working []string         `json:"working"`
 	Left    map[string]int64 `json:"left,omitempty"`    // folders that do not travel, by size
 	Refused []string         `json:"refused,omitempty"` // files that cannot
+	All     bool             `json:"all"`               // ignored files and secrets too
 	Both    int              `json:"both"`              // files changed on both devices, kept twice
 	Stays   []string         `json:"stays,omitempty"`   // of several transfers, those that cannot go, and why
 	Problem string           `json:"problem,omitempty"`
@@ -288,6 +289,9 @@ func (preview Preview) Lines(to string, keep bool) []string {
 	}
 	for _, stay := range preview.Stays {
 		lines = append(lines, "Stays: "+stay+".")
+	}
+	if !preview.All {
+		return append(lines, "What Git ignores, secrets such as .env, terminals, background commands and browser tabs do not go.")
 	}
 	return append(lines, "Terminals, background commands and browser tabs do not go.")
 }
@@ -596,7 +600,7 @@ func (transfer *Transfer) Preview(ctx context.Context) (Preview, error) {
 		files[want.Name] = true
 	}
 	preview := Preview{Folder: both.target.Inventory.Folder, New: both.target.New, Files: len(files), Bytes: bytes, Free: both.target.Free,
-		Working: both.source.Working, Left: both.source.Inventory.Left, Refused: both.refused, Both: len(both.plan.Conflicts)}
+		Working: both.source.Working, Left: both.source.Inventory.Left, Refused: both.refused, All: both.source.Scope.All, Both: len(both.plan.Conflicts)}
 	for _, chat := range both.source.Chats {
 		preview.Chats = append(preview.Chats, chat.Title)
 	}
@@ -644,7 +648,7 @@ func (transfer *Transfer) Run(ctx context.Context) error {
 	transfer.update(func(state *Progress) { state.Cancel = false })
 	later := context.WithoutCancel(ctx)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if ctx.Err() != nil {
 			err = errors.New("the transfer was cancelled")
 		}
 		task.Placed, task.Problem = nil, err.Error()

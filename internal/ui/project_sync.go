@@ -49,12 +49,10 @@ func (ui *desktopUI) syncEngine() *projectsync.Local {
 	if device == "" {
 		device = "Desktop"
 	}
-	if ui.identity == "" {
+	ui.transfersOnce.Do(func() { // asked from the window and by the devices that call it
 		ui.identity = certificateIdentity()
-	}
-	if ui.transfers == nil {
 		ui.transfers = &projectsync.Transfers{Path: filepath.Join(filepath.Dir(ui.statePath), "transfers.json")}
-	}
+	})
 	return &projectsync.Local{
 		Device:    device,
 		Host:      transferHost{ui},

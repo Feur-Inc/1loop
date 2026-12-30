@@ -357,13 +357,14 @@ type desktopApp struct {
 	saveError        string
 	transfers        *projectsync.Transfers // chats and projects from and to other devices (transfer_host.go)
 	leader           projectsync.Leader     // those led from this computer (transfer_view.go)
-	transfersTaken   bool                   // those the last stop interrupted go on
-	transfersShown   bool                   // their progress is being drawn
-	transferAll      bool                   // they are every agent at work here
-	transferOpen     map[string]func()      // shows what each brought, where it went
-	identity         string                 // this computer's, for the devices it is paired with
-	stateProblem     string                 // why the saved state could not be read, said once the window is up
-	stateBlocked     bool                   // the unreadable state could not be put aside: never write over it
+	transfersOnce    sync.Once
+	transfersTaken   bool                    // those the last stop interrupted go on
+	transfersShown   bool                    // their progress is being drawn
+	transferAll      bool                    // they are every agent at work here
+	transferOpen     map[string]func(string) // shows what each brought, where it went
+	identity         string                  // this computer's, for the devices it is paired with
+	stateProblem     string                  // why the saved state could not be read, said once the window is up
+	stateBlocked     bool                    // the unreadable state could not be put aside: never write over it
 	ctx              context.Context
 	shutdown         context.CancelFunc
 	plan             agent.PlanUsage          // Claude Code connection: the subscription windows in use

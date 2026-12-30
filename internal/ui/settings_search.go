@@ -175,6 +175,7 @@ func (ui *desktopUI) settingsAccess() *agent.SettingsAccess {
 		return "off"
 	}
 	return &agent.SettingsAccess{
+		ExtensionsChanged: ui.extensionHost().Changed,
 		Get: func(ctx context.Context, key string) (value string, ok bool) {
 			ui.onUI(ctx, func() {
 				ok = true

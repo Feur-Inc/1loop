@@ -135,7 +135,12 @@ fun ExtensionsScreen(app: RemoteApp, onBack: () -> Unit) {
                 Text("Downloading ${shown.repo} to see what it holds…", style = Type.body)
                 Pill("Cancel") { page = shown.from }
             }
-            is ExtensionsPage.Confirm -> InstallConfirm(app, shown.plan, onCancel = { page = shown.from }) {
+            is ExtensionsPage.Confirm -> InstallConfirm(app, shown.plan, onCancel = { page = shown.from }) { reply ->
+                val chat = reply.optString("chat")
+                if (chat.isNotEmpty()) { // an agent installs it: its chat
+                    app.openInstaller(reply.optString("project"), chat)
+                    return@InstallConfirm
+                }
                 val repo = shown.plan.optString("repo")
                 store.listings.replaceAll { if (it.optString("repo").equals(repo, true)) JSONObject(it.toString()).put("installed", true) else it }
                 page = ExtensionsPage.Tabs
@@ -314,16 +319,22 @@ private fun ColumnScope.ListingDetails(app: RemoteApp, listing: JSONObject, onIn
 // commands it may run and the risks.
 
 @Composable
-private fun ColumnScope.InstallConfirm(app: RemoteApp, plan: JSONObject, onCancel: () -> Unit, onInstalled: () -> Unit) {
+private fun ColumnScope.InstallConfirm(app: RemoteApp, plan: JSONObject, onCancel: () -> Unit, onInstalled: (JSONObject) -> Unit) {
     val scope = rememberCoroutineScope()
     val marketplace = plan.optString("kind") == "marketplace"
+    val byAgent = plan.optString("kind") == "agent" // 1loop cannot read it: an agent installs it, in a chat
     val plugins = remember(plan) { plan.optJSONArray("plugins").objects() }
     val skills = remember(plan) { plan.optJSONArray("skills").objects() }
     val keep = remember(plan) { mutableStateMapOf<String, Boolean>().apply { plugins.forEach { put(it.optString("id"), !marketplace || plugins.size <= 8) } } }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Install ${plan.optString("repo")}?", style = Type.headline)
+        Text("Install ${plan.optString("repo")}${if (byAgent) " with an agent" else ""}?", style = Type.headline)
+        if (byAgent) {
+            Text("1loop cannot install this one by itself. An agent can read how it is installed, put it in 1loop's format and install it, in a chat you can follow.", style = Type.body)
+            Text("Why", style = Type.title)
+            for (line in plan.optJSONArray("notes").strings()) Text(line, style = Type.small)
+        }
         if (plugins.isNotEmpty()) {
             Text(if (marketplace) "Plugins of this marketplace (${plugins.size}) · choose those to install" else "Plugin", style = Type.title)
             for (plugin in plugins) {
@@ -354,7 +365,7 @@ private fun ColumnScope.InstallConfirm(app: RemoteApp, plan: JSONObject, onCance
             Text(risk, style = Type.body)
         }
         val notes = plan.optJSONArray("notes").strings()
-        if (notes.isNotEmpty()) {
+        if (notes.isNotEmpty() && !byAgent) {
             Text("Notes", style = Type.title)
             for (line in notes) Text(line, style = Type.small)
         }
@@ -362,15 +373,14 @@ private fun ColumnScope.InstallConfirm(app: RemoteApp, plan: JSONObject, onCance
     }
     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
         Pill("Cancel", enabled = !busy, onClick = onCancel)
-        Pill(if (busy) "Installing…" else "Install", primary = true, enabled = !busy, icon = Icons.plus) {
+        Pill(if (byAgent) (if (busy) "Starting…" else "Start the agent") else if (busy) "Installing…" else "Install", primary = true, enabled = !busy, icon = Icons.plus) {
             val chosen = if (marketplace) keep.filterValues { it }.keys.toList() else emptyList()
             if (marketplace && chosen.isEmpty()) { problem = "Choose at least one plugin."; return@Pill }
             busy = true
             problem = null
             scope.launch {
                 try {
-                    app.extensionsCall("/api/extensions/install", JSONObject().put("plan", plan.optString("id")).put("keep", JSONArray(chosen)), 300000)
-                    onInstalled()
+                    onInstalled(app.extensionsCall("/api/extensions/install", JSONObject().put("plan", plan.optString("id")).put("keep", JSONArray(chosen)), 300000))
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { problem = failure.message ?: "Could not install." }
                 finally { busy = false }

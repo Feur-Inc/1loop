@@ -17,7 +17,10 @@ type extensionSource interface {
 	search(ctx context.Context, kind, query, order string, page int) (extensions.SearchResult, error)
 	readme(ctx context.Context, repo string) (string, error)
 	prepare(ctx context.Context, repo string) (*extensions.Plan, error)
-	install(ctx context.Context, plan string, keep []string) error
+	// install says which chat an installer agent works in, if any.
+	install(ctx context.Context, plan string, keep []string) (extensions.Started, error)
+	// show opens that chat.
+	show(extensions.Started)
 	view(ctx context.Context) (extensions.Installed, error)
 	enable(ctx context.Context, kind, id string, on bool) error
 	remove(ctx context.Context, kind, id string) error
@@ -47,16 +50,23 @@ func (localExtensions) readme(ctx context.Context, repo string) (string, error) 
 	return extensions.Readme(ctx, repo)
 }
 
-func (localExtensions) prepare(ctx context.Context, repo string) (*extensions.Plan, error) {
-	return extensions.Prepare(ctx, repo)
+func (local localExtensions) prepare(ctx context.Context, repo string) (*extensions.Plan, error) {
+	return local.ui.extensionHost().Prepare(ctx, repo)
 }
 
-func (local localExtensions) install(_ context.Context, plan string, keep []string) error {
-	_, err := extensions.Install(plan, keep)
-	if err == nil {
-		local.changed()
-	}
-	return err
+func (local localExtensions) install(ctx context.Context, plan string, keep []string) (extensions.Started, error) {
+	host := local.ui.extensionHost()
+	host.Changed = local.changed // the page shows it itself
+	return host.Install(ctx, plan, keep)
+}
+
+func (local localExtensions) show(started extensions.Started) {
+	ui := local.ui
+	ui.openProjectThen(projectTarget{kind: targetLocal}, started.Project, func() {
+		if chat := ui.chatByID(started.Chat); chat != nil {
+			ui.openChat(chat)
+		}
+	})
 }
 
 func (localExtensions) view(context.Context) (extensions.Installed, error) { return extensions.View() }
@@ -148,8 +158,19 @@ func (server serverExtensions) prepare(ctx context.Context, repo string) (*exten
 	return &plan, nil
 }
 
-func (server serverExtensions) install(ctx context.Context, plan string, keep []string) error {
-	return server.call(ctx, "/api/extensions/install", map[string]any{"plan": plan, "keep": keep}, nil)
+func (server serverExtensions) install(ctx context.Context, plan string, keep []string) (extensions.Started, error) {
+	var started extensions.Started
+	err := server.call(ctx, "/api/extensions/install", map[string]any{"plan": plan, "keep": keep}, &started)
+	return started, err
+}
+
+func (server serverExtensions) show(started extensions.Started) {
+	ui := server.remote.parent
+	ui.openProjectThen(projectTarget{kind: targetServer, id: server.remote.client.address.URL}, started.Project, func() {
+		if ui.server != nil {
+			ui.server.openChat(started.Chat)
+		}
+	})
 }
 
 func (server serverExtensions) view(ctx context.Context) (extensions.Installed, error) {

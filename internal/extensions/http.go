@@ -134,9 +134,10 @@ func View() (Installed, error) {
 	return view, nil
 }
 
-// Handlers are the routes, by "METHOD /path". changed runs after anything
-// installed, removed or switched (the server tells its clients).
-func Handlers(changed func()) map[string]http.HandlerFunc {
+// Handlers are the routes, by "METHOD /path". host.Changed runs after
+// anything installed, removed or switched (the server tells its clients).
+func Handlers(host Host) map[string]http.HandlerFunc {
+	changed := host.Changed
 	done := func(w http.ResponseWriter, err error) {
 		if err != nil {
 			core.Fail(w, 400, err.Error())
@@ -202,7 +203,7 @@ func Handlers(changed func()) map[string]http.HandlerFunc {
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 			defer cancel()
-			plan, err := Prepare(ctx, args.Repo)
+			plan, err := host.Prepare(ctx, args.Repo)
 			if err != nil {
 				core.Fail(w, 400, err.Error())
 				return
@@ -218,8 +219,22 @@ func Handlers(changed func()) map[string]http.HandlerFunc {
 				core.Fail(w, 400, "Invalid request")
 				return
 			}
-			_, err := Install(args.Plan, args.Keep)
-			done(w, err)
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+			defer cancel()
+			started, err := host.Install(ctx, args.Plan, args.Keep)
+			if err != nil {
+				core.Fail(w, 400, err.Error())
+				return
+			}
+			view, err := View()
+			if err != nil {
+				core.Fail(w, 500, err.Error())
+				return
+			}
+			core.WriteJSON(w, 200, struct {
+				Installed
+				Started
+			}{view.hidden(), started})
 		},
 		"POST /api/extensions/remove": func(w http.ResponseWriter, r *http.Request) {
 			var args struct{ Kind, ID string }

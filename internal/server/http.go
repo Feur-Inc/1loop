@@ -192,11 +192,7 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 	endpoints["POST /api/sync/import"] = syncImport
 	// Skills, plugins and MCP servers (internal/extensions); a change is
 	// told to the clients.
-	for path, handler := range extensions.Handlers(func() {
-		server.mu.Lock()
-		server.broadcastLocked("extensions", map[string]bool{"changed": true})
-		server.mu.Unlock()
-	}) {
+	for path, handler := range extensions.Handlers(server.extensionHost()) {
 		endpoints[path] = handler
 	}
 	for path, handler := range githubconnector.Handlers() {

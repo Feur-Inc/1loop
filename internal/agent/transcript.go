@@ -165,6 +165,9 @@ func DescribeTool(item ChatItem, running bool) (verb, target string, mono bool) 
 		if change.Action == "set" {
 			return pick("Changed", "Changing"), target, false
 		}
+		if change.Action == "install_extension" {
+			return pick("Installed", "Installing"), "an extension", false
+		}
 		return pick("Read", "Reading"), target, false
 	case "subchat":
 		var call struct{ Action, ID, Title, Brief string }

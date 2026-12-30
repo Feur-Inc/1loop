@@ -5,9 +5,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"1loop/internal/extensions"
 	"1loop/internal/settings"
 )
 
@@ -134,5 +137,60 @@ func TestDescribeSettings(t *testing.T) {
 		if verb != test.verb || target != test.target {
 			t.Errorf("DescribeTool(%s) = %q %q, want %q %q", test.args, verb, target, test.verb, test.target)
 		}
+	}
+}
+
+// An installer agent hands over the folder it made: the user sees what it
+// holds, whatever the approval mode, and nothing is installed without them.
+func TestInstallExtensionTool(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("AppData", t.TempDir())
+	workspace := t.TempDir()
+	made := filepath.Join(workspace, "o-tool", "extension")
+	for name, text := range map[string]string{
+		"skills/pdf/SKILL.md":        "---\nname: pdf\ndescription: Reads PDF files\n---\n",
+		".claude-plugin/plugin.json": `{"name":"tool","version":"1.0"}`,
+		".mcp.json":                  `{"mcpServers":{"tool":{"command":"1loop-no-such-program"}}}`,
+	} {
+		file := filepath.Join(made, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := 0
+	_, access := fakeSettings()
+	access.ExtensionsChanged = func() { changed++ }
+	install := func(allow bool, folder string) (output string, asked []string, err error) {
+		ctx := context.WithValue(context.Background(), approvalContextKey{}, approvalPolicy{yolo: true})
+		ctx = context.WithValue(ctx, configContextKey{}, Config{Settings: access, Workspace: workspace})
+		raw, _ := json.Marshal(map[string]string{"action": "install_extension", "key": folder, "value": "o/tool", "shader": ""})
+		backend := &App{Approvals: map[string]chan ApprovalAnswer{}}
+		output, err = backend.changeSettings(ctx, string(raw), func() {}, func(event string, value any) {
+			if event == "approval" {
+				request := value.(map[string]any)
+				asked = append(asked, request["preview"].(string))
+				backend.Approve(request["id"].(string), allow)
+			}
+		})
+		return output, asked, err
+	}
+	if _, asked, err := install(true, t.TempDir()); err == nil || len(asked) != 0 {
+		t.Fatalf("a folder out of the project: %v, asked %q", err, asked)
+	}
+	if _, asked, err := install(false, made); err == nil || len(asked) != 1 || !strings.Contains(asked[0], "1loop-no-such-program") || !strings.Contains(asked[0], "pdf") {
+		t.Fatalf("refused: %v, asked %q", err, asked)
+	}
+	if registry, _ := extensions.Load(); len(registry.Plugins) != 0 || changed != 0 {
+		t.Fatalf("installed though refused: %+v", registry)
+	}
+	output, _, err := install(true, made)
+	if err != nil || !strings.Contains(output, "MCP server tool does not start") || changed != 1 {
+		t.Fatalf("installed: %q %v, changed %d", output, err, changed)
+	}
+	if registry, _ := extensions.Load(); len(registry.Plugins) != 1 || registry.Plugins[0].Repo != "o/tool" || !registry.Plugins[0].Enabled {
+		t.Fatalf("registry: %+v", registry)
 	}
 }

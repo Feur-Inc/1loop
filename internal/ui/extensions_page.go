@@ -288,15 +288,18 @@ func (page *extensionsPage) details(listing extensions.Listing) {
 func (ui *desktopUI) installFromStore(repo string) {
 	source := ui.extPage.source // the page the store is on
 	progress := note("Downloading " + repo + " to see what it holds…")
+	ctx, cancel := context.WithTimeout(ui.ctx, 5*time.Minute)
 	var waiting *sheet
-	waiting = ui.modal("Install "+repo, progress, 520, nil, newRow("Cancel", nil, styleOutline, func() { waiting.dismiss() }))
+	waiting = ui.modal("Install "+repo, progress, 520, cancel, newRow("Cancel", nil, styleOutline, func() { waiting.dismiss() }))
 	go func() {
-		ctx, cancel := context.WithTimeout(ui.ctx, 5*time.Minute)
 		defer cancel()
 		plan, err := source.prepare(ctx, repo)
 		fyne.Do(func() {
-			if !waiting.open {
-				return // cancelled
+			if !waiting.open { // cancelled
+				if plan != nil {
+					go extensions.Discard(plan.ID)
+				}
+				return
 			}
 			waiting.dismiss()
 			if err != nil {
@@ -313,6 +316,14 @@ func (ui *desktopUI) installFromStore(repo string) {
 func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Plan) {
 	keep := map[string]bool{}
 	body := container.NewVBox()
+	byAgent := plan.Kind == "agent"
+	if byAgent {
+		body.Add(plainFlow("1loop cannot install this one by itself. An agent can read how it is installed, put it in 1loop's format and install it, in a chat you can follow.", 14, colText))
+		body.Add(sectionTitle("Why"))
+		for _, line := range plan.Notes {
+			body.Add(plainFlow(line, 13, colMuted))
+		}
+	}
 	if len(plan.Plugins) > 0 {
 		heading := "Plugin"
 		if plan.Kind == "marketplace" {
@@ -366,7 +377,7 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 	for _, risk := range plan.Risks {
 		body.Add(container.NewBorder(nil, nil, container.NewVBox(padded(3, 0, 0, 0, iconImage(iconShield, colAmber, 14))), nil, plainFlow(risk, 13, colText)))
 	}
-	if len(plan.Notes) > 0 {
+	if len(plan.Notes) > 0 && !byAgent {
 		body.Add(sectionTitle("Notes"))
 		for _, line := range plan.Notes {
 			body.Add(plainFlow(line, 12.5, colMuted))
@@ -376,7 +387,12 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 	scroll.SetMinSize(fyne.NewSize(0, 460))
 	var dialog *sheet
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
-	install := newRow("Install", iconPlus, stylePrimary, nil)
+	title, action := "Install "+plan.Repo+"?", "Install"
+	if byAgent {
+		title, action = "Install "+plan.Repo+" with an agent?", "Start the agent"
+	}
+	installing := false
+	install := newRow(action, iconPlus, stylePrimary, nil)
 	install.onTap = func() {
 		var chosen []string
 		if plan.Kind == "marketplace" {
@@ -391,14 +407,19 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 			}
 		}
 		install.Disable()
+		installing = true
 		go func() {
 			ctx, cancel := context.WithTimeout(ui.ctx, 5*time.Minute)
 			defer cancel()
-			err := source.install(ctx, plan.ID, chosen)
+			started, err := source.install(ctx, plan.ID, chosen)
 			fyne.Do(func() {
 				dialog.dismiss()
 				if err != nil {
 					ui.notice("Install "+plan.Repo, err.Error())
+					return
+				}
+				if started.Chat != "" {
+					source.show(started)
 					return
 				}
 				if page := ui.extPage; page != nil {
@@ -417,7 +438,11 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 			})
 		}()
 	}
-	dialog = ui.modal("Install "+plan.Repo+"?", scroll, 720, nil, cancel, install)
+	dialog = ui.modal(title, scroll, 720, func() {
+		if !installing { // its downloads; a server's go by themselves
+			go extensions.Discard(plan.ID)
+		}
+	}, cancel, install)
 }
 
 // ---------------------------------------------------------------------------

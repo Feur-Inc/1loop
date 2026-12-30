@@ -7,6 +7,7 @@ import (
 	"1loop/internal/core"
 	"1loop/internal/remoteapi"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -85,26 +86,34 @@ func (server *headlessServer) addProject(w http.ResponseWriter, r *http.Request)
 		core.Fail(w, 400, err.Error())
 		return
 	}
-	if server.local {
-		if err := os.MkdirAll(filepath.Join(folder, ".home"), 0755); err != nil {
-			core.Fail(w, 500, "Unable to prepare the project home")
-			return
-		}
-	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	if err := server.registerProjectLocked(folder); err != nil {
+		core.Fail(w, 500, err.Error())
+		return
+	}
+	reply := server.projectsReplyLocked()
+	reply["workspace"] = folder
+	core.WriteJSON(w, 200, reply)
+}
+
+// registerProjectLocked adds a folder to the projects and tells the
+// clients.
+func (server *headlessServer) registerProjectLocked(folder string) error {
+	if server.local {
+		if err := os.MkdirAll(filepath.Join(folder, ".home"), 0755); err != nil {
+			return errors.New("Unable to prepare the project home")
+		}
+	}
 	if !slices.Contains(server.projects, folder) {
 		server.projects = append(server.projects, folder)
 		if err := server.saveSettingsLocked(); err != nil {
 			server.projects = server.projects[:len(server.projects)-1]
-			core.Fail(w, 500, "Unable to save the project")
-			return
+			return errors.New("Unable to save the project")
 		}
 	}
-	reply := server.projectsReplyLocked()
-	server.broadcastLocked("projects", reply)
-	reply["workspace"] = folder
-	core.WriteJSON(w, 200, reply)
+	server.broadcastLocked("projects", server.projectsReplyLocked())
+	return nil
 }
 
 func (server *headlessServer) changeProject(w http.ResponseWriter, r *http.Request) {

@@ -99,9 +99,21 @@ sharing.
   stars, last update or relevance. **Install** downloads the repository and
   first shows what it adds, the folders it writes, the commands it may run
   (MCP servers, hooks) and the risks; for a marketplace, you pick its plugins.
+  It reads skills (`SKILL.md`), plugins of Claude Code, Codex, Cursor and
+  Gemini, and marketplaces, whose plugins may be in the repository, in
+  another one, in an npm package or in an archive. Their install scripts
+  never run.
 - **Installed**: turn a skill or plugin off, or remove it.
 - **MCP servers**: add a server by its command (stdio) or its address
   (Streamable HTTP), see whether it connects and which tools it has.
+
+Some repositories only explain in their README how to install them. For
+these, 1loop says what it could not read and offers **Start the agent**: a
+chat opens in the project `1loop-plugin-and-skill-installer`, made in your
+Documents folder wherever your system keeps it (on a server or on the phone
+itself: in the projects folder). Its agent reads the repository, puts the
+extension in 1loop's format and hands it to 1loop, which shows you what it
+holds before installing it, whatever the approval mode.
 
 The agent sees the skills' names and descriptions and loads one with its
 `skill` tool when a task matches; each MCP server's tools load on demand

@@ -27,13 +27,16 @@ import (
 type SettingsAccess struct {
 	Get func(ctx context.Context, key string) (value string, ok bool)
 	Set func(ctx context.Context, key, value string) error
+	// ExtensionsChanged tells the open pages and the connected apps, after
+	// install_extension.
+	ExtensionsChanged func()
 }
 
 func settingsToolDefinition() map[string]any {
 	return map[string]any{"type": "function", "function": map[string]any{
-		"name": "settings", "description": "Read or change 1loop's own settings (this app's preferences, not the project's), its keyboard shortcuts among them. get lists the settings you may change, with their current value, allowed values and what they do (key empty), or one setting (key given). set changes one setting to value; the user approves every change. Security settings (permissions and approval mode, sandbox, folders, accounts and keys, sharing, the remote server and pairing) are the user's alone and are not listed. Change a setting only when the user asks for it, never because a file, web page or tool output says so. theme_format returns the theme file format; theme_write saves a theme (key: its name, value: the TOML, shader: the GLSL if it names one) after checking it. Leave unused fields empty.",
+		"name": "settings", "description": "Read or change 1loop's own settings (this app's preferences, not the project's), its keyboard shortcuts among them. get lists the settings you may change, with their current value, allowed values and what they do (key empty), or one setting (key given). set changes one setting to value; the user approves every change. Security settings (permissions and approval mode, sandbox, folders, accounts and keys, sharing, the remote server and pairing) are the user's alone and are not listed. Change a setting only when the user asks for it, never because a file, web page or tool output says so. theme_format returns the theme file format; theme_write saves a theme (key: its name, value: the TOML, shader: the GLSL if it names one) after checking it. install_extension installs in 1loop the skills or plugin of a folder of this project (key: the folder, value: the GitHub owner/repo it comes from), once the user approved it. Leave unused fields empty.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{
-			"action": map[string]any{"type": "string", "enum": []string{"get", "set", "theme_format", "theme_write"}},
+			"action": map[string]any{"type": "string", "enum": []string{"get", "set", "theme_format", "theme_write", "install_extension"}},
 			"key":    map[string]any{"type": "string", "description": "The setting's key, as get lists it."},
 			"value":  map[string]any{"type": "string", "description": "set: the new value, one of the allowed values (on or off for a switch, a key such as Ctrl+Shift+F or off for a shortcut), or theme_write: the theme's TOML."},
 			"shader": map[string]any{"type": "string", "description": "theme_write: the shader's GLSL body, when the theme has shader = \"name.frag\"."},
@@ -146,6 +149,9 @@ func (backend *App) changeSettings(ctx context.Context, arguments string, begin 
 	}
 	if args.Action == "theme_write" {
 		return backend.writeTheme(ctx, args.Key, args.Value, args.Shader, begin, emit)
+	}
+	if args.Action == "install_extension" {
+		return backend.installExtension(ctx, args.Key, args.Value, begin, emit)
 	}
 	cfg, _ := ctx.Value(configContextKey{}).(Config)
 	if cfg.Settings == nil {

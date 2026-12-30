@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -132,14 +133,20 @@ type PluginContents struct {
 	Agents    int      // agents/*.md: kept, not offered
 }
 
-// IsPlugin tells whether dir holds a plugin.
+// IsPlugin tells whether dir holds a plugin, in any format 1loop reads
+// (formats.go).
 func IsPlugin(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, ".claude-plugin", "plugin.json"))
-	return err == nil
+	return slices.ContainsFunc(pluginManifests, func(name string) bool { return fileExists(filepath.Join(dir, name)) })
 }
 
-// ReadPlugin reads a plugin folder: its manifest, skills, MCP servers
-// (.mcp.json or the manifest's mcpServers) and hooks.
+// empty says that nothing of the plugin is of use here or in Claude Code.
+func (contents PluginContents) empty() bool {
+	return len(contents.Skills)+len(contents.MCP)+len(contents.Hooks)+contents.Commands+contents.Agents == 0
+}
+
+// ReadPlugin reads a plugin folder: its manifest, skills (skills/ and the
+// folders the manifest adds), MCP servers (.mcp.json, then the manifest's
+// mcpServers) and hooks.
 func ReadPlugin(dir string) PluginContents { return readPlugin(dir, nil) }
 
 // readPlugin is ReadPlugin stamping what Enabled keeps of it: the manifest,
@@ -155,18 +162,26 @@ func readPlugin(dir string, stamps *core.FileStamps) PluginContents {
 	if contents.Manifest.Name == "" {
 		contents.Manifest.Name = filepath.Base(dir)
 	}
-	contents.Skills = findSkills(filepath.Join(dir, "skills"), stamps)
-	servers := contents.Manifest.MCPServers
-	if path := pathIn(dir, servers); path != "" { // "mcpServers": "./.mcp.json"
-		stamps.Add(path)
-		servers, _ = os.ReadFile(path)
-	} else if len(servers) == 0 {
-		stamps.Add(filepath.Join(dir, ".mcp.json"))
-		servers, _ = os.ReadFile(filepath.Join(dir, ".mcp.json"))
-	}
+	contents.Skills = pluginSkills(dir, contents.Manifest.Skills, stamps)
+	shared := filepath.Join(dir, ".mcp.json")
+	stamps.Add(shared)
+	servers, _ := os.ReadFile(shared)
 	contents.MCP = parseMCPServers(servers, dir)
+	for _, part := range parts(contents.Manifest.MCPServers) {
+		if path := pathIn(dir, part); path != "" { // "mcpServers": "./servers.json"
+			stamps.Add(path)
+			part, _ = os.ReadFile(path)
+		}
+		for _, server := range parseMCPServers(part, dir) { // a later one replaces its namesake
+			contents.MCP = slices.DeleteFunc(contents.MCP, func(known MCPServer) bool { return known.Name == server.Name })
+			contents.MCP = append(contents.MCP, server)
+		}
+	}
+	sort.Slice(contents.MCP, func(i, j int) bool { return contents.MCP[i].Name < contents.MCP[j].Name })
 	hooks := filepath.Join(dir, "hooks", "hooks.json")
-	if path := pathIn(dir, contents.Manifest.Hooks); path != "" {
+	if merged := filepath.Join(dir, mergedHooks); fileExists(merged) {
+		hooks = merged
+	} else if path := pathIn(dir, contents.Manifest.Hooks); path != "" {
 		hooks = path
 	}
 	stamps.Add(hooks)
@@ -177,6 +192,43 @@ func readPlugin(dir string, stamps *core.FileStamps) PluginContents {
 	contents.Commands = countMarkdown(filepath.Join(dir, "commands"))
 	contents.Agents = countMarkdown(filepath.Join(dir, "agents"))
 	return contents
+}
+
+// pluginSkills are the skills of skills/ and of the manifest's folders, or
+// the plugin's own SKILL.md when it has neither.
+func pluginSkills(dir string, listed json.RawMessage, stamps *core.FileStamps) []Skill {
+	skills := findSkills(filepath.Join(dir, "skills"), stamps)
+	folders := pathList(listed)
+	if len(folders) == 0 && !dirExists(filepath.Join(dir, "skills")) {
+		folders = []string{"."}
+	}
+	seen := map[string]bool{}
+	for _, skill := range skills {
+		seen[skill.Dir] = true
+	}
+	for _, folder := range folders {
+		folder = filepath.Join(dir, filepath.FromSlash(folder))
+		if !core.Within(dir, folder) {
+			continue
+		}
+		var more []Skill
+		if folder == filepath.Clean(dir) { // the root: its own SKILL.md only, not a walk through all its files
+			stamps.Add(filepath.Join(folder, "SKILL.md"))
+			if skill, ok := ReadSkill(folder); ok {
+				more = []Skill{skill}
+			}
+		} else {
+			more = findSkills(folder, stamps)
+		}
+		for _, skill := range more {
+			if !seen[skill.Dir] {
+				seen[skill.Dir] = true
+				skills = append(skills, skill)
+			}
+		}
+	}
+	sort.SliceStable(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
+	return skills
 }
 
 // pathIn is a manifest field naming a file of the plugin ("./hooks.json"),
@@ -197,17 +249,8 @@ func pathIn(dir string, raw json.RawMessage) string {
 // plugin's folder for ${CLAUDE_PLUGIN_ROOT}, in the text and in the
 // environment.
 func parseMCPServers(data []byte, root string) []MCPServer {
-	var wrapped struct {
-		MCPServers map[string]json.RawMessage `json:"mcpServers"`
-	}
-	servers := map[string]json.RawMessage{}
-	if json.Unmarshal(data, &wrapped) == nil && len(wrapped.MCPServers) > 0 {
-		servers = wrapped.MCPServers
-	} else {
-		json.Unmarshal(data, &servers)
-	}
 	var out []MCPServer
-	for name, raw := range servers {
+	for name, raw := range serverMap(data) {
 		var entry struct {
 			Type    string            `json:"type"`
 			Command string            `json:"command"`

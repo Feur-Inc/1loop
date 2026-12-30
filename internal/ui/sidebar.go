@@ -645,7 +645,7 @@ func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	ui.updateRow = newRow("", iconArrowTurn, styleNav, func() { ui.settings(); ui.prefs.show("Updates") })
 	ui.updateRow.Hide()
 	ui.usageRow = newRow("Usage", iconUsage, styleNav, ui.showUsage)
-	bottom := container.NewVBox(divider, padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))
+	bottom := container.NewVBox(divider, ui.buildTransferStrip(), padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))
 	// Under the logo: the chats, or the settings' sections while they are open.
 	scroll := newKineticVScroll(lists)
 	ui.sideGlide.scroll = scroll

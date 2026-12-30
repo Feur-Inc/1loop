@@ -8,6 +8,7 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/projectsync"
 )
 
 func (server *remoteServer) editMessage(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +81,10 @@ func (server *remoteServer) selectVersion(w http.ResponseWriter, r *http.Request
 		}
 		if chat.run != nil {
 			problem = "Stop the current response before switching versions"
+			return
+		}
+		if chat.Away != nil {
+			problem = projectsync.AwayText(chat.Away)
 			return
 		}
 		if !chat.selectVersion(args.Anchor, args.Delta) {

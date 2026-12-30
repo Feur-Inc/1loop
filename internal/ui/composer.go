@@ -810,6 +810,7 @@ func (ui *desktopUI) renderQueue() {
 	if ui.server == nil {
 		ui.remote.metaChanged(chat)
 	}
+	ui.renderAway()
 	ui.renderPending()
 	ui.renderQuestions() // the open chat's questions, if it has any
 	var texts []string

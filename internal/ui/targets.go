@@ -20,12 +20,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/theme"
 
 	"1loop/internal/agent"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 )
 
@@ -349,7 +351,7 @@ func (ui *desktopUI) rememberServerProjects(address string, projects []string) {
 func (ui *desktopUI) sideChatOf(chat *conversation) sideChat {
 	status, blocked := agent.WrapUpStatus(chat.Items)
 	menu := []menuAction{{label: "Rename", icon: iconRename, run: func() { ui.renameChat(chat) }}}
-	menu = append(menu, ui.moveActions(chat)...) // chat_move.go
+	menu = append(menu, ui.transferActions(chat)...) // transfer_view.go
 	menu = append(menu, menuAction{label: "Delete", icon: iconTrash, danger: true, run: func() { ui.deleteChat(chat) }})
 	var window func()
 	if ui.canOpenWindow(chat) { // windows.go
@@ -369,8 +371,13 @@ func (ui *desktopUI) sideChatOf(chat *conversation) sideChat {
 			menu = append([]menuAction{{label: "Stop", icon: iconStop, run: func() { ui.stopSubchat(chat) }}}, menu...)
 		}
 	}
+	away := ""
+	if chat.Away != nil && chat.Away.State == projectsync.Gone {
+		away = chat.Away.Device
+	}
 	return sideChat{
-		id: chat.ID, parent: parent, ended: ended, seen: seen,
+		away: away,
+		id:   chat.ID, parent: parent, ended: ended, seen: seen,
 		title: chat.Title, folder: chat.Config.Workspace, scratch: chat.Config.InScratch(), running: chat.run != nil || chat.runningBackgroundTasks() > 0, selected: chat == ui.current,
 		status: status, blocked: blocked,
 		open:   func() { ui.openLocalChat(chat) },
@@ -394,19 +401,25 @@ func (ui *desktopUI) serverSideChats(target projectTarget, chats []remoteapi.Cha
 	}
 	current := ui.current
 	var side []sideChat
+	server, paired := pairedServer(target.id)
 	for _, chat := range chats {
 		chat := chat
+		away := ""
+		if chat.Away != nil && chat.Away.State == projectsync.Gone {
+			away = chat.Away.Device
+		}
+		menu := []menuAction{{label: "Rename", icon: iconRename, run: onServer(func(remote *remoteDesktop) { remote.renameChat(chat) })}}
+		if paired && ui.home == "" && chat.Away == nil {
+			menu = append(menu, menuAction{label: "Transfer to this computer…", icon: theme.ComputerIcon(), run: func() { ui.transferHere(server, chat.Workspace, chat.ID, chat.Title) }})
+		}
+		menu = append(menu, menuAction{label: "Delete", icon: iconTrash, danger: true, run: onServer(func(remote *remoteDesktop) { remote.deleteChat(chat) })})
 		side = append(side, sideChat{
-			target: target.id, id: chat.ID, parent: chat.Parent, ended: chat.Ended,
+			away: away, target: target.id, id: chat.ID, parent: chat.Parent, ended: chat.Ended,
 			title: chat.Title, folder: chat.Workspace, running: chat.Running, queued: chat.Queued, // the agent works on it on the server
 			status: chat.Status, blocked: chat.Blocked,
 			selected: current != nil && current.server != nil && current.server.client.address.URL == target.id && current.serverID == chat.ID,
 			open:     onServer(func(remote *remoteDesktop) { remote.openChat(chat.ID) }),
-			menu: []menuAction{{label: "Rename", icon: iconRename, run: onServer(func(remote *remoteDesktop) { remote.renameChat(chat) })},
-				{label: "Move to this computer…", icon: theme.ComputerIcon(), run: onServer(func(remote *remoteDesktop) {
-					remote.moveHere(chat.ID, chat.Title, chat.Workspace, chat.Running)
-				})},
-				{label: "Delete", icon: iconTrash, danger: true, run: onServer(func(remote *remoteDesktop) { remote.deleteChat(chat) })}},
+			menu:     menu,
 		})
 	}
 	return side
@@ -528,17 +541,28 @@ func (ui *desktopUI) setProjectsOn(target projectTarget, projects []string) {
 //	Theme…                      ✓            ✓             ✓
 //	Environment variables…      ✓            ✓             ✓
 //	Default model…              ✓            ✓             ✓
+//	Transfer…                   ✓            —             ✓
 //	Rename                      ✓            —             —
 //	Remove from 1loop           ✓            ✓             —
 //
 // An SSH machine's repository is not read yet, and its folder is renamed
-// there, in its terminal; a server keeps its own list of projects. The
+// there, in its terminal; it is transferred by adding the machine on the
+// other device. A server keeps its own list of projects. The
 // repository's dialogs work where the window works: on another target,
 // they open the project there first.
 func (ui *desktopUI) projectActionsOn(group targetGroup, project string) []menuAction {
 	target := group.target
 	actions := ui.repositoryActionsOn(group, project)
 	actions = append(actions, ui.projectMemoryAction(target, project), ui.projectThemeAction(project), ui.projectEnvAction(target, project), ui.projectModelAction(target, project))
+	if ui.home == "" { // a browser holds no project
+		if server, ok := pairedServer(target.id); target.kind == targetServer && ok {
+			actions = append(actions, menuAction{label: "Transfer to this computer…", icon: theme.ComputerIcon(), run: func() {
+				ui.transferHere(server, project, "", path.Base(strings.ReplaceAll(project, `\`, "/")))
+			}})
+		} else if target.kind == targetLocal {
+			actions = append(actions, menuAction{label: "Transfer to another device…", icon: theme.ComputerIcon(), run: func() { ui.transferProject(project) }})
+		}
+	}
 	if target.kind == targetLocal {
 		actions = append(actions, menuAction{label: "Rename", icon: iconRename, run: func() { ui.renameProject(project) }})
 	}

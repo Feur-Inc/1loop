@@ -77,6 +77,7 @@ import (
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 	"1loop/internal/usage"
 )
@@ -236,12 +237,9 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["POST /api/chats/{id}/queue"] = server.editQueue
 	routes["POST /api/attachments"] = server.uploadAttachment
 	syncEngine := server.ui.syncEngine()
-	syncEngine.Identity = server.fingerprint
 	syncManifest, syncExport, syncImport := syncEngine.Routes()
-	pause, resume, moved := syncEngine.MoveRoutes()
-	routes["POST /api/chats/{id}/pause"] = pause
-	routes["POST /api/chats/{id}/resume"] = resume
-	routes["POST /api/chats/{id}/moved"] = moved
+	routes[projectsync.TransferRoute] = syncEngine.ServeTransfer
+	routes["POST /api/chats/{id}/continue"] = server.continueChat
 	routes["GET /api/sync/base"] = syncEngine.BaseRoute
 	routes["POST /api/sync/base"] = syncEngine.BaseRoute
 	routes["GET /api/sync/manifest"] = syncManifest
@@ -606,7 +604,7 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 
 func chatSummary(chat *conversation) remoteapi.Chat {
 	status, blocked := agent.WrapUpStatus(chat.Items)
-	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked, Away: awayForPhone(chat)}
 	if chat.Subchat != nil {
 		summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
 	}
@@ -646,7 +644,7 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 }
 
 func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
-	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}}
+	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}, Away: awayForPhone(chat)}
 	for _, message := range chat.queue {
 		remoteMetaValue.Queue = append(remoteMetaValue.Queue, message.Typed())
 	}

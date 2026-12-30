@@ -48,6 +48,11 @@ type Away struct {
 	Goal    bool            `json:"goal,omitempty"` // it was working on its goal
 	// ReportTo are the chats told when its turn ends.
 	ReportTo []string `json:"reportTo,omitempty"`
+	// Where it is once gone: the two devices (Between), and the project and
+	// the chat there.
+	Between string `json:"between,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	Chat    string `json:"chat,omitempty"`
 }
 
 const (
@@ -432,6 +437,11 @@ func (store *Transfers) setErrand(id string, task *errand) error {
 		store.errands[id] = &copied
 	}
 	return store.saveLocked()
+}
+
+// Is says whether the other device is this peer.
+func (away *Away) Is(local *Local, peer Peer) bool {
+	return away.Between != "" && away.Between == between(local.ID(), peer.ID())
 }
 
 // between names a pair of devices the same way from either.

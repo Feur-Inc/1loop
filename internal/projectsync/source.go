@@ -477,7 +477,7 @@ func (local *Local) Release(_ context.Context, id string, placed Placed, base Ba
 		if chat.Away == nil || chat.Away.Transfer != id {
 			return ErrReturned
 		}
-		state[chat.ID] = &Away{Transfer: id, Device: kept.Device, State: Gone}
+		state[chat.ID] = &Away{Transfer: id, Device: kept.Device, State: Gone, Between: kept.Between, Folder: placed.Folder, Chat: placed.Chats[chat.ID]}
 	}
 	if err := local.Host.Mark(state); err != nil {
 		return err // nothing left: the disk does not say so

@@ -75,7 +75,10 @@ func (host Host) Prepare(ctx context.Context, repo string) (*Plan, error) {
 }
 
 func (host Host) installerFolder(repo string) (string, error) {
-	projects := host.Projects()
+	projects := ""
+	if host.Projects != nil {
+		projects = host.Projects()
+	}
 	if !filepath.IsAbs(projects) {
 		return "", errors.New("1loop cannot install this by itself, and found no Documents folder for an agent to work in")
 	}

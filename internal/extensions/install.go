@@ -228,9 +228,13 @@ func finishPlugin(dir string) error {
 	return mergeHooks(dir)
 }
 
+// stagedSuffixes are the folders of a plan: the repository, what its
+// marketplace names elsewhere, and the plugins put together.
+var stagedSuffixes = []string{"", "-deps", "-plugins"}
+
 // clean removes the plan's downloads.
 func (plan *Plan) clean() {
-	for _, suffix := range []string{"", "-deps", "-plugins"} {
+	for _, suffix := range stagedSuffixes {
 		os.RemoveAll(plan.staged + suffix)
 	}
 }
@@ -452,7 +456,7 @@ func assemble(entry marketEntry, source, target string, shared, alone bool) erro
 				}
 			} else if data, err := os.ReadFile(from); err == nil {
 				os.MkdirAll(filepath.Dir(to), 0o700)
-				if err := os.WriteFile(to, data, info.Mode().Perm()); err != nil {
+				if err := os.WriteFile(to, data, privateMode(info)); err != nil {
 					return err
 				}
 			}
@@ -628,6 +632,9 @@ func Install(ctx context.Context, planID string, keep []string) (Registry, error
 		return Registry{}, fmt.Errorf("This installation expired: search again")
 	}
 	defer plan.clean()
+	for _, suffix := range stagedSuffixes { // in use again, for cleanStaging
+		os.Chtimes(plan.staged+suffix, time.Time{}, time.Now())
+	}
 	wanted := map[string]bool{}
 	for _, id := range keep {
 		wanted[id] = true
@@ -644,11 +651,17 @@ func Install(ctx context.Context, planID string, keep []string) (Registry, error
 		return Registry{}, err
 	}
 	// A version that runs is stopped first: Windows keeps its files.
-	for _, server := range Enabled().MCP {
-		if slices.ContainsFunc(plan.Plugins, func(plugin PlanPlugin) bool {
-			return plugin.ID == server.Plugin && (len(wanted) == 0 || wanted[plugin.ID])
+	active := Enabled()
+	for _, installed := range active.Plugins {
+		if !slices.ContainsFunc(plan.Plugins, func(plugin PlanPlugin) bool {
+			return (plugin.ID == installed.ID || sameFolder(plugin.Folder, installed.Dir)) && (len(wanted) == 0 || wanted[plugin.ID])
 		}) {
-			Servers.Forget(server.Name)
+			continue
+		}
+		for _, server := range active.MCP {
+			if server.Plugin == installed.ID {
+				Servers.Forget(server.Name)
+			}
 		}
 	}
 	var registry Registry
@@ -771,12 +784,17 @@ func copyTree(from, to string) error {
 		if err != nil {
 			return err
 		}
-		mode := os.FileMode(0o600) // not read-only, which Windows could not delete
-		if info.Mode().Perm()&0o111 != 0 {
-			mode = 0o700
-		}
-		return os.WriteFile(target, data, mode)
+		return os.WriteFile(target, data, privateMode(info))
 	})
+}
+
+// privateMode is a copied file's: the user's alone, and never read-only,
+// which Windows could not delete.
+func privateMode(info fs.FileInfo) os.FileMode {
+	if info.Mode().Perm()&0o111 != 0 {
+		return 0o700
+	}
+	return 0o600
 }
 
 func skillIndex(plan *Plan, source int) int {

@@ -487,12 +487,16 @@ func TestCloneRepo(t *testing.T) {
 		big    bool
 		works  bool
 	}{
-		"redirect": {pluginSource{URL: server.URL + "/old/p.git/.git"}, maxDownload, true, true},
-		"commit":   {pluginSource{URL: server.URL + "/p.git/.git", SHA: first}, maxDownload, false, true},
-		"too big":  {pluginSource{URL: server.URL + "/p.git/.git"}, 1000, false, false},
+		"redirect":       {pluginSource{URL: server.URL + "/old/p.git/.git"}, maxDownload, true, true},
+		"commit":         {pluginSource{URL: server.URL + "/p.git/.git", SHA: first}, maxDownload, false, true},
+		"too big":        {pluginSource{URL: server.URL + "/p.git/.git"}, 1000, false, false},
+		"no such commit": {pluginSource{URL: server.URL + "/p.git/.git", SHA: strings.Repeat("a", 40)}, maxDownload, false, false},
 	} {
 		dir := filepath.Join(t.TempDir(), "p")
 		_, err := cloneRepo(context.Background(), test.source, dir, test.limit)
+		if dirExists(dir) != test.works {
+			t.Errorf("%s: left on the disk", name)
+		}
 		if (err == nil) != test.works || fileExists(filepath.Join(dir, "skills", "pdf", "SKILL.md")) != test.works || fileExists(filepath.Join(dir, "big")) != test.big || dirExists(filepath.Join(dir, ".git")) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -516,5 +520,24 @@ func TestGetTriesAgain(t *testing.T) {
 		if _, err := get(&http.Client{Transport: transport}, request); (err == nil) != works || transport.asked != min(left+1, 3) {
 			t.Errorf("%d: %v, asked %d", left, err, transport.asked)
 		}
+	}
+}
+
+// git is not sent where a redirect may not lead.
+func TestGitAddressChecksRedirects(t *testing.T) {
+	serveSources(t, map[string][]byte{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://127.0.0.1/p.git/info/refs", http.StatusFound)
+	}))
+	defer server.Close()
+	checkAddress = func(ctx context.Context, address *url.URL) error {
+		if "http://"+address.Host == server.URL {
+			return nil
+		}
+		return publicAddress(ctx, address)
+	}
+	address, _ := url.Parse(server.URL + "/p.git")
+	if final, _, err := gitAddress(context.Background(), address); err == nil || !strings.Contains(err.Error(), "not a public address") {
+		t.Fatalf("%v %v", final, err)
 	}
 }

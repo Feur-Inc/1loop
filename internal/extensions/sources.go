@@ -278,7 +278,7 @@ func (source pluginSource) fetch(ctx context.Context, dir string, limit int64) (
 
 // cloneRepo gets a repository that is not on GitHub, with the git and the
 // accounts of this computer. No hook, submodule or link comes with it.
-func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64) (int64, error) {
+func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64) (size int64, err error) {
 	address, err := url.Parse(source.URL)
 	if err != nil {
 		return 0, fmt.Errorf("%q is not a repository's address", source.URL)
@@ -300,8 +300,16 @@ func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64
 	}
 	tooBig := fmt.Errorf("%s is too big", address.Redacted())
 	watched, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
+	done := make(chan struct{})
+	defer func() {
+		stop(nil)
+		<-done // it reads the folder, which Windows then neither moves nor deletes
+		if err != nil {
+			os.RemoveAll(dir)
+		}
+	}()
 	go func() { // git has no limit of its own
+		defer close(done)
 		for {
 			select {
 			case <-watched.Done():
@@ -348,7 +356,6 @@ func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64
 	}
 	size, files := treeSize(dir)
 	if size > limit || files > maxFiles {
-		os.RemoveAll(dir)
 		return 0, tooBig
 	}
 	return size, nil

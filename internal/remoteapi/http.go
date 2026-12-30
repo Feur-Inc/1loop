@@ -42,10 +42,10 @@ func Harden(next http.Handler) http.Handler {
 }
 
 // NewServer is an http.Server for a phone API, with the shared timeouts
-// and header limit; the caller adds TLS and logging.
+// and header limit, its large replies compressed (compress.go); the caller adds TLS and logging.
 func NewServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           handler,
+		Handler:           compressed(handler),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    32 << 10,

@@ -253,6 +253,7 @@ type desktopUI struct {
 	copyRows      map[int]*fyne.Container // Copy buttons under its answers, by item index
 	thumbnails    transcriptThumbnailCache
 	loadingChat   *conversationLoad
+	ahead         *aheadPictures // of the open chat's messages (picture_ahead.go)
 	cachedChat    *conversationViewCache
 	chatWait      *loopMark
 	chatWaitView  *fyne.Container

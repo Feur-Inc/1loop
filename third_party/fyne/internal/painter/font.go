@@ -89,12 +89,14 @@ func textMeasurer(fonts map[fyne.TextStyle]fyne.Resource) driver.TextMeasure {
 			faces[style] = ownFace{face}
 		}
 	}
+	shaper, width := &shaping.HarfbuzzShaper{}, float32(0)
 	return func(text string, size float32, style fyne.TextStyle) (fyne.Size, float32, bool) {
 		own, ok := faces[style]
 		if !ok || !own.covers(text) {
 			return fyne.Size{}, 0, false
 		}
-		rendered, baseline := MeasureString(own, text, size, style)
+		// Its own shaper: one keeps the faces it met, which are not shared.
+		rendered, baseline := walkString(shaper, own, text, float32ToFixed266(size), style, &width, 1, func(shaping.Output, float32) {})
 		return rendered, baseline, true
 	}
 }
@@ -239,7 +241,9 @@ func DrawString(dst draw.Image, s string, color color.Color, f shaping.Fontmap, 
 
 	advance := float32(0)
 	y := math.MinInt
-	walkString(f, s, float32ToFixed266(fontSize), style, &advance, scale, func(run shaping.Output, x float32) {
+	shaper := shapers.Get().(*shaping.HarfbuzzShaper)
+	defer shapers.Put(shaper)
+	walkString(shaper, f, s, float32ToFixed266(fontSize), style, &advance, scale, func(run shaping.Output, x float32) {
 		if y == math.MinInt {
 			y = int(math.Ceil(float64(fixed266ToFloat32(run.LineBounds.Ascent) * r.PixScale)))
 		}
@@ -376,8 +380,15 @@ func isEmoji(r rune) bool {
 // MeasureString returns how far dot would advance by drawing s with f.
 // Tabs are translated into a dot location change.
 func MeasureString(f shaping.Fontmap, s string, textSize float32, style fyne.TextStyle) (size fyne.Size, advance float32) {
-	return walkString(f, s, float32ToFixed266(textSize), style, &advance, 1, func(shaping.Output, float32) {})
+	shaper := shapers.Get().(*shaping.HarfbuzzShaper)
+	defer shapers.Put(shaper)
+	return walkString(shaper, f, s, float32ToFixed266(textSize), style, &advance, 1, func(shaping.Output, float32) {})
 }
+
+// shapers are kept from one text to the next (1loop): a new one reads the
+// font's tables again, which took two thirds of the time to measure a word.
+// Those at rest, with the fonts they hold, go with a garbage collection.
+var shapers = sync.Pool{New: func() any { return &shaping.HarfbuzzShaper{} }}
 
 // RenderedTextSize looks up how big a string would be if drawn on screen.
 // It also returns the distance from top to the text baseline.
@@ -415,7 +426,7 @@ func tabStop(spacew, x float32, tabWidth int) float32 {
 	return tabw * float32(tabs)
 }
 
-func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style fyne.TextStyle, advance *float32, scale float32,
+func walkString(shaper *shaping.HarfbuzzShaper, faces shaping.Fontmap, s string, textSize fixed.Int26_6, style fyne.TextStyle, advance *float32, scale float32,
 	cb func(run shaping.Output, x float32),
 ) (size fyne.Size, base float32) {
 	s = strings.ReplaceAll(s, "\r", "")
@@ -429,7 +440,6 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 		Face:      faces.ResolveFace(' '),
 		Size:      textSize,
 	}
-	shaper := &shaping.HarfbuzzShaper{}
 	segmenter := &shaping.Segmenter{}
 	out := shaper.Shape(in)
 

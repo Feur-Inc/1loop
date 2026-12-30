@@ -44,24 +44,32 @@ func (cache *transcriptThumbnailCache) getSized(part core.ImagePart) (image.Imag
 	if cached, ok := cache.images[key]; ok {
 		return cached.img, cached.width, cached.height
 	}
-	raw, err := base64.StdEncoding.DecodeString(part.Data)
-	if err != nil || !core.ImageDecodable(raw) {
+	made := makeThumbnail(part)
+	if made.img == nil {
 		return nil, 0, 0
 	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, 0, 0
-	}
-	width, height := img.Bounds().Dx(), img.Bounds().Dy()
-	img = thumbnail(img, 256)
 	if cache.images == nil {
 		cache.images = make(map[[32]byte]cachedThumbnail)
 	}
 	delete(cache.images, cache.order[cache.next])
 	cache.order[cache.next] = key
 	cache.next = (cache.next + 1) % transcriptThumbnailLimit
-	cache.images[key] = cachedThumbnail{img, width, height}
-	return img, width, height
+	cache.images[key] = made
+	return made.img, made.width, made.height
+}
+
+// makeThumbnail decodes a picture and makes it small; it has no img when
+// the picture cannot be read.
+func makeThumbnail(part core.ImagePart) cachedThumbnail {
+	raw, err := base64.StdEncoding.DecodeString(part.Data)
+	if err != nil || !core.ImageDecodable(raw) {
+		return cachedThumbnail{}
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return cachedThumbnail{}
+	}
+	return cachedThumbnail{thumbnail(img, 256), img.Bounds().Dx(), img.Bounds().Dy()}
 }
 
 type userImageView struct {
@@ -69,14 +77,32 @@ type userImageView struct {
 	pictures *fyne.Container
 }
 
-func (ui *desktopUI) setUserImages(view *userImageView, parts []core.ImagePart) {
+// setUserImages shows a message's pictures. ahead are the same ones, being
+// decoded while the chat opens (picture_ahead.go); without them they are
+// decoded here.
+func (ui *desktopUI) setUserImages(view *userImageView, parts []core.ImagePart, ahead []*aheadPicture) {
 	var pictures []fyne.CanvasObject
-	for _, part := range parts {
-		if img, w, h := ui.thumbnails.getSized(part); img != nil {
+	for i, part := range parts {
+		var img image.Image
+		var w, h int
+		var later *aheadPicture
+		if i < len(ahead) && ahead[i].part == part {
+			if later = ahead[i]; later.unreadable {
+				continue
+			}
+			w, h = later.size()
+		} else {
+			img, w, h = ui.thumbnails.getSized(part)
+		}
+		if w > 0 {
 			// Its own shape, within 240 × 160, never larger than the
 			// original (the thumbnail may be smaller than that).
 			size := fitPictureBox(w, h, messagePictureWidth, messagePictureHeight)
-			pictures = append(pictures, newPictureTile(img, size, func() { ui.openPicture("Image", part) }, nil))
+			tile := newPictureTile(img, size, func() { ui.openPicture("Image", part) }, nil)
+			if later != nil {
+				tile.ahead, later.tile, later.strip = later, tile, view.pictures
+			}
+			pictures = append(pictures, tile)
 		}
 	}
 	view.pictures.Objects = pictures
@@ -85,7 +111,9 @@ func (ui *desktopUI) setUserImages(view *userImageView, parts []core.ImagePart) 
 	} else {
 		view.pictures.Show()
 	}
-	view.pictures.Refresh()
+	if ahead == nil { // else just made: a refresh would draw them all
+		view.pictures.Refresh()
+	}
 }
 
 // An arriving picture changes one row, not the text and controls of every
@@ -104,7 +132,7 @@ func (ui *desktopUI) refreshItemImages(chat *conversation, index int) {
 	ui.followTail = true
 	switch view := ui.liveView(chat, index).(type) {
 	case *userImageView:
-		ui.setUserImages(view, chat.Items[index].Images)
+		ui.setUserImages(view, chat.Items[index].Images, nil)
 		ui.items.changed(view.box)
 	case *toolRow:
 		view.update(chat.Items[index], runState(chat, index))

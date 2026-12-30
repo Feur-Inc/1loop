@@ -387,11 +387,11 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		ui.place(row)
 	case "user":
 		if item.From != nil { // another chat's message, not the user's
-			ui.appendChatMessage(chat, item)
+			ui.appendChatMessage(chat, index)
 			return
 		}
 		view := &userImageView{pictures: newPictureStrip(4)} // 4 inside the bubble's round corners
-		ui.setUserImages(view, item.Images)
+		ui.setUserImages(view, item.Images, ui.ahead.of(chat, index))
 		content := unplaced(layout.NewVBoxLayout(), view.pictures)
 		if chips := fileChips(item.Files); chips != nil {
 			content.Objects = append(content.Objects, chips)
@@ -412,7 +412,7 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 			newRow("Edit", iconPencil, styleChip, func() { ui.editMessage(chat, index) }), ui.versionControls(chat, item.ID))
 		view.box = unplaced(layout.NewCustomPaddedVBoxLayout(2), bubble, copyRow)
 		if wrap, ok := answeredWrapUp(chat.Items, index); ok { // the question this message answers
-			view.box = container.NewVBox(padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, nil, item.Text)), view.box)
+			view.box = unplaced(layout.NewVBoxLayout(), padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, nil, item.Text)), view.box)
 		}
 		ui.views[index] = view
 		ui.items.alone(view.box)
@@ -760,6 +760,14 @@ func (layoutSpec *transcriptLayout) changed(part fyne.CanvasObject) {
 			row, ok = part, true
 		}
 	}
+	if !ok && layoutSpec.ui.building {
+		// A row just made, or one measured but not laid out yet. Looking for
+		// it in the chat, at each row, took a long one's opening its square.
+		if _, measured := layoutSpec.early[part]; measured {
+			layoutSpec.forget(part)
+		}
+		return
+	}
 	if !ok { // not told: look from the end, where the parts that change are
 		items := layoutSpec.ui.transcript.Objects
 		for i := len(items) - 1; i >= 0; i-- {
@@ -885,8 +893,8 @@ func settleBox(box *fyne.Container) {
 	}
 }
 
-// measureTranscriptText marks the paragraphs of an item as measured only
-// (no drawing objects), and when that ends for an item out of sight, lets
+// measureTranscriptText marks the paragraphs and pictures of an item as
+// measured only (no drawing objects), and when that ends for an item out of sight, lets
 // them drop their words and lines: only its height is kept.
 func measureTranscriptText(object fyne.CanvasObject, measuring bool) {
 	switch object := object.(type) {
@@ -906,6 +914,9 @@ func measureTranscriptText(object fyne.CanvasObject, measuring bool) {
 			}
 		}
 	case *fyne.Container:
+		if strip, ok := object.Layout.(*pictureStrip); ok {
+			strip.measuring = measuring
+		}
 		for _, child := range object.Objects {
 			measureTranscriptText(child, measuring)
 		}

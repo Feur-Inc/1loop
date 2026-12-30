@@ -193,6 +193,10 @@ shows every change.
   draws another rune depends on the texts met before, so those are left to
   the interface. 1loop measures a long chat's messages on the other cores
   while it opens. `internal/painter/font_measurer_test.go` checks it.
+- `internal/painter/font.go` (`shapers`): the shaper is kept from one text to
+  the next, as its documentation asks. A new one for each word read the
+  font's tables again, two thirds of the time a word took to measure.
+  `internal/painter/font_measurer_test.go` compares both.
 - `container/theme.go` (`NewUndrawnThemeOverride`), `internal/cache/theme.go`
   (`OverrideUndrawnTheme`): a theme override for content just made, whose
   renderers are made under the theme: it is neither refreshed once more

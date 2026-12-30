@@ -12,7 +12,7 @@ import (
 
 const (
 	chatViewCacheEntries = 3
-	chatViewCacheItems   = 10000
+	chatViewCacheItems   = 30000
 )
 
 // conversationViewCache retains a small LRU of idle local transcripts (both

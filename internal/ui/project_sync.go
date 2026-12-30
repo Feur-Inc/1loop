@@ -47,6 +47,10 @@ func (ui *desktopUI) syncEngine() *projectsync.Local {
 			var found string
 			var problem error
 			onUI(func() {
+				if target, _ := phonePlace(project); target.kind == targetSSH {
+					problem = ui.notOnMachine(target, "only this computer's projects can be copied")
+					return
+				}
 				folders := append([]string{ui.cfg.Workspace}, ui.projects...)
 				for _, folder := range folders {
 					if folder == project && folder != "" {

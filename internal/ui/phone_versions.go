@@ -50,7 +50,7 @@ func (server *remoteServer) editMessage(w http.ResponseWriter, r *http.Request) 
 			problem = "Nothing to send"
 			return
 		}
-		server.ui.openChat(chat)
+		server.ui.openLocalChat(chat)
 		if problem = server.ui.notReady(); problem != "" {
 			return
 		}

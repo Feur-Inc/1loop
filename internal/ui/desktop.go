@@ -1885,7 +1885,7 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 		}
 		ui.cfg.ClearSessions()
 		ui.cfg.RanWith = nil // a new chat starts its own Claude Code session
-		chat = ui.remote.takePanelHome(ui.cfg.Workspace)
+		chat = ui.remote.takePanelHome(ui.phoneWorkspace())
 		if chat == nil {
 			chat = &conversation{}
 		}

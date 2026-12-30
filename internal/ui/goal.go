@@ -221,7 +221,7 @@ func (ui *desktopUI) goalButton(chat *conversation, text string) {
 
 // remoteGoal runs a phone's /goal: in its chat, or, for a new goal, in a
 // new chat of workspace, as remoteSend starts one.
-func (ui *desktopUI) remoteGoal(chatID, workspace string, command agent.GoalCommand) (string, string) {
+func (ui *desktopUI) remoteGoal(chatID string, target projectTarget, workspace string, command agent.GoalCommand) (string, string) {
 	if chatID != "" {
 		chat := ui.chatByID(chatID)
 		if chat == nil {
@@ -238,7 +238,7 @@ func (ui *desktopUI) remoteGoal(chatID, workspace string, command agent.GoalComm
 		return "", err.Error()
 	}
 	ui.pendingGoal = state
-	id, problem := ui.remoteSend("", "", workspace, *outcome.Start)
+	id, problem := ui.remoteSend("", "", target, workspace, *outcome.Start)
 	ui.pendingGoal = nil
 	if chat := ui.chatByID(id); chat != nil {
 		ui.goalUpdated(chat)

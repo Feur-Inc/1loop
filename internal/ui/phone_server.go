@@ -48,12 +48,14 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/png"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -525,15 +527,13 @@ func (ui *desktopUI) chatByID(id string) *conversation {
 	return nil
 }
 
-// phoneChats are the chats the phone sees: this computer's. Those of SSH
-// machines stay in the window.
 // searchChats is GET /api/search?q= (#700): the chats the phone lists, by
 // their title or their messages.
 func (server *remoteServer) searchChats(writer http.ResponseWriter, req *http.Request) {
 	var entries []remoteapi.SearchEntry
 	server.onUI(func() {
 		for _, chat := range server.ui.chats {
-			if chat.Config.MachineID == "" {
+			if server.ui.phoneLists(chat) {
 				entries = append(entries, remoteapi.NewSearchEntry(chat.ID, chat.Title, remoteapi.ChatTexts(chat.Items)))
 			}
 		}
@@ -541,25 +541,27 @@ func (server *remoteServer) searchChats(writer http.ResponseWriter, req *http.Re
 	remoteapi.SearchChats(writer, req, entries)
 }
 
-func phoneChats(all []*conversation) []remoteapi.Chat {
+// phoneChats are the chats the phone sees: this computer's, and those of
+// its SSH machines (phone_machines.go).
+func (ui *desktopUI) phoneChats() []remoteapi.Chat {
 	chats := []remoteapi.Chat{}
-	for _, chat := range all {
-		if chat.Config.MachineID == "" {
-			chats = append(chats, chatSummary(chat))
+	for _, chat := range ui.chats {
+		if ui.phoneLists(chat) {
+			chats = append(chats, ui.chatSummary(chat))
 		}
 	}
 	return chats
 }
 
 // phoneSidebar is the order of the desktop's own projects and chats, the
-// ones the phone lists: a server's or an SSH machine's keys stay here (#699).
+// ones the phone lists, with its SSH machines': a server's keys stay here (#699).
 func (ui *desktopUI) phoneSidebar() remoteapi.SidebarOrder {
 	own := func(key string) bool {
 		if id, ok := strings.CutPrefix(key, "chat:"); ok {
 			return !strings.Contains(id, ":")
 		}
 		project, ok := strings.CutPrefix(key, "project:")
-		return ok && !strings.Contains(project, "|")
+		return ok && (!strings.Contains(project, "|") || strings.HasPrefix(project, "ssh:"))
 	}
 	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}}
 	for _, key := range ui.pinned {
@@ -604,9 +606,12 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 	core.WriteJSON(writer, 200, map[string]any{"sidebar": out})
 }
 
-func chatSummary(chat *conversation) remoteapi.Chat {
+func (ui *desktopUI) chatSummary(chat *conversation) remoteapi.Chat {
 	status, blocked := agent.WrapUpStatus(chat.Items)
-	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: phoneFolder(chat.Config.MachineID, chat.Config.Workspace), Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+	if id := chat.Config.MachineID; id != "" {
+		summary.Machine = ui.targetLabelOf(id)
+	}
 	if chat.Subchat != nil {
 		summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
 	}
@@ -690,21 +695,13 @@ func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 func (server *remoteServer) state(writer http.ResponseWriter, _ *http.Request) {
 	var out map[string]any
 	server.onUI(func() {
-		chats := phoneChats(server.ui.chats)
-		current, workspace := "", server.ui.cfg.Workspace
-		if server.ui.current != nil && server.ui.current.Config.MachineID == "" {
+		current := ""
+		if server.ui.current != nil && server.ui.phoneLists(server.ui.current) {
 			current = server.ui.current.ID
 		}
-		if server.ui.cfg.MachineID != "" {
-			workspace = server.ui.lastLocalWorkspace()
-		}
-		projects := append([]string{}, server.ui.projects...)
-		worktrees := map[string]string{}
-		for folder, project := range server.ui.worktrees {
-			worktrees[folder] = project
-		}
-		out = map[string]any{"name": server.name, "projects": projects, "worktrees": worktrees, "workspace": workspace,
-			"projectManagement": true, "projectActions": true, "chats": chats, "sidebar": server.ui.phoneSidebar(), "current": current, "settings": server.ui.settingsForPhone()}
+		out = server.ui.phoneProjects()
+		maps.Copy(out, map[string]any{"name": server.name, "workspace": server.ui.phoneWorkspace(),
+			"projectManagement": true, "projectActions": true, "chats": server.ui.phoneChats(), "sidebar": server.ui.phoneSidebar(), "current": current, "settings": server.ui.settingsForPhone()})
 	})
 	core.WriteJSON(writer, http.StatusOK, out)
 }
@@ -757,7 +754,7 @@ func (server *remoteServer) chat(writer http.ResponseWriter, req *http.Request) 
 		for i := first; i < end; i++ {
 			items = append(items, itemForPhone(chat, i))
 		}
-		out = map[string]any{"chat": chatSummary(chat), "items": items, "first": first, "total": len(chat.Items), "meta": server.ui.metaForPhone(chat)}
+		out = map[string]any{"chat": server.ui.chatSummary(chat), "items": items, "first": first, "total": len(chat.Items), "meta": server.ui.metaForPhone(chat)}
 	})
 	if out == nil {
 		core.Fail(writer, http.StatusNotFound, "This chat no longer exists")
@@ -938,7 +935,7 @@ func (server *remoteServer) flush() {
 		return
 	}
 	if server.chatsDirt {
-		chats := phoneChats(server.ui.chats)
+		chats := server.ui.phoneChats()
 		server.broadcast("chats", map[string]any{"chats": chats, "sidebar": server.ui.phoneSidebar()})
 	}
 	for chat, indexes := range server.dirty {
@@ -985,21 +982,33 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 		core.WriteJSON(writer, http.StatusOK, map[string]string{"chat": body.Chat})
 		return
 	}
-	root := body.Workspace
+	target, root := phonePlace(body.Workspace) // where the message goes: an SSH machine's ID with a folder there, or this computer's
+	var machine agent.Machine
+	var refused error
 	server.onUI(func() {
-		if chat := server.ui.chatByID(body.Chat); chat != nil {
-			root = chat.Config.Workspace
+		ui := server.ui
+		if chat := ui.chatByID(body.Chat); chat != nil {
+			target, root = chatTarget(chat), chat.Config.Workspace
 		} else if body.NoFolder {
-			root = server.ui.scratchBase()
+			target, root = localTarget, ui.scratchBase()
+		} else if root == "" {
+			target, root = phonePlace(ui.phoneWorkspace())
+		} else if _, _, known := ui.phoneProject(body.Workspace); target.kind == targetSSH && !known {
+			refused = errNoProject
+			return
 		}
-		if root == "" {
-			root = server.ui.cfg.Workspace
+		if machine = ui.attachmentMachine(target.id); machine == nil && target.kind == targetSSH {
+			refused = errMachineGone
 		}
 	})
+	if refused != nil {
+		core.Fail(writer, http.StatusConflict, refused.Error())
+		return
+	}
 	// /goal is 1loop's, as typed in the window (goal.go).
 	if command, ok := agent.ParseGoalCommand(body.Text); ok && len(body.Attachments) == 0 {
 		var problem, chatID string
-		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, root, command) })
+		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, target, root, command) })
 		if problem != "" {
 			core.Fail(writer, http.StatusBadRequest, problem)
 			return
@@ -1007,14 +1016,22 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 		core.WriteJSON(writer, http.StatusOK, map[string]string{"chat": chatID})
 		return
 	}
-	message, err := remoteapi.AttachedMessage(root, strings.TrimSpace(body.Text), body.Attachments)
+	var message agent.Message
+	var err error
+	if machine != nil {
+		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Minute)
+		message, err = remoteapi.MachineAttachedMessage(ctx, machine, root, strings.TrimSpace(body.Text), body.Attachments)
+		cancel()
+	} else {
+		message, err = remoteapi.AttachedMessage(root, strings.TrimSpace(body.Text), body.Attachments)
+	}
 	if err != nil {
 		core.Fail(writer, 400, err.Error())
 		return
 	}
 	var problem, chatID string
 	server.onUI(func() {
-		chatID, problem = server.ui.remoteSend(body.Chat, body.Mode, root, message)
+		chatID, problem = server.ui.remoteSend(body.Chat, body.Mode, target, root, message)
 	})
 	if problem != "" {
 		core.Fail(writer, http.StatusConflict, problem)
@@ -1025,20 +1042,22 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 
 // remoteSend sends a phone's message as if it had been typed in the window:
 // the chat opens on the computer and the message is sent, queued or steered.
-func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue agent.Message) (string, string) {
-	if ui.server == nil && ui.cfg.MachineID != "" { // the phone works on this computer's chats
-		ui.leaveMachine()
-	}
+// A new chat starts in workspace, a folder of target.
+func (ui *desktopUI) remoteSend(chatID, mode string, target projectTarget, workspace string, messageValue agent.Message) (string, string) {
 	var chat *conversation
 	if chatID != "" {
 		if chat = ui.chatByID(chatID); chat == nil {
 			return "", "This chat no longer exists"
 		}
-		if chat.Config.Workspace != ui.cfg.Workspace {
-			ui.cfg.Workspace = chat.Config.Workspace
-		}
-		ui.openChat(chat)
+		ui.openLocalChat(chat)
+		ui = ui.viewOf(chat) // on screen in another window: it runs there
+	} else if target.kind == targetSSH {
+		ui.useMachineProject(target.id, workspace)
+		ui.startNew()
 	} else {
+		if ui.server == nil && ui.cfg.MachineID != "" { // the new chat is this computer's
+			ui.leaveMachine()
+		}
 		if workspace == ui.scratchBase() { // the phone's "No folder"
 			ui.cfg.Workspace, ui.cfg.Scratch = workspace, workspace
 		} else if workspace != "" && workspace != ui.cfg.Workspace {
@@ -1444,17 +1463,14 @@ func (server *remoteServer) setModel(writer http.ResponseWriter, req *http.Reque
 // remoteModel picks a chat's model and effort from the phone, through the
 // same picker as the window (the chat opens there to show it).
 func (ui *desktopUI) remoteModel(chatID, label, effort string, tier *string) string {
-	if ui.server == nil && ui.cfg.MachineID != "" { // the phone works on this computer's chats
-		ui.leaveMachine()
-	}
 	if chatID != "" {
 		chat := ui.chatByID(chatID)
 		if chat == nil {
 			return "This chat no longer exists"
 		}
 		if chat != ui.current {
-			ui.cfg.Workspace = chat.Config.Workspace
-			ui.openChat(chat)
+			ui.openLocalChat(chat)
+			ui = ui.viewOf(chat)
 		}
 	} else if ui.current != nil {
 		ui.startNew()

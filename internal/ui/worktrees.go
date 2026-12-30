@@ -596,12 +596,17 @@ func (ui *desktopUI) forgetLocalWorktree(project, folder string) {
 type phoneGitTarget struct{ server *remoteServer }
 
 func (target phoneGitTarget) Project(folder string) (string, error) {
-	registered := false
-	target.server.onUI(func() { registered = slices.Contains(target.server.ui.projects, folder) })
-	if !registered {
-		return "", fmt.Errorf("Choose a registered project")
-	}
-	return folder, nil
+	err := errNoProject
+	target.server.onUI(func() {
+		ui := target.server.ui
+		place, _, registered := ui.phoneProject(folder)
+		if registered && place.kind == targetSSH {
+			err = ui.notOnMachine(place, "its repository is used there, by the agent or a terminal")
+		} else if registered {
+			err = nil
+		}
+	})
+	return folder, err
 }
 
 func (target phoneGitTarget) Opened(project, worktree string) {

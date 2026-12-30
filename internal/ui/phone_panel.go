@@ -97,13 +97,16 @@ func (server *remoteServer) panelChat(id string) *conversation {
 	if id == loopyChatID {
 		return server.ui.loopyHome.chat
 	}
-	workspace, home := strings.CutPrefix(id, "home:")
+	name, home := strings.CutPrefix(id, "home:")
 	if !home {
 		return server.ui.chatByID(id)
 	}
 	ui := server.ui
-	authorized := false
+	target, workspace, authorized := ui.phoneProject(name)
 	for _, root := range ui.projects {
+		if authorized || target.kind == targetSSH {
+			break
+		}
 		if folder, err := remoteapi.ProjectFolder(root, workspace, false); err == nil && folder == workspace {
 			authorized = true
 			break
@@ -119,13 +122,15 @@ func (server *remoteServer) panelChat(id string) *conversation {
 		server.panelHomes = map[string]*conversation{}
 	}
 	config := ui.cfg
-	config.Workspace, config.MachineID, config.Session, config.RanWith = workspace, "", "", nil // the phone works on this computer
+	config.Workspace, config.MachineID, config.Session, config.RanWith = workspace, target.id, "", nil
 	chat := &conversation{ID: id, Config: config, panel: &panelState{active: -1}}
-	chat.panel.tabs = []panelTab{ui.panel.changesTab(workspace, "")}
+	chat.panel.tabs = []panelTab{ui.panel.changesTab(workspace, target.id)}
 	server.panelHomes[id] = chat
 	return chat
 }
 
+// takePanelHome hands the panel of a project, by its phoneFolder, to the
+// chat that starts there.
 func (server *remoteServer) takePanelHome(workspace string) *conversation {
 	if server == nil {
 		return nil
@@ -199,7 +204,19 @@ func (server *remoteServer) panelTab(writer http.ResponseWriter, req *http.Reque
 		if root == "" {
 			root = chat.Config.Workspace
 		}
-		diff, err := agent.WorkspaceDiff(req.Context(), root, false)
+		var diff string
+		var err error
+		if id := chat.Config.MachineID; id != "" {
+			machine, ok := server.requestMachine(writer, id)
+			if !ok {
+				return
+			}
+			ctx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
+			defer cancel()
+			diff, err = agent.MachineDiff(ctx, machine, root, false)
+		} else {
+			diff, err = agent.WorkspaceDiff(req.Context(), root, false)
+		}
 		if err != nil {
 			core.Fail(writer, http.StatusInternalServerError, err.Error())
 			return

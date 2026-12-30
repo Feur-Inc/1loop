@@ -49,6 +49,7 @@ data class TargetListing(
     val projects: List<String> = emptyList(),
     val chats: List<ChatSummary> = emptyList(),
     val worktrees: Map<String, String> = emptyMap(), // folder → project
+    val machines: Map<String, SshMachine> = emptyMap(), // project → the target's SSH machine it is on
 )
 
 /**
@@ -63,11 +64,20 @@ data class TargetGroup(
     val chats: List<ChatSummary>,
     val known: Boolean,
     val worktrees: Map<String, String> = emptyMap(),
+    val machines: Map<String, SshMachine> = emptyMap(),
 ) {
     /** Its projects the drawer lists: not its worktrees, which show under their project. */
     val listed get() = projects.filter { it !in worktrees }
 
     fun projectOf(folder: String) = worktrees[folder] ?: folder
+
+    /**
+     * What the SSH icon after a project's name says, null for a project of the
+     * target itself. A desktop's project names its machine's key even when the
+     * desktop has not answered, so the icon stays while it is offline.
+     */
+    fun sshMark(project: String): String? =
+        machines[project]?.let { "SSH: ${it.label}" } ?: "SSH".takeIf { project.startsWith("ssh:") }
 }
 
 /**
@@ -89,7 +99,7 @@ fun targetGroups(
     val listing = if (isActive && live != null) live else listings[target.key]
     val reach = if (isActive && live != null) Reach.Online else reaches[target.key] ?: Reach.Unknown
     val group = if (listing != null) {
-        TargetGroup(target, reach, isActive, listing.projects, listing.chats, true, listing.worktrees)
+        TargetGroup(target, reach, isActive, listing.projects, listing.chats, true, listing.worktrees, listing.machines)
     } else {
         TargetGroup(target, reach, isActive, remembered[target.key].orEmpty(), emptyList(), false)
     }

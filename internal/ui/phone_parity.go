@@ -62,8 +62,9 @@ func (server *remoteServer) readProjectEnv(w http.ResponseWriter, r *http.Reques
 	known := false
 	var env map[string]string
 	server.onUI(func() {
-		if known = slices.Contains(server.ui.projects, path); known {
-			env = server.ui.projectEnvOf(localTarget, path)
+		target, project, ok := server.ui.phoneProject(path)
+		if known = ok; known {
+			env = server.ui.projectEnvOf(target, project)
 		}
 	})
 	if !known {
@@ -93,8 +94,9 @@ func (server *remoteServer) saveProjectEnv(w http.ResponseWriter, r *http.Reques
 	}
 	known := false
 	server.onUI(func() {
-		if known = slices.Contains(server.ui.projects, args.Path); known {
-			server.ui.keepProjectEnv(localTarget, args.Path, args.Env)
+		target, project, ok := server.ui.phoneProject(args.Path)
+		if known = ok; known {
+			server.ui.keepProjectEnv(target, project, args.Env)
 		}
 	})
 	if !known {

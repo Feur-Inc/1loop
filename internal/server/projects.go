@@ -46,7 +46,7 @@ func (server *headlessServer) projectFolders(w http.ResponseWriter, r *http.Requ
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		folders, err := machineProjectFolders(ctx, machine, r.URL.Query().Get("path"))
+		folders, err := remoteapi.MachineProjectFolders(ctx, machine, r.URL.Query().Get("path"))
 		if err != nil {
 			core.Fail(w, 400, err.Error())
 			return

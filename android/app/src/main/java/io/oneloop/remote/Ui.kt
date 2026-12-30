@@ -627,7 +627,7 @@ private fun ChatMain(app: RemoteApp) {
 }
 
 @Composable
-internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, onClick: () -> Unit) {
+internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, ssh: String? = null, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val fill by animateColorAsState(if (selected) Palette.selected else Color.Transparent, motion(tween(180)), label = "row")
     Row(
@@ -648,6 +648,8 @@ internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running
                 Text(text, style = Type.body.copy(fontSize = 14.sp, color = if (selected) Palette.text else Palette.textSoft), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 // The target of a project not on this phone, after its name (Targets.kt).
                 mark?.let { Icon(it, markLabel, tint = Palette.muted, modifier = Modifier.padding(start = 6.dp).size(14.dp)) }
+                // And the SSH machine it is on from there, with the desktop's icon for one.
+                ssh?.let { Icon(Icons.terminal, it, tint = Palette.muted, modifier = Modifier.padding(start = 6.dp).size(14.dp)) }
             }
             // Its last wrap-up's recap, while the agent is not at work on it.
             if (status.isNotEmpty() && !running) Text(status, style = Type.caption.copy(color = Palette.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1298,9 +1300,9 @@ private fun ProjectChip(app: RemoteApp, chosen: String?, onChoose: (String) -> U
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
             val machine = app.machineOf(path.takeIf { it != NO_FOLDER })
+            Icon(if (machine == null) Icons.folder else Icons.terminal, null, tint = Palette.muted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
             Text(app.folderName(path) + (machine?.let { " · on ${it.label}" } ?: ""), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
         }
         if (open) GlassMenuOpen()
@@ -1308,7 +1310,7 @@ private fun ProjectChip(app: RemoteApp, chosen: String?, onChoose: (String) -> U
             for (p in app.projects) DropdownMenuItem(
                 text = { Text(projectName(p) + (app.machineOf(p)?.let { " · on ${it.label}" } ?: ""), style = Type.body) },
                 onClick = { onChoose(p); open = false },
-                leadingIcon = { Icon(if (p == path) Icons.check else Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp)) },
+                leadingIcon = { Icon(if (p == path) Icons.check else if (app.machineOf(p) != null) Icons.terminal else Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp)) },
             )
             DropdownMenuItem(
                 text = { Text("No folder", style = Type.body) },

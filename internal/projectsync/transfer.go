@@ -1,0 +1,968 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package projectsync
+
+// Leading a transfer (transfer_types.go) from one of its two devices: what
+// is long is sent while the agents still work, they pause for what changed
+// since, and go on on the other device.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"1loop/internal/agent"
+	"1loop/internal/core"
+)
+
+// The phases of a transfer, in order.
+const (
+	PhaseReading   = "reading"   // comparing both devices
+	PhaseSending   = "sending"   // the agents still work
+	PhaseWaiting   = "waiting"   // for the agents to end their step
+	PhaseLast      = "last"      // sending what they changed since
+	PhasePlacing   = "placing"   // putting everything in place
+	PhaseChecking  = "checking"  // reading it again there, before anything is removed here
+	PhaseStarting  = "starting"  // the work goes on there
+	PhaseRemoving  = "removing"  // making room on the source
+	PhaseReturning = "returning" // given up: the work goes on where it was
+	PhaseDone      = "done"
+	PhaseFailed    = "failed"
+)
+
+// Progress is where a transfer is.
+type Progress struct {
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	From    string   `json:"from"`
+	To      string   `json:"to"`
+	Phase   string   `json:"phase"`
+	Bytes   int64    `json:"bytes"` // sent
+	Total   int64    `json:"total"`
+	Files   int      `json:"files"` // to send, in all
+	Speed   int64    `json:"speed"` // bytes a second
+	Left    int      `json:"left"`  // seconds, -1 unknown
+	Waiting []string `json:"waiting,omitempty"`
+	Trouble string   `json:"trouble,omitempty"` // it tries again: why
+	// Cancel says that it can still be given up.
+	Cancel bool   `json:"cancel"`
+	Error  string `json:"error,omitempty"`
+	Report string `json:"report,omitempty"` // once it is done
+	Folder string `json:"folder,omitempty"` // the project's on the target
+}
+
+// Finished says that nothing more will happen.
+func (progress Progress) Finished() bool {
+	return progress.Phase == PhaseDone || progress.Phase == PhaseFailed
+}
+
+// Part is how much of the transfer is done, from 0 to 1: sending is most of
+// it.
+func (progress Progress) Part() float64 {
+	switch progress.Phase {
+	case PhaseReading:
+		return 0
+	case PhaseSending, PhaseWaiting, PhaseLast:
+		if progress.Total == 0 {
+			return 0.9
+		}
+		return 0.02 + 0.88*min(1, float64(progress.Bytes)/float64(progress.Total))
+	case PhasePlacing, PhaseReturning:
+		return 0.92
+	case PhaseChecking:
+		return 0.95
+	case PhaseStarting, PhaseRemoving:
+		return 0.98
+	}
+	return 1
+}
+
+// Transfer is a transfer led from this device.
+type Transfer struct {
+	Local    *Local
+	Peer     Peer
+	Name     string // this device's
+	PeerName string
+	Push     bool     // from this device to the peer; else from it
+	Project  string   // its folder, or name, on the source
+	Chats    []string // nil: the whole project
+	Keep     bool     // a copy stays on the source
+	All      bool     // what Git ignores and the secrets too
+	Title    string
+
+	id      string
+	now     atomic.Bool
+	cancel  context.CancelFunc
+	started time.Time
+	mu      sync.Mutex
+	state   Progress
+	rate    rate
+	last    atomic.Int64 // when a piece last arrived, in Unix nanoseconds
+	remote  End          // tests: the peer, without a network
+}
+
+// Preview is what a transfer would do.
+type Preview struct {
+	Folder  string           `json:"folder"` // the project's, on the target
+	New     bool             `json:"new"`
+	Files   int              `json:"files"`
+	Bytes   int64            `json:"bytes"`
+	Free    int64            `json:"free"`
+	Chats   []string         `json:"chats"`
+	Working []string         `json:"working"`
+	Left    map[string]int64 `json:"left,omitempty"`    // folders that do not travel, by size
+	Refused []string         `json:"refused,omitempty"` // files that cannot
+	Both    int              `json:"both"`              // files changed on both devices, kept twice
+	Problem string           `json:"problem,omitempty"`
+}
+
+// ID names the transfer on both devices.
+func (transfer *Transfer) ID() string {
+	transfer.mu.Lock()
+	defer transfer.mu.Unlock()
+	if transfer.id == "" {
+		transfer.id = core.Identifier()[:16]
+	}
+	return transfer.id
+}
+
+func (transfer *Transfer) ends() (from, to End) {
+	other := transfer.remote
+	if other == nil {
+		other = &transfer.Peer
+	}
+	if transfer.Push {
+		return transfer.Local, other
+	}
+	return other, transfer.Local
+}
+
+func (transfer *Transfer) names() (from, to string) {
+	if transfer.Push {
+		return transfer.Name, transfer.PeerName
+	}
+	return transfer.PeerName, transfer.Name
+}
+
+// Hurry stops waiting for the agents to end their step.
+func (transfer *Transfer) Hurry() { transfer.now.Store(true) }
+
+// Cancel gives the transfer up, unless the work already went on.
+func (transfer *Transfer) Cancel() {
+	transfer.mu.Lock()
+	defer transfer.mu.Unlock()
+	if transfer.cancel != nil && transfer.state.Cancel {
+		transfer.cancel()
+	}
+}
+
+// Progress is where the transfer is now.
+func (transfer *Transfer) Progress() Progress {
+	id := transfer.ID()
+	transfer.mu.Lock()
+	defer transfer.mu.Unlock()
+	state := transfer.state
+	state.ID, state.Title = id, transfer.Title
+	state.From, state.To = transfer.names()
+	state.Waiting = slices.Clone(state.Waiting)
+	state.Speed = transfer.rate.speed(time.Now())
+	state.Left = -1
+	if state.Speed > 0 && state.Phase == PhaseSending || state.Phase == PhaseLast {
+		state.Left = int(max(0, state.Total-state.Bytes) / max(1, state.Speed))
+	}
+	return state
+}
+
+func (transfer *Transfer) update(edit func(*Progress)) {
+	transfer.mu.Lock()
+	edit(&transfer.state)
+	transfer.mu.Unlock()
+}
+
+func (transfer *Transfer) phase(name string) {
+	transfer.update(func(state *Progress) { state.Phase, state.Trouble = name, "" })
+}
+
+// rate is the speed over the last seconds.
+type rate struct {
+	at    [16]time.Time
+	bytes [16]int64
+	next  int
+}
+
+func (rate *rate) add(now time.Time, bytes int64) {
+	if current := &rate.at[rate.next]; now.Sub(*current) >= time.Second/2 {
+		rate.next = (rate.next + 1) % len(rate.at)
+		rate.at[rate.next], rate.bytes[rate.next] = now, 0
+	}
+	rate.bytes[rate.next] += bytes
+}
+
+func (rate *rate) speed(now time.Time) int64 {
+	var total int64
+	oldest := now
+	for i, at := range rate.at {
+		if since := now.Sub(at); since < 8*time.Second {
+			total += rate.bytes[i]
+			if at.Before(oldest) {
+				oldest = at
+			}
+		}
+	}
+	return int64(float64(total) / max(0.5, now.Sub(oldest).Seconds()))
+}
+
+// sides is both devices as they are now, and what makes the target like the
+// source.
+type sides struct {
+	source, target Opened
+	folder         string // the project's on the source
+	plan           Plan
+	files          []Item
+	refused        []string
+	base           Base
+}
+
+func (transfer *Transfer) openings() (source, target Opening) {
+	from, to := transfer.ends()
+	fromName, toName := transfer.names()
+	opening := Opening{ID: transfer.ID(), Project: transfer.Project, Keep: transfer.Keep, Scope: Scope{All: transfer.All || !transfer.Keep && transfer.Chats == nil}, Between: between(from.ID(), to.ID())}
+	source, target = opening, opening
+	source.Leaves, source.Device, source.Chats = true, toName, transfer.Chats
+	target.Device = fromName
+	return source, target
+}
+
+// open reads both devices and compares them.
+func (transfer *Transfer) open(ctx context.Context) (*sides, error) {
+	from, to := transfer.ends()
+	source, target := transfer.openings()
+	fromName, toName := transfer.names()
+	both := &sides{}
+	var err error
+	if both.source, err = from.Open(ctx, source); err != nil {
+		return nil, named(fromName, err)
+	}
+	target.Project, target.Scope, target.Folder = both.source.Project, both.source.Scope, both.source.Inventory.Folder
+	target.Chats = slices.Sorted(maps.Keys(both.source.Chats))
+	if both.target, err = to.Open(ctx, target); err != nil {
+		return nil, named(toName, err)
+	}
+	both.compare(both.source.Inventory)
+	return both, nil
+}
+
+func named(device string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", device, err)
+}
+
+// compare plans what the target needs of an inventory of the source.
+func (both *sides) compare(inventory Inventory) {
+	scope, trees := both.source.Scope, append(slices.Clone(inventory.Worktrees), both.target.Inventory.Worktrees...)
+	files := maps.Clone(inventory.Files)
+	both.folder = inventory.Folder
+	both.refused = unusable(files, both.target.Names)
+	for _, name := range both.refused {
+		delete(files, name)
+	}
+	both.refused = append(both.refused, slices.Sorted(maps.Keys(inventory.Refused))...)
+	base := Base{}
+	if both.target.Base != nil {
+		base = *both.target.Base
+	}
+	source := Manifest{Workspace: inventory.Folder, Files: files, Modes: both.source.Modes}
+	target := Manifest{Files: both.target.Inventory.Files, Modes: both.target.Modes}
+	if !both.target.New {
+		target.Workspace = both.target.Inventory.Folder
+	}
+	both.plan = MakePlan(source, target, base)
+	both.base = BaseAfter(source, target, base, both.plan)
+	for name, hash := range base.Files { // not looked at this time
+		if !scope.carried(name, trees) {
+			both.base.Files[name] = hash
+			if run, ok := base.Exec[name]; ok && both.base.Exec != nil {
+				both.base.Exec[name] = run
+			}
+		}
+	}
+	both.base.Chats = maps.Clone(base.Chats)
+	if both.base.Chats == nil {
+		both.base.Chats = map[string]string{}
+	}
+	both.files = nil
+	for _, name := range slices.Concat(both.plan.Copy, both.plan.Conflicts) {
+		both.files = append(both.files, Item{Name: name, FileState: files[name]})
+	}
+	// Folders come first, links last: nothing is written through one.
+	rank := func(item Item) int {
+		switch {
+		case item.Dir:
+			return 0
+		case item.Link != "":
+			return 2
+		}
+		return 1
+	}
+	slices.SortStableFunc(both.files, func(a, b Item) int { return rank(a) - rank(b) })
+}
+
+// unusable are the names a system refuses, or takes for one another.
+func unusable(files map[string]FileState, system string) []string {
+	if system != "windows" && system != "darwin" {
+		return nil
+	}
+	var refused []string
+	seen := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		bad := system == "windows" && !windowsName(name)
+		// Folders too: "Doc/a" and "doc/b" would share one, which is harmless
+		// but for a file of the same name.
+		folded := strings.ToLower(name)
+		if other, taken := seen[folded]; taken && other != name {
+			bad = true
+		}
+		if bad {
+			refused = append(refused, name)
+			continue
+		}
+		seen[folded] = name
+	}
+	return refused
+}
+
+func windowsName(name string) bool {
+	for _, part := range strings.Split(name, "/") {
+		stem, _, _ := strings.Cut(strings.ToLower(part), ".")
+		switch stem {
+		case "con", "prn", "aux", "nul":
+			return false
+		}
+		if len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) && stem[3] >= '1' && stem[3] <= '9' {
+			return false
+		}
+		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || strings.ContainsFunc(part, func(r rune) bool { return r < 32 || strings.ContainsRune(`<>:"|?*\`, r) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// wants are the pieces of items that are not on the target.
+func wants(items []Item, have []string) ([]Want, int64) {
+	known := map[string]bool{}
+	for _, hash := range have {
+		known[hash] = true
+	}
+	var list []Want
+	var total int64
+	for _, item := range items {
+		for part, hash := range item.pieces() {
+			if known[hash] {
+				continue
+			}
+			known[hash] = true
+			size := min(chunk, item.Size-int64(part)*chunk)
+			list = append(list, Want{Name: item.Name, Part: part, Hash: hash, Size: size})
+			total += size
+		}
+	}
+	return list, total
+}
+
+func projectFiles(items []Item) []Item {
+	named := slices.Clone(items)
+	for i := range named {
+		named[i].Name = filesPrefix + named[i].Name
+	}
+	return named
+}
+
+// room says whether the target's disk can take what comes: a large file is
+// there twice, in pieces then whole, for a moment.
+func room(items []Item, missing, free int64) error {
+	var largest int64
+	for _, item := range items {
+		if len(item.Parts) > 0 {
+			largest = max(largest, item.Size)
+		}
+	}
+	const spare = 64 << 20
+	if need := missing + largest + spare; free >= 0 && need > free {
+		return fmt.Errorf("not enough room: it needs %s and has %s", core.ByteSize(need), core.ByteSize(free))
+	}
+	return nil
+}
+
+// Preview compares both devices and changes nothing. Run goes on from it.
+func (transfer *Transfer) Preview(ctx context.Context) (Preview, error) {
+	both, err := transfer.open(ctx)
+	if err != nil {
+		return Preview{}, err
+	}
+	items := projectFiles(both.files)
+	missing, bytes := wants(items, both.target.Have)
+	files := map[string]bool{}
+	for _, want := range missing {
+		files[want.Name] = true
+	}
+	preview := Preview{Folder: both.target.Inventory.Folder, New: both.target.New, Files: len(files), Bytes: bytes, Free: both.target.Free,
+		Working: both.source.Working, Left: both.source.Inventory.Left, Refused: both.refused, Both: len(both.plan.Conflicts)}
+	for _, chat := range both.source.Chats {
+		preview.Chats = append(preview.Chats, chat.Title)
+	}
+	slices.Sort(preview.Chats)
+	if err := room(items, bytes, both.target.Free); err != nil {
+		preview.Problem = err.Error()
+	}
+	return preview, nil
+}
+
+// Forget drops a transfer that was only previewed.
+func (transfer *Transfer) Forget() {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	from, to := transfer.ends()
+	from.Return(ctx, transfer.ID(), "")
+	to.Drop(ctx, transfer.ID(), false)
+}
+
+// Run makes the transfer. When it returns an error, the work goes on where
+// it was. It returns nil once the work left the source, even if a last step
+// waits for a device that does not answer: Resume takes it up again.
+func (transfer *Transfer) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	transfer.mu.Lock()
+	transfer.cancel, transfer.started = cancel, time.Now()
+	transfer.state = Progress{Phase: PhaseReading, Cancel: true}
+	transfer.mu.Unlock()
+	task := &errand{ID: transfer.ID(), Peer: transfer.Peer, PeerName: transfer.PeerName, Push: transfer.Push, Keep: transfer.Keep, Title: transfer.Title, At: time.Now(),
+		Problem: "1loop was closed during the transfer"}
+	err := transfer.Local.Transfers.setErrand(task.ID, task)
+	if err == nil {
+		err = transfer.prepare(ctx, task)
+	}
+	// From here on the caller cannot stop it half way.
+	transfer.update(func(state *Progress) { state.Cancel = false })
+	later := context.WithoutCancel(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			err = errors.New("the transfer was cancelled")
+		}
+		task.Placed, task.Problem = nil, err.Error()
+		transfer.phase(PhaseReturning)
+		transfer.finish(later, task, 30*time.Second)
+		transfer.fail(err)
+		return err
+	}
+	if err := transfer.finish(later, task, 3*time.Minute); err != nil && !task.Released {
+		transfer.fail(err)
+		return err
+	}
+	return nil
+}
+
+func (transfer *Transfer) fail(err error) {
+	transfer.update(func(state *Progress) {
+		state.Phase, state.Error, state.Trouble, state.Waiting = PhaseFailed, err.Error(), "", nil
+	})
+}
+
+// prepare brings everything to the target and puts it in place, its chats
+// asleep. The agents of the source are then paused.
+func (transfer *Transfer) prepare(ctx context.Context, task *errand) error {
+	from, to := transfer.ends()
+	fromName, toName := transfer.names()
+	both, err := transfer.open(ctx)
+	if err != nil {
+		return err
+	}
+	// The agents work while most of it is sent, and again while what they
+	// changed meanwhile is, if that was long.
+	for range 3 {
+		items := projectFiles(both.files)
+		list, bytes := wants(items, both.target.Have)
+		if err := room(items, bytes, both.target.Free); err != nil {
+			return named(toName, err)
+		}
+		if bytes == 0 {
+			break
+		}
+		transfer.phase(PhaseSending)
+		if _, err := transfer.send(ctx, list, bytes); err != nil {
+			return err
+		}
+		if bytes < 64<<20 || len(both.source.Working) == 0 {
+			break
+		}
+		if both, err = transfer.open(ctx); err != nil {
+			return err
+		}
+	}
+
+	transfer.phase(PhaseWaiting)
+	for {
+		busy, err := retry(ctx, transfer, fromName, func(ctx context.Context) ([]string, error) { return from.Hold(ctx, task.ID, transfer.now.Load()) })
+		if err != nil {
+			return named(fromName, err)
+		}
+		transfer.update(func(state *Progress) { state.Waiting = busy })
+		if len(busy) == 0 {
+			break
+		}
+		if err := pause(ctx, 400*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	// The source lets its agents go on when it does not hear of us.
+	held, release := context.WithCancel(ctx)
+	defer release()
+	go func() {
+		for pause(held, leaseLimit/8) == nil {
+			from.Hold(held, task.ID, true)
+		}
+	}()
+	return transfer.deliver(ctx, task, both.target.Accounts, fromName, toName, from, to)
+}
+
+// deliver sends what changed since the first look, and the chats.
+func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []agent.TravelAccount, fromName, toName string, from, to End) error {
+	copies := map[string]string{}
+	for try := 0; ; try++ {
+		transfer.phase(PhaseLast)
+		packed, err := retry(ctx, transfer, fromName, func(ctx context.Context) (Packed, error) { return from.Pack(ctx, task.ID, accounts) })
+		if err != nil {
+			return named(fromName, err)
+		}
+		_, opening := transfer.openings()
+		opening.Project, opening.Folder = path.Base(strings.ReplaceAll(packed.Inventory.Folder, `\`, "/")), packed.Inventory.Folder
+		opening.Scope = packed.Scope
+		for _, seat := range packed.Seats {
+			opening.Chats = append(opening.Chats, seat.ID)
+		}
+		target, err := retry(ctx, transfer, toName, func(ctx context.Context) (Opened, error) { return to.Open(ctx, opening) })
+		if err != nil {
+			return named(toName, err)
+		}
+		both := &sides{source: Opened{Scope: packed.Scope, Modes: packed.Modes}, target: target}
+		both.compare(packed.Inventory)
+		order := Order{Plan: both.plan, Files: both.files, Settings: packed.Settings, Packed: packed.Packed, Base: both.base, Modes: packed.Modes}
+		order.Plan.Kept, order.Plan.SourceHashes = nil, nil // for reports only
+		for _, tree := range packed.Inventory.Worktrees {
+			if slices.Contains(packed.Scope.Worktrees, tree.Name) {
+				order.Worktrees = append(order.Worktrees, tree)
+			}
+		}
+		items := projectFiles(both.files)
+		stay := map[string]string{} // on the target already, and newer
+		for _, seat := range packed.Seats {
+			here, known := target.Chats[seat.ID]
+			was, shared := "", false
+			if target.Base != nil {
+				was, shared = target.Base.Chats[seat.ID]
+			}
+			switch {
+			case known && shared && was == seat.Revision && here.Revision != was && !seat.Working && len(seat.Queue) == 0:
+				stay[seat.ID] = seat.ID
+				continue
+			case known && here.Revision != seat.Revision && !(shared && here.Revision == was):
+				if copies[seat.ID] == "" {
+					copies[seat.ID] = core.Identifier()[:16]
+				}
+				seat.CopyID = copies[seat.ID]
+			}
+			order.Base.Chats[seat.ID] = seat.Revision
+			order.Seats = append(order.Seats, seat)
+			items = append(append(items, seat.Item), seat.Files...)
+		}
+		list, bytes := wants(items, target.Have)
+		if err := room(items, bytes, target.Free); err != nil {
+			return named(toName, err)
+		}
+		if missing, err := transfer.send(ctx, list, bytes); err != nil {
+			return err
+		} else if missing > 0 && try < 5 {
+			continue // written by something else than the agents: look again
+		}
+		transfer.phase(PhasePlacing)
+		placed, err := retry(ctx, transfer, toName, func(ctx context.Context) (Placed, error) { return to.Commit(ctx, task.ID, order) })
+		if (errors.Is(err, ErrChanged) || errors.Is(err, ErrMissing)) && try < 5 {
+			continue
+		}
+		if err != nil {
+			return named(toName, err)
+		}
+		placed.Skipped = append(placed.Skipped, both.refused...)
+		if placed.Chats == nil {
+			placed.Chats = map[string]string{}
+		}
+		maps.Copy(placed.Chats, stay)
+		if !transfer.Keep {
+			transfer.phase(PhaseChecking)
+			expected := map[string]string{}
+			for name, state := range packed.Inventory.Files {
+				if !slices.Contains(both.plan.Kept, name) && !slices.Contains(placed.Skipped, name) && both.base.Files[name] == state.Hash {
+					expected[name] = state.Hash
+				}
+			}
+			if len(order.Worktrees) > 0 {
+				delete(expected, ".git/info/exclude") // where .worktrees was added
+			}
+			wrong, err := retry(ctx, transfer, toName, func(ctx context.Context) ([]string, error) { return to.Verify(ctx, task.ID, expected) })
+			if err != nil {
+				return named(toName, err)
+			}
+			if len(wrong) > 0 {
+				return fmt.Errorf("%s: %d file(s) are not as they were sent (%s)", toName, len(wrong), wrong[0])
+			}
+		}
+		task.Placed, task.Base, task.Problem = &placed, order.Base, ""
+		return transfer.Local.Transfers.setErrand(task.ID, task)
+	}
+}
+
+// finish ends a transfer whose target has everything, or gives it up. Each
+// step is asked until its device answers, for limit; then Resume goes on.
+func (transfer *Transfer) finish(ctx context.Context, task *errand, limit time.Duration) error {
+	from, to := transfer.ends()
+	fromName, toName := transfer.names()
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	step := func(device string, do func(ctx context.Context) error) error {
+		_, err := retry(ctx, transfer, device, func(ctx context.Context) (struct{}, error) { return struct{}{}, do(ctx) })
+		return err
+	}
+	store := transfer.Local.Transfers
+	drop := func() error {
+		back := step(fromName, func(ctx context.Context) error { return from.Return(ctx, task.ID, task.Problem) })
+		if back != nil && !errors.Is(back, errUnknown) {
+			return back
+		}
+		if err := step(toName, func(ctx context.Context) error { return to.Drop(ctx, task.ID, false) }); err != nil && !errors.Is(err, errUnknown) {
+			return err
+		}
+		return store.setErrand(task.ID, nil)
+	}
+	if task.Placed == nil {
+		return drop()
+	}
+	if !task.Released {
+		transfer.phase(PhaseStarting)
+		err := step(fromName, func(ctx context.Context) error { return from.Release(ctx, task.ID, *task.Placed, task.Base) })
+		if errors.Is(err, ErrReturned) || errors.Is(err, errUnknown) {
+			// It did not hear of us for too long: the work went on there.
+			task.Placed, task.Problem = nil, ErrReturned.Error()
+			if err := store.setErrand(task.ID, task); err != nil {
+				return err
+			}
+			drop()
+			return ErrReturned
+		}
+		if err != nil {
+			return err
+		}
+		task.Released = true
+		if err := store.setErrand(task.ID, task); err != nil {
+			return err
+		}
+	}
+	if !task.Started {
+		transfer.phase(PhaseStarting)
+		if err := step(toName, func(ctx context.Context) error { return to.Start(ctx, task.ID) }); err != nil {
+			transfer.update(func(state *Progress) { state.Trouble = toName + " does not answer: " + err.Error() })
+			return err
+		}
+		task.Started = true
+		if err := store.setErrand(task.ID, task); err != nil {
+			return err
+		}
+	}
+	report := fmt.Sprintf("Now on %s", toName)
+	if !task.Keep {
+		transfer.phase(PhaseRemoving)
+		var erased Erased
+		if err := step(fromName, func(ctx context.Context) (err error) { erased, err = from.Erase(ctx, task.ID); return err }); err != nil {
+			transfer.update(func(state *Progress) { state.Trouble = fromName + ": " + err.Error() })
+			return err
+		}
+		switch {
+		case erased.Kept != "":
+			report += fmt.Sprintf(". The files stay on %s: %s", fromName, erased.Kept)
+		case erased.Bytes > 0:
+			report += fmt.Sprintf(". %s freed on %s", core.ByteSize(erased.Bytes), fromName)
+		}
+	}
+	if n := len(task.Placed.Conflicts); n > 0 {
+		report += fmt.Sprintf(". %d changed on both devices, kept twice", n)
+	}
+	if n := len(task.Placed.Skipped); n > 0 {
+		report += fmt.Sprintf(". %d file(s) cannot exist on %s: %s", n, toName, strings.Join(task.Placed.Skipped[:min(3, n)], ", "))
+	}
+	if err := store.setErrand(task.ID, nil); err != nil {
+		return err
+	}
+	transfer.update(func(state *Progress) {
+		state.Phase, state.Report, state.Folder, state.Trouble, state.Waiting = PhaseDone, report+".", task.Placed.Folder, "", nil
+	})
+	return nil
+}
+
+func pause(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// patience is how long a device may not answer before a transfer is given up,
+// firstWait how soon it is asked again.
+var (
+	patience  = 3 * time.Minute
+	firstWait = 500 * time.Millisecond
+)
+
+// retry asks a device again while it cannot be reached.
+func retry[T any](ctx context.Context, transfer *Transfer, device string, ask func(context.Context) (T, error)) (T, error) {
+	started, wait := time.Now(), firstWait
+	for {
+		result, err := ask(ctx)
+		if err == nil || ctx.Err() != nil || !unreachable(err) || time.Since(started) > patience {
+			if err == nil {
+				transfer.update(func(state *Progress) { state.Trouble = "" })
+			}
+			return result, err
+		}
+		transfer.update(func(state *Progress) { state.Trouble = device + " does not answer, trying again" })
+		if pause(ctx, wait) != nil {
+			return result, err
+		}
+		wait = min(2*wait, 10*time.Second)
+	}
+}
+
+// send brings pieces to the target, several batches at a time: with many
+// small files a single request after the other mostly waits. missing says how
+// many the source did not have any more.
+func (transfer *Transfer) send(ctx context.Context, list []Want, bytes int64) (missing int, err error) {
+	files := map[string]bool{}
+	for _, want := range list {
+		files[want.Name] = true
+	}
+	transfer.update(func(state *Progress) {
+		state.Total += bytes
+		state.Files += len(files)
+	})
+	from, to := transfer.ends()
+	fromName, toName := transfer.names()
+	const batchSize, batchCount = 8 << 20, 256
+	batches := make(chan []Want)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() {
+		defer close(batches)
+		for start := 0; start < len(list); {
+			end, size := start, int64(0)
+			for end < len(list) && end-start < batchCount && (end == start || size+list[end].Size <= batchSize) {
+				size += list[end].Size
+				end++
+			}
+			select {
+			case batches <- list[start:end]:
+			case <-ctx.Done():
+				return
+			}
+			start = end
+		}
+	}()
+	transfer.last.Store(time.Now().UnixNano())
+	var workers sync.WaitGroup
+	var lost atomic.Int64
+	for range 4 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for batch := range batches {
+				wait := firstWait
+				for {
+					stored, sent, err := transfer.batch(ctx, from, to, batch)
+					if err == nil {
+						transfer.last.Store(time.Now().UnixNano())
+						var size int64
+						for _, want := range batch {
+							size += want.Size
+						}
+						transfer.count(size - sent) // what the source did not have counts as done
+						lost.Add(int64(len(batch) - stored))
+						break
+					}
+					transfer.count(-sent)
+					if ctx.Err() != nil {
+						return
+					}
+					if !unreachable(err) || time.Since(time.Unix(0, transfer.last.Load())) > patience {
+						cancel(err)
+						return
+					}
+					device := toName
+					if transfer.Push == false {
+						device = fromName
+					}
+					transfer.update(func(state *Progress) { state.Trouble = device + " does not answer, trying again" })
+					if pause(ctx, wait) != nil {
+						return
+					}
+					wait = min(2*wait, 10*time.Second)
+				}
+			}
+		}()
+	}
+	workers.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return 0, err
+	}
+	return int(lost.Load()), nil
+}
+
+func (transfer *Transfer) count(bytes int64) {
+	transfer.mu.Lock()
+	transfer.state.Bytes += bytes
+	if bytes > 0 {
+		transfer.state.Trouble = ""
+		transfer.rate.add(time.Now(), bytes)
+	}
+	transfer.mu.Unlock()
+}
+
+// stall is how long a batch may bring nothing before it is asked again: a
+// phone that left the network does not close its connections.
+var stall = 45 * time.Second
+
+// batch brings pieces from one device to the other. sent is how much of them
+// went through, whether or not it worked.
+func (transfer *Transfer) batch(ctx context.Context, from, to End, batch []Want) (stored int, sent int64, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	silent := time.AfterFunc(stall, cancel)
+	defer silent.Stop()
+	reader, writer := io.Pipe()
+	fetched := make(chan error, 1)
+	go func() {
+		err := from.Fetch(ctx, transfer.ID(), batch, writer)
+		writer.CloseWithError(err)
+		fetched <- err
+	}()
+	var through atomic.Int64
+	hashes, err := to.Put(ctx, transfer.ID(), &counter{reader, func(n int) {
+		silent.Reset(stall)
+		through.Add(int64(n))
+		transfer.count(int64(n))
+	}})
+	reader.CloseWithError(io.ErrClosedPipe)
+	if fetchErr := <-fetched; fetchErr != nil && !errors.Is(fetchErr, io.ErrClosedPipe) {
+		err = fetchErr // the cause, if both failed
+	}
+	return len(hashes), through.Load(), err
+}
+
+type counter struct {
+	io.Reader
+	read func(int)
+}
+
+func (counter *counter) Read(p []byte) (int, error) {
+	n, err := counter.Reader.Read(p)
+	if n > 0 {
+		counter.read(n)
+	}
+	return n, err
+}
+
+// Resume takes up the transfers this device led when it stopped, and what it
+// had started on its own side. told is given each one that goes on.
+func (local *Local) Resume(ctx context.Context, name string, told func(*Transfer)) {
+	local.recover()
+	store := local.Transfers
+	store.mu.Lock()
+	store.loadLocked()
+	tasks := slices.Collect(maps.Values(store.errands))
+	store.mu.Unlock()
+	for _, saved := range tasks {
+		task := *saved
+		transfer := &Transfer{Local: local, Peer: task.Peer, Name: name, PeerName: task.PeerName, Push: task.Push, Keep: task.Keep, Title: task.Title, id: task.ID}
+		if task.Placed != nil {
+			told(transfer)
+		}
+		go transfer.Finish(ctx, &task)
+	}
+}
+
+// Finish asks for the last steps of a transfer until both devices did them.
+func (transfer *Transfer) Finish(ctx context.Context, task *errand) {
+	for wait := 5 * time.Second; ; wait = min(2*wait, 5*time.Minute) {
+		err := transfer.finish(ctx, task, patience)
+		if err == nil || errors.Is(err, ErrReturned) || ctx.Err() != nil {
+			if err != nil {
+				transfer.fail(err)
+			}
+			return
+		}
+		if time.Since(task.At) > recordLimit {
+			transfer.Local.Transfers.setErrand(task.ID, nil)
+			transfer.fail(err)
+			return
+		}
+		if pause(ctx, wait) != nil {
+			return
+		}
+	}
+}
+
+// recover ends what this device was doing for a transfer when it stopped.
+func (local *Local) recover() {
+	store := local.Transfers
+	store.mu.Lock()
+	store.loadLocked()
+	records := slices.Collect(maps.Values(store.records))
+	store.mu.Unlock()
+	for _, kept := range records {
+		switch {
+		case kept.Leaves && (kept.State == stateHeld || kept.State == stateOpen):
+			gone := slices.ContainsFunc(local.Host.Passengers(nil, kept.Seats), func(chat Passenger) bool {
+				return chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Gone
+			})
+			if gone { // stopped while it wrote that they left
+				store.change(kept, func() { kept.State = stateReleased })
+				continue
+			}
+			local.giveBack(kept.ID, "1loop was closed during the transfer", false)
+		case kept.State == stateErasing:
+			local.Erase(context.Background(), kept.ID)
+		case kept.State == statePlacing:
+			kept.mu.Lock()
+			local.place(kept)
+			kept.mu.Unlock()
+		case !kept.Leaves && (kept.State == stateOpen || kept.State == stateDropped) && time.Since(kept.At) > stagingLimit:
+			removeAll(kept.staging())
+			store.change(kept, func() { kept.State = stateDropped })
+		}
+	}
+}
+
+// stagingLimit is how long what arrived of a transfer given up waits for the
+// next try.
+const stagingLimit = 7 * 24 * time.Hour

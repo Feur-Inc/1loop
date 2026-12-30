@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package projectsync
+
+// The device a transfer leaves (transfer_types.go).
+
+import (
+	"archive/tar"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"1loop/internal/agent"
+)
+
+// leaseLimit is how long the agents stay paused without news of the device
+// that leads the transfer, when it is not this one.
+var leaseLimit = 2 * time.Minute
+
+// Open starts a transfer on this side, or reads the project again for one
+// already started.
+func (local *Local) Open(ctx context.Context, opening Opening) (Opened, error) {
+	if local.Host == nil || local.Transfers == nil {
+		return Opened{}, fmt.Errorf("Transfers are not available here")
+	}
+	if len(opening.ID) < 8 || strings.ContainsAny(opening.ID, `/\.`) {
+		return Opened{}, fmt.Errorf("Invalid transfer")
+	}
+	if opening.Leaves {
+		return local.openSource(ctx, opening)
+	}
+	return local.openTarget(ctx, opening)
+}
+
+// opened is the transfer's record, made the first time.
+func (local *Local) opened(opening Opening, root string) (*record, error) {
+	store := local.Transfers
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.loadLocked()
+	for id, other := range store.records {
+		if id != opening.ID && other.Root == root && (other.State == stateHeld || other.State == statePlacing) {
+			return nil, errBusy
+		}
+	}
+	kept := store.records[opening.ID]
+	if kept == nil {
+		kept = &record{Opening: opening, State: stateOpen, Root: root, At: time.Now()}
+		store.records[opening.ID] = kept
+		if err := store.saveLocked(); err != nil {
+			return nil, err
+		}
+	}
+	if kept.Root != root || kept.Leaves != opening.Leaves {
+		return nil, fmt.Errorf("Invalid transfer")
+	}
+	kept.touched = time.Now()
+	return kept, nil
+}
+
+func foldersOf(root string, trees []Worktree) []string {
+	folders := []string{root}
+	for _, tree := range trees {
+		folders = append(folders, tree.Folder)
+	}
+	return folders
+}
+
+func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, error) {
+	folder, err := local.Host.Find(opening.Project)
+	if err != nil {
+		return Opened{}, err
+	}
+	root := MainFolder(folder)
+	trees := worktreesOf(root)
+	all := local.Host.Passengers(foldersOf(root, trees), nil)
+	chosen, err := choose(all, opening.Chats)
+	if err != nil {
+		return Opened{}, err
+	}
+	if opening.Chats == nil { // those already on another device are not here to leave
+		chosen = slices.DeleteFunc(slices.Clone(chosen), func(chat Passenger) bool { return chat.Away != nil && chat.Away.State == Gone })
+	}
+	scope := Scope{All: opening.Scope.All}
+	for _, tree := range trees {
+		if opening.Chats == nil || slices.ContainsFunc(chosen, func(chat Passenger) bool { return chat.Config.Workspace == tree.Folder }) {
+			scope.Worktrees = append(scope.Worktrees, tree.Name)
+		}
+	}
+	for _, chat := range chosen {
+		if chat.Away != nil && chat.Away.State == Gone {
+			return Opened{}, fmt.Errorf("“%s” is on %s", chat.Title, chat.Away.Device)
+		}
+		if chat.Away != nil && chat.Away.Transfer != opening.ID {
+			return Opened{}, errBusy
+		}
+		if chat.Problem != "" {
+			return Opened{}, fmt.Errorf("“%s” cannot be transferred: %s", chat.Title, chat.Problem)
+		}
+	}
+	if !opening.Keep && opening.Chats == nil {
+		if err := local.Host.Removable(root); err != nil {
+			return Opened{}, err
+		}
+	}
+	kept, err := local.opened(opening, root)
+	if err != nil {
+		return Opened{}, err
+	}
+	inventory, err := takeInventory(root, scope, local.Transfers.cache(kept.Root), ctx.Done())
+	if err != nil {
+		return Opened{}, err
+	}
+	result := Opened{Project: filepath.Base(root), Inventory: inventory, Scope: scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows"}
+	err = local.Transfers.change(kept, func() {
+		kept.Scope, kept.Seats = scope, nil
+		for _, chat := range chosen {
+			kept.Seats = append(kept.Seats, chat.ID)
+		}
+	})
+	for _, chat := range chosen {
+		result.Chats[chat.ID] = ChatState{Title: chat.Title}
+	}
+	for _, chat := range all {
+		if chat.Running {
+			result.Working = append(result.Working, chat.Title)
+		}
+	}
+	return result, err
+}
+
+// choose picks the asked chats and the subchats under them, or all of them.
+func choose(all []Passenger, ids []string) ([]Passenger, error) {
+	if ids == nil {
+		return all, nil
+	}
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		if !slices.ContainsFunc(all, func(chat Passenger) bool { return chat.ID == id }) {
+			return nil, fmt.Errorf("This conversation is not in the project any more")
+		}
+		wanted[id] = true
+	}
+	for range agent.MaxSubchatDepth + 1 {
+		for _, chat := range all {
+			if chat.Subchat != nil && wanted[chat.Subchat.Parent] {
+				wanted[chat.ID] = true
+			}
+		}
+	}
+	var chosen []Passenger
+	for _, chat := range all {
+		if wanted[chat.ID] {
+			chosen = append(chosen, chat)
+		}
+	}
+	return chosen, nil
+}
+
+// Fetch writes the wanted pieces as an archive, each named by its hash. One
+// that is no longer there is left out: the project is read again later.
+func (local *Local) Fetch(ctx context.Context, id string, wants []Want, w io.Writer) error {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return err
+	}
+	state, scope := local.Transfers.now(kept)
+	if !kept.Leaves || state != stateOpen && state != stateHeld {
+		return ErrReturned
+	}
+	trees := worktreesOf(kept.Root)
+	places := layout{kept.Root, trees}
+	archive := tar.NewWriter(w)
+	buffer := make([]byte, 0, 64<<10)
+	for _, want := range wants {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if want.Size < 0 || want.Size > chunk || want.Part < 0 {
+			return fmt.Errorf("Invalid request")
+		}
+		var full string
+		if name, ok := strings.CutPrefix(want.Name, filesPrefix); ok {
+			if !scope.carried(name, trees) {
+				return fmt.Errorf("Invalid request")
+			}
+			if full, err = places.path(name); err != nil {
+				return err
+			}
+		} else {
+			kept.mu.Lock()
+			full = kept.paths[want.Name]
+			kept.mu.Unlock()
+		}
+		if full == "" {
+			return fmt.Errorf("Invalid request")
+		}
+		if int64(cap(buffer)) < want.Size {
+			buffer = make([]byte, want.Size)
+		}
+		buffer = buffer[:want.Size]
+		if !readPiece(full, int64(want.Part)*chunk, buffer) {
+			continue
+		}
+		if err := archive.WriteHeader(&tar.Header{Name: want.Hash, Size: want.Size, Mode: 0600, Typeflag: tar.TypeReg}); err != nil {
+			return err
+		}
+		if _, err := archive.Write(buffer); err != nil {
+			return err
+		}
+		kept.touch(local.Transfers)
+	}
+	return archive.Close()
+}
+
+func (kept *record) touch(store *Transfers) {
+	store.mu.Lock()
+	kept.touched = time.Now()
+	store.mu.Unlock()
+}
+
+func readPiece(full string, offset int64, into []byte) bool {
+	info, err := os.Lstat(full)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := os.Open(full)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	_, err = io.ReadFull(io.NewSectionReader(file, offset, int64(len(into))), into)
+	return err == nil
+}
+
+// Hold pauses the agents of the project: those that leave, and the others at
+// work in the same folder while its last files are read. It is asked again
+// until none is busy.
+func (local *Local) Hold(_ context.Context, id string, now bool) ([]string, error) {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return nil, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	if !kept.Leaves || kept.State != stateOpen && kept.State != stateHeld {
+		return nil, ErrReturned
+	}
+	how := PauseStep
+	if now {
+		how = PauseNow
+	}
+	all := local.Host.Passengers(foldersOf(kept.Root, worktreesOf(kept.Root)), nil)
+	var beside []string
+	for _, chat := range all {
+		if chat.Running && !slices.Contains(kept.Seats, chat.ID) && !slices.Contains(kept.Beside, chat.ID) {
+			beside = append(beside, chat.ID)
+		}
+	}
+	if kept.State == stateOpen || len(beside) > 0 {
+		if err := local.Transfers.change(kept, func() {
+			kept.State, kept.Beside = stateHeld, append(kept.Beside, beside...)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if kept.Remote && !kept.watched {
+		kept.watched = true
+		go local.watch(id)
+	}
+	busy, err := local.Host.Pause(id, kept.Device, kept.Seats, how)
+	if err != nil {
+		return nil, err
+	}
+	others, err := local.Host.Pause(id, kept.Device, kept.Beside, PauseBeside)
+	return append(busy, others...), err
+}
+
+// watch lets the agents go on here when the leading device is not heard of.
+func (local *Local) watch(id string) {
+	for {
+		time.Sleep(leaseLimit / 8)
+		store := local.Transfers
+		store.mu.Lock()
+		kept := store.records[id]
+		waiting := kept != nil && kept.State == stateHeld
+		late := waiting && time.Since(kept.touched) > leaseLimit
+		store.mu.Unlock()
+		if !waiting {
+			return
+		}
+		if late {
+			local.giveBack(id, "the other device was not heard of any more", true)
+			return
+		}
+	}
+}
+
+// Pack lists all that travels, now that no agent works: the files as they
+// are, the chats and their sessions.
+func (local *Local) Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (Packed, error) {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return Packed{}, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	if kept.State != stateHeld {
+		return Packed{}, ErrReturned
+	}
+	inventory, err := takeInventory(kept.Root, kept.Scope, local.Transfers.cache(kept.Root), ctx.Done())
+	if err != nil {
+		return Packed{}, err
+	}
+	packed := Packed{Inventory: inventory, Packed: readRefs(kept.Root).onlyPacked(), Scope: kept.Scope, Modes: runtime.GOOS != "windows"}
+	if kept.Scope.All {
+		packed.Settings = local.Host.SettingsOf(kept.Root)
+	}
+	folder := local.spool(id)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		return Packed{}, err
+	}
+	paths := map[string]string{}
+	for _, chat := range local.Host.Passengers(nil, kept.Seats) {
+		if chat.Away == nil || chat.Away.Transfer != id {
+			return Packed{}, ErrReturned
+		}
+		seat, err := local.seat(chat, kept, inventory.Worktrees, folder, accounts, paths)
+		if err != nil {
+			return Packed{}, fmt.Errorf("“%s”: %w", chat.Title, err)
+		}
+		packed.Seats = append(packed.Seats, seat)
+	}
+	kept.paths = paths
+	return packed, local.Transfers.change(kept, func() {
+		kept.Files, kept.Worktrees = map[string]string{}, nil
+		for name, state := range inventory.Files {
+			kept.Files[name] = state.Hash
+		}
+		for _, tree := range inventory.Worktrees {
+			if slices.Contains(kept.Scope.Worktrees, tree.Name) {
+				kept.Worktrees = append(kept.Worktrees, tree)
+			}
+		}
+	})
+}
+
+// spool is where the chats that leave are written, to be sent.
+func (local *Local) spool(id string) string {
+	return filepath.Join(filepath.Dir(local.Transfers.Path), "transfers", id)
+}
+
+func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder string, accounts []agent.TravelAccount, paths map[string]string) (Seat, error) {
+	seat := Seat{ID: chat.ID, Title: chat.Title, Working: chat.Away.Working, Queue: chat.Away.Queue, Cut: chat.Away.Cut, Goal: chat.Goal.Active()}
+	for _, tree := range trees {
+		if tree.Folder == chat.Config.Workspace {
+			seat.Folder = tree.Prefix
+		}
+	}
+	session, files := agent.PackSession(chat.ID, chat.Config, accounts)
+	if session != nil {
+		// Counted among the items that travel (Portable leaves some out).
+		seen := Chat{Items: chat.Items[:min(session.Mark, len(chat.Items))]}
+		session.Mark = len(seen.Portable().Items)
+		seat.Session = session
+	}
+	item := func(name, full string) (Item, error) {
+		info, err := os.Stat(full)
+		if err != nil {
+			return Item{}, err
+		}
+		state, err := readState(full, info)
+		paths[name] = full
+		return Item{Name: name, FileState: state}, err
+	}
+	for name, full := range files {
+		file, err := item(sessionsPrefix+name, full)
+		if err != nil {
+			return seat, err
+		}
+		seat.Files = append(seat.Files, file)
+	}
+	portable := chat.Chat.Portable()
+	seat.Revision = portable.Revision()
+	full := filepath.Join(folder, chat.ID+".json")
+	file, err := os.OpenFile(full, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return seat, err
+	}
+	size, err := portable.writeJSON(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil && size > maxTravelChat {
+		err = fmt.Errorf("it is larger than %d MB", maxTravelChat>>20)
+	}
+	if err != nil {
+		return seat, err
+	}
+	seat.Item, err = item(chatsPrefix+chat.ID+".json", full)
+	return seat, err
+}
+
+// The kinds of items, by the start of their name.
+const (
+	filesPrefix    = "files/"
+	chatsPrefix    = "chats/"
+	sessionsPrefix = "sessions/"
+)
+
+// maxTravelChat is the largest conversation a transfer carries: it is read
+// whole by the target.
+const maxTravelChat = 512 << 20
+
+// Release lets the chats go: from here on they are on the other device,
+// which this device writes on its disk before it answers.
+func (local *Local) Release(_ context.Context, id string, placed Placed, base Base) error {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	switch kept.State {
+	case stateReleased, stateErasing, stateErased:
+		return nil // asked again: the answer was lost
+	case stateHeld:
+	default:
+		return ErrReturned
+	}
+	state := map[string]*Away{}
+	for _, chat := range local.Host.Passengers(nil, kept.Seats) {
+		if chat.Away == nil || chat.Away.Transfer != id {
+			return ErrReturned
+		}
+		state[chat.ID] = &Away{Transfer: id, Device: kept.Device, State: Gone}
+	}
+	if err := local.Host.Mark(state); err != nil {
+		return err // nothing left: the disk does not say so
+	}
+	err = local.Transfers.change(kept, func() { kept.State, kept.Placed = stateReleased, &placed })
+	if local.Bases != nil {
+		local.Bases.Put(kept.Between, kept.Root, kept.Between, placed.Folder, base)
+	}
+	local.wake(kept.Beside, "")
+	os.RemoveAll(local.spool(id))
+	return err
+}
+
+// wake lets chats go on here.
+func (local *Local) wake(ids []string, problem string) {
+	for _, chat := range ids {
+		local.Host.Resume(chat, func(away Away) agent.Message {
+			if problem == "" {
+				problem = "another conversation of the project left, and its files were read meanwhile"
+			}
+			return agent.NotTransferredMessage(problem)
+		})
+	}
+}
+
+// Return gives a transfer up: the agents go on here.
+func (local *Local) Return(_ context.Context, id, problem string) error {
+	return local.giveBack(id, problem, false)
+}
+
+func (local *Local) giveBack(id, problem string, late bool) error {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	if late && kept.State != stateHeld {
+		return nil // it left meanwhile
+	}
+	switch kept.State {
+	case stateReturned:
+		return nil
+	case stateOpen, stateHeld:
+	default:
+		return fmt.Errorf("The work already went on to %s", kept.Device)
+	}
+	held := kept.State == stateHeld
+	if err := local.Transfers.change(kept, func() { kept.State = stateReturned }); err != nil && !held {
+		return err
+	}
+	os.RemoveAll(local.spool(id))
+	if held {
+		local.wake(append(slices.Clone(kept.Seats), kept.Beside...), problem)
+	}
+	return nil
+}
+
+// Erase removes what left from this device: the chats, and for a whole
+// project its folder and its worktrees, unless something here did not leave.
+func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return Erased{}, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	switch kept.State {
+	case stateErased:
+		return Erased{}, nil
+	case stateReleased, stateErasing:
+	default:
+		return Erased{}, ErrReturned
+	}
+	if kept.Keep {
+		return Erased{}, fmt.Errorf("This transfer keeps a copy here")
+	}
+	if kept.Opening.Chats != nil { // the folder is still the project's
+		if err := local.Host.Forget("", nil, kept.Seats); err != nil {
+			return Erased{}, err
+		}
+		return Erased{}, local.Transfers.change(kept, func() { kept.State = stateErased })
+	}
+	folders := foldersOf(kept.Root, kept.Worktrees)
+	if kept.State == stateReleased {
+		reason, err := local.stays(ctx, kept, folders)
+		if err != nil {
+			return Erased{}, err
+		}
+		if reason != "" {
+			return Erased{Kept: reason}, nil
+		}
+		if err := local.Transfers.change(kept, func() { kept.State = stateErasing }); err != nil {
+			return Erased{}, err
+		}
+	}
+	var erased Erased
+	var aside []string
+	for i := len(folders) - 1; i >= 0; i-- { // the project last: its worktrees may be in it
+		folder := folders[i]
+		away := filepath.Join(filepath.Dir(folder), ".1loop-removed-"+id+fmt.Sprintf("-%d", i))
+		if err := os.Rename(folder, away); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// In use, on Windows. What was set aside comes back.
+			for j := len(folders) - 1; j > i; j-- {
+				os.Rename(filepath.Join(filepath.Dir(folders[j]), ".1loop-removed-"+id+fmt.Sprintf("-%d", j)), folders[j])
+			}
+			local.Transfers.change(kept, func() { kept.State = stateReleased })
+			return Erased{Kept: fmt.Sprintf("a program still uses %s", folder)}, nil
+		}
+		aside = append(aside, away)
+	}
+	ids := slices.Clone(kept.Seats)
+	for _, chat := range local.Host.Passengers(folders, nil) {
+		if chat.Away != nil && chat.Away.State == Gone && !slices.Contains(ids, chat.ID) {
+			ids = append(ids, chat.ID) // left before, for another device
+		}
+	}
+	if err := local.Host.Forget(kept.Root, kept.Worktrees, ids); err != nil {
+		return Erased{}, err
+	}
+	for _, folder := range aside {
+		erased.Bytes += folderSize(folder)
+		if err := removeAll(folder); err != nil {
+			return erased, err
+		}
+	}
+	return erased, local.Transfers.change(kept, func() { kept.State = stateErased })
+}
+
+// stays says what of a project that left is still only here.
+func (local *Local) stays(ctx context.Context, kept *record, folders []string) (string, error) {
+	if err := local.Host.Removable(kept.Root); err != nil {
+		return err.Error(), nil
+	}
+	if skipped := kept.Placed.Skipped; len(skipped) > 0 {
+		return fmt.Sprintf("%d file(s) cannot exist on %s (%s)", len(skipped), kept.Device, skipped[0]), nil
+	}
+	for _, chat := range local.Host.Passengers(folders, nil) {
+		if chat.Away == nil || chat.Away.State != Gone {
+			return fmt.Sprintf("“%s” is used here", chat.Title), nil
+		}
+	}
+	if len(worktreesOf(kept.Root)) != len(kept.Worktrees) {
+		return "it has a new worktree", nil
+	}
+	now, err := takeInventory(kept.Root, kept.Scope, nil, ctx.Done())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for name, why := range now.Refused {
+		return fmt.Sprintf("%s could not be sent (%s)", name, why), nil
+	}
+	var changed []string
+	for name, state := range now.Files {
+		if kept.Files[name] != state.Hash {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) > 0 {
+		slices.Sort(changed)
+		return fmt.Sprintf("%d file(s) changed here since they were sent (%s)", len(changed), changed[0]), nil
+	}
+	return "", nil
+}
+
+// removeAll removes a folder, read-only files included (Git's, on Windows).
+func removeAll(folder string) error {
+	if os.RemoveAll(folder) == nil {
+		return nil
+	}
+	filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type()&fs.ModeSymlink == 0 {
+			if entry.IsDir() {
+				os.Chmod(path, 0700)
+			} else {
+				os.Chmod(path, 0600)
+			}
+		}
+		return nil
+	})
+	return os.RemoveAll(folder)
+}

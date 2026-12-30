@@ -1,0 +1,843 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package projectsync
+
+// The device a transfer goes to (transfer_types.go).
+
+import (
+	"archive/tar"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"1loop/internal/agent"
+	"1loop/internal/core"
+	"1loop/internal/gitrepo"
+)
+
+func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, error) {
+	result := Opened{Project: opening.Project, Scope: opening.Scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows", Names: runtime.GOOS,
+		Inventory: Inventory{Files: map[string]FileState{}}, Accounts: local.Host.Accounts()}
+	root := ""
+	if local.Bases != nil {
+		root = local.Bases.Paired(opening.Between, opening.Folder)
+	}
+	if root != "" {
+		found, err := local.Host.Find(root)
+		if err != nil { // a folder that is no project of 1loop any more
+			found = ""
+		}
+		root = found
+	}
+	if root == "" {
+		found, err := local.Host.Find(opening.Project)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Opened{}, err
+		}
+		root = found
+	}
+	if root == "" {
+		folder, err := local.Host.Place(opening.Project)
+		if err != nil {
+			return Opened{}, err
+		}
+		root, result.New = folder, true
+	}
+	root = MainFolder(root)
+	kept, err := local.opened(opening, root)
+	if err != nil {
+		return Opened{}, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	if kept.State != stateOpen && kept.State != statePlacing {
+		return Opened{}, ErrReturned
+	}
+	if !result.New {
+		if result.Inventory, err = takeInventory(root, opening.Scope, local.Transfers.cache(root), ctx.Done()); err != nil {
+			return Opened{}, err
+		}
+		if local.Bases != nil {
+			base := local.Bases.Get(opening.Between, opening.Folder, opening.Between, root)
+			result.Base = &base
+		}
+	}
+	result.Inventory.Folder = root
+	for _, chat := range local.Host.Passengers(nil, opening.Chats) {
+		state := ChatState{Title: chat.Title, Revision: chat.Chat.Revision()}
+		if chat.Running {
+			state.Revision = "at work" // never what the source has: it arrives beside
+		}
+		result.Chats[chat.ID] = state
+	}
+	above := root
+	for {
+		if _, err := os.Stat(above); err == nil || filepath.Dir(above) == above {
+			break
+		}
+		above = filepath.Dir(above)
+	}
+	result.Free = diskFree(above)
+	blobs, _ := os.ReadDir(kept.blobs())
+	for _, blob := range blobs {
+		if !strings.HasPrefix(blob.Name(), ".") {
+			result.Have = append(result.Have, blob.Name())
+		}
+	}
+	return result, local.Transfers.change(kept, func() {
+		kept.New, kept.Known = result.New, nil
+		for id := range result.Chats {
+			kept.Known = append(kept.Known, id)
+		}
+	})
+}
+
+// Vacant says whether a project can go in folder: nothing is there but what
+// an earlier transfer left on its way.
+func Vacant(folder string) bool {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return len(entries) == 0 || len(entries) == 1 && entries[0].Name() == transferFolder
+}
+
+// staging holds what arrived until it is all there; blobs, by hash.
+func (kept *record) staging() string { return filepath.Join(kept.Root, transferFolder) }
+func (kept *record) blobs() string   { return filepath.Join(kept.staging(), "blobs") }
+func (kept *record) bench() string   { return filepath.Join(kept.staging(), kept.ID) }
+
+// Put keeps the pieces of an archive, each only if it is what its name says.
+func (local *Local) Put(ctx context.Context, id string, r io.Reader) ([]string, error) {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return nil, err
+	}
+	if state, _ := local.Transfers.now(kept); kept.Leaves || state != stateOpen {
+		return nil, ErrReturned
+	}
+	if err := os.MkdirAll(kept.blobs(), 0700); err != nil {
+		return nil, err
+	}
+	if ignore := filepath.Join(kept.staging(), ".gitignore"); !exists(ignore) {
+		if err := os.WriteFile(ignore, []byte("*\n"), 0600); err != nil {
+			return nil, err
+		}
+	}
+	var stored []string
+	archive := tar.NewReader(r)
+	for {
+		if err := ctx.Err(); err != nil {
+			return stored, err
+		}
+		entry, err := archive.Next()
+		if err == io.EOF {
+			return stored, nil
+		}
+		if err != nil {
+			return stored, err
+		}
+		if entry.Typeflag != tar.TypeReg || entry.Size > chunk || !isHash(entry.Name) {
+			return stored, fmt.Errorf("Invalid transfer")
+		}
+		ok, err := storeBlob(filepath.Join(kept.blobs(), entry.Name), entry.Name, archive)
+		if err != nil {
+			return stored, err
+		}
+		if ok { // else it changed on the source while it was read
+			stored = append(stored, entry.Name)
+		}
+		kept.touch(local.Transfers)
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func storeBlob(full, hash string, from io.Reader) (bool, error) {
+	file, err := os.CreateTemp(filepath.Dir(full), ".part-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(file.Name())
+	sum := sha256.New()
+	_, err = io.Copy(io.MultiWriter(file, sum), from)
+	if err == nil && flushEach {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil || hex.EncodeToString(sum.Sum(nil)) != hash {
+		return false, err
+	}
+	return true, os.Rename(file.Name(), full)
+}
+
+// pieces are the hashes an item is received by.
+func (state FileState) pieces() []string {
+	if state.Link != "" || state.Dir {
+		return nil
+	}
+	if len(state.Parts) > 0 {
+		return state.Parts
+	}
+	return []string{state.Hash}
+}
+
+// journal is an order being put in place, as written before it starts: after
+// a cut, the target goes on from it.
+type journal struct {
+	Order   Order             `json:"order"`
+	Trees   []Worktree        `json:"trees"` // of both devices, with their folder here
+	Loose   map[string]string `json:"loose"` // the refs before it
+	Refs    map[string]string `json:"refs"`
+	Missing map[string]bool   `json:"missing"` // committedOnly, before it
+	Stamp   string            `json:"stamp"`
+	Skipped []string          `json:"skipped"`
+}
+
+// Commit puts the order in place, its chats asleep. Before it touches the
+// project it has everything, ready to be renamed; from there on it only goes
+// forward, after a restart too, unless a file refuses: then what was renamed
+// is put back.
+func (local *Local) Commit(ctx context.Context, id string, order Order) (Placed, error) {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return Placed{}, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	switch kept.State {
+	case statePlaced, stateStarted:
+		return *kept.Placed, nil // asked again: the answer was lost
+	case statePlacing:
+		return local.place(kept)
+	case stateOpen:
+	default:
+		return Placed{}, ErrReturned
+	}
+	if err := local.prepare(ctx, kept, order); err != nil {
+		return Placed{}, err
+	}
+	if err := local.Transfers.change(kept, func() { kept.State = statePlacing }); err != nil {
+		return Placed{}, err
+	}
+	return local.place(kept)
+}
+
+// prepare checks the order against what is here and makes each file ready to
+// be renamed to its place. It changes nothing in the project.
+func (local *Local) prepare(ctx context.Context, kept *record, order Order) error {
+	os.RemoveAll(kept.bench())
+	if err := os.MkdirAll(filepath.Join(kept.bench(), "ready"), 0700); err != nil {
+		return err
+	}
+	written := journal{Order: order, Trees: worktreesOf(kept.Root), Missing: committedOnly(kept.Root), Stamp: time.Now().Format("2006-01-02 15.04.05") + "-" + core.Identifier()[:8]}
+	had := readRefs(kept.Root)
+	written.Loose, written.Refs = had.loose, had.packed
+	for _, tree := range order.Worktrees {
+		if !validName(tree.Name) || strings.Contains(tree.Name, "/") {
+			return fmt.Errorf("Invalid transfer")
+		}
+		if i := slices.IndexFunc(written.Trees, func(here Worktree) bool { return here.Name == tree.Name }); i >= 0 {
+			if written.Trees[i].Prefix == tree.Prefix {
+				continue
+			}
+			return fmt.Errorf("The worktree %q is in another folder of the project on this device", tree.Name)
+		}
+		folder, err := inside(kept.Root, tree.Prefix)
+		if err != nil {
+			return err
+		}
+		written.Trees = append(written.Trees, Worktree{Name: tree.Name, Prefix: tree.Prefix, Folder: folder})
+	}
+	places := layout{kept.Root, written.Trees}
+	check := func(name string) (string, error) {
+		if !validName(name) || !kept.Scope.carried(name, written.Trees) {
+			return "", fmt.Errorf("Invalid file in the transfer: %s", name)
+		}
+		return places.path(name)
+	}
+	for _, name := range slices.Concat(order.Plan.Copy, order.Plan.Conflicts, order.Plan.Delete) {
+		full, err := check(name)
+		if err != nil {
+			return err
+		}
+		if now := stateAt(full); now != order.Plan.TargetHashes[name] {
+			return fmt.Errorf("%w (%s)", ErrChanged, name)
+		}
+	}
+
+	// Everything that has to be here, and how often each piece is used.
+	uses := map[string]int{}
+	items := slices.Clone(order.Files)
+	for _, seat := range order.Seats {
+		if !validName(seat.ID) || strings.Contains(seat.ID, "/") || seat.Session != nil && slices.ContainsFunc(seat.Files, func(file Item) bool {
+			return !seat.Session.SessionFile(strings.TrimPrefix(file.Name, sessionsPrefix))
+		}) {
+			return fmt.Errorf("Invalid conversation in the transfer")
+		}
+		items = append(append(items, seat.Item), seat.Files...)
+	}
+	for _, item := range items {
+		for _, piece := range item.pieces() {
+			if !isHash(piece) {
+				return fmt.Errorf("Invalid transfer")
+			}
+			if uses[piece] == 0 && !exists(filepath.Join(kept.blobs(), piece)) {
+				return fmt.Errorf("%w (%s)", ErrMissing, item.Name)
+			}
+			uses[piece]++
+		}
+	}
+	for i, item := range order.Files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := check(item.Name); err != nil {
+			return err
+		}
+		ready := filepath.Join(kept.bench(), "ready", strconv.Itoa(i))
+		switch {
+		case item.Dir:
+			if err := os.Mkdir(ready, 0755); err != nil {
+				return err
+			}
+		case item.Link != "":
+			if linkState(item.Link).Hash != item.Hash {
+				return fmt.Errorf("Invalid transfer")
+			}
+			if err := os.Symlink(filepath.FromSlash(item.Link), ready); err != nil {
+				written.Skipped = append(written.Skipped, item.Name) // Windows, without the right to
+			}
+		default:
+			if pieces := item.pieces(); len(pieces) == 1 && uses[pieces[0]] == 1 {
+				if err := os.Rename(filepath.Join(kept.blobs(), pieces[0]), ready); err != nil {
+					return err
+				}
+			} else if ok, err := storeBlob(ready, item.Hash, kept.reader(item.FileState)); err != nil || !ok {
+				return errors.Join(fmt.Errorf("%w (%s)", ErrMissing, item.Name), err)
+			} else {
+				for _, piece := range pieces {
+					if uses[piece]--; uses[piece] == 0 {
+						os.Remove(filepath.Join(kept.blobs(), piece)) // makes room for the next large one
+					}
+				}
+			}
+			os.Chmod(ready, fs.FileMode(item.Mode).Perm()|0600)
+			if item.Time > 0 {
+				at := time.Unix(0, item.Time)
+				os.Chtimes(ready, at, at)
+			}
+		}
+	}
+	data, err := json.Marshal(written)
+	if err != nil {
+		return err
+	}
+	if err := core.WriteFileSafely(filepath.Join(kept.bench(), "order.json"), 0600, false, data); err != nil {
+		return err
+	}
+	flushDisk()
+	return nil
+}
+
+func validName(name string) bool {
+	return name != "" && path.Clean(name) == name && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
+}
+
+// reader reads an item from its pieces.
+func (kept *record) reader(state FileState) io.Reader {
+	reader := &pieceReader{folder: kept.blobs(), pieces: state.pieces()}
+	return reader
+}
+
+type pieceReader struct {
+	folder string
+	pieces []string
+	file   *os.File
+}
+
+func (reader *pieceReader) Read(p []byte) (int, error) {
+	for {
+		if reader.file == nil {
+			if len(reader.pieces) == 0 {
+				return 0, io.EOF
+			}
+			file, err := os.Open(filepath.Join(reader.folder, reader.pieces[0]))
+			if err != nil {
+				return 0, err
+			}
+			reader.file, reader.pieces = file, reader.pieces[1:]
+		}
+		n, err := reader.file.Read(p)
+		if err == io.EOF {
+			reader.file.Close()
+			reader.file = nil
+			if n == 0 {
+				continue
+			}
+			err = nil
+		}
+		return n, err
+	}
+}
+
+// stateAt is the hash of what is at a path: "" for nothing, or for a folder
+// with something in it, whose files count one by one.
+func stateAt(full string) string {
+	info, err := os.Lstat(full)
+	switch {
+	case err != nil:
+		return ""
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, _ := os.Readlink(full)
+		return linkState(target).Hash
+	case info.IsDir():
+		if entries, _ := os.ReadDir(full); len(entries) > 0 {
+			return ""
+		}
+		return folderHash
+	}
+	hash, err := fileHash(full)
+	if err != nil {
+		return "unreadable"
+	}
+	return hash
+}
+
+// moves are renames that can be taken back.
+type moves [][2]string
+
+func (done *moves) do(from, to string) error {
+	if err := os.MkdirAll(filepath.Dir(to), 0755); err != nil {
+		return err
+	}
+	if err := moveFile(from, to); err != nil {
+		return err
+	}
+	*done = append(*done, [2]string{from, to})
+	return nil
+}
+
+func (done moves) undo() {
+	for _, move := range slices.Backward(done) {
+		os.MkdirAll(filepath.Dir(move[0]), 0755)
+		moveFile(move[1], move[0])
+	}
+}
+
+// moveFile renames a file; to another disk (a worktree may be on one), it
+// copies it.
+func moveFile(from, to string) error {
+	err := os.Rename(from, to)
+	for wait := 50 * time.Millisecond; err != nil && runtime.GOOS == "windows" && wait < 2*time.Second; wait *= 2 {
+		time.Sleep(wait) // an antivirus, an indexer: they let go soon
+		err = os.Rename(from, to)
+	}
+	if err == nil {
+		return nil
+	}
+	info, statErr := os.Lstat(from)
+	if statErr != nil || !info.Mode().IsRegular() || exists(to) {
+		return err
+	}
+	in, openErr := os.Open(from)
+	if openErr != nil {
+		return err
+	}
+	copyErr := writeFile(to, in, info.Mode().Perm())
+	in.Close()
+	if copyErr != nil {
+		return err
+	}
+	os.Chtimes(to, info.ModTime(), info.ModTime())
+	return os.Remove(from)
+}
+
+// place applies the written order. Each step is skipped when it was done
+// before a cut.
+func (local *Local) place(kept *record) (Placed, error) {
+	var written journal
+	data, err := os.ReadFile(filepath.Join(kept.bench(), "order.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &written)
+	}
+	if err != nil {
+		return Placed{}, err
+	}
+	order := written.Order
+	placed := Placed{Folder: kept.Root, Chats: map[string]string{}, Skipped: written.Skipped}
+	var done moves
+	conflicts, packed, err := kept.install(written, &done)
+	if err != nil {
+		done.undo()
+		local.Transfers.change(kept, func() { kept.State = stateOpen })
+		return Placed{}, fmt.Errorf("Nothing was changed on the other device: %w", err)
+	}
+	placed.Conflicts = conflicts
+	for _, tree := range written.Trees {
+		if slices.ContainsFunc(order.Worktrees, func(other Worktree) bool { return other.Name == tree.Name }) {
+			if err := linkWorktree(kept.Root, tree); err != nil {
+				return Placed{}, err
+			}
+		}
+	}
+	if hasRepository(kept.Root) {
+		if len(order.Worktrees) > 0 {
+			if err := gitrepo.Exclude(filepath.Join(kept.Root, ".git")); err != nil {
+				return Placed{}, err
+			}
+		}
+		head := header{From: kept.Device, RefBases: order.Plan.RefBases, PackedRefs: order.Packed}
+		branches, err := settleRefs(kept.Root, gitRefs{written.Loose, written.Refs}, head, packed, written.Stamp)
+		if err != nil {
+			return Placed{}, err
+		}
+		for _, branch := range branches {
+			placed.Conflicts = append(placed.Conflicts, "Git "+branch)
+		}
+		if !kept.Scope.All && slices.ContainsFunc(order.Files, func(item Item) bool { return item.Name == ".git/index" }) {
+			restoreCommitted(kept.Root, written.Missing)
+		}
+	}
+
+	arrivals, err := local.arrivals(kept, written, placed.Chats)
+	if err != nil {
+		return Placed{}, err
+	}
+	if err := local.Host.Register(kept.Root, written.Trees, order.Settings); err != nil {
+		return Placed{}, err
+	}
+	if err := local.Host.Arrive(arrivals); err != nil {
+		return Placed{}, err
+	}
+	for _, seat := range order.Seats {
+		if seat.CopyID != "" {
+			placed.Conflicts = append(placed.Conflicts, "chat “"+seat.Title+"”")
+		}
+	}
+	if local.Bases != nil {
+		if err := local.Bases.Put(kept.Between, kept.Folder, kept.Between, kept.Root, order.Base); err != nil {
+			return Placed{}, err
+		}
+	}
+	flushDisk()
+	if err := local.Transfers.change(kept, func() {
+		kept.State, kept.Placed, kept.Seats = statePlaced, &placed, nil
+		for _, id := range placed.Chats {
+			kept.Seats = append(kept.Seats, id)
+		}
+	}); err != nil {
+		return Placed{}, err
+	}
+	// What was replaced or removed here goes to the trash.
+	trash := filepath.Join(TrashDir(), written.Stamp, filepath.Base(kept.Root))
+	pruneTrash(TrashDir(), time.Now())
+	old := filepath.Join(kept.bench(), "old")
+	filepath.WalkDir(old, func(full string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			rel, _ := filepath.Rel(old, full)
+			os.MkdirAll(filepath.Dir(filepath.Join(trash, rel)), 0700)
+			moveFile(full, filepath.Join(trash, rel))
+		}
+		return nil
+	})
+	removeAll(kept.staging())
+	return placed, nil
+}
+
+// install renames the files into place. It says which versions of this device
+// were kept aside, and whether packed-refs is one.
+func (kept *record) install(written journal, done *moves) (conflicts []string, packed bool, err error) {
+	order, places := written.Order, layout{kept.Root, written.Trees}
+	old := filepath.Join(kept.bench(), "old")
+	replaced := func(name, full string) error { return done.do(full, filepath.Join(old, filepath.FromSlash(name))) }
+	aside := func(name, full string) error {
+		if strings.HasPrefix(name, ".git/") {
+			packed = packed || name == ".git/packed-refs"
+			ref := refConflict(name, refSuffix(kept.Device, written.Stamp))
+			if ref == "" {
+				return replaced(name, full)
+			}
+			target, err := inside(kept.Root, ref)
+			if err != nil {
+				return err
+			}
+			conflicts = append(conflicts, "Git "+strings.TrimPrefix(ref, ".git/refs/"))
+			return done.do(full, target)
+		}
+		target := conflictName(full, kept.Device, written.Stamp)
+		conflicts = append(conflicts, path.Join(path.Dir(name), filepath.Base(target)))
+		return done.do(full, target)
+	}
+
+	for _, name := range order.Plan.Delete {
+		full, err := places.path(name)
+		if err != nil {
+			return nil, false, err
+		}
+		if !exists(full) || stateAt(full) != order.Plan.TargetHashes[name] {
+			continue // before the cut
+		}
+		if err := replaced(name, full); err != nil {
+			return nil, false, err
+		}
+		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root; parent = filepath.Dir(parent) {
+			if os.Remove(parent) != nil { // it has something else
+				break
+			}
+		}
+	}
+	twice := map[string]bool{}
+	for _, name := range order.Plan.Conflicts {
+		twice[name] = true
+	}
+	for i, item := range order.Files {
+		if slices.Contains(written.Skipped, item.Name) {
+			continue
+		}
+		ready := filepath.Join(kept.bench(), "ready", strconv.Itoa(i))
+		full, err := places.path(item.Name)
+		if err != nil {
+			return nil, false, err
+		}
+		if !exists(ready) {
+			if exists(full) {
+				continue // before the cut
+			}
+			return nil, false, fmt.Errorf("%s was lost", item.Name)
+		}
+		// A file of this device where the source has a folder.
+		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root; parent = filepath.Dir(parent) {
+			if info, err := os.Lstat(parent); err == nil {
+				if !info.IsDir() {
+					rel, _ := filepath.Rel(kept.Root, parent)
+					if err := aside(filepath.ToSlash(rel), parent); err != nil {
+						return nil, false, err
+					}
+				}
+				break
+			}
+		}
+		if info, err := os.Lstat(full); err == nil {
+			folder := info.IsDir() && stateAt(full) != folderHash // with files of its own
+			switch {
+			case item.Dir && info.IsDir():
+				continue
+			case twice[item.Name] || folder:
+				err = aside(item.Name, full)
+			default:
+				err = replaced(item.Name, full)
+			}
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if err := done.do(ready, full); err != nil {
+			return nil, false, err
+		}
+	}
+	return conflicts, packed, nil
+}
+
+// linkWorktree tells a worktree and its repository where the other is.
+func linkWorktree(root string, tree Worktree) error {
+	admin := filepath.Join(root, ".git", "worktrees", tree.Name)
+	if !exists(admin) {
+		return nil
+	}
+	if err := os.MkdirAll(tree.Folder, 0755); err != nil {
+		return err
+	}
+	if err := core.WriteFileSafely(filepath.Join(tree.Folder, ".git"), 0644, false, []byte("gitdir: "+filepath.ToSlash(admin)+"\n")); err != nil {
+		return err
+	}
+	return core.WriteFileSafely(filepath.Join(admin, "gitdir"), 0644, false, []byte(filepath.ToSlash(filepath.Join(tree.Folder, ".git"))+"\n"))
+}
+
+// arrivals are the order's chats, their session in place. ids is filled with
+// their identity here.
+func (local *Local) arrivals(kept *record, written journal, ids map[string]string) ([]Arrival, error) {
+	seats := written.Order.Seats
+	for _, seat := range seats {
+		ids[seat.ID] = seat.ID
+		if seat.CopyID != "" {
+			ids[seat.ID] = seat.CopyID
+		}
+	}
+	var arrivals []Arrival
+	for _, seat := range seats {
+		var chat Chat
+		if err := json.NewDecoder(kept.reader(seat.Item.FileState)).Decode(&chat); err != nil {
+			return nil, fmt.Errorf("“%s”: %w", seat.Title, err)
+		}
+		if chat.ID != seat.ID {
+			return nil, fmt.Errorf("Invalid conversation in the transfer")
+		}
+		chat = chat.Portable()
+		if chat.ID = ids[seat.ID]; seat.CopyID != "" {
+			chat.Title += " (copy)"
+		}
+		if chat.Subchat != nil && ids[chat.Subchat.Parent] != "" {
+			link := *chat.Subchat
+			link.Parent = ids[link.Parent]
+			chat.Subchat = &link
+		}
+		arrival := Arrival{Chat: chat, Folder: kept.Root, Goal: seat.Goal,
+			Away: &Away{Transfer: kept.ID, Device: kept.Device, State: Arriving, Working: seat.Working, Queue: seat.Queue, Cut: seat.Cut}}
+		for _, tree := range written.Trees {
+			if seat.Folder != "" && tree.Prefix == seat.Folder {
+				arrival.Folder = tree.Folder
+			}
+		}
+		if folder := local.Host.SessionFolder(seat.Session, arrival.Folder); seat.Session != nil && folder != "" {
+			for _, file := range seat.Files {
+				full := filepath.Join(folder, filepath.FromSlash(strings.TrimPrefix(file.Name, sessionsPrefix)))
+				if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+					return nil, err
+				}
+				if ok, err := storeBlob(full, file.Hash, kept.reader(file.FileState)); err != nil || !ok {
+					return nil, errors.Join(fmt.Errorf("%w (%s)", ErrMissing, file.Name), err)
+				}
+			}
+			arrival.Session = seat.Session
+		}
+		arrivals = append(arrivals, arrival)
+	}
+	return arrivals, nil
+}
+
+// Verify reads the files again and says which are not what was expected.
+func (local *Local) Verify(ctx context.Context, id string, expected map[string]string) ([]string, error) {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return nil, err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	if kept.State != statePlaced && kept.State != stateStarted {
+		return nil, ErrReturned
+	}
+	now, err := takeInventory(kept.Root, kept.Scope, nil, ctx.Done())
+	if err != nil {
+		return nil, err
+	}
+	var wrong []string
+	for name, hash := range expected {
+		if now.Files[name].Hash == hash {
+			continue
+		}
+		if hash == folderHash { // it may have files here
+			if full, err := (layout{kept.Root, now.Worktrees}).path(name); err == nil {
+				if info, err := os.Stat(full); err == nil && info.IsDir() {
+					continue
+				}
+			}
+		}
+		wrong = append(wrong, name)
+	}
+	slices.Sort(wrong)
+	return wrong, nil
+}
+
+// Start lets the chats that came go on here: the other device let them go.
+func (local *Local) Start(_ context.Context, id string) error {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		return err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	switch kept.State {
+	case stateStarted:
+		return nil
+	case statePlaced:
+	default:
+		return ErrReturned
+	}
+	for _, chat := range kept.Seats {
+		if err := local.Host.Resume(chat, kept.welcome); err != nil {
+			return err
+		}
+	}
+	return local.Transfers.change(kept, func() { kept.State = stateStarted })
+}
+
+// welcome is what an agent is told when it goes on here.
+func (kept *record) welcome(away Away) agent.Message {
+	return agent.TransferredMessage(kept.Device, kept.Scope.All, away.Cut)
+}
+
+// Drop gives up a transfer that did not leave the source: what was put in
+// place of a new project goes, the changes to a known one stay as a copy.
+func (local *Local) Drop(_ context.Context, id string, forget bool) error {
+	kept, err := local.Transfers.get(id)
+	if err != nil {
+		if errors.Is(err, errUnknown) {
+			return nil
+		}
+		return err
+	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	switch kept.State {
+	case stateStarted:
+		return fmt.Errorf("The work already goes on on the other device")
+	case stateDropped:
+		return nil
+	case statePlacing:
+		if _, err := local.place(kept); err != nil && kept.State == statePlacing {
+			return err
+		}
+	}
+	if kept.State == statePlaced {
+		var fresh []string
+		back := map[string]*Away{}
+		for _, chat := range local.Host.Passengers(nil, kept.Seats) {
+			if slices.Contains(kept.Known, chat.ID) {
+				back[chat.ID] = nil
+			} else {
+				fresh = append(fresh, chat.ID)
+			}
+		}
+		if err := local.Host.Mark(back); err != nil {
+			return err
+		}
+		folder := ""
+		if kept.New {
+			folder = kept.Root
+		}
+		if err := local.Host.Forget(folder, worktreesOf(kept.Root), fresh); err != nil {
+			return err
+		}
+		if kept.New {
+			if err := removeAll(kept.Root); err != nil {
+				return err
+			}
+		}
+	}
+	if forget {
+		removeAll(kept.staging())
+		if kept.New {
+			os.Remove(kept.Root) // only if it is empty
+		}
+	}
+	return local.Transfers.change(kept, func() { kept.State = stateDropped })
+}

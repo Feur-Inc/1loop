@@ -40,6 +40,9 @@ type Chat struct {
 	Todo     *agent.TodoState    `json:"todo,omitempty"`
 	Version  string              `json:"version,omitempty"`
 	Versions []agent.ChatVersion `json:"versions,omitempty"`
+	// Only a transfer carries these (transfer_types.go).
+	Goal    *agent.GoalState   `json:"goal,omitempty"`
+	Subchat *agent.SubchatLink `json:"subchat,omitempty"`
 }
 
 // Revision identifies a chat's content: what the user and the models wrote.
@@ -71,7 +74,10 @@ func (chat Chat) Revision() string {
 	return hex.EncodeToString(sum.Sum(nil)[:12])
 }
 
-const relocationPrefix = "[Project copied between devices]"
+const (
+	relocationPrefix = "[Project copied between devices]"
+	movedPrefix      = "Moved to " // the note an older 1loop left in a chat that went elsewhere
+)
 
 // Portable returns an independent snapshot: account settings and CLI sessions
 // belong to their device, while messages, tool results, images and TODO travel.
@@ -167,6 +173,12 @@ type FileState struct {
 	Size int64  `json:"size"`
 	Hash string `json:"hash"`
 	Mode uint32 `json:"mode"`
+	// What only a transfer carries (inventory.go): the hashes of a large
+	// file's pieces, where a link leads, an empty folder.
+	Parts []string `json:"parts,omitempty"`
+	Link  string   `json:"link,omitempty"`
+	Dir   bool     `json:"dir,omitempty"`
+	Time  int64    `json:"time,omitempty"` // its last change, in nanoseconds
 }
 
 type ChatState struct {

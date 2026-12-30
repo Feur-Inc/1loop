@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package projectsync
+
+// A transfer takes work to another device and goes on with it there: some
+// chats of a project, or the project with all of them. transfer.go leads it,
+// from one of the two devices; source.go and target.go are what each does.
+//
+// What makes it safe:
+//   - The target puts nothing in place before it has everything, checked by
+//     hash. What it received stays for the next try.
+//   - An agent never works on both devices. The chats arrive asleep. The
+//     source writes on its disk that they left before the target is told to
+//     start them. Cut before that, they go on where they were; after, they
+//     are on the other device, whatever happens to this one.
+//   - Every step can be asked again: a lost answer changes nothing.
+//   - The source removes its files only once the target read all of them
+//     again from its disk, and none changed here since.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"1loop/internal/agent"
+	"1loop/internal/core"
+)
+
+// Away is why a chat starts nothing on a device: it is leaving it, it is on
+// another one, or it just came and was not told to start. Saved with the chat.
+type Away struct {
+	Transfer string `json:"transfer"`
+	Device   string `json:"device"` // the other device's name
+	State    string `json:"state"`
+	// What it was doing: an agent at work, and the messages waiting.
+	Working bool            `json:"working,omitempty"`
+	Queue   []agent.Message `json:"queue,omitempty"`
+	Cut     bool            `json:"cut,omitempty"` // its last step was interrupted
+}
+
+const (
+	Leaving  = "leaving"  // its agent pauses; it comes back if the transfer fails
+	Gone     = "away"     // it goes on on the other device
+	Arriving = "arriving" // it is here, asleep, until the other device let it go
+)
+
+// Holds says whether the chat starts nothing here.
+func (away *Away) Holds() bool { return away != nil }
+
+// Copy is away as it is now, for a save.
+func (away *Away) Copy() *Away {
+	if away == nil {
+		return nil
+	}
+	saved := *away
+	saved.Queue = slices.Clone(away.Queue)
+	return &saved
+}
+
+// Passenger is a chat as its device lists it for a transfer.
+type Passenger struct {
+	Chat
+	Running bool
+	Problem string // why it cannot be transferred, "" when it can
+	Away    *Away
+}
+
+// How a chat is asked to pause.
+const (
+	PauseStep   = "step"   // once its step is over; at once if it waits for the user
+	PauseNow    = "now"    // at once
+	PauseBeside = "beside" // it stays here: once its step is over, unless it waits for the user
+)
+
+// Host is what a transfer needs of the program it runs in: the desktop or a
+// server. Its calls come from any goroutine.
+type Host interface {
+	// Find is the folder of a project of this device, by folder or by name.
+	Find(project string) (string, error)
+	// Place is where a project of that name goes on this device.
+	Place(name string) (string, error)
+	// Register lists a project, its worktrees and its settings.
+	Register(folder string, worktrees []Worktree, settings Settings) error
+	SettingsOf(folder string) Settings
+	// Passengers are the chats that work in these folders, and the ones with
+	// these identities.
+	Passengers(folders, ids []string) []Passenger
+	// Pause asks chats to pause, and to start nothing until they are told:
+	// their away is then Leaving. It returns the titles of those still at
+	// work, and is asked again until none is.
+	Pause(transfer, device string, ids []string, how string) (busy []string, err error)
+	// Mark changes the chats' away, on the disk before it returns.
+	Mark(state map[string]*Away) error
+	// Resume lets a chat go on: its agent with message if it was at work, its
+	// queue, its goal. A chat that is not held stays as it is.
+	Resume(id string, message func(Away) agent.Message) error
+	// Arrive stores chats, asleep, on the disk before it returns.
+	Arrive(chats []Arrival) error
+	// Forget removes chats, and the project when folder is not "", on the
+	// disk before it returns.
+	Forget(folder string, worktrees []Worktree, ids []string) error
+	// Removable says why a project's folder cannot be deleted here.
+	Removable(folder string) error
+	// SessionFolder is where the files of a session go for a chat that will
+	// work in workspace, "" when no account here can go on with it.
+	SessionFolder(session *agent.TravelSession, workspace string) string
+	// Accounts are the model accounts connected here.
+	Accounts() []agent.TravelAccount
+}
+
+// Settings are what 1loop keeps about a project outside its folder.
+type Settings struct {
+	Env map[string]string `json:"env,omitempty"` // its environment variables: with everything only
+}
+
+// Arrival is a chat to store on the target.
+type Arrival struct {
+	Chat
+	Folder string // where it works here
+	Away   *Away
+	Goal   bool // its goal was active
+	// Session is its harness's session, put in place for this account.
+	Session *agent.TravelSession
+}
+
+// Opening starts a transfer on one side.
+type Opening struct {
+	ID      string   `json:"id"`
+	Leaves  bool     `json:"leaves"`  // this side is the source
+	Project string   `json:"project"` // its folder, or its name
+	Device  string   `json:"device"`  // the other device's name
+	Chats   []string `json:"chats"`   // the source: nil for the whole project; the target: those that come
+	Keep    bool     `json:"keep"`    // nothing is removed from the source
+	Scope   Scope    `json:"scope"`
+	Between string   `json:"between"` // the two devices, for what they shared last time
+	Folder  string   `json:"folder"`  // the project's folder on the source
+	Remote  bool     `json:"-"`       // another device leads: the agents go on here without news of it
+}
+
+// Opened is what a side says of the project.
+type Opened struct {
+	Project   string                `json:"project"` // its name
+	New       bool                  `json:"new"`     // it is not on the target yet
+	Inventory Inventory             `json:"inventory"`
+	Scope     Scope                 `json:"scope"`
+	Chats     map[string]ChatState  `json:"chats"`
+	Working   []string              `json:"working"` // titles of the chats at work
+	Modes     bool                  `json:"modes"`
+	Names     string                `json:"names,omitempty"` // which file names it refuses (unusable)
+	Base      *Base                 `json:"base,omitempty"`
+	Free      int64                 `json:"free"` // bytes left on the target's disk, -1 unknown
+	Have      []string              `json:"have"` // what an earlier try left there
+	Accounts  []agent.TravelAccount `json:"accounts,omitempty"`
+}
+
+// Item is something the target receives, by name: a project's file, a chat, a
+// file of a chat's session.
+type Item struct {
+	Name string `json:"name"`
+	FileState
+}
+
+// Seat is a chat in an order.
+type Seat struct {
+	ID       string               `json:"id"`
+	Title    string               `json:"title"`
+	Revision string               `json:"revision"`
+	Folder   string               `json:"folder"` // "" or its worktree's prefix
+	Working  bool                 `json:"working,omitempty"`
+	Queue    []agent.Message      `json:"queue,omitempty"`
+	Cut      bool                 `json:"cut,omitempty"`
+	Goal     bool                 `json:"goal,omitempty"`
+	Item     Item                 `json:"item"`
+	Session  *agent.TravelSession `json:"session,omitempty"`
+	Files    []Item               `json:"files,omitempty"` // the session's
+	// CopyID is set when the chat changed on the target too: it arrives
+	// beside that one, under this identity.
+	CopyID string `json:"copyId,omitempty"`
+}
+
+// Packed is the source once its agents are paused: all that travels.
+type Packed struct {
+	Inventory Inventory         `json:"inventory"`
+	Seats     []Seat            `json:"seats"`
+	Settings  Settings          `json:"settings"`
+	Packed    map[string]string `json:"packed"` // the refs that are only in packed-refs
+	Scope     Scope             `json:"scope"`
+	Modes     bool              `json:"modes"`
+}
+
+// Order is what the target puts in place once it has everything.
+type Order struct {
+	Plan      Plan              `json:"plan"`
+	Files     []Item            `json:"files"`
+	Seats     []Seat            `json:"seats"`
+	Worktrees []Worktree        `json:"worktrees,omitempty"`
+	Settings  Settings          `json:"settings"`
+	Packed    map[string]string `json:"packed,omitempty"`
+	Base      Base              `json:"base"` // what both share after it
+	Modes     bool              `json:"modes"`
+}
+
+// Placed is what the target did with an order.
+type Placed struct {
+	Folder    string            `json:"folder"`
+	Chats     map[string]string `json:"chats"` // identity on the source → on the target
+	Conflicts []string          `json:"conflicts,omitempty"`
+	Skipped   []string          `json:"skipped,omitempty"` // files the target cannot have
+}
+
+// Want is a piece of an item to fetch.
+type Want struct {
+	Name string `json:"name"`
+	Part int    `json:"part"`
+	Hash string `json:"hash"`
+	Size int64  `json:"size"`
+}
+
+// End is one of the two devices of a transfer: this one (Local) or a paired
+// one (Peer). Each call can be made again with the same result.
+type End interface {
+	ID() string
+	Open(ctx context.Context, opening Opening) (Opened, error)
+	// The source's.
+	Fetch(ctx context.Context, id string, wants []Want, w io.Writer) error
+	Hold(ctx context.Context, id string, now bool) (busy []string, err error)
+	Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (Packed, error)
+	Release(ctx context.Context, id string, placed Placed, base Base) error
+	Return(ctx context.Context, id, problem string) error
+	Erase(ctx context.Context, id string) (Erased, error)
+	// The target's.
+	Put(ctx context.Context, id string, r io.Reader) (stored []string, err error)
+	Commit(ctx context.Context, id string, order Order) (Placed, error)
+	Verify(ctx context.Context, id string, expected map[string]string) (wrong []string, err error)
+	Start(ctx context.Context, id string) error
+	Drop(ctx context.Context, id string, forget bool) error
+}
+
+// Erased is what the source freed.
+type Erased struct {
+	Bytes int64  `json:"bytes"`
+	Kept  string `json:"kept,omitempty"` // why the folder is still there
+}
+
+// Problems a side reports that the other handles.
+var (
+	ErrChanged  = errors.New("The project changed on the other device meanwhile")
+	ErrReturned = errors.New("This transfer was given up: the work went on where it was")
+	ErrMissing  = errors.New("Some of the files did not arrive")
+	errUnknown  = errors.New("This transfer is not known here")
+	errBusy     = errors.New("Another transfer of this project is going on")
+)
+
+// The states of a transfer on a side.
+const (
+	stateOpen     = "open"
+	stateHeld     = "held"     // source: the agents are paused
+	stateReturned = "returned" // source: they went on here
+	stateReleased = "released" // source: they are on the other device
+	stateErasing  = "erasing"  // source: what is left here is being removed
+	stateErased   = "erased"   // source: nothing is left here
+	statePlacing  = "placing"  // target: the order is written, being applied
+	statePlaced   = "placed"   // target: everything is in place, asleep
+	stateStarted  = "started"  // target
+	stateDropped  = "dropped"  // target: given up
+)
+
+// record is a transfer as a side remembers it.
+type record struct {
+	Opening
+	State     string            `json:"state"`
+	Root      string            `json:"root"`            // the project's folder here
+	Seats     []string          `json:"seats,omitempty"` // the chats that travel, by identity here
+	Placed    *Placed           `json:"placed,omitempty"`
+	Beside    []string          `json:"beside,omitempty"`    // source: chats paused only while the files were read
+	Files     map[string]string `json:"files,omitempty"`     // source: what left, by hash
+	Worktrees []Worktree        `json:"worktrees,omitempty"` // source: those that left
+	New       bool              `json:"new,omitempty"`       // target: the project was not here
+	Known     []string          `json:"known,omitempty"`     // target: the chats that were
+	At        time.Time         `json:"at"`
+
+	paths   map[string]string // source: where each item is, but the project's files
+	touched time.Time         // when the leading device last asked something
+	watched bool
+	mu      sync.Mutex // one step at a time
+}
+
+// errand is a transfer this device leads, until both sides are done with it:
+// it is taken up again after a cut or a restart (Transfer.finish).
+type errand struct {
+	ID       string    `json:"id"`
+	Peer     Peer      `json:"peer"`
+	PeerName string    `json:"peerName"`
+	Push     bool      `json:"push"` // from this device
+	Keep     bool      `json:"keep"`
+	Title    string    `json:"title"`
+	At       time.Time `json:"at"`
+	// Placed is set once the target has everything. Without it, the transfer
+	// is given up: Problem says why.
+	Placed   *Placed `json:"placed,omitempty"`
+	Base     Base    `json:"base"`
+	Problem  string  `json:"problem,omitempty"`
+	Released bool    `json:"released"`
+	Started  bool    `json:"started"`
+}
+
+// Transfers are the transfers of a device, kept in a file.
+type Transfers struct {
+	Path string
+
+	mu      sync.Mutex
+	loaded  bool
+	records map[string]*record
+	errands map[string]*errand
+	caches  map[string]*hashCache // by project folder: a second look reads only what changed
+}
+
+type savedTransfers struct {
+	Records map[string]*record `json:"records"`
+	Errands map[string]*errand `json:"errands,omitempty"`
+}
+
+func (store *Transfers) loadLocked() {
+	if store.loaded {
+		return
+	}
+	store.loaded = true
+	var saved savedTransfers
+	if data, err := os.ReadFile(store.Path); err == nil {
+		json.Unmarshal(data, &saved)
+	}
+	store.records, store.errands = saved.Records, saved.Errands
+	if store.records == nil {
+		store.records = map[string]*record{}
+	}
+	if store.errands == nil {
+		store.errands = map[string]*errand{}
+	}
+}
+
+// recordLimit is how long a finished transfer is remembered: long enough for
+// any step asked again.
+const recordLimit = 14 * 24 * time.Hour
+
+func (store *Transfers) saveLocked() error {
+	for id, kept := range store.records {
+		if time.Since(kept.At) > recordLimit {
+			delete(store.records, id)
+		}
+	}
+	data, err := json.Marshal(savedTransfers{store.records, store.errands})
+	if err != nil {
+		return err
+	}
+	return core.WriteFileSafely(store.Path, 0600, false, data)
+}
+
+func (store *Transfers) get(id string) (*record, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.loadLocked()
+	if kept := store.records[id]; kept != nil {
+		kept.touched = time.Now()
+		return kept, nil
+	}
+	return nil, errUnknown
+}
+
+// now is a record's state and scope while another step may change them.
+func (store *Transfers) now(kept *record) (string, Scope) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return kept.State, kept.Scope
+}
+
+// change edits a record and writes it before it returns.
+func (store *Transfers) change(kept *record, edit func()) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.loadLocked()
+	edit()
+	kept.At = time.Now()
+	return store.saveLocked()
+}
+
+func (store *Transfers) cache(root string) *hashCache {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.caches == nil {
+		store.caches = map[string]*hashCache{}
+	}
+	if store.caches[root] == nil {
+		store.caches[root] = &hashCache{}
+	}
+	return store.caches[root]
+}
+
+func (store *Transfers) setErrand(id string, task *errand) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.loadLocked()
+	if task == nil {
+		delete(store.errands, id)
+	} else {
+		copied := *task
+		store.errands[id] = &copied
+	}
+	return store.saveLocked()
+}
+
+// between names a pair of devices the same way from either.
+func between(a, b string) string {
+	clean := func(id string) string { return strings.ToLower(strings.ReplaceAll(id, ":", "")) }
+	pair := []string{clean(a), clean(b)}
+	slices.Sort(pair)
+	return pair[0] + "+" + pair[1]
+}

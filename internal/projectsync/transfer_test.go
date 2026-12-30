@@ -1,0 +1,907 @@
+// SPDX-License-Identifier: MPL-2.0
+
+package projectsync
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"1loop/internal/agent"
+)
+
+func TestMain(m *testing.M) {
+	firstWait = 5 * time.Millisecond
+	os.Exit(m.Run())
+}
+
+// memoryHost is a program that holds projects and chats, saved in a file
+// each time it says so: a device can be stopped and started again.
+type memoryHost struct {
+	mu       sync.Mutex
+	base     string
+	Projects []string
+	Chats    map[string]*memoryChat
+	Env      map[string]map[string]string
+	accounts []agent.TravelAccount
+	sessions string
+	steps    int // how many times a working chat is asked before it pauses
+	refuse   error
+}
+
+type memoryChat struct {
+	Chat    Chat
+	Running bool
+	Away    *Away
+	Told    []string // what its agent was told when it went on
+}
+
+func (host *memoryHost) save() error {
+	data, err := json.Marshal(host)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(host.base, "..", "host.json"), data, 0600)
+}
+
+func (host *memoryHost) Find(project string) (string, error) {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	for _, folder := range host.Projects {
+		if folder == project || filepath.Base(folder) == project {
+			return folder, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+func (host *memoryHost) Place(name string) (string, error) {
+	for i := 1; ; i++ {
+		folder := filepath.Join(host.base, name)
+		if i > 1 {
+			folder += fmt.Sprint(" ", i)
+		}
+		if Vacant(folder) {
+			return folder, nil
+		}
+	}
+}
+
+func (host *memoryHost) Register(folder string, _ []Worktree, settings Settings) error {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	if !slices.Contains(host.Projects, folder) {
+		host.Projects = append(host.Projects, folder)
+	}
+	if settings.Env != nil {
+		host.Env = map[string]map[string]string{folder: settings.Env}
+	}
+	return host.save()
+}
+
+func (host *memoryHost) SettingsOf(folder string) Settings { return Settings{Env: host.Env[folder]} }
+
+func (host *memoryHost) Passengers(folders, ids []string) []Passenger {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	var list []Passenger
+	for _, id := range slices.Sorted(maps.Keys(host.Chats)) {
+		chat := host.Chats[id]
+		if slices.Contains(ids, id) || slices.Contains(folders, chat.Chat.Config.Workspace) {
+			list = append(list, Passenger{Chat: chat.Chat, Running: chat.Running, Away: chat.Away.Copy()})
+		}
+	}
+	return list
+}
+
+func (host *memoryHost) Pause(transfer, device string, ids []string, how string) (busy []string, err error) {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	for _, id := range ids {
+		chat := host.Chats[id]
+		if chat.Away == nil {
+			chat.Away = &Away{Transfer: transfer, Device: device, State: Leaving, Working: chat.Running}
+		}
+		if chat.Running {
+			if host.steps--; host.steps > 0 && how != PauseNow {
+				busy = append(busy, chat.Chat.Title)
+				continue
+			}
+			chat.Running, chat.Away.Cut = false, how == PauseNow
+			chat.Chat.History = append(chat.Chat.History, agent.Message{Role: "assistant", Content: "the last step"})
+		}
+	}
+	return busy, host.save()
+}
+
+func (host *memoryHost) Mark(state map[string]*Away) error {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	if host.refuse != nil {
+		return host.refuse
+	}
+	for id, away := range state {
+		if host.Chats[id] != nil {
+			host.Chats[id].Away = away
+		}
+	}
+	return host.save()
+}
+
+func (host *memoryHost) Resume(id string, message func(Away) agent.Message) error {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	chat := host.Chats[id]
+	if chat == nil || chat.Away == nil {
+		return nil
+	}
+	if chat.Away.Working {
+		chat.Running = true
+		chat.Told = append(chat.Told, message(*chat.Away).Content)
+	}
+	chat.Away = nil
+	return host.save()
+}
+
+func (host *memoryHost) Arrive(chats []Arrival) error {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	for _, chat := range chats {
+		chat.Chat.Config.Workspace = chat.Folder
+		if chat.Session != nil {
+			chat.Chat.Config.Session, chat.Chat.Config.SessionMark = chat.Session.ID, chat.Session.Mark
+		}
+		host.Chats[chat.ID] = &memoryChat{Chat: chat.Chat, Away: chat.Away}
+	}
+	return host.save()
+}
+
+func (host *memoryHost) Forget(folder string, _ []Worktree, ids []string) error {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	for _, id := range ids {
+		delete(host.Chats, id)
+	}
+	host.Projects = slices.DeleteFunc(host.Projects, func(known string) bool { return known == folder })
+	return host.save()
+}
+
+func (host *memoryHost) Removable(string) error { return nil }
+
+func (host *memoryHost) SessionFolder(session *agent.TravelSession, workspace string) string {
+	if host.sessions == "" || session == nil {
+		return ""
+	}
+	return filepath.Join(host.sessions, filepath.Base(workspace))
+}
+
+func (host *memoryHost) Accounts() []agent.TravelAccount { return host.accounts }
+
+// device is a computer of a test.
+type device struct {
+	*Local
+	host *memoryHost
+	dir  string
+}
+
+func newDevice(t *testing.T, name string) *device {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	made := &device{dir: dir, host: &memoryHost{base: filepath.Join(dir, "projects"), Chats: map[string]*memoryChat{}}}
+	if err := os.MkdirAll(made.host.base, 0755); err != nil {
+		t.Fatal(err)
+	}
+	made.boot(name)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	return made
+}
+
+func (d *device) boot(name string) {
+	d.Local = &Local{Identity: name, Device: name, Host: d.host, Transfers: &Transfers{Path: filepath.Join(d.dir, "transfers.json")}, Bases: &BaseStore{Path: filepath.Join(d.dir, "bases.json")}}
+}
+
+// restart stops the device, its agents with it, and starts it again from
+// its disk.
+func (d *device) restart(t *testing.T) {
+	t.Helper()
+	fresh := &memoryHost{base: d.host.base, sessions: d.host.sessions, accounts: d.host.accounts}
+	if data, err := os.ReadFile(filepath.Join(d.dir, "host.json")); err == nil {
+		if err := json.Unmarshal(data, fresh); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.host = fresh
+	d.boot(d.Identity)
+}
+
+func (d *device) project(t *testing.T, name string, files map[string]string) string {
+	t.Helper()
+	root := filepath.Join(d.host.base, name)
+	fill(t, root, files)
+	d.host.Projects = append(d.host.Projects, root)
+	return root
+}
+
+func (d *device) chat(id, title, workspace string, running bool) *memoryChat {
+	chat := &memoryChat{Running: running, Chat: Chat{ID: id, Title: title, Config: agent.Config{Provider: "openai", Model: "m", Workspace: workspace},
+		History: []agent.Message{{Role: "user", Content: "hello " + title}}, Items: []agent.ChatItem{{Kind: "user", Text: "hello " + title}}}}
+	d.host.Chats[id] = chat
+	d.host.save()
+	return chat
+}
+
+func fill(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func content(t *testing.T, parts ...string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(parts...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func git(t *testing.T, folder string, args ...string) string {
+	t.Helper()
+	command := exec.Command("git", append([]string{"-C", folder, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"}, args...)...)
+	out, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// send is a transfer from one device to another, led by the source.
+func send(from, to *device, project string, chats []string, keep bool) *Transfer {
+	return &Transfer{Local: from.Local, Name: from.Identity, PeerName: to.Identity, Push: true, Project: project, Chats: chats, Keep: keep, Title: "test", remote: to.Local}
+}
+
+func run(t *testing.T, transfer *Transfer) {
+	t.Helper()
+	if err := transfer.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if state := transfer.Progress(); state.Phase != PhaseDone {
+		t.Fatalf("not done: %+v", state)
+	}
+	if n := len(transfer.Local.Transfers.errands); n != 0 {
+		t.Fatalf("%d errands left", n)
+	}
+}
+
+func TestTransferAWorkingChatAndBack(t *testing.T) {
+	a, b := newDevice(t, "Desktop"), newDevice(t, "Server")
+	root := a.project(t, "game", map[string]string{"main.go": "package main", "src/a.txt": "a", ".env": "SECRET=1", "node_modules/x/i.js": "x"})
+	a.chat("chat-1", "Fix", root, true)
+	a.chat("chat-2", "Idle", root, false)
+	a.host.steps = 3
+
+	run(t, send(a, b, root, []string{"chat-1"}, true))
+	there := filepath.Join(b.host.base, "game")
+	if content(t, there, "main.go") != "package main" || content(t, there, "src/a.txt") != "a" {
+		t.Fatal("files did not arrive")
+	}
+	if exists(filepath.Join(there, ".env")) || exists(filepath.Join(there, "node_modules")) || exists(filepath.Join(there, transferFolder)) {
+		t.Fatal("something came that should not have")
+	}
+	moved := b.host.Chats["chat-1"]
+	if moved == nil || !moved.Running || moved.Away != nil || len(moved.Told) != 1 || !strings.Contains(moved.Told[0], "Desktop") {
+		t.Fatalf("the agent does not go on: %+v", moved)
+	}
+	if last := moved.Chat.History[len(moved.Chat.History)-1].Content; last != "the last step" {
+		t.Fatalf("it lost its last step: %q", last)
+	}
+	if away := a.host.Chats["chat-1"].Away; away == nil || away.State != Gone || away.Device != "Server" || a.host.Chats["chat-1"].Running {
+		t.Fatalf("it still works on the source: %+v", away)
+	}
+	if b.host.Chats["chat-2"] != nil || a.host.Chats["chat-2"].Away != nil {
+		t.Fatal("the other chat moved")
+	}
+
+	// It works there, then comes back to where it was.
+	fill(t, there, map[string]string{"main.go": "package main // done", "new.txt": "n"})
+	os.RemoveAll(filepath.Join(there, "src"))
+	moved.Running = false
+	moved.Chat.History = append(moved.Chat.History, agent.Message{Role: "assistant", Content: "finished"})
+	run(t, &Transfer{Local: a.Local, Name: "Desktop", PeerName: "Server", Project: there, Chats: []string{"chat-1"}, Keep: true, remote: b.Local})
+	if content(t, root, "main.go") != "package main // done" || content(t, root, "new.txt") != "n" || exists(filepath.Join(root, "src")) {
+		out, _ := exec.Command("find", a.host.base).CombinedOutput()
+		t.Fatalf("the work did not come back: %s\n%s", out, content(t, root, "main.go"))
+	}
+	if content(t, root, ".env") != "SECRET=1" {
+		t.Fatal("what does not travel was lost")
+	}
+	back := a.host.Chats["chat-1"]
+	if back.Away != nil || back.Running || back.Chat.History[len(back.Chat.History)-1].Content != "finished" || len(a.host.Chats) != 2 {
+		t.Fatalf("the chat did not come back: %+v", back)
+	}
+}
+
+func TestTransferAProjectForGood(t *testing.T) {
+	a, b := newDevice(t, "Laptop"), newDevice(t, "Server")
+	large := strings.Repeat("0123456789abcdef", (2*chunk+5000)/16)
+	root := a.project(t, "site", map[string]string{"index.html": "hi", ".gitignore": "secret.txt\nout\n", "secret.txt": "s", "out/big.bin": large, "copy.bin": large, "node_modules/x": "x"})
+	git(t, root, "init")
+	git(t, root, "add", ".gitignore", "index.html")
+	git(t, root, "commit", "-m", "one")
+	outside := filepath.Join(a.dir, "elsewhere", "feature")
+	git(t, root, "worktree", "add", "-b", "feature", outside)
+	fill(t, outside, map[string]string{"feature.txt": "f"})
+	if err := os.MkdirAll(filepath.Join(root, "empty", "deep"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("index.html", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(filepath.Join(root, "index.html"), 0755)
+	at := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	os.Chtimes(filepath.Join(root, "index.html"), at, at)
+	a.host.Env = map[string]map[string]string{root: {"KEY": "v"}}
+	a.chat("chat-1", "One", root, true)
+	a.chat("chat-2", "Two", outside, false)
+	elsewhere := a.project(t, "other", map[string]string{"stay": "1"})
+	a.chat("chat-3", "Three", elsewhere, false)
+
+	transfer := send(a, b, root, nil, false)
+	preview, err := transfer.Preview(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.New || len(preview.Chats) != 2 || len(preview.Working) != 1 || preview.Left["node_modules"] != 1 || preview.Problem != "" {
+		t.Fatalf("preview: %+v", preview)
+	}
+	if exists(preview.Folder) {
+		t.Fatal("a preview wrote on the target")
+	}
+	run(t, transfer)
+
+	there := filepath.Join(b.host.base, "site")
+	for name, want := range map[string]string{"index.html": "hi", "secret.txt": "s", "out/big.bin": large, "copy.bin": large, ".worktrees/feature/feature.txt": "f"} {
+		if content(t, there, name) != want {
+			t.Fatalf("%s is not what was sent", name)
+		}
+	}
+	if link, _ := os.Readlink(filepath.Join(there, "link")); link != "index.html" {
+		t.Fatalf("link: %q", link)
+	}
+	info, _ := os.Stat(filepath.Join(there, "index.html"))
+	if info.Mode().Perm() != 0755 || !info.ModTime().Equal(at) {
+		t.Fatalf("mode or date: %v %v", info.Mode(), info.ModTime())
+	}
+	if info, err := os.Stat(filepath.Join(there, "empty", "deep")); err != nil || !info.IsDir() {
+		t.Fatal("the empty folder is missing")
+	}
+	if status := git(t, there, "status", "--porcelain"); status != "M index.html\n?? copy.bin\n?? link" {
+		t.Fatalf("git sees changes: %q", status)
+	}
+	if status := git(t, filepath.Join(there, ".worktrees", "feature"), "status", "--porcelain", "--branch"); status != "## feature\n?? feature.txt" {
+		t.Fatalf("the worktree: %q", status)
+	}
+	if b.host.Env[there]["KEY"] != "v" || !b.host.Chats["chat-1"].Running || b.host.Chats["chat-2"].Chat.Config.Workspace != filepath.Join(there, ".worktrees", "feature") {
+		t.Fatalf("settings or chats: %+v", b.host)
+	}
+	if exists(root) || exists(outside) || len(a.host.Chats) != 1 || !slices.Equal(a.host.Projects, []string{elsewhere}) {
+		t.Fatalf("the source was not freed: %v %v", a.host.Projects, a.host.Chats)
+	}
+	if left, _ := filepath.Glob(filepath.Join(a.host.base, ".1loop-removed*")); len(left) > 0 {
+		t.Fatal(left)
+	}
+	if exists(filepath.Join(elsewhere, "stay")) == false {
+		t.Fatal("another project was touched")
+	}
+}
+
+func TestTransferKeepsWhatDidNotLeave(t *testing.T) {
+	a, b := newDevice(t, "Laptop"), newDevice(t, "Server")
+	root := a.project(t, "p", map[string]string{"a": "1", "b": "2"})
+	a.chat("chat-1", "One", root, false)
+	late := &lateWriter{End: b.Local, change: func() { fill(t, root, map[string]string{"a": "changed at the last moment"}) }}
+	transfer := send(a, b, root, nil, false)
+	transfer.remote = late
+	run(t, transfer)
+	if content(t, root, "a") != "changed at the last moment" {
+		t.Fatal("a change was lost")
+	}
+	if report := transfer.Progress().Report; !strings.Contains(report, "stay on Laptop") {
+		t.Fatalf("report: %s", report)
+	}
+	if !b.host.Chats["chat-1"].Running && b.host.Chats["chat-1"].Away != nil {
+		t.Fatal("the chat did not arrive")
+	}
+}
+
+// lateWriter changes the project once the target checked it.
+type lateWriter struct {
+	End
+	change func()
+}
+
+func (late *lateWriter) Verify(ctx context.Context, id string, expected map[string]string) ([]string, error) {
+	defer late.change()
+	return late.End.Verify(ctx, id, expected)
+}
+
+// flaky loses an answer, or a request, now and then.
+type flaky struct {
+	End
+	mu     sync.Mutex
+	calls  int
+	every  int
+	before bool // the request is lost, not the answer
+	dead   map[string]bool
+	seen   map[string]int
+}
+
+var errNetwork = errors.Join(errCut, errors.New("test"))
+
+func (f *flaky) lost(step string, do func() error) error {
+	f.mu.Lock()
+	f.calls++
+	if f.seen == nil {
+		f.seen = map[string]int{}
+	}
+	f.seen[step]++
+	fail := f.every > 0 && f.calls%f.every == 0 || f.dead[step]
+	f.mu.Unlock()
+	if fail && f.before {
+		return errNetwork
+	}
+	err := do()
+	if fail {
+		return errNetwork
+	}
+	return err
+}
+
+func (f *flaky) Open(ctx context.Context, opening Opening) (out Opened, err error) {
+	err = f.lost("open", func() (err error) { out, err = f.End.Open(ctx, opening); return })
+	return
+}
+func (f *flaky) Fetch(ctx context.Context, id string, wants []Want, w io.Writer) error {
+	return f.lost("fetch", func() error { return f.End.Fetch(ctx, id, wants, w) })
+}
+func (f *flaky) Hold(ctx context.Context, id string, now bool) (busy []string, err error) {
+	err = f.lost("hold", func() (err error) { busy, err = f.End.Hold(ctx, id, now); return })
+	return
+}
+func (f *flaky) Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (out Packed, err error) {
+	err = f.lost("pack", func() (err error) { out, err = f.End.Pack(ctx, id, accounts); return })
+	return
+}
+func (f *flaky) Release(ctx context.Context, id string, placed Placed, base Base) error {
+	return f.lost("release", func() error { return f.End.Release(ctx, id, placed, base) })
+}
+func (f *flaky) Return(ctx context.Context, id, problem string) error {
+	return f.lost("return", func() error { return f.End.Return(ctx, id, problem) })
+}
+func (f *flaky) Erase(ctx context.Context, id string) (out Erased, err error) {
+	err = f.lost("erase", func() (err error) { out, err = f.End.Erase(ctx, id); return })
+	return
+}
+func (f *flaky) Put(ctx context.Context, id string, r io.Reader) (out []string, err error) {
+	err = f.lost("put", func() (err error) { out, err = f.End.Put(ctx, id, r); return })
+	return
+}
+func (f *flaky) Commit(ctx context.Context, id string, order Order) (out Placed, err error) {
+	err = f.lost("commit", func() (err error) { out, err = f.End.Commit(ctx, id, order); return })
+	return
+}
+func (f *flaky) Verify(ctx context.Context, id string, expected map[string]string) (out []string, err error) {
+	err = f.lost("verify", func() (err error) { out, err = f.End.Verify(ctx, id, expected); return })
+	return
+}
+func (f *flaky) Start(ctx context.Context, id string) error {
+	return f.lost("start", func() error { return f.End.Start(ctx, id) })
+}
+func (f *flaky) Drop(ctx context.Context, id string, forget bool) error {
+	return f.lost("drop", func() error { return f.End.Drop(ctx, id, forget) })
+}
+
+func TestTransferThroughABadNetwork(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		for _, push := range []bool{true, false} {
+			t.Run(fmt.Sprint(before, push), func(t *testing.T) {
+				a, b := newDevice(t, "A"), newDevice(t, "B")
+				files := map[string]string{}
+				for i := range 40 {
+					files[fmt.Sprintf("d%d/f%d", i%7, i)] = strings.Repeat(fmt.Sprint(i), 100)
+				}
+				root := a.project(t, "p", files)
+				a.chat("chat-1", "One", root, true)
+				var transfer *Transfer
+				if push {
+					transfer = send(a, b, root, nil, false)
+					transfer.remote = &flaky{End: b.Local, every: 2, before: before}
+				} else {
+					transfer = &Transfer{Local: b.Local, Name: "B", PeerName: "A", Project: root, remote: &flaky{End: a.Local, every: 2, before: before}}
+				}
+				run(t, transfer)
+				there := filepath.Join(b.host.base, "p")
+				for name, want := range files {
+					if content(t, there, name) != want {
+						t.Fatal(name)
+					}
+				}
+				if chat := b.host.Chats["chat-1"]; !chat.Running || len(chat.Told) != 1 {
+					t.Fatalf("it was started %d times", len(chat.Told))
+				}
+				if exists(root) {
+					t.Fatal("not freed")
+				}
+			})
+		}
+	}
+}
+
+// A device that stops answering at each step: the work is on one device,
+// never on both nor on none.
+func TestTransferCutAtEachStep(t *testing.T) {
+	defer func(was time.Duration) { patience = was }(patience)
+	patience = 200 * time.Millisecond
+	for _, push := range []bool{true, false} {
+		steps := []string{"put", "commit", "verify", "start"}
+		if !push {
+			steps = []string{"fetch", "hold", "pack", "release", "erase"}
+		}
+		for _, step := range steps {
+			for _, before := range []bool{true, false} {
+				t.Run(fmt.Sprint(push, step, before), func(t *testing.T) {
+					a, b := newDevice(t, "A"), newDevice(t, "B")
+					root := a.project(t, "p", map[string]string{"f": "1"})
+					a.chat("chat-1", "One", root, true)
+					cut := &flaky{before: before, dead: map[string]bool{step: true}}
+					lead, transfer := a, send(a, b, root, nil, false)
+					if push {
+						cut.End = b.Local
+					} else {
+						lead, cut.End = b, a.Local
+						transfer = &Transfer{Local: b.Local, Name: "B", PeerName: "A", Project: root}
+					}
+					transfer.remote = cut
+					ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+					defer cancel()
+					err := transfer.Run(ctx)
+
+					working := func() (here, there bool) {
+						if chat := a.host.Chats["chat-1"]; chat != nil {
+							here = chat.Running
+						}
+						if chat := b.host.Chats["chat-1"]; chat != nil {
+							there = chat.Running
+						}
+						return
+					}
+					here, there := working()
+					if here && there {
+						t.Fatal("the agent works on both devices")
+					}
+					if err != nil && !here && len(lead.Transfers.errands) == 0 {
+						t.Fatal("given up, but the agent does not work")
+					}
+					// The network is back, and the leading device was restarted.
+					cut.dead = nil
+					lead.restart(t)
+					if push {
+						if lead.host.Chats["chat-1"] != nil {
+							lead.host.Chats["chat-1"].Running = false
+						}
+					}
+					tasks := map[string]*errand{}
+					lead.Local.recover()
+					lead.Transfers.mu.Lock()
+					maps.Copy(tasks, lead.Transfers.errands)
+					lead.Transfers.mu.Unlock()
+					for _, task := range tasks {
+						again := &Transfer{Local: lead.Local, Name: transfer.Name, PeerName: transfer.PeerName, Push: push, Keep: false, id: task.ID, remote: cut}
+						if err := again.finish(t.Context(), task, 5*time.Second); err != nil && !errors.Is(err, ErrReturned) {
+							t.Fatal(err)
+						}
+					}
+					if chat := b.host.Chats["chat-1"]; chat != nil {
+						if chat.Away != nil {
+							t.Fatalf("asleep on the target: %+v", chat.Away)
+						}
+						if a.host.Chats["chat-1"] != nil || exists(root) {
+							t.Fatal("on both devices")
+						}
+					} else if a.host.Chats["chat-1"] == nil || a.host.Chats["chat-1"].Away != nil || content(t, root, "f") != "1" {
+						t.Fatal("on neither device")
+					}
+					if len(lead.Transfers.errands) != 0 {
+						t.Fatal("something is left to do")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTransferSurvivesAStopWhilePlacing(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"one": "new", "two": "new", "gone/x": "x"})
+	there := b.project(t, "p", map[string]string{"one": "new", "two": "old", "gone/x": "x", "mine": "m"})
+	run(t, send(a, b, root, []string{}, true)) // they now share a base
+	fill(t, root, map[string]string{"one": "newer", "two": "newer", "three": "3"})
+	os.RemoveAll(filepath.Join(root, "gone"))
+	a.chat("chat-1", "One", root, false)
+
+	transfer := send(a, b, root, []string{"chat-1"}, true)
+	cut := &stopper{End: b.Local, device: b, t: t}
+	transfer.remote = cut
+	run(t, transfer)
+	if !cut.stopped {
+		t.Fatal("it was not stopped")
+	}
+	for name, want := range map[string]string{"one": "newer", "two": "newer", "three": "3", "mine": "m"} {
+		if content(t, there, name) != want {
+			t.Fatal(name)
+		}
+	}
+	if exists(filepath.Join(there, "gone")) || exists(filepath.Join(there, transferFolder)) || b.host.Chats["chat-1"] == nil {
+		t.Fatal("not finished")
+	}
+}
+
+// stopper stops the target in the middle of its renames.
+type stopper struct {
+	End
+	device  *device
+	t       *testing.T
+	stopped bool
+}
+
+func (s *stopper) Commit(ctx context.Context, id string, order Order) (Placed, error) {
+	if s.stopped {
+		return s.End.Commit(ctx, id, order)
+	}
+	s.stopped = true
+	kept, err := s.device.Transfers.get(id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.device.prepare(ctx, kept, order); err != nil {
+		return Placed{}, err
+	}
+	s.device.Transfers.change(kept, func() { kept.State = statePlacing })
+	// Two of the renames were made.
+	full := filepath.Join(kept.Root, order.Files[0].Name)
+	os.MkdirAll(filepath.Join(kept.bench(), "old"), 0700)
+	os.Rename(full, filepath.Join(kept.bench(), "old", order.Files[0].Name))
+	os.Rename(filepath.Join(kept.bench(), "ready", "0"), full)
+	s.device.restart(s.t)
+	s.device.Local.recover()
+	s.End = s.device.Local
+	return Placed{}, errNetwork
+}
+
+func TestTransferUndoesWhatAFileRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs folder permissions")
+	}
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"a": "1", "locked/z": "1"})
+	there := b.project(t, "p", map[string]string{})
+	run(t, send(a, b, root, []string{}, true))
+	fill(t, root, map[string]string{"a": "2", "locked/z": "2"})
+	a.chat("chat-1", "One", root, true)
+	os.Chmod(filepath.Join(there, "locked"), 0555)
+	defer os.Chmod(filepath.Join(there, "locked"), 0755)
+	err := send(a, b, root, []string{"chat-1"}, true).Run(t.Context())
+	if err == nil {
+		t.Fatal("it should fail")
+	}
+	if content(t, there, "a") != "1" || content(t, there, "locked/z") != "1" || b.host.Chats["chat-1"] != nil {
+		t.Fatalf("the target was left half way (%v)", err)
+	}
+	if chat := a.host.Chats["chat-1"]; !chat.Running || chat.Away != nil || !strings.Contains(chat.Told[0], "not transferred") {
+		t.Fatalf("the agent does not go on: %+v", chat)
+	}
+}
+
+func TestTransferConflicts(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"both": "1", "file": "1", "folder/x": "1"})
+	chat := a.chat("chat-1", "One", root, false)
+	run(t, send(a, b, root, []string{"chat-1"}, true))
+	there := filepath.Join(b.host.base, "p")
+	a.host.Chats["chat-1"].Away = nil // "continue here"
+	chat.Chat.History = append(chat.Chat.History, agent.Message{Role: "user", Content: "here"})
+	b.host.Chats["chat-1"].Chat.History = append(b.host.Chats["chat-1"].Chat.History, agent.Message{Role: "user", Content: "there"})
+	fill(t, root, map[string]string{"both": "from a"})
+	fill(t, there, map[string]string{"both": "from b", "folder/mine": "m", "newdir": "a file"})
+	os.Remove(filepath.Join(root, "file"))
+	os.RemoveAll(filepath.Join(root, "folder"))
+	fill(t, root, map[string]string{"file/now": "a folder", "folder": "a file", "newdir/x": "x"})
+
+	transfer := send(a, b, root, []string{"chat-1"}, true)
+	run(t, transfer)
+	if content(t, there, "both") != "from a" || content(t, there, "file", "now") != "a folder" || content(t, there, "folder") != "a file" || content(t, there, "newdir", "x") != "x" {
+		t.Fatal("the source's versions are not there")
+	}
+	kept := 0
+	filepath.WalkDir(there, func(path string, entry os.DirEntry, _ error) error {
+		if strings.Contains(entry.Name(), "before copy from A") {
+			kept++
+		}
+		return nil
+	})
+	if kept != 3 {
+		t.Fatalf("%d versions kept aside, not 3", kept)
+	}
+	if len(b.host.Chats) != 2 || b.host.Chats["chat-1"].Chat.History[1].Content != "there" {
+		t.Fatalf("chats: %+v", b.host.Chats)
+	}
+	if !strings.Contains(transfer.Progress().Report, "kept twice") {
+		t.Fatal(transfer.Progress().Report)
+	}
+}
+
+func TestTransferCancelAndHurry(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"a": "1"})
+	a.chat("chat-1", "One", root, true)
+	a.host.steps = 1 << 30
+	transfer := send(a, b, root, nil, false)
+	done := make(chan error, 1)
+	go func() { done <- transfer.Run(t.Context()) }()
+	waitFor(t, func() bool { return slices.Equal(transfer.Progress().Waiting, []string{"One"}) })
+	transfer.Cancel()
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatal(err)
+	}
+	if chat := a.host.Chats["chat-1"]; !chat.Running || chat.Away != nil || content(t, root, "a") != "1" {
+		t.Fatal("the agent does not go on")
+	}
+	if len(b.host.Chats) != 0 || len(b.host.Projects) != 0 {
+		t.Fatal("something is left on the target")
+	}
+
+	transfer = send(a, b, root, nil, false)
+	go func() { done <- transfer.Run(t.Context()) }()
+	waitFor(t, func() bool { return len(transfer.Progress().Waiting) == 1 })
+	transfer.Hurry()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if told := b.host.Chats["chat-1"].Told; len(told) != 1 || !strings.Contains(told[0], "interrupted") {
+		t.Fatal(told)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	for range 500 {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("it did not happen")
+}
+
+func TestTransferLeaseGivesTheWorkBack(t *testing.T) {
+	defer func(was time.Duration) { leaseLimit = was }(leaseLimit)
+	leaseLimit = 200 * time.Millisecond
+	a := newDevice(t, "A")
+	root := a.project(t, "p", map[string]string{"a": "1"})
+	a.chat("chat-1", "One", root, true)
+	opening := Opening{ID: "transfer-1", Leaves: true, Project: root, Device: "B", Keep: true, Remote: true, Between: "a+b"}
+	if _, err := a.Open(t.Context(), opening); err != nil {
+		t.Fatal(err)
+	}
+	if busy, err := a.Hold(t.Context(), opening.ID, false); err != nil || len(busy) > 0 {
+		t.Fatal(busy, err)
+	}
+	waitFor(t, func() bool {
+		a.host.mu.Lock()
+		defer a.host.mu.Unlock()
+		return a.host.Chats["chat-1"].Running
+	})
+	if err := a.Release(t.Context(), opening.ID, Placed{}, Base{}); !errors.Is(err, ErrReturned) {
+		t.Fatalf("released after it went on here: %v", err)
+	}
+}
+
+func TestTransferSession(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"a": "1"})
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	fill(t, home, map[string]string{".claude.json": `{"oauthAccount":{"accountUuid":"u","organizationUuid":"o"}}`})
+	const session = "0b8c1a52-1111-2222-3333-444455556666"
+	chat := a.chat("chat-1", "One", root, false)
+	chat.Chat.Config.Provider, chat.Chat.Config.Session, chat.Chat.Config.SessionMark = "claudecode", session, 1
+	data := filepath.Join(home, "projects", regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(root, "-"))
+	fill(t, data, map[string]string{session + ".jsonl": "{}\n", session + "/subagents/a.jsonl": "{}\n"})
+	b.host.sessions = t.TempDir()
+	b.host.accounts = agent.TravelAccounts([]agent.Connection{{ID: "c", Provider: "claudecode", Enabled: true}})
+	if len(b.host.accounts) != 1 {
+		t.Fatal("no account")
+	}
+	run(t, send(a, b, root, []string{"chat-1"}, true))
+	if content(t, b.host.sessions, "p", session+".jsonl") != "{}\n" || content(t, b.host.sessions, "p", session, "subagents", "a.jsonl") != "{}\n" {
+		t.Fatal("the session did not arrive")
+	}
+	if cfg := b.host.Chats["chat-1"].Chat.Config; cfg.Session != session || cfg.SessionMark != 1 {
+		t.Fatalf("not attached: %+v", cfg)
+	}
+}
+
+// The steps between two real servers, over HTTPS.
+func TestTransferOverHTTPS(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	serve := func(d *device) Peer {
+		mux := http.NewServeMux()
+		mux.HandleFunc(TransferRoute, func(w http.ResponseWriter, r *http.Request) { d.ServeTransfer(w, r) })
+		server := httptest.NewTLSServer(mux)
+		t.Cleanup(server.Close)
+		sum := sha256.Sum256(server.Certificate().Raw)
+		return Peer{URL: server.URL, Token: "t", Fingerprint: hex.EncodeToString(sum[:])}
+	}
+	files := map[string]string{"big": strings.Repeat("abcdefgh", (chunk+100)/8)}
+	for i := range 600 {
+		files[fmt.Sprintf("s/%d/%d.txt", i%20, i)] = fmt.Sprint("file ", i)
+	}
+	root := a.project(t, "p", files)
+	a.chat("chat-1", "One", root, true)
+	push := &Transfer{Local: a.Local, Peer: serve(b), Name: "A", PeerName: "B", Push: true, Project: root}
+	run(t, push)
+	there := filepath.Join(b.host.base, "p")
+	for name, want := range files {
+		if content(t, there, name) != want {
+			t.Fatal(name)
+		}
+	}
+	if exists(root) || a.host.Chats["chat-1"] != nil {
+		t.Fatal("not freed")
+	}
+	b.host.Chats["chat-1"].Running = false
+	run(t, &Transfer{Local: a.Local, Peer: serve(b), Name: "A", PeerName: "B", Project: there, Chats: []string{"chat-1"}, Keep: true})
+	if content(t, root, "s/3/3.txt") != "file 3" || a.host.Chats["chat-1"] == nil {
+		t.Fatal("it did not come back")
+	}
+}
+
+func TestUnusableNames(t *testing.T) {
+	files := map[string]FileState{}
+	for _, name := range []string{"ok/a.txt", "a:b", "aux.c", "x/com1", "end.", "Read.md", "README.md", "readme.md", "é"} {
+		files[name] = FileState{}
+	}
+	if got := unusable(files, "windows"); !slices.Equal(got, []string{"a:b", "aux.c", "end.", "readme.md", "x/com1"}) {
+		t.Fatal(got)
+	}
+	if got := unusable(files, "darwin"); !slices.Equal(got, []string{"readme.md"}) {
+		t.Fatal(got)
+	}
+	if got := unusable(files, "linux"); got != nil {
+		t.Fatal(got)
+	}
+}

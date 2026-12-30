@@ -87,8 +87,20 @@ var (
 // open: a marketplace may have several downloads going.
 func patientTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSHandshakeTimeout = 40 * time.Second
+	transport.TLSHandshakeTimeout = 20 * time.Second
 	return transport
+}
+
+// get sends a request without body, again when no answer came in time: a
+// connection that hangs seldom does twice.
+func get(client *http.Client, request *http.Request) (*http.Response, error) {
+	for attempt := 1; ; attempt++ {
+		response, err := client.Do(request)
+		var network net.Error
+		if err == nil || attempt == 3 || request.Context().Err() != nil || !errors.As(err, &network) || !network.Timeout() {
+			return response, err
+		}
+	}
 }
 
 // publicTransport checks the address it connects to, once its name is
@@ -613,7 +625,7 @@ func sourceRequest(ctx context.Context, address, accept string) (*http.Response,
 	if accept != "" {
 		request.Header.Set("Accept", accept)
 	}
-	response, err := sourceHTTP.Do(request)
+	response, err := get(sourceHTTP, request)
 	if err != nil {
 		return nil, fmt.Errorf("%s cannot be reached: %w", parsed.Host, err)
 	}

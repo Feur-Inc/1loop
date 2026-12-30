@@ -498,3 +498,23 @@ func TestCloneRepo(t *testing.T) {
 		}
 	}
 }
+
+type hanging struct{ left, asked int }
+
+func (transport *hanging) RoundTrip(*http.Request) (*http.Response, error) {
+	transport.asked++
+	if transport.asked <= transport.left {
+		return nil, os.ErrDeadlineExceeded
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func TestGetTriesAgain(t *testing.T) {
+	for left, works := range map[int]bool{0: true, 2: true, 3: false} {
+		transport := &hanging{left: left}
+		request, _ := http.NewRequest("GET", "https://example.com", nil)
+		if _, err := get(&http.Client{Transport: transport}, request); (err == nil) != works || transport.asked != min(left+1, 3) {
+			t.Errorf("%d: %v, asked %d", left, err, transport.asked)
+		}
+	}
+}

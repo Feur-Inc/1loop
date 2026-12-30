@@ -831,7 +831,7 @@ func downloadRef(ctx context.Context, repo, ref, dir string, limit int64) (int64
 		return 0, err
 	}
 	request.Header.Set("User-Agent", "1loop")
-	response, err := repoHTTP.Do(request)
+	response, err := get(repoHTTP, request)
 	if err != nil {
 		return 0, fmt.Errorf("GitHub cannot be reached: %w", err)
 	}

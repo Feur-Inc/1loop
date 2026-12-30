@@ -41,7 +41,7 @@ func userDir(text, name, home string) string {
 			continue
 		}
 		value = strings.Trim(strings.TrimSpace(value), `"`)
-		if rest, found := strings.CutPrefix(value, "$HOME"); found {
+		if rest, found := strings.CutPrefix(value, "$HOME"); found && (rest == "" || rest[0] == '/') {
 			return filepath.Join(home, rest)
 		}
 		if filepath.IsAbs(value) {

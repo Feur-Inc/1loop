@@ -26,9 +26,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"1loop/internal/core"
@@ -52,7 +54,8 @@ type pluginSource struct {
 
 const (
 	maxSources = 24      // downloaded for one marketplace
-	maxFetched = 1 << 30 // bytes unpacked for one marketplace
+	maxFetched = 1 << 30 // bytes unpacked for one marketplace, after which no download starts
+	maxFiles   = 100_000 // in a repository or a package, as core.Unpack
 )
 
 var (
@@ -60,9 +63,12 @@ var (
 	// checkAddress refuses what a marketplace must not make 1loop reach
 	// (tests serve from this computer).
 	checkAddress = publicAddress
-	// sourceHTTP has no timeout of its own: a big package takes as long as
-	// the installation may (its context).
-	sourceHTTP = &http.Client{Transport: patientTransport(), CheckRedirect: func(request *http.Request, via []*http.Request) error {
+	checkIP      = publicIP
+	// sourceHTTP reaches the addresses a marketplace gives, repoHTTP only
+	// GitHub. They have no timeout of their own: a big package takes as long
+	// as the installation may (its context).
+	repoHTTP   = &http.Client{Transport: patientTransport()}
+	sourceHTTP = &http.Client{Transport: guardedTransport{direct: publicTransport(), proxied: patientTransport()}, CheckRedirect: func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
@@ -71,15 +77,60 @@ var (
 	gitRef  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/+-]*$`)
 	gitSHA  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	npmName = regexp.MustCompile(`^(@[A-Za-z0-9._~-]+/)?[A-Za-z0-9._~-]+$`)
-	npmTag  = regexp.MustCompile(`^(v?\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?|[A-Za-z][A-Za-z0-9._-]*)$`)
+	npmTag  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+	// npmRelease is one exact version.
+	npmRelease = regexp.MustCompile(`^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$`)
+	gitSchemes = "https" // GIT_ALLOW_PROTOCOL
 )
 
 // patientTransport waits longer than Go's 10 s for a slow connection to
 // open: a marketplace may have several downloads going.
-func patientTransport() http.RoundTripper {
+func patientTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSHandshakeTimeout = 40 * time.Second
 	return transport
+}
+
+// publicTransport checks the address it connects to, once its name is
+// resolved: a name may answer another one than when it was checked.
+func publicTransport() *http.Transport {
+	transport := patientTransport()
+	transport.Proxy = nil
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		host, _, _ = strings.Cut(host, "%") // an IPv6 zone
+		return checkIP(net.ParseIP(host))
+	}}
+	transport.DialContext = dialer.DialContext
+	return transport
+}
+
+// guardedTransport is publicTransport, but through the user's proxy when
+// there is one: it is often on this computer, and resolves the names.
+type guardedTransport struct{ direct, proxied *http.Transport }
+
+func (guarded guardedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if usesProxy(request) {
+		return guarded.proxied.RoundTrip(request)
+	}
+	return guarded.direct.RoundTrip(request)
+}
+
+func usesProxy(request *http.Request) bool {
+	proxy, err := http.ProxyFromEnvironment(request)
+	return err == nil && proxy != nil
+}
+
+// publicIP refuses this computer and its link. A private network stays
+// allowed: a company's registry is often there.
+func publicIP(ip net.IP) error {
+	if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("%s is not a public address", ip)
+	}
+	return nil
 }
 
 // publicAddress refuses an address that is not https, or that is this
@@ -92,10 +143,10 @@ func publicAddress(ctx context.Context, address *url.URL) error {
 	defer cancel()
 	found, err := net.DefaultResolver.LookupIPAddr(ctx, address.Hostname())
 	if err != nil {
-		return nil // only a proxy may know it; else the request says why it fails
+		return nil // only a proxy may know it; else publicTransport checks it again
 	}
 	for _, one := range found {
-		if one.IP.IsLoopback() || one.IP.IsLinkLocalUnicast() || one.IP.IsUnspecified() || one.IP.IsMulticast() {
+		if publicIP(one.IP) != nil {
 			return fmt.Errorf("%s is not a public address", address.Hostname())
 		}
 	}
@@ -159,8 +210,13 @@ func fetchSources(ctx context.Context, sources []pluginSource, base string) map[
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				result.err = ctx.Err()
+				return
+			}
 			limit := min(left.Load(), maxDownload)
 			if limit <= 0 {
 				result.err = errTooMany
@@ -221,11 +277,40 @@ func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64
 	if _, err := exec.LookPath("git"); err != nil {
 		return 0, errors.New("git is not installed, and its repository is not on GitHub")
 	}
+	address, pin, err := gitAddress(ctx, address)
+	if err != nil {
+		return 0, err
+	}
+	options := []string{"-c", "core.symlinks=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.longpaths=true", "-c", "core.fsmonitor=false",
+		"-c", "submodule.recurse=false", "-c", "http.followRedirects=false"}
+	if pin != "" {
+		options = append(options, "-c", "http.curloptResolve="+pin)
+	}
+	tooBig := fmt.Errorf("%s is too big", address.Redacted())
+	watched, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go func() { // git has no limit of its own
+		for {
+			select {
+			case <-watched.Done():
+				return
+			case <-time.After(time.Second):
+				if size, files := treeSize(dir); size > 2*limit || files > 2*maxFiles { // .git and the files
+					stop(tooBig)
+				}
+			}
+		}
+	}()
 	git := func(args ...string) error {
-		command := exec.CommandContext(ctx, "git", append([]string{"-c", "core.symlinks=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.longpaths=true"}, args...)...)
-		command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1", "GIT_ALLOW_PROTOCOL=https", "LC_ALL=C")
+		command := exec.CommandContext(watched, "git", append(slices.Clone(options), args...)...)
+		command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1", "GIT_ALLOW_PROTOCOL="+gitSchemes, "LC_ALL=C")
 		platform.PrepareProcess(command)
+		command.Cancel = func() error { return platform.KillProcessTree(command) }
+		command.WaitDelay = 5 * time.Second
 		if out, err := command.CombinedOutput(); err != nil {
+			if watched.Err() != nil {
+				return context.Cause(watched)
+			}
 			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 			return fmt.Errorf("%s: %s", address.Redacted(), lines[len(lines)-1])
 		}
@@ -235,7 +320,7 @@ func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64
 	if source.Ref != "" && source.SHA == "" {
 		clone = append(clone, "--branch", source.Ref)
 	}
-	if err := git(append(clone, "--", source.URL, dir)...); err != nil {
+	if err := git(append(clone, "--", address.String(), dir)...); err != nil {
 		return 0, err
 	}
 	if source.SHA != "" {
@@ -249,23 +334,70 @@ func cloneRepo(ctx context.Context, source pluginSource, dir string, limit int64
 	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
 		return 0, err
 	}
-	size := treeSize(dir)
-	if size > limit {
-		return size, fmt.Errorf("%s is too big", address.Redacted())
+	size, files := treeSize(dir)
+	if size > limit || files > maxFiles {
+		os.RemoveAll(dir)
+		return 0, tooBig
 	}
 	return size, nil
 }
 
-func treeSize(dir string) (size int64) {
+// gitAddress follows a repository's redirects, checking each one, since
+// git would follow them anywhere. pin is where git must connect
+// (http.curloptResolve), "" through a proxy or for an address without name.
+func gitAddress(ctx context.Context, address *url.URL) (final *url.URL, pin string, err error) {
+	const refs = "/info/refs"
+	asked := *address
+	asked.Path, asked.RawPath, asked.RawQuery = strings.TrimSuffix(address.Path, "/")+refs, "", "service=git-upload-pack"
+	response, err := sourceRequest(ctx, asked.String(), "")
+	if err != nil {
+		return nil, "", err
+	}
+	response.Body.Close()
+	final = address
+	if at := response.Request.URL; at.String() != asked.String() {
+		path, found := strings.CutSuffix(at.Path, refs)
+		if !found {
+			return nil, "", fmt.Errorf("%s is not a git repository", address.Redacted())
+		}
+		final = &url.URL{Scheme: at.Scheme, Host: at.Host, Path: path}
+	}
+	if net.ParseIP(final.Hostname()) != nil || usesProxy(response.Request) {
+		return final, "", nil
+	}
+	found, err := net.DefaultResolver.LookupIPAddr(ctx, final.Hostname())
+	if err != nil {
+		return nil, "", err
+	}
+	var addresses []string
+	for _, one := range found {
+		if err := checkIP(one.IP); err != nil {
+			return nil, "", err
+		}
+		text := one.IP.String()
+		if one.IP.To4() == nil {
+			text = "[" + text + "]"
+		}
+		addresses = append(addresses, text)
+	}
+	port := final.Port()
+	if port == "" {
+		port = "443"
+	}
+	return final, final.Hostname() + ":" + port + ":" + strings.Join(addresses, ","), nil
+}
+
+func treeSize(dir string) (size int64, files int) {
 	filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
+			files++
 			if info, err := entry.Info(); err == nil {
 				size += info.Size()
 			}
 		}
 		return nil
 	})
-	return size
+	return size, files
 }
 
 // fetchPackage unpacks an npm package as its registry serves it, checked
@@ -273,7 +405,7 @@ func treeSize(dir string) (size int64) {
 func fetchPackage(ctx context.Context, source pluginSource, dir string, limit int64) (int64, error) {
 	name, version := source.Package, source.Version
 	if strings.HasPrefix(name, "https://") { // a link to the package itself
-		return unpackPackage(ctx, name, "", "", dir, limit)
+		return unpackPackage(ctx, name, "", dir, limit)
 	}
 	if at := strings.LastIndex(name, "@"); at > 0 {
 		name, version = name[:at], name[at+1:]
@@ -297,11 +429,15 @@ func fetchPackage(ctx context.Context, source pluginSource, dir string, limit in
 	page := registry + "/" + strings.Replace(name, "/", "%2F", 1)
 	version = strings.TrimSpace(version)
 	switch version {
-	case "", "*", "x":
+	case "", "*", "x", "X":
 		version = "latest"
 	}
-	if npmTag.MatchString(version) {
-		if err := registryJSON(ctx, page+"/"+url.PathEscape(strings.TrimPrefix(version, "v")), name, &found); err != nil {
+	// A tag cannot read as a range (npm refuses them): "v2" is 2.x.
+	if npmRelease.MatchString(version) || npmTag.MatchString(version) && !rangePart.MatchString(version) {
+		if npmRelease.MatchString(version) {
+			version = strings.TrimPrefix(version, "v")
+		}
+		if err := registryJSON(ctx, page+"/"+url.PathEscape(version), name, &found); err != nil {
 			return 0, err
 		}
 	} else {
@@ -324,7 +460,14 @@ func fetchPackage(ctx context.Context, source pluginSource, dir string, limit in
 	if found.Dist.Tarball == "" {
 		return 0, fmt.Errorf("npm package %s has no version %s", name, version)
 	}
-	return unpackPackage(ctx, found.Dist.Tarball, found.Dist.Integrity, found.Dist.Shasum, dir, limit)
+	integrity := found.Dist.Integrity
+	if sum, err := hex.DecodeString(found.Dist.Shasum); integrity == "" && err == nil && len(sum) > 0 { // an old package
+		integrity = "sha1-" + base64.StdEncoding.EncodeToString(sum)
+	}
+	if integrity == "" {
+		return 0, fmt.Errorf("npm's registry gives no hash to check %s with", name)
+	}
+	return unpackPackage(ctx, found.Dist.Tarball, integrity, dir, limit)
 }
 
 func registryJSON(ctx context.Context, address, name string, out any) error {
@@ -345,22 +488,15 @@ func registryJSON(ctx context.Context, address, name string, out any) error {
 	return nil
 }
 
-func unpackPackage(ctx context.Context, address, integrity, shasum, dir string, limit int64) (int64, error) {
+// unpackPackage downloads and unpacks a package. integrity is its hash as
+// npm writes it ("sha512-…"), "" for a link to the package itself.
+func unpackPackage(ctx context.Context, address, integrity, dir string, limit int64) (int64, error) {
 	file, sums, err := downloadFile(ctx, address, dir+".download", limit)
 	if err != nil {
 		return 0, err
 	}
 	defer os.Remove(file)
-	want, got := "", ""
-	for _, one := range strings.Fields(integrity) {
-		if hash, found := strings.CutPrefix(one, "sha512-"); found {
-			want, got = strings.SplitN(hash, "?", 2)[0], base64.StdEncoding.EncodeToString(sums.sha512)
-		}
-	}
-	if want == "" && shasum != "" {
-		want, got = strings.ToLower(shasum), hex.EncodeToString(sums.sha1)
-	}
-	if want != got {
+	if integrity != "" && !sums.match(integrity) {
 		return 0, errors.New("the npm package is not the one its registry describes (its hash differs)")
 	}
 	reader, err := os.Open(file)
@@ -404,7 +540,30 @@ func topFolder(dir string) string {
 	return filepath.Join(dir, only)
 }
 
-type fileSums struct{ sha1, sha256, sha512 []byte }
+type fileSums struct{ sha1, sha256, sha384, sha512 []byte }
+
+// match checks the strongest hash of an npm integrity; false when it has
+// none 1loop knows.
+func (sums fileSums) match(integrity string) bool {
+	for _, known := range []struct {
+		name string
+		sum  []byte
+	}{{"sha512-", sums.sha512}, {"sha384-", sums.sha384}, {"sha256-", sums.sha256}, {"sha1-", sums.sha1}} {
+		given := false
+		for _, one := range strings.Fields(integrity) {
+			hash, found := strings.CutPrefix(one, known.name)
+			hash, _, _ = strings.Cut(hash, "?")
+			if found && hash == base64.StdEncoding.EncodeToString(known.sum) {
+				return true
+			}
+			given = given || found
+		}
+		if given {
+			return false
+		}
+	}
+	return false
+}
 
 // downloadFile saves an address of a marketplace in path.
 func downloadFile(ctx context.Context, address, path string, limit int64) (string, fileSums, error) {
@@ -423,8 +582,8 @@ func downloadFile(ctx context.Context, address, path string, limit int64) (strin
 	if err != nil {
 		return "", fileSums{}, err
 	}
-	one, two, five := sha1.New(), sha256.New(), sha512.New()
-	size, err := io.Copy(io.MultiWriter(file, one, two, five), io.LimitReader(response.Body, limit+1))
+	one, two, three, five := sha1.New(), sha256.New(), sha512.New384(), sha512.New()
+	size, err := io.Copy(io.MultiWriter(file, one, two, three, five), io.LimitReader(response.Body, limit+1))
 	if closed := file.Close(); err == nil {
 		err = closed
 	}
@@ -435,7 +594,7 @@ func downloadFile(ctx context.Context, address, path string, limit int64) (strin
 		os.Remove(path)
 		return "", fileSums{}, err
 	}
-	return path, fileSums{one.Sum(nil), two.Sum(nil), five.Sum(nil)}, nil
+	return path, fileSums{one.Sum(nil), two.Sum(nil), three.Sum(nil), five.Sum(nil)}, nil
 }
 
 func sourceRequest(ctx context.Context, address, accept string) (*http.Response, error) {
@@ -472,7 +631,8 @@ func stagedFiles(strip int, limit int64) core.Unpack {
 			}
 			return 0o600
 		},
-		DirMode:  0o700,
-		MaxTotal: limit,
+		DirMode:    0o700,
+		MaxTotal:   limit,
+		MaxEntries: maxFiles,
 	}
 }

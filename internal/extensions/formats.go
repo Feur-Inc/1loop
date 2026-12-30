@@ -83,10 +83,17 @@ func convertPlugin(dir string) error {
 	raw := other["mcpServers"]
 	if file := pathIn(dir, raw); file != "" {
 		raw, _ = os.ReadFile(file)
-	} else if len(raw) == 0 && from == cursorManifest {
-		raw, _ = os.ReadFile(filepath.Join(dir, "mcp.json"))
+	} else if len(raw) == 0 && from != geminiManifest {
+		if raw, _ = os.ReadFile(filepath.Join(dir, "mcp.json")); from != cursorManifest || len(raw) == 0 {
+			raw, _ = os.ReadFile(filepath.Join(dir, ".mcp.json"))
+		}
 	}
 	if servers := convertServers(raw, dir); len(servers) > 0 {
+		for _, server := range servers {
+			if from == geminiManifest && server["url"] != nil && server["type"] == nil {
+				server["type"] = "sse" // its "httpUrl" is the other kind
+			}
+		}
 		manifest["mcpServers"] = servers
 	}
 	return writeManifest(dir, manifest)
@@ -131,7 +138,7 @@ func convertServers(data []byte, dir string) map[string]map[string]any {
 				args[i] = rooted(args[i])
 			}
 		}
-		if address, set := entry["httpUrl"]; set { // Gemini: "url" is its SSE one
+		if address, set := entry["httpUrl"]; set { // Gemini
 			entry["type"], entry["url"] = "http", address
 			delete(entry, "httpUrl")
 		}

@@ -58,7 +58,12 @@ func DocumentsFolder() string {
 func (host Host) Prepare(ctx context.Context, repo string) (*Plan, error) {
 	plan, err := Prepare(ctx, repo)
 	if err == nil && plan.Kind == "agent" {
-		plan.Folders = []string{host.installerFolder(repo)}
+		folder, err := host.installerFolder(repo)
+		if err != nil {
+			Discard(plan.ID)
+			return nil, err
+		}
+		plan.Folders = []string{folder}
 		plan.Commands = []string{"Those the agent finds it needs, with the approval mode of your chats"}
 		plan.Risks = []string{
 			"It comes from github.com/" + repo + ", which 1loop does not review. Install only what you trust.",
@@ -69,14 +74,21 @@ func (host Host) Prepare(ctx context.Context, repo string) (*Plan, error) {
 	return plan, err
 }
 
-func (host Host) installerFolder(repo string) string {
-	return filepath.Join(host.Projects(), InstallerProject, safeName(repo))
+func (host Host) installerFolder(repo string) (string, error) {
+	projects := host.Projects()
+	if !filepath.IsAbs(projects) {
+		return "", errors.New("1loop cannot install this by itself, and found no Documents folder for an agent to work in")
+	}
+	return filepath.Join(projects, InstallerProject, safeName(repo)), nil
 }
 
 // Install installs a plan, or starts the agent that will.
 func (host Host) Install(ctx context.Context, id string, keep []string) (Started, error) {
 	plansMu.Lock()
 	plan := plans[id]
+	if plan != nil && plan.Kind == "agent" {
+		delete(plans, id) // one agent, however many times Install is pressed
+	}
 	plansMu.Unlock()
 	if plan == nil || plan.Kind != "agent" {
 		_, err := Install(ctx, id, keep)
@@ -85,15 +97,27 @@ func (host Host) Install(ctx context.Context, id string, keep []string) (Started
 		}
 		return Started{}, err
 	}
-	folder := host.installerFolder(plan.Repo)
+	started, err := host.startAgent(plan)
+	if err != nil { // the plan stays: a model can be chosen, then Install pressed again
+		plansMu.Lock()
+		plans[id] = plan
+		plansMu.Unlock()
+	}
+	return started, err
+}
+
+func (host Host) startAgent(plan *Plan) (Started, error) {
+	folder, err := host.installerFolder(plan.Repo)
+	if err != nil {
+		return Started{}, err
+	}
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return Started{}, fmt.Errorf("The installer's project cannot be made: %w", err)
 	}
 	project, chat, err := host.StartChat(filepath.Dir(folder), "Install "+plan.Repo, installerBrief(plan, folder))
 	if err != nil {
-		return Started{}, err // the plan stays: a model can be chosen, then Install pressed again
+		return Started{}, err
 	}
-	take(id)
 	return Started{Project: project, Chat: chat}, nil
 }
 
@@ -140,18 +164,25 @@ func (plan *Plan) Summary() string {
 			fmt.Fprintf(&text, "\n%s:\n- %s\n", title, strings.Join(lines, "\n- "))
 		}
 	}
-	fmt.Fprintf(&text, "From github.com/%s\n", plan.Repo)
-	var skills []string
+	fmt.Fprintf(&text, "Made by the agent, from github.com/%s, in:\n%s\n", plan.Repo, plan.folder)
+	var skills, scripts []string
 	for _, skill := range plan.Skills {
 		skills = append(skills, skill.Name+": "+skill.Description)
+		scripts = append(scripts, skill.Scripts...)
 	}
 	for _, plugin := range plan.Plugins {
 		section("Plugin", []string{strings.TrimSpace(plugin.Name+" "+plugin.Version) + ": " + plugin.Description})
 		skills = append(skills, plugin.Skills...)
+		scripts = append(scripts, plugin.Scripts...)
+	}
+	if len(scripts) > 20 {
+		scripts = append(scripts[:20:20], fmt.Sprintf("and %d more", len(scripts)-20))
 	}
 	section("Skills", skills)
 	section("Commands it may run on this computer", plan.Commands)
+	section("Scripts it brings", scripts)
 	section("Folders it writes", plan.Folders)
+	section("Risks", plan.Risks)
 	section("Notes", plan.Notes)
 	return strings.TrimSpace(text.String())
 }

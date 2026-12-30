@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -41,6 +42,7 @@ type Plan struct {
 	Notes    []string      `json:"notes"`
 	Size     int64         `json:"size"`
 	staged   string        // the extracted repository
+	folder   string        // the installer agent's, for PrepareFolder
 	sources  []stagedSkill // where each planned item comes from
 	created  time.Time
 }
@@ -94,21 +96,24 @@ func Prepare(ctx context.Context, repo string) (*Plan, error) {
 	if !validRepo(repo) {
 		return nil, fmt.Errorf("Not a GitHub repository: %s", repo)
 	}
-	return prepare(ctx, repo, func(dir string) (int64, error) { return downloadRepo(ctx, repo, dir) })
+	return prepare(ctx, repo, "", func(dir string) (int64, error) { return downloadRepo(ctx, repo, dir) })
 }
 
 // PrepareFolder plans the installation of a folder of this computer, as
 // the installer agent leaves it. repo is the repository it was made from.
 // The folder is copied first: what is approved is what gets installed.
+// Nothing is downloaded, since the user has not agreed to anything yet: a
+// marketplace in the folder is not read.
 func PrepareFolder(ctx context.Context, folder, repo string) (*Plan, error) {
 	if !validRepo(repo) {
 		return nil, fmt.Errorf("Not a GitHub repository: %s", repo)
 	}
-	plan, err := prepare(ctx, repo, func(dir string) (int64, error) {
-		if size := treeSize(folder); size > maxDownload {
-			return 0, fmt.Errorf("%s is too big (%d MB)", folder, size>>20)
+	plan, err := prepare(ctx, repo, folder, func(dir string) (int64, error) {
+		size, files := treeSize(folder)
+		if size > maxDownload || files > maxFiles {
+			return 0, fmt.Errorf("%s is too big (%d MB, %d files)", folder, size>>20, files)
 		}
-		return treeSize(folder), copyTree(folder, dir)
+		return size, copyTree(folder, dir)
 	})
 	if err == nil && plan.Kind == "agent" {
 		Discard(plan.ID)
@@ -117,9 +122,9 @@ func PrepareFolder(ctx context.Context, folder, repo string) (*Plan, error) {
 	return plan, err
 }
 
-func prepare(ctx context.Context, repo string, fill func(dir string) (int64, error)) (*Plan, error) {
+func prepare(ctx context.Context, repo, folder string, fill func(dir string) (int64, error)) (*Plan, error) {
 	cleanStaging()
-	plan := &Plan{ID: core.Identifier()[:16], Repo: repo, created: time.Now(), Skills: []PlanSkill{}, Plugins: []PlanPlugin{}, Notes: []string{}}
+	plan := &Plan{ID: core.Identifier()[:16], Repo: repo, folder: folder, created: time.Now(), Skills: []PlanSkill{}, Plugins: []PlanPlugin{}, Notes: []string{}}
 	plan.staged = filepath.Join(Dir(), "staging", plan.ID)
 	size, err := fill(plan.staged)
 	if err != nil {
@@ -151,7 +156,11 @@ func prepare(ctx context.Context, repo string, fill func(dir string) (int64, err
 // source code, which does not run as it is.
 func (plan *Plan) read(ctx context.Context, registry Registry) {
 	root := plan.staged
-	for _, name := range marketplaceFiles {
+	markets := marketplaceFiles
+	if plan.folder != "" {
+		markets = nil
+	}
+	for _, name := range markets {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			continue
@@ -177,7 +186,7 @@ func (plan *Plan) read(ctx context.Context, registry Registry) {
 		folder := filepath.Join(Dir(), "skills", safeName(skill.Name))
 		replaces := false
 		for _, installed := range registry.Skills {
-			replaces = replaces || installed.Name == skill.Name
+			replaces = replaces || installed.Name == skill.Name || sameFolder(installed.Dir, folder)
 		}
 		plan.Skills = append(plan.Skills, PlanSkill{Name: skill.Name, Description: skill.Description, Folder: folder, Scripts: scripts(skill.Dir), Replaces: replaces})
 		plan.sources = append(plan.sources, stagedSkill{kind: "skill", id: skill.Name, dir: skill.Dir})
@@ -187,8 +196,9 @@ func (plan *Plan) read(ctx context.Context, registry Registry) {
 	}
 }
 
-// distinctSkills keeps one skill per name: repositories copy theirs for
-// each agent (.claude/skills, .cursor/skills…). The one in no hidden
+// distinctSkills keeps one skill per name, or rather per folder it would be
+// installed in: repositories copy theirs for each agent (.claude/skills,
+// .cursor/skills…). The one in no hidden
 // folder is kept, else the least deep.
 func distinctSkills(root string, skills []Skill) []Skill {
 	rank := func(skill Skill) int {
@@ -199,8 +209,9 @@ func distinctSkills(root string, skills []Skill) []Skill {
 	kept := []Skill{}
 	at := map[string]int{}
 	for _, skill := range skills {
-		if i, known := at[skill.Name]; !known {
-			at[skill.Name] = len(kept)
+		folder := strings.ToLower(safeName(skill.Name))
+		if i, known := at[folder]; !known {
+			at[folder] = len(kept)
 			kept = append(kept, skill)
 		} else if rank(skill) < rank(kept[i]) {
 			kept[i] = skill
@@ -268,7 +279,7 @@ func (plan *Plan) addPlugin(id, dir string, registry Registry) bool {
 		planned.Hooks[i] = strings.ReplaceAll(hook, dir, final)
 	}
 	for _, installed := range registry.Plugins {
-		planned.Replaces = planned.Replaces || installed.ID == id
+		planned.Replaces = planned.Replaces || installed.ID == id || sameFolder(installed.Dir, final)
 	}
 	plan.Plugins = append(plan.Plugins, planned)
 	plan.sources = append(plan.sources, stagedSkill{kind: "plugin", id: id, dir: dir, packages: needsPackages(dir, contents)})
@@ -304,7 +315,15 @@ func (plan *Plan) addMarketplace(ctx context.Context, root, name string, data []
 		}
 		problems[reason] = append(problems[reason], entry.Name)
 	}
+	folders := map[string]bool{}
 	for _, entry := range market.Plugins {
+		id := plan.Repo + ":" + entry.Name
+		folder := strings.ToLower(safeName(id))
+		if folders[folder] {
+			problem(entry, "another plugin of this marketplace has its name")
+			continue
+		}
+		folders[folder] = true
 		dir, alone := "", false
 		if path, inside := entry.path(market.Metadata.PluginRoot); inside {
 			dir = filepath.Join(root, filepath.FromSlash(path))
@@ -333,7 +352,6 @@ func (plan *Plan) addMarketplace(ctx context.Context, root, name string, data []
 				continue
 			}
 		}
-		id := plan.Repo + ":" + entry.Name
 		// Each plugin gets a folder of its own: several may share the
 		// repository's root and pick their skills in it.
 		assembled := filepath.Join(plan.staged+"-plugins", safeName(id))
@@ -408,7 +426,7 @@ type marketEntry struct {
 // parts; those it lists for a plugin of its own add to that plugin's. alone
 // lets source be moved rather than copied.
 func assemble(entry marketEntry, source, target string, shared, alone bool) error {
-	lists := len(entry.Skills)+len(entry.Commands)+len(entry.Agents) > 0 && (shared || !IsPlugin(source))
+	lists := len(pathList(entry.Skills))+len(pathList(entry.Commands))+len(pathList(entry.Agents)) > 0 && (shared || !IsPlugin(source))
 	if !lists {
 		if err := placeTree(source, target, alone); err != nil {
 			return err
@@ -418,14 +436,7 @@ func assemble(entry marketEntry, source, target string, shared, alone bool) erro
 		}
 	}
 	copyListed := func(raw json.RawMessage, into string) error {
-		var paths []string
-		var one string
-		if json.Unmarshal(raw, &one) == nil && one != "" {
-			paths = []string{one}
-		} else {
-			json.Unmarshal(raw, &paths)
-		}
-		for _, path := range paths {
+		for _, path := range pathList(raw) {
 			from, err := core.WorkspacePath(source, filepath.Join(source, filepath.FromSlash(strings.TrimPrefix(path, "./"))))
 			if err != nil {
 				continue
@@ -475,12 +486,22 @@ func assemble(entry marketEntry, source, target string, shared, alone bool) erro
 		}
 		if json.Unmarshal(raw, &path) == nil && lists {
 			// A file of the source: copied beside the manifest.
-			from := filepath.Join(source, filepath.FromSlash(strings.TrimPrefix(path, "./")))
-			if data, err := os.ReadFile(from); err == nil {
-				name := filepath.Base(from)
-				os.WriteFile(filepath.Join(target, name), data, 0o600)
-				manifest[key] = "./" + name
+			from, err := core.WorkspacePath(source, filepath.Join(source, filepath.FromSlash(strings.TrimPrefix(path, "./"))))
+			if err != nil || !fileExists(from) {
+				continue
 			}
+			data, err := os.ReadFile(from)
+			if err != nil {
+				continue
+			}
+			name := key + "-" + filepath.Base(from)
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(target, name), data, 0o600); err != nil {
+				return err
+			}
+			manifest[key] = "./" + name
 			continue
 		}
 		manifest[key] = raw
@@ -488,7 +509,7 @@ func assemble(entry marketEntry, source, target string, shared, alone bool) erro
 			manifest[key] = append(parts(own), parts(raw)...)
 		}
 	}
-	if !lists && len(entry.Skills) > 0 {
+	if !lists && len(pathList(entry.Skills)) > 0 {
 		manifest["skills"] = append(pathList(declared["skills"]), pathList(entry.Skills)...)
 	}
 	if err := writeManifest(target, manifest); err != nil {
@@ -619,6 +640,17 @@ func Install(ctx context.Context, planID string, keep []string) (Registry, error
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil { // cancelled: what is installed stays as it is
+		return Registry{}, err
+	}
+	// A version that runs is stopped first: Windows keeps its files.
+	for _, server := range Enabled().MCP {
+		if slices.ContainsFunc(plan.Plugins, func(plugin PlanPlugin) bool {
+			return plugin.ID == server.Plugin && (len(wanted) == 0 || wanted[plugin.ID])
+		}) {
+			Servers.Forget(server.Name)
+		}
+	}
 	var registry Registry
 	err := Update(func(current *Registry) error {
 		now := time.Now()
@@ -634,7 +666,7 @@ func Install(ctx context.Context, planID string, keep []string) (Registry, error
 				}
 				read, _ := ReadSkill(skill.Folder)
 				entry := Skill{Name: skill.Name, Description: read.Description, Dir: skill.Folder, Source: plan.Repo, Enabled: true, Installed: now}
-				current.Skills = replaceSkill(current.Skills, entry)
+				current.Skills = replaceEntry(current.Skills, entry, func(known Skill) bool { return known.Name == entry.Name || sameFolder(known.Dir, entry.Dir) })
 			case "plugin":
 				planned := plan.Plugins[pluginIndex(plan, source.id)]
 				if err := removeInside(planned.Folder); err != nil {
@@ -645,7 +677,7 @@ func Install(ctx context.Context, planID string, keep []string) (Registry, error
 				}
 				entry := Plugin{ID: planned.ID, Name: planned.Name, Description: planned.Description, Version: planned.Version,
 					Repo: plan.Repo, Dir: planned.Folder, Enabled: true, Installed: now}
-				current.Plugins = replacePlugin(current.Plugins, entry)
+				current.Plugins = replaceEntry(current.Plugins, entry, func(known Plugin) bool { return known.ID == entry.ID || sameFolder(known.Dir, entry.Dir) })
 			}
 		}
 		registry = *current
@@ -739,7 +771,11 @@ func copyTree(from, to string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, info.Mode().Perm())
+		mode := os.FileMode(0o600) // not read-only, which Windows could not delete
+		if info.Mode().Perm()&0o111 != 0 {
+			mode = 0o700
+		}
+		return os.WriteFile(target, data, mode)
 	})
 }
 
@@ -762,24 +798,21 @@ func pluginIndex(plan *Plan, id string) int {
 	return 0
 }
 
-func replaceSkill(skills []Skill, skill Skill) []Skill {
-	for i := range skills {
-		if skills[i].Name == skill.Name {
-			skills[i] = skill
-			return skills
-		}
+// replaceEntry puts entry in place of the ones it replaces, else last.
+func replaceEntry[T any](list []T, entry T, replaced func(T) bool) []T {
+	at := slices.IndexFunc(list, replaced)
+	if at < 0 {
+		return append(list, entry)
 	}
-	return append(skills, skill)
+	list[at] = entry
+	return append(list[:at+1], slices.DeleteFunc(list[at+1:], replaced)...)
 }
 
-func replacePlugin(plugins []Plugin, plugin Plugin) []Plugin {
-	for i := range plugins {
-		if plugins[i].ID == plugin.ID {
-			plugins[i] = plugin
-			return plugins
-		}
-	}
-	return append(plugins, plugin)
+// sameFolder compares folders of the extensions folder: two names may give
+// the same one (safeName), and Windows and macOS ignore the case.
+func sameFolder(one, other string) bool {
+	one, other = filepath.Clean(one), filepath.Clean(other)
+	return one == other || (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.EqualFold(one, other)
 }
 
 // downloadRepo extracts a repository's default branch into dir.
@@ -798,7 +831,7 @@ func downloadRef(ctx context.Context, repo, ref, dir string, limit int64) (int64
 		return 0, err
 	}
 	request.Header.Set("User-Agent", "1loop")
-	response, err := sourceHTTP.Do(request)
+	response, err := repoHTTP.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("GitHub cannot be reached: %w", err)
 	}
@@ -847,7 +880,8 @@ func scripts(dir string) []string {
 	return found
 }
 
-// cleanStaging removes downloads older than half an hour.
+// cleanStaging removes downloads older than half an hour, and those a
+// 1loop that quit left behind.
 func cleanStaging() {
 	plansMu.Lock()
 	defer plansMu.Unlock()
@@ -855,6 +889,14 @@ func cleanStaging() {
 		if time.Since(plan.created) > 30*time.Minute {
 			plan.clean()
 			delete(plans, id)
+		}
+	}
+	staging := filepath.Join(Dir(), "staging")
+	entries, _ := os.ReadDir(staging)
+	for _, entry := range entries {
+		id, _, _ := strings.Cut(entry.Name(), "-")
+		if info, err := entry.Info(); err == nil && plans[id] == nil && time.Since(info.ModTime()) > time.Hour {
+			os.RemoveAll(filepath.Join(staging, entry.Name()))
 		}
 	}
 }

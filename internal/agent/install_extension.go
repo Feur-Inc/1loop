@@ -62,7 +62,6 @@ func (backend *App) installExtension(ctx context.Context, folder, repo string, b
 	var servers []extensions.MCPServer
 	for _, server := range extensions.Enabled().MCP {
 		if ids[server.Plugin] {
-			extensions.Servers.Forget(server.Name) // one of the version before
 			servers = append(servers, server)
 		}
 	}

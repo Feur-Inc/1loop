@@ -288,15 +288,18 @@ func (page *extensionsPage) details(listing extensions.Listing) {
 func (ui *desktopUI) installFromStore(repo string) {
 	source := ui.extPage.source // the page the store is on
 	progress := note("Downloading " + repo + " to see what it holds…")
+	ctx, cancel := context.WithTimeout(ui.ctx, 5*time.Minute)
 	var waiting *sheet
-	waiting = ui.modal("Install "+repo, progress, 520, nil, newRow("Cancel", nil, styleOutline, func() { waiting.dismiss() }))
+	waiting = ui.modal("Install "+repo, progress, 520, cancel, newRow("Cancel", nil, styleOutline, func() { waiting.dismiss() }))
 	go func() {
-		ctx, cancel := context.WithTimeout(ui.ctx, 5*time.Minute)
 		defer cancel()
 		plan, err := source.prepare(ctx, repo)
 		fyne.Do(func() {
-			if !waiting.open {
-				return // cancelled
+			if !waiting.open { // cancelled
+				if plan != nil {
+					go extensions.Discard(plan.ID)
+				}
+				return
 			}
 			waiting.dismiss()
 			if err != nil {
@@ -388,6 +391,7 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 	if byAgent {
 		title, action = "Install "+plan.Repo+" with an agent?", "Start the agent"
 	}
+	installing := false
 	install := newRow(action, iconPlus, stylePrimary, nil)
 	install.onTap = func() {
 		var chosen []string
@@ -403,6 +407,7 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 			}
 		}
 		install.Disable()
+		installing = true
 		go func() {
 			ctx, cancel := context.WithTimeout(ui.ctx, 5*time.Minute)
 			defer cancel()
@@ -433,7 +438,11 @@ func (ui *desktopUI) confirmInstall(source extensionSource, plan *extensions.Pla
 			})
 		}()
 	}
-	dialog = ui.modal(title, scroll, 720, nil, cancel, install)
+	dialog = ui.modal(title, scroll, 720, func() {
+		if !installing { // its downloads; a server's go by themselves
+			go extensions.Discard(plan.ID)
+		}
+	}, cancel, install)
 }
 
 // ---------------------------------------------------------------------------

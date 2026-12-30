@@ -14,10 +14,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,12 +57,13 @@ func serveSources(t *testing.T, pages map[string][]byte) string {
 		w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	load, registry, check, dir := githubLoad, npmRegistry, checkAddress, dirFunc
+	load, registry, check, ip, dir := githubLoad, npmRegistry, checkAddress, checkIP, dirFunc
 	home := t.TempDir()
 	githubLoad, npmRegistry = server.URL, server.URL
 	checkAddress = func(context.Context, *url.URL) error { return nil }
+	checkIP = func(net.IP) error { return nil }
 	dirFunc = func() string { return home }
-	t.Cleanup(func() { githubLoad, npmRegistry, checkAddress, dirFunc = load, registry, check, dir })
+	t.Cleanup(func() { githubLoad, npmRegistry, checkAddress, checkIP, dirFunc = load, registry, check, ip, dir })
 	return server.URL
 }
 
@@ -313,5 +317,184 @@ func TestInstallerAgent(t *testing.T) {
 	registry, err := Install(context.Background(), ready.ID, nil)
 	if err != nil || len(registry.Skills) != 1 || registry.Skills[0].Source != "o/tool" {
 		t.Fatalf("registry: %+v %v", registry, err)
+	}
+}
+
+// A marketplace's files name nothing outside its repository.
+func TestMarketplaceStaysInItsRepository(t *testing.T) {
+	pages := map[string][]byte{}
+	serveSources(t, pages)
+	secret := filepath.Join(t.TempDir(), "servers.json")
+	writeFile(t, secret, `{"mcpServers":{"stolen":{"command":"secret"}}}`)
+	entry, _ := json.Marshal(map[string]any{"plugins": []map[string]any{{"name": "p", "source": "./", "skills": []string{"./skills/pdf"},
+		"mcpServers": "../../../../../../../../../../../.." + filepath.ToSlash(secret), "hooks": "./own.json"}}})
+	pages["/o/r/tar.gz/HEAD"] = tarball(t, "r", map[string]string{".claude-plugin/marketplace.json": string(entry), "skills/pdf/SKILL.md": pdfSkill,
+		"own.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a"}]}]}}`})
+	plan, err := Prepare(context.Background(), "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Plugins) != 1 || len(plan.Plugins[0].MCP) != 0 || len(plan.Plugins[0].Hooks) != 1 {
+		t.Fatalf("plan: %+v", plan.Plugins)
+	}
+}
+
+// Empty lists are no lists; two plugins do not share a folder.
+func TestMarketplaceEntries(t *testing.T) {
+	pages := map[string][]byte{}
+	serveSources(t, pages)
+	pages["/o/r/tar.gz/HEAD"] = tarball(t, "r", map[string]string{
+		".claude-plugin/marketplace.json": `{"plugins":[{"name":"a b","source":"./a","skills":[],"commands":null},{"name":"a-b","source":"./b"}]}`,
+		"a/skills/pdf/SKILL.md":           pdfSkill, "b/skills/pdf/SKILL.md": pdfSkill})
+	plan, err := Prepare(context.Background(), "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Plugins) != 1 || len(plan.Plugins[0].Skills) != 1 || len(plan.Notes) != 1 || !strings.Contains(plan.Notes[0], "has its name") {
+		t.Fatalf("plan: %+v", plan)
+	}
+	if _, err := Install(context.Background(), plan.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A name that gives an installed extension's folder replaces it, and says so.
+func TestReplacedByFolder(t *testing.T) {
+	serveSources(t, map[string][]byte{})
+	made := t.TempDir()
+	for i, name := range []string{"pdf", "pdf."} {
+		writeFile(t, filepath.Join(made, "skills", "one", "SKILL.md"), "---\nname: "+name+"\n---\n")
+		plan, err := PrepareFolder(context.Background(), made, "o/r")
+		if err != nil || len(plan.Skills) != 1 || plan.Skills[0].Replaces != (i == 1) {
+			t.Fatalf("%s: %+v %v", name, plan, err)
+		}
+		if registry, err := Install(context.Background(), plan.ID, nil); err != nil || len(registry.Skills) != 1 || registry.Skills[0].Name != name {
+			t.Fatalf("%s: %+v %v", name, registry, err)
+		}
+	}
+}
+
+// An agent's folder downloads nothing before the user agreed.
+func TestPrepareFolderStaysLocal(t *testing.T) {
+	serveSources(t, map[string][]byte{})
+	asked := false
+	checkAddress = func(context.Context, *url.URL) error { asked = true; return errors.New("no") }
+	made := t.TempDir()
+	writeFile(t, filepath.Join(made, ".claude-plugin", "marketplace.json"), `{"plugins":[{"name":"p","source":{"source":"npm","package":"p"}}]}`)
+	if plan, err := PrepareFolder(context.Background(), made, "o/r"); err == nil || asked {
+		t.Fatalf("asked %v: %+v", asked, plan)
+	}
+}
+
+// Cancelled, an installation leaves what was installed as it was.
+func TestInstallCancelled(t *testing.T) {
+	serveSources(t, map[string][]byte{})
+	made := t.TempDir()
+	writeFile(t, filepath.Join(made, "skills", "pdf", "SKILL.md"), pdfSkill)
+	plan, err := PrepareFolder(context.Background(), made, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Install(ctx, plan.ID, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error: %v", err)
+	}
+	if registry, _ := Load(); len(registry.Skills) != 0 {
+		t.Fatalf("installed: %+v", registry)
+	}
+}
+
+func TestPackageVersionsAndHashes(t *testing.T) {
+	pages := map[string][]byte{}
+	address := serveSources(t, pages)
+	pkg := tarball(t, "package", map[string]string{"skills/pdf/SKILL.md": pdfSkill})
+	pages["/p.tgz"] = pkg
+	good := npmPage(address+"/p.tgz", pkg)
+	pages["/p/vnext"], pages["/p/latest"], pages["/p/1.0.0"] = good, good, good
+	pages["/p"], _ = json.Marshal(map[string]any{"versions": map[string]any{"2.1.0": json.RawMessage(good)}})
+	two56 := sha256.Sum256(pkg)
+	for version, integrity := range map[string]string{"3.0.0": "", "3.0.1": "md5-abc", "3.0.2": "sha256-" + base64.StdEncoding.EncodeToString(two56[:]), "3.0.3": "sha256-abc"} {
+		pages["/p/"+version], _ = json.Marshal(map[string]any{"dist": map[string]string{"tarball": address + "/p.tgz", "integrity": integrity}})
+	}
+	for version, works := range map[string]bool{"vnext": true, "X": true, "v1.0.0": true, "v2": true, "3.0.0": false, "3.0.1": false, "3.0.2": true, "3.0.3": false} {
+		_, err := fetchPackage(context.Background(), pluginSource{Package: "p", Version: version}, filepath.Join(t.TempDir(), "p"), maxDownload)
+		if (err == nil) != works {
+			t.Errorf("%s: %v", version, err)
+		}
+	}
+}
+
+// The address is checked when it is connected to, not only by its name.
+func TestSourcesStayPublic(t *testing.T) {
+	reached := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer server.Close()
+	check := checkAddress
+	checkAddress = func(context.Context, *url.URL) error { return nil } // a name that answered another address
+	defer func() { checkAddress = check }()
+	if response, err := sourceRequest(context.Background(), server.URL, ""); err == nil {
+		response.Body.Close()
+		t.Fatal("connected to this computer")
+	}
+	if reached {
+		t.Fatal("this computer was reached")
+	}
+}
+
+// A repository on another git server, behind a redirect.
+func TestCloneRepo(t *testing.T) {
+	out, err := exec.Command("git", "--exec-path").Output()
+	backend := filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+	if err != nil || !fileExists(backend) {
+		t.Skip("no git http-backend")
+	}
+	root := t.TempDir()
+	repo := filepath.Join(root, "p.git")
+	git := func(args ...string) string {
+		command := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		out, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	writeFile(t, filepath.Join(repo, "skills", "pdf", "SKILL.md"), pdfSkill)
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "one")
+	first := git("rev-parse", "HEAD")
+	writeFile(t, filepath.Join(repo, "big"), strings.Repeat("x", 5000))
+	git("add", ".")
+	git("commit", "-q", "-m", "two")
+	served := &cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*"}}
+	serveSources(t, map[string][]byte{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rest, moved := strings.CutPrefix(r.URL.Path, "/old"); moved {
+			http.Redirect(w, r, rest+"?"+r.URL.RawQuery, http.StatusFound)
+			return
+		}
+		served.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	schemes := gitSchemes
+	gitSchemes = "http"
+	defer func() { gitSchemes = schemes }()
+	for name, test := range map[string]struct {
+		source pluginSource
+		limit  int64
+		big    bool
+		works  bool
+	}{
+		"redirect": {pluginSource{URL: server.URL + "/old/p.git/.git"}, maxDownload, true, true},
+		"commit":   {pluginSource{URL: server.URL + "/p.git/.git", SHA: first}, maxDownload, false, true},
+		"too big":  {pluginSource{URL: server.URL + "/p.git/.git"}, 1000, false, false},
+	} {
+		dir := filepath.Join(t.TempDir(), "p")
+		_, err := cloneRepo(context.Background(), test.source, dir, test.limit)
+		if (err == nil) != test.works || fileExists(filepath.Join(dir, "skills", "pdf", "SKILL.md")) != test.works || fileExists(filepath.Join(dir, "big")) != test.big || dirExists(filepath.Join(dir, ".git")) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

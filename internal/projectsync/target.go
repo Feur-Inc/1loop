@@ -29,7 +29,7 @@ import (
 )
 
 func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, error) {
-	result := Opened{Project: opening.Project, Scope: opening.Scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows", Names: runtime.GOOS,
+	result := Opened{Project: opening.Project, Scope: opening.Scope, Chats: map[string]ChatState{}, Modes: local.modes(), Names: runtime.GOOS,
 		Inventory: Inventory{Files: map[string]FileState{}}, Accounts: local.Host.Accounts()}
 	if err := local.Host.Ready(); err != nil {
 		result.NotReady = err.Error()
@@ -190,7 +190,7 @@ func storeBlob(full, hash string, from io.Reader) (bool, error) {
 	if err != nil || hex.EncodeToString(sum.Sum(nil)) != hash {
 		return false, err
 	}
-	return true, os.Rename(file.Name(), full)
+	return true, rename(file.Name(), full)
 }
 
 // pieces are the hashes an item is received by.
@@ -350,10 +350,10 @@ func (local *Local) prepare(ctx context.Context, kept *record, order Order) (err
 			}
 		default:
 			if pieces := item.pieces(); len(pieces) == 1 && uses[pieces[0]] == 1 {
-				if err := os.Rename(filepath.Join(kept.blobs(), pieces[0]), ready); err != nil {
+				if err := rename(filepath.Join(kept.blobs(), pieces[0]), ready); err != nil {
 					return err
 				}
-			} else if ok, err := storeBlob(ready, item.Hash, kept.reader(item.FileState)); err != nil || !ok {
+			} else if ok, err := kept.store(ready, item.FileState); err != nil || !ok {
 				return errors.Join(fmt.Errorf("%w (%s)", ErrMissing, item.Name), err)
 			} else {
 				for _, piece := range pieces {
@@ -425,7 +425,7 @@ func (kept *record) reclaim(order Order) {
 			if hash, err := fileHash(ready); err != nil || hash != pieces[0] {
 				return err
 			}
-			return os.Rename(ready, filepath.Join(kept.blobs(), pieces[0]))
+			return rename(ready, filepath.Join(kept.blobs(), pieces[0]))
 		}
 		file, err := os.Open(ready)
 		if err != nil {
@@ -451,10 +451,17 @@ func validName(name string) bool {
 	return name != "" && path.Clean(name) == name && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
 }
 
-// reader reads an item from its pieces.
-func (kept *record) reader(state FileState) io.Reader {
-	reader := &pieceReader{folder: kept.blobs(), pieces: state.pieces()}
-	return reader
+// reader reads an item from its pieces. Close it, even when it was read: a
+// file left open cannot be removed on Windows, nor its folder.
+func (kept *record) reader(state FileState) io.ReadCloser {
+	return &pieceReader{folder: kept.blobs(), pieces: state.pieces()}
+}
+
+// store writes an item whole from its pieces.
+func (kept *record) store(full string, state FileState) (bool, error) {
+	reader := kept.reader(state)
+	defer reader.Close()
+	return storeBlob(full, state.Hash, reader)
 }
 
 type pieceReader struct {
@@ -486,6 +493,13 @@ func (reader *pieceReader) Read(p []byte) (int, error) {
 		}
 		return n, err
 	}
+}
+
+func (reader *pieceReader) Close() error {
+	if reader.file == nil {
+		return nil
+	}
+	return reader.file.Close()
 }
 
 // stateAt is the hash of what is at a path: "" for nothing, or for a folder
@@ -522,14 +536,21 @@ func moveTo(from, to string) error {
 	return moveFile(from, to)
 }
 
+// rename is os.Rename, asked again while an antivirus or an indexer holds the
+// file on Windows: they let go soon.
+func rename(from, to string) error {
+	err := os.Rename(from, to)
+	for wait := 50 * time.Millisecond; err != nil && runtime.GOOS == "windows" && wait < 2*time.Second; wait *= 2 {
+		time.Sleep(wait)
+		err = os.Rename(from, to)
+	}
+	return err
+}
+
 // moveFile renames a file; to another disk (a worktree may be on one), it
 // copies it.
 func moveFile(from, to string) error {
-	err := os.Rename(from, to)
-	for wait := 50 * time.Millisecond; err != nil && runtime.GOOS == "windows" && wait < 2*time.Second; wait *= 2 {
-		time.Sleep(wait) // an antivirus, an indexer: they let go soon
-		err = os.Rename(from, to)
-	}
+	err := rename(from, to)
 	if err == nil {
 		return nil
 	}
@@ -903,7 +924,10 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 	var arrivals []Arrival
 	for _, seat := range seats {
 		var chat Chat
-		if err := json.NewDecoder(kept.reader(seat.Item.FileState)).Decode(&chat); err != nil {
+		reader := kept.reader(seat.Item.FileState)
+		err := json.NewDecoder(reader).Decode(&chat)
+		reader.Close()
+		if err != nil {
 			return nil, fmt.Errorf("“%s”: %w", seat.Title, err)
 		}
 		if chat.ID != seat.ID {
@@ -937,7 +961,7 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 				if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
 					return nil, err
 				}
-				if ok, err := storeBlob(full, file.Hash, kept.reader(file.FileState)); err != nil || !ok {
+				if ok, err := kept.store(full, file.FileState); err != nil || !ok {
 					return nil, errors.Join(fmt.Errorf("%w (%s)", ErrMissing, file.Name), err)
 				}
 			}

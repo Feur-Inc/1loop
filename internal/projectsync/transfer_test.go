@@ -22,17 +22,19 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"1loop/internal/agent"
+	"1loop/internal/testhome"
 )
 
 func TestMain(m *testing.M) {
 	firstWait = 5 * time.Millisecond
-	os.Exit(m.Run())
+	os.Exit(testhome.Run(m))
 }
 
 // memoryHost is a program that holds projects and chats, saved in a file
@@ -399,13 +401,17 @@ func TestTransferAProjectForGood(t *testing.T) {
 		t.Fatalf("link: %q", link)
 	}
 	info, _ := os.Stat(filepath.Join(there, "index.html"))
-	if info.Mode().Perm() != 0755 || !info.ModTime().Equal(at) {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0755 || !info.ModTime().Equal(at) {
 		t.Fatalf("mode or date: %v %v", info.Mode(), info.ModTime())
 	}
 	if info, err := os.Stat(filepath.Join(there, "empty", "deep")); err != nil || !info.IsDir() {
 		t.Fatal("the empty folder is missing")
 	}
-	if status := git(t, there, "status", "--porcelain"); status != "M index.html\n?? copy.bin\n?? link" {
+	changed := "M index.html\n?? copy.bin\n?? link" // its mode, since the commit
+	if runtime.GOOS == "windows" {
+		changed = "?? copy.bin\n?? link"
+	}
+	if status := git(t, there, "status", "--porcelain"); status != changed {
 		t.Fatalf("git sees changes: %q", status)
 	}
 	if status := git(t, filepath.Join(there, ".worktrees", "feature"), "status", "--porcelain", "--branch"); status != "## feature\n?? feature.txt" {
@@ -710,6 +716,36 @@ func (s *stopper) Commit(ctx context.Context, id string, order Order) (Placed, e
 	return Placed{}, errNetwork
 }
 
+// A script that went through Windows, where files have no modes, still runs.
+func TestTransferModesThroughWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs modes on one side")
+	}
+	a, b := newDevice(t, "Linux"), newDevice(t, "Windows")
+	b.modeless = true
+	root := a.project(t, "p", map[string]string{"run.sh": "#!/bin/sh", "notes": "1"})
+	os.Chmod(filepath.Join(root, "run.sh"), 0755)
+	mode := func(name string) fs.FileMode {
+		info, err := os.Stat(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	there := filepath.Join(b.host.base, "p")
+	for _, keep := range []bool{false, true, true} {
+		run(t, send(a, b, root, nil, keep))
+		for _, name := range []string{"run.sh", "notes"} { // a system without modes says anything
+			os.Chmod(filepath.Join(there, name), 0666)
+		}
+		fill(t, there, map[string]string{"run.sh": "#!/bin/sh\n# changed " + strconv.FormatBool(exists(root)), "new": "n"})
+		run(t, send(b, a, there, nil, true))
+		if mode("run.sh") != 0755 || mode("notes") != 0644 || mode("new") != 0644 {
+			t.Fatalf("modes: %v %v %v", mode("run.sh"), mode("notes"), mode("new"))
+		}
+	}
+}
+
 func TestTransferUndoesWhatAFileRefuses(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Getuid() == 0 {
 		t.Skip("needs folder permissions")
@@ -1000,8 +1036,8 @@ func TestTransferStoppedBetweenTwoWrites(t *testing.T) {
 // A file refuses to be replaced after a restart: what was done before it is
 // taken back too, and nothing of this device is lost.
 func TestTransferUndoesAfterARestart(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root writes everywhere")
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs folder permissions")
 	}
 	b := newDevice(t, "B")
 	before := map[string]string{"a": "old a", "both": "mine", "gone": "bye", "was/file": "deleted there", "folder": "a file", "z/locked": "old z"}

@@ -426,7 +426,9 @@ func takeInventory(root string, scope Scope, cache *hashCache, stop <-chan struc
 				return filepath.SkipDir
 			}
 			if rebuilt(name) || cacheFolder(full) {
-				result.Left[name] = folderSize(full)
+				if size := folderSize(full); size > 0 {
+					result.Left[name] = size
+				}
 				return filepath.SkipDir
 			}
 			if !scope.carried(name+"/x", result.Worktrees) && !scope.All {

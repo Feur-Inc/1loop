@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -49,7 +50,12 @@ type Local struct {
 	// Transferring chats and projects (transfer_types.go).
 	Host      Host
 	Transfers *Transfers
+
+	modeless bool // its files have no modes, as on Windows (for the tests)
 }
+
+// modes says whether the files' modes mean something here.
+func (local *Local) modes() bool { return !local.modeless && runtime.GOOS != "windows" }
 
 func (local *Local) ID() string {
 	if local.Identity != "" {
@@ -472,6 +478,26 @@ func (store *BaseStore) Delete(a, aWorkspace, b, bWorkspace string) error {
 	delete(all, key)
 	data, _ := json.Marshal(all)
 	return core.WriteFileSafely(store.Path, 0600, false, data)
+}
+
+// Runs are the files of a folder here that can be run on a device it was
+// exchanged with.
+func (store *BaseStore) Runs(folder string) map[string]bool {
+	baseFileMu.Lock()
+	defer baseFileMu.Unlock()
+	runs := map[string]bool{}
+	for key, base := range store.read() {
+		a, b, _ := strings.Cut(key, "||")
+		if !strings.HasSuffix(a, "|"+folder) && !strings.HasSuffix(b, "|"+folder) {
+			continue
+		}
+		for name, run := range base.Exec {
+			if run {
+				runs[name] = true
+			}
+		}
+	}
+	return runs
 }
 
 // Paired is the folder here of a project that is in another folder on the

@@ -264,7 +264,7 @@ func (preview Preview) Lines(to string, keep bool) []string {
 	case preview.Folder != "" && preview.New:
 		lines = append(lines, "In a new folder: "+preview.Folder)
 	case preview.Folder != "":
-		lines = append(lines, "In the project that is already there: "+preview.Folder)
+		lines = append(lines, "In the project already on "+to+": "+preview.Folder)
 	}
 	if len(preview.Left) > 0 {
 		var size int64
@@ -471,6 +471,20 @@ func (both *sides) compare(inventory Inventory) {
 	}
 	both.plan = MakePlan(source, target, base)
 	both.base = BaseAfter(source, target, base, both.plan)
+	if !source.Modes { // the target's own are right
+		for name, state := range files {
+			if there, ok := target.Files[name]; ok && target.Modes {
+				state.Mode = there.Mode
+				files[name] = state
+			}
+		}
+	}
+	if !source.Modes || !target.Modes { // remembered where there are none, for the way back
+		both.base.Exec = map[string]bool{}
+		for name, state := range files {
+			both.base.Exec[name] = state.exec()
+		}
+	}
 	for name, hash := range base.Files { // not looked at this time
 		if !scope.carried(name, trees) {
 			both.base.Files[name] = hash

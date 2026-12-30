@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -128,11 +127,11 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 	if kept.State != stateOpen {
 		return Opened{}, ErrReturned
 	}
-	inventory, err := takeInventory(root, scope, local.Transfers.cache(kept.Root), ctx.Done())
+	inventory, err := local.inventory(ctx, root, scope)
 	if err != nil {
 		return Opened{}, err
 	}
-	result := Opened{Project: filepath.Base(root), Inventory: inventory, Scope: scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows", Scratch: local.Host.Scratch(root)}
+	result := Opened{Project: filepath.Base(root), Inventory: inventory, Scope: scope, Chats: map[string]ChatState{}, Modes: local.modes(), Scratch: local.Host.Scratch(root)}
 	err = local.Transfers.change(kept, func() {
 		kept.Opening = opening // what is asked may have changed since a preview
 		kept.Scope, kept.Seats = scope, nil
@@ -265,6 +264,29 @@ func readPiece(full string, offset int64, into []byte) bool {
 	return err == nil
 }
 
+// inventory is takeInventory of what is about to leave. Without modes here,
+// a file has the one it came with: a script still runs once it is back.
+func (local *Local) inventory(ctx context.Context, root string, scope Scope) (Inventory, error) {
+	inventory, err := takeInventory(root, scope, local.Transfers.cache(root), ctx.Done())
+	if err != nil || local.modes() {
+		return inventory, err
+	}
+	var runs map[string]bool
+	if local.Bases != nil {
+		runs = local.Bases.Runs(root)
+	}
+	for name, state := range inventory.Files {
+		if state.Link != "" || state.Dir {
+			continue
+		}
+		if state.Mode = 0644; runs[name] {
+			state.Mode = 0755
+		}
+		inventory.Files[name] = state
+	}
+	return inventory, nil
+}
+
 // Hold pauses the agents of the project: those that leave, and the others at
 // work in the same folder while its last files are read. It is asked again
 // until none is busy.
@@ -343,11 +365,11 @@ func (local *Local) Pack(ctx context.Context, id string, accounts []agent.Travel
 	if kept.State != stateHeld {
 		return Packed{}, ErrReturned
 	}
-	inventory, err := takeInventory(kept.Root, kept.Scope, local.Transfers.cache(kept.Root), ctx.Done())
+	inventory, err := local.inventory(ctx, kept.Root, kept.Scope)
 	if err != nil {
 		return Packed{}, err
 	}
-	packed := Packed{Inventory: inventory, Packed: readRefs(kept.Root).onlyPacked(), Scope: kept.Scope, Modes: runtime.GOOS != "windows", Scratch: local.Host.Scratch(kept.Root)}
+	packed := Packed{Inventory: inventory, Packed: readRefs(kept.Root).onlyPacked(), Scope: kept.Scope, Modes: local.modes(), Scratch: local.Host.Scratch(kept.Root)}
 	if kept.Scope.All {
 		packed.Settings = local.Host.SettingsOf(kept.Root)
 	}

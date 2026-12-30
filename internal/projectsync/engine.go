@@ -260,6 +260,12 @@ func (peer *Peer) SaveBase(ctx context.Context, project, otherID, otherWorkspace
 	return nil
 }
 
+// readListing reads a request that names every file of a project: far more
+// than core.ReadJSON lets through.
+func readListing(r *http.Request, v any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, maxListing)).Decode(v)
+}
+
 // BaseRoute exposes only the checkpoint for an authorized, registered project.
 func (local *Local) BaseRoute(w http.ResponseWriter, r *http.Request) {
 	project, peer, workspace := r.URL.Query().Get("project"), r.URL.Query().Get("peer"), r.URL.Query().Get("workspace")
@@ -273,7 +279,7 @@ func (local *Local) BaseRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var base Base
-	if core.ReadJSON(r, &base) != nil {
+	if readListing(r, &base) != nil {
 		core.Fail(w, 400, "Invalid copy checkpoint")
 		return
 	}
@@ -297,7 +303,7 @@ func (local *Local) Routes() (manifest, export, importing http.HandlerFunc) {
 	}
 	export = func(w http.ResponseWriter, r *http.Request) {
 		var plan Plan
-		if core.ReadJSON(r, &plan) != nil {
+		if readListing(r, &plan) != nil {
 			core.Fail(w, 400, "Invalid copy plan")
 			return
 		}

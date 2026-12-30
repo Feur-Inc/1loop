@@ -104,7 +104,7 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 	}
 	return result, local.Transfers.change(kept, func() {
 		if kept.State == stateOpen { // else those of the order are in place
-			kept.New, kept.Known = result.New, known
+			kept.Opening, kept.New, kept.Known = opening, result.New, known
 		}
 	})
 }
@@ -416,11 +416,33 @@ func (order Order) links() error {
 }
 
 // reclaim puts the pieces of an order given up back with those that arrived:
-// the next try does not ask for them again.
+// the next try does not ask for them again. A file someone wrote to while it
+// was in place is not what its name says any more.
 func (kept *record) reclaim(order Order) {
+	again := func(ready string, item Item) error {
+		pieces := item.pieces()
+		if len(pieces) == 1 {
+			if hash, err := fileHash(ready); err != nil || hash != pieces[0] {
+				return err
+			}
+			return os.Rename(ready, filepath.Join(kept.blobs(), pieces[0]))
+		}
+		file, err := os.Open(ready)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		for _, piece := range pieces {
+			if _, err := storeBlob(filepath.Join(kept.blobs(), piece), piece, io.LimitReader(file, chunk)); err != nil {
+				return err // the disk is full: it is asked for again
+			}
+		}
+		return nil
+	}
 	for i, item := range order.Files {
-		if pieces := item.pieces(); len(pieces) == 1 && isHash(pieces[0]) {
-			os.Rename(filepath.Join(kept.bench(), "ready", strconv.Itoa(i)), filepath.Join(kept.blobs(), pieces[0]))
+		if len(item.pieces()) > 0 && exists(kept.ready(i)) {
+			again(kept.ready(i), item)
+			os.Remove(kept.ready(i))
 		}
 	}
 }
@@ -672,7 +694,7 @@ func (kept *record) install(written journal) (conflicts []string, err error) {
 		if err := moveTo(full, kept.old(name)); err != nil {
 			return nil, err
 		}
-		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root; parent = filepath.Dir(parent) {
+		for _, parent := range places.above(name, full) {
 			if os.Remove(parent) != nil { // it has something else
 				break
 			}
@@ -706,11 +728,10 @@ func (kept *record) install(written journal) (conflicts []string, err error) {
 			continue
 		}
 		// A file of this device where the source has a folder.
-		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root; parent = filepath.Dir(parent) {
+		for name, parent := range places.above(item.Name, full) {
 			if info, err := os.Lstat(parent); err == nil {
 				if !info.IsDir() {
-					rel, _ := filepath.Rel(kept.Root, parent)
-					if err := aside(filepath.ToSlash(rel), parent); err != nil {
+					if err := aside(name, parent); err != nil {
 						return nil, err
 					}
 				}
@@ -747,15 +768,15 @@ func (kept *record) undo(written journal) error {
 		if exists(full) {
 			return nil
 		}
-		if old := kept.old(name); exists(old) {
-			return moveTo(old, full)
-		}
 		if to, both, err := kept.aside(name, full, written.Stamp); err == nil && both && exists(to) {
 			return moveTo(to, full)
 		}
+		if old := kept.old(name); exists(old) {
+			return moveTo(old, full)
+		}
 		return nil
 	}
-	seen := map[string]bool{}
+	folders := map[string]string{} // that files of the order are in
 	for i, item := range slices.Backward(order.Files) {
 		full, err := places.path(item.Name)
 		if err != nil {
@@ -765,6 +786,8 @@ func (kept *record) undo(written journal) error {
 			if item.Dir {
 				os.Remove(full) // unless something is in it since
 				err = os.Mkdir(ready, 0755)
+			} else if !strings.HasPrefix(item.Name, ".git/") && stateAt(full, nil) != item.Hash { // written to since: kept
+				err = moveFile(full, conflictName(full, "both", written.Stamp))
 			} else {
 				err = moveFile(full, ready)
 			}
@@ -775,17 +798,25 @@ func (kept *record) undo(written journal) error {
 		if err := back(item.Name, full); err != nil {
 			return err
 		}
-		// A file that gave its place to a folder.
-		for parent := filepath.Dir(full); core.Within(kept.Root, parent) && parent != kept.Root && !seen[parent]; parent = filepath.Dir(parent) {
-			seen[parent] = true
-			rel, _ := filepath.Rel(kept.Root, parent)
-			if to, both, err := kept.aside(filepath.ToSlash(rel), parent, written.Stamp); err == nil && both && exists(to) {
-				seen[parent] = false // until the last file of the folder is out
-				if removeEmpty(parent) {
-					if err := moveTo(to, parent); err != nil {
-						return err
-					}
-				}
+		for name, parent := range places.above(item.Name, full) {
+			if folders[name] != "" {
+				break
+			}
+			folders[name] = parent
+		}
+	}
+	// A file that gave its place to a folder.
+	for name, full := range folders {
+		file := false
+		if info, err := os.Lstat(kept.old(name)); err == nil {
+			file = !info.IsDir() // else it only leads to files that were under it
+		}
+		if to, both, err := kept.aside(name, full, written.Stamp); err == nil && both {
+			file = file || exists(to)
+		}
+		if file && removeEmpty(full) {
+			if err := back(name, full); err != nil {
+				return err
 			}
 		}
 	}
@@ -818,12 +849,20 @@ func removeEmpty(folder string) bool {
 // beside gives an identity of its own to a chat that would replace one that
 // was written to, or began to work, since both devices were compared.
 func (local *Local) beside(kept *record, seats []Seat) {
+	copyID := func(id string) string {
+		sum := sha256.Sum256([]byte(kept.ID + "/" + id)) // the same after a cut
+		return hex.EncodeToString(sum[:8])
+	}
+	for i, seat := range seats { // decided before a cut: what the chat became since does not count
+		if len(local.Host.Passengers(nil, []string{copyID(seat.ID)})) > 0 {
+			seats[i].CopyID = copyID(seat.ID)
+		}
+	}
 	for _, chat := range local.Host.Passengers(nil, seatIDs(seats)) {
 		i := slices.IndexFunc(seats, func(seat Seat) bool { return seat.ID == chat.ID })
 		arrived := chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Arriving
 		if seats[i].CopyID == "" && !arrived && (chat.Running || chat.Chat.Revision() != seats[i].Here) {
-			sum := sha256.Sum256([]byte(kept.ID + "/" + chat.ID)) // the same after a cut
-			seats[i].CopyID = hex.EncodeToString(sum[:8])
+			seats[i].CopyID = copyID(chat.ID)
 		}
 	}
 }
@@ -1030,6 +1069,11 @@ func (local *Local) Drop(_ context.Context, id string, forget bool) error {
 		if folder != "" {
 			if err := removeAll(folder); err != nil {
 				return err
+			}
+			if local.Bases != nil {
+				if err := local.Bases.Delete(kept.Between, kept.Folder, kept.Between, folder); err != nil {
+					return err
+				}
 			}
 		}
 	}

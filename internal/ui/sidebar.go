@@ -604,7 +604,8 @@ func (ui *desktopUI) confirm(title, text, verb string, run func()) {
 // window's sidebar.
 func (ui *desktopUI) renderChats() {
 	ui.remote.chatsChanged()
-	ui.syncTray()                        // a chat removed, or its run started or ended
+	ui.syncTray() // a chat removed, or its run started or ended
+	ui.renderWork()
 	for _, view := range ui.allPanes() { // every pane of every window (panes.go)
 		view.pruneChatViews(ui.chats)
 		if view.server == nil && view.worktreeMap()[view.cfg.Workspace] == "" && !view.cfg.InScratch() {

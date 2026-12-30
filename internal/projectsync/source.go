@@ -67,9 +67,6 @@ func (local *Local) opened(opening Opening, root string) (*record, error) {
 	if kept.Root != root || kept.Leaves != opening.Leaves {
 		return nil, fmt.Errorf("Invalid transfer")
 	}
-	if kept.State == stateOpen { // what is asked may have changed since a preview
-		kept.Opening = opening
-	}
 	kept.touched = time.Now()
 	return kept, nil
 }
@@ -137,6 +134,7 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 	}
 	result := Opened{Project: filepath.Base(root), Inventory: inventory, Scope: scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows", Scratch: local.Host.Scratch(root)}
 	err = local.Transfers.change(kept, func() {
+		kept.Opening = opening // what is asked may have changed since a preview
 		kept.Scope, kept.Seats = scope, nil
 		for _, chat := range chosen {
 			kept.Seats = append(kept.Seats, chat.ID)

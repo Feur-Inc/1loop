@@ -461,6 +461,19 @@ func (store *BaseStore) Put(a, aWorkspace, b, bWorkspace string, base Base) erro
 	return core.WriteFileSafely(store.Path, 0600, false, data)
 }
 
+// Delete forgets what two projects had in common: one of them is gone.
+func (store *BaseStore) Delete(a, aWorkspace, b, bWorkspace string) error {
+	baseFileMu.Lock()
+	defer baseFileMu.Unlock()
+	all, key := store.read(), pairKey(a, aWorkspace, b, bWorkspace)
+	if _, known := all[key]; !known {
+		return nil
+	}
+	delete(all, key)
+	data, _ := json.Marshal(all)
+	return core.WriteFileSafely(store.Path, 0600, false, data)
+}
+
 // Paired is the folder here of a project that is in another folder on the
 // other device, "" when the two never exchanged it. between names the devices.
 func (store *BaseStore) Paired(between, folder string) string {

@@ -561,6 +561,9 @@ func (ui *desktopUI) projectActionsOn(group targetGroup, project string) []menuA
 			}})
 		} else if target.kind == targetLocal {
 			actions = append(actions, menuAction{label: "Transfer to another device…", icon: theme.ComputerIcon(), run: func() { ui.transferProject(project) }})
+			if back := ui.bringProjectBack(project); back != nil {
+				actions = append(actions, *back)
+			}
 		}
 	}
 	if target.kind == targetLocal {

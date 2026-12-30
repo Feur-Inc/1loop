@@ -126,7 +126,7 @@ func (server transferHost) Passengers(folders, ids []string) []projectsync.Passe
 			Todo: chat.Todo.Copy(), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions), Goal: chat.Goal.Copy(), Subchat: chat.Subchat.Copy()},
 			Running: chat.run != nil || chat.QueuedSubchat != nil, Away: chat.Away.Copy()}
 		if chat.Config.MachineID != "" {
-			passenger.Problem = "it works on an SSH machine: add that machine on the other device instead"
+			passenger.Problem = projectsync.OnMachine
 		}
 		list = append(list, passenger)
 	}
@@ -505,8 +505,11 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 	for _, item := range args.Items {
 		transfers = append(transfers, make(item.Project, item.Title, item.Chats))
 	}
+	var stays []string
 	if args.Working {
-		for _, work := range projectsync.Working(server.workingChats()) {
+		working := server.workingChats()
+		stays = projectsync.Staying(working)
+		for _, work := range projectsync.Working(working) {
 			transfers = append(transfers, make(work.Project, work.Title, work.Chats))
 		}
 	}
@@ -520,12 +523,26 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 	if args.Preview {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 		defer cancel()
-		preview, err := transfers[0].Preview(ctx)
+		_, preview, err := projectsync.PreviewAll(ctx, transfers)
 		if err != nil {
 			core.Fail(w, 409, err.Error())
 			return
 		}
-		core.WriteJSON(w, 200, map[string]any{"id": transfers[0].ID(), "preview": preview})
+		preview.Stays = append(preview.Stays, stays...)
+		id, to := "", args.PeerName
+		if args.Direction == "pull" {
+			to = "this phone"
+		}
+		if len(transfers) == 1 {
+			id = transfers[0].ID()
+		} else {
+			go func() { // they are compared again when they start
+				for _, transfer := range transfers {
+					transfer.Forget()
+				}
+			}()
+		}
+		core.WriteJSON(w, 200, map[string]any{"id": id, "preview": preview, "lines": preview.Lines(to, args.Keep)})
 		return
 	}
 	server.leader.Start(server.ctx, transfers, nil)
@@ -538,8 +555,12 @@ func (server *headlessServer) workingChats() []projectsync.Worker {
 	defer server.mu.Unlock()
 	var working []projectsync.Worker
 	for _, chat := range server.chats {
-		if chat.Away == nil && chat.Config.MachineID == "" && (chat.run != nil || chat.QueuedSubchat != nil || len(chat.queue) > 0 || chat.Goal.Active()) {
-			working = append(working, projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()})
+		if chat.Away == nil && (chat.run != nil || chat.QueuedSubchat != nil || len(chat.queue) > 0 || chat.Goal.Active()) {
+			worker := projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()}
+			if chat.Config.MachineID != "" {
+				worker.Problem = projectsync.OnMachine
+			}
+			working = append(working, worker)
 		}
 	}
 	return working
@@ -553,7 +574,8 @@ func (server *headlessServer) localTransfers(w http.ResponseWriter, _ *http.Requ
 	for _, state := range states {
 		list = append(list, map[string]any{"state": state, "part": state.Part(), "text": state.Text(), "finished": state.Finished()})
 	}
-	core.WriteJSON(w, 200, map[string]any{"transfers": list, "part": part, "left": left, "busy": server.leader.Busy()})
+	core.WriteJSON(w, 200, map[string]any{"transfers": list, "part": part, "left": left, "busy": server.leader.Busy(),
+		"working": len(server.workingChats())}) // 0: this phone can be turned off
 }
 
 // changeTransfer is POST /api/local/transfers/{id}/{action}: hurry (do not

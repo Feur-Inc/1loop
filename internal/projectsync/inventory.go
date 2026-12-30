@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"os/exec"
 	"path"
@@ -169,6 +170,19 @@ func (l layout) path(name string) (string, error) {
 		l.checked[folder] = problem
 	}
 	return full, problem
+}
+
+// above are the folders over a file, the nearest first, up to its project or
+// worktree: their name in the transfer and where they are.
+func (l layout) above(name, full string) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		for {
+			name, full = path.Dir(name), filepath.Dir(full)
+			if name == "." || slices.ContainsFunc(l.trees, func(tree Worktree) bool { return tree.Prefix == name }) || !yield(name, full) {
+				return
+			}
+		}
+	}
 }
 
 // carried says whether a name is part of the scope. trees are the worktrees

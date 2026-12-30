@@ -13,6 +13,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +24,6 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"1loop/internal/core"
 	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 )
@@ -36,6 +36,7 @@ type transferOffer struct {
 	from  *serverAddress             // the server it comes from, nil: it goes from this computer
 	to    *serverAddress             // where it goes, nil: the user chooses
 	all   bool                       // every agent at work here
+	stays []string                   // of them, those that cannot go
 	open  func(server serverAddress) // shows it once it is there
 }
 
@@ -74,14 +75,57 @@ func (ui *desktopUI) transferProject(project string) {
 		open: func(server serverAddress) { ui.openServer(server) }})
 }
 
+// bringProjectBack offers to take a whole project back from the device its
+// chats are on; nil when they are here.
+func (ui *desktopUI) bringProjectBack(project string) *menuAction {
+	for _, chat := range ui.chats {
+		if chat.Away == nil || chat.Away.Folder == "" || projectsync.MainFolder(chat.Config.Workspace) != project {
+			continue
+		}
+		if server, ok := ui.awayAt(chat); ok {
+			folder, name := chat.Away.Folder, filepath.Base(project)
+			return &menuAction{label: "Bring back from " + chat.Away.Device + "…", icon: theme.ComputerIcon(), run: func() {
+				ui.offerTransfer(transferOffer{title: "“" + name + "” with all its chats", whole: true, from: &server, work: []projectsync.Work{{Project: folder, Title: name}}})
+			}}
+		}
+	}
+	return nil
+}
+
+// renderWork shows how many chats at work here could go on elsewhere.
+func (ui *desktopUI) renderWork() {
+	n := 0
+	if ui.home == "" {
+		n = len(ui.workingChats())
+	}
+	for _, view := range ui.allWindows() {
+		if view.workRow == nil {
+			continue
+		}
+		if n == 0 {
+			view.workRow.Hide()
+			continue
+		}
+		text := "Transfer the chat at work…"
+		if n > 1 {
+			text = fmt.Sprintf("Transfer %d chats at work…", n)
+		}
+		if view.workRow.text != text {
+			view.workRow.SetText(text)
+		}
+		view.workRow.Show()
+	}
+}
+
 // transferRunning offers to send every agent at work on this computer.
 func (ui *desktopUI) transferRunning() {
-	work := projectsync.Working(ui.workingChats())
+	working := ui.workingChats()
+	work, stays := projectsync.Working(working), projectsync.Staying(working)
 	if len(work) == 0 {
-		ui.notice("Transfer running work", "No agent is at work on this computer.")
+		ui.notice("Transfer running work", strings.Join(append([]string{"No agent at work on this computer can be transferred."}, stays...), "\n"))
 		return
 	}
-	ui.offerTransfer(transferOffer{title: "Every agent at work on this computer", all: true, work: work, open: func(server serverAddress) { ui.openServer(server) }})
+	ui.offerTransfer(transferOffer{title: "Every agent at work here goes on there: you can then turn this computer off.", all: true, work: work, stays: stays, open: func(server serverAddress) { ui.openServer(server) }})
 }
 
 // bringBack offers to take a chat back from the device it is on.
@@ -176,75 +220,10 @@ func (ui *desktopUI) openServerChat(address serverAddress, id string) {
 	}()
 }
 
-// transferTotal is what several transfers would do, as one.
-type transferTotal struct {
-	files, both, chats, working int
-	bytes                       int64
-	left                        map[string]int64
-	refused                     []string
-	folder, problem             string
-}
-
-func (total *transferTotal) add(preview projectsync.Preview) {
-	total.files += preview.Files
-	total.bytes += preview.Bytes
-	total.both += preview.Both
-	total.chats += len(preview.Chats)
-	total.working += len(preview.Working)
-	total.refused = append(total.refused, preview.Refused...)
-	total.folder = preview.Folder
-	if total.left == nil {
-		total.left = map[string]int64{}
-	}
-	maps.Copy(total.left, preview.Left)
-	if total.problem == "" {
-		total.problem = preview.Problem
-	}
-}
-
-func counted(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", n, many)
-}
-
-// lines say what goes, and what does not.
-func (total *transferTotal) lines(to string) []string {
-	what := counted(total.chats, "chat", "chats")
-	if total.working > 0 {
-		what += fmt.Sprintf(" (%d at work)", total.working)
-	}
-	if total.files > 0 {
-		what += fmt.Sprintf(" and %s, %s to send", counted(total.files, "file", "files"), core.ByteSize(total.bytes))
-	} else {
-		what += "; the files are there already"
-	}
-	lines := []string{what + "."}
-	if len(total.left) > 0 {
-		var size int64
-		for _, bytes := range total.left {
-			size += bytes
-		}
-		names := slices.Sorted(maps.Keys(total.left))
-		more := ""
-		if len(names) > 3 {
-			names, more = names[:3], "…"
-		}
-		lines = append(lines, fmt.Sprintf("Not sent, because tools make them again: %s%s (%s).", strings.Join(names, ", "), more, core.ByteSize(size)))
-	}
-	if total.both > 0 {
-		lines = append(lines, fmt.Sprintf("Changed on both devices: %s. Both versions will be kept.", counted(total.both, "file", "files")))
-	}
-	if n := len(total.refused); n > 0 {
-		lines = append(lines, fmt.Sprintf("%s cannot be sent to %s, such as %s.", counted(n, "file", "files"), to, total.refused[0]))
-	}
-	return lines
-}
-
 const (
-	keepCopy  = "Keep a copy here"
-	freeSpace = "Free the space here"
+	keepCopy   = "Keep a copy here"
+	freeSpace  = "Free the space here"
+	removeChat = "Remove the chat from here"
 )
 
 // offerTransfer is the dialog: where it goes, what goes, what stays. Both
@@ -273,11 +252,16 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	what := container.New(layout.NewCustomPaddedVBoxLayout(4))
 	about := note("")
 	mode := widget.NewRadioGroup([]string{keepCopy, freeSpace}, nil)
+	if !offer.whole {
+		mode.Options[1] = removeChat // the project's files stay: no space is made
+	}
 	if !push {
-		mode.Options = []string{"Keep a copy there", "Free the space there"}
+		for i, option := range mode.Options {
+			mode.Options[i] = strings.Replace(option, "here", "there", 1)
+		}
 	}
 	var secrets fyne.CanvasObject = container.NewStack()
-	if offer.whole || !push {
+	if offer.whole {
 		secrets = settingRow("Ignored files and secrets too", "What Git ignores, and .env files, keys and variables.", newToggle(false, func(on bool) {
 			everything = on
 			ui.transferCompare()
@@ -345,29 +329,23 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		transfers = made
 		ctx, cancel := context.WithTimeout(ui.ctx, 15*time.Minute)
 		stop = cancel
-		to := target()
+		to, keeps := target(), keep
 		go func() {
-			var total transferTotal
-			var problem error
-			for _, transfer := range made {
-				preview, err := transfer.Preview(ctx)
-				if err != nil {
-					problem = err
-					break
-				}
-				total.add(preview)
-			}
+			ready, total, problem := projectsync.PreviewAll(ctx, made)
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return // another comparison took its place
 			}
+			total.Stays = append(total.Stays, offer.stays...)
 			fyne.Do(func() {
 				switch {
+				case ctx.Err() != nil && problem == nil: // another took its place meanwhile
 				case problem != nil:
 					say(problem.Error())
-				case total.problem != "":
-					say(append(total.lines(to), total.problem+".")...)
+				case total.Problem != "":
+					say(append(total.Lines(to, keeps), total.Problem+".")...)
 				default:
-					say(total.lines(to)...)
+					say(total.Lines(to, keeps)...)
+					transfers = ready
 					start.Enable()
 				}
 			})
@@ -396,6 +374,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 				ui.transferOpen[transfer.ID()] = func() { offer.open(server) }
 			}
 		}
+		ui.transferAll = offer.all
 		ui.leader.Start(ui.ctx, transfers, nil)
 		dialog.dismiss()
 		ui.watchTransfers()
@@ -416,7 +395,9 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		body.Add(note("To " + peerName + "."))
 	}
 	body.Add(what)
-	body.Add(mode)
+	if !offer.all { // to go on elsewhere is not to move out
+		body.Add(mode)
+	}
 	body.Add(about)
 	body.Add(secrets)
 	title := "Transfer to another device"
@@ -510,7 +491,9 @@ func (ui *desktopUI) buildTransferStrip() fyne.CanvasObject {
 	ui.transferLine = newTransferBar()
 	ui.transferStrip = padded(6, 2, 0, 0, container.NewVBox(ui.transferRow, padded(0, 4, 10, 10, ui.transferLine)))
 	ui.transferStrip.Hide()
-	return ui.transferStrip
+	ui.workRow = newRow("", theme.ComputerIcon(), styleNav, ui.transferRunning)
+	ui.workRow.Hide()
+	return container.NewVBox(ui.transferStrip, ui.workRow)
 }
 
 // watchTransfers draws the progress of the transfers while there is one.
@@ -565,7 +548,7 @@ func (ui *desktopUI) showTransfers() {
 	list := container.New(layout.NewCustomPaddedVBoxLayout(6))
 	hint := note("")
 	var dialog *sheet
-	hurry := newRow("Don't wait", nil, styleOutline, func() {
+	hurry := newRow("Interrupt now", nil, styleOutline, func() {
 		for _, state := range ui.leader.Progress() {
 			if transfer := ui.leader.Transfer(state.ID); transfer != nil {
 				transfer.Hurry()
@@ -594,7 +577,7 @@ func (ui *desktopUI) showTransfers() {
 			rows = append(rows, row)
 			list.Add(row)
 		}
-		waiting, cancels, finished, moved := false, false, true, 0
+		waiting, cancels, finished, moved, done := false, false, true, 0, 0
 		for i, state := range states {
 			text := state.Title + ": " + state.Text()
 			if rows[i].Text != text {
@@ -603,20 +586,25 @@ func (ui *desktopUI) showTransfers() {
 			waiting = waiting || state.Phase == projectsync.PhaseWaiting
 			cancels = cancels || state.Cancel
 			finished = finished && state.Finished()
+			if state.Phase == projectsync.PhaseDone {
+				done++
+			}
 			if state.Phase == projectsync.PhaseDone || state.Moved {
 				moved++
 			}
 		}
 		last := states[len(states)-1]
-		push := last.From == ui.syncEngine().Device
 		text := "This can go on while you do something else. Leave both devices on."
 		switch {
 		case waiting:
-			text = "Each agent ends its current step first, so nothing is cut in the middle. “Don't wait” stops the step at once: the agent checks it again there."
-		case finished && push && moved == len(states) && len(ui.workingChats()) == 0:
+			text = "Each agent ends its current step first, so nothing is cut in the middle. “Interrupt now” stops the step at once: the agent checks it again there."
+		case finished && ui.transferAll && done == len(states):
 			text = "No agent works on this computer any more: you can turn it off."
+			if n := len(ui.workingChats()); n > 0 {
+				text = "Agents that still work on this computer: " + strconv.Itoa(n) + ". They stop if you turn it off."
+			}
 		case finished && moved < len(states):
-			text = "What was not transferred goes on here, as before."
+			text = "What was not transferred goes on where it was, as before."
 		case finished:
 			text = ""
 		}

@@ -1004,24 +1004,29 @@ func TestTransferUndoesAfterARestart(t *testing.T) {
 		t.Skip("root writes everywhere")
 	}
 	b := newDevice(t, "B")
-	before := map[string]string{"a": "old a", "both": "mine", "gone": "bye", "folder": "a file", "z/locked": "old z"}
+	before := map[string]string{"a": "old a", "both": "mine", "gone": "bye", "was/file": "deleted there", "folder": "a file", "z/locked": "old z"}
 	root := b.project(t, "p", before)
 	b.chat("chat-1", "One", root, false)
-	opened, err := b.Open(t.Context(), Opening{ID: "transfer-1", Project: "p", Device: "A", Between: "a+b", Folder: "/a/p"})
+	outside := filepath.Join(t.TempDir(), "outside") // a worktree that is not in the project
+	fill(t, outside, map[string]string{"x": "x was a file", "y": "y too", "keep": "k"})
+	fill(t, root, map[string]string{".git/HEAD": "ref: refs/heads/main\n", ".git/worktrees/out/gitdir": filepath.Join(outside, ".git") + "\n"})
+	opened, err := b.Open(t.Context(), Opening{ID: "transfer-1", Project: "p", Device: "A", Between: "a+b", Folder: "/a/p", Scope: Scope{Worktrees: []string{"out"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	order := Order{Plan: Plan{Conflicts: []string{"both"}, Delete: []string{"gone"}, TargetHashes: map[string]string{}}}
+	order := Order{Plan: Plan{Conflicts: []string{"both"}, Delete: []string{"gone", "was/file", ".worktrees/out/x"}, TargetHashes: map[string]string{}}}
 	for name, state := range opened.Inventory.Files {
 		order.Plan.TargetHashes[name] = state.Hash
 	}
 	var archive bytes.Buffer
 	pieces := tar.NewWriter(&archive)
-	for _, name := range []string{"a", "both", "folder/in", "z/locked"} {
+	sent := map[string][]byte{}
+	for _, name := range []string{"a", "both", "gone/deep/in", "folder/in", "folder/deep/1", "folder/deep/2", "was", ".worktrees/out/x/in", ".worktrees/out/y/in", "z/locked"} {
 		data := []byte("new " + name)
 		sum := sha256.Sum256(data)
 		item := Item{Name: name, FileState: FileState{Hash: hex.EncodeToString(sum[:]), Mode: 0644, Size: int64(len(data))}}
 		order.Files = append(order.Files, item)
+		sent[name] = data
 		pieces.WriteHeader(&tar.Header{Name: item.Hash, Size: item.Size, Mode: 0600, Typeflag: tar.TypeReg})
 		pieces.Write(data)
 	}
@@ -1045,13 +1050,17 @@ func TestTransferUndoesAfterARestart(t *testing.T) {
 		t.Fatal("nothing was done before the cut")
 	}
 
+	fill(t, root, map[string]string{"a": "written meanwhile"})
 	b.restart(t)
 	if _, err := b.Commit(t.Context(), "transfer-1", order); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
 		t.Fatalf("it says: %v", err)
 	}
+	if content(t, outside, "x") != "x was a file" || content(t, outside, "y") != "y too" {
+		t.Fatal("the worktree is not as it was")
+	}
 	now := map[string]string{}
 	filepath.WalkDir(root, func(full string, entry fs.DirEntry, _ error) error {
-		if entry.Name() == transferFolder {
+		if entry.Name() == transferFolder || entry.Name() == ".git" {
 			return filepath.SkipDir
 		}
 		if !entry.IsDir() {
@@ -1060,17 +1069,30 @@ func TestTransferUndoesAfterARestart(t *testing.T) {
 		}
 		return nil
 	})
-	if !maps.Equal(now, before) {
+	edited := 0
+	for name, text := range now {
+		if text == "written meanwhile" && name != "a" {
+			delete(now, name)
+			edited++
+		}
+	}
+	if edited != 1 || !maps.Equal(now, before) {
 		t.Fatalf("not as it was: %v", now)
 	}
 
-	// The file lets go: nothing is asked again.
+	// The file lets go: only what was written to is asked again.
 	os.Chmod(filepath.Join(root, "z"), 0755)
+	if _, err := b.Commit(t.Context(), "transfer-1", order); !errors.Is(err, ErrMissing) || !strings.Contains(err.Error(), "(a)") {
+		t.Fatalf("it says: %v", err)
+	}
+	if _, err := storeBlob(filepath.Join(kept.blobs(), order.Files[0].Hash), order.Files[0].Hash, bytes.NewReader(sent["a"])); err != nil {
+		t.Fatal(err)
+	}
 	placed, err := b.Commit(t.Context(), "transfer-1", order)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if content(t, root, "z/locked") != "new z/locked" || content(t, root, "both") != "new both" || exists(filepath.Join(root, "gone")) || len(placed.Conflicts) != 2 {
+	if content(t, root, "z/locked") != "new z/locked" || content(t, root, "both") != "new both" || content(t, root, "gone/deep/in") != "new gone/deep/in" || len(placed.Conflicts) != 3 {
 		t.Fatalf("placed: %+v", placed)
 	}
 }

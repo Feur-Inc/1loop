@@ -155,7 +155,7 @@ func (host transferHost) Passengers(folders, ids []string) (list []projectsync.P
 				Todo: chat.Todo.Copy(), Version: chat.Version, Versions: copyVersions(chat.Versions), Goal: chat.Goal.Copy(), Subchat: chat.Subchat.Copy()},
 				Running: chat.run != nil, Away: chat.Away.Copy()}
 			if machine {
-				passenger.Problem = "it works on an SSH machine: add that machine on the other device instead"
+				passenger.Problem = projectsync.OnMachine
 			}
 			list = append(list, passenger)
 		}
@@ -509,8 +509,12 @@ func (host transferHost) Accounts() []agent.TravelAccount {
 func (ui *desktopUI) workingChats() []projectsync.Worker {
 	var working []projectsync.Worker
 	for _, chat := range ui.chats {
-		if chat.Away == nil && chat.Config.MachineID == "" && (chat.run != nil || len(chat.queue) > 0 || chat.Goal.Active()) {
-			working = append(working, projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()})
+		if chat.Away == nil && (chat.run != nil || len(chat.queue) > 0 || chat.Goal.Active()) {
+			worker := projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()}
+			if chat.Config.MachineID != "" {
+				worker.Problem = projectsync.OnMachine
+			}
+			working = append(working, worker)
 		}
 	}
 	return working

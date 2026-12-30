@@ -203,6 +203,7 @@ type desktopUI struct {
 	awayActions     *fyne.Container
 	transferStrip   *fyne.Container // the transfers that go on, over Settings
 	transferRow     *tapRow
+	workRow         *tapRow // sends every agent at work elsewhere
 	transferLine    *transferBar
 	transferDrawn   func([]projectsync.Progress) // draws their open dialog
 	transferCompare func()                       // compares again for the open dialog that offers one
@@ -358,6 +359,7 @@ type desktopApp struct {
 	leader           projectsync.Leader     // those led from this computer (transfer_view.go)
 	transfersTaken   bool                   // those the last stop interrupted go on
 	transfersShown   bool                   // their progress is being drawn
+	transferAll      bool                   // they are every agent at work here
 	transferOpen     map[string]func()      // shows what each brought, where it went
 	identity         string                 // this computer's, for the devices it is paired with
 	stateProblem     string                 // why the saved state could not be read, said once the window is up

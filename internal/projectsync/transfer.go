@@ -190,7 +190,106 @@ type Preview struct {
 	Left    map[string]int64 `json:"left,omitempty"`    // folders that do not travel, by size
 	Refused []string         `json:"refused,omitempty"` // files that cannot
 	Both    int              `json:"both"`              // files changed on both devices, kept twice
+	Stays   []string         `json:"stays,omitempty"`   // of several transfers, those that cannot go, and why
 	Problem string           `json:"problem,omitempty"`
+}
+
+// Add counts another transfer in.
+func (preview *Preview) Add(other Preview) {
+	preview.Folder, preview.New, preview.Free = "", false, other.Free // each goes in its own
+	preview.Files += other.Files
+	preview.Bytes += other.Bytes
+	preview.Both += other.Both
+	preview.Chats = append(preview.Chats, other.Chats...)
+	preview.Working = append(preview.Working, other.Working...)
+	preview.Refused = append(preview.Refused, other.Refused...)
+	if preview.Left == nil {
+		preview.Left = map[string]int64{}
+	}
+	maps.Copy(preview.Left, other.Left)
+	if preview.Problem == "" {
+		preview.Problem = other.Problem
+	}
+}
+
+// PreviewAll says what transfers would do together, and which can go: of
+// several, one that cannot stays without holding the others back.
+func PreviewAll(ctx context.Context, transfers []*Transfer) (ready []*Transfer, total Preview, err error) {
+	var stays []string
+	for _, transfer := range transfers {
+		preview, problem := transfer.Preview(ctx)
+		switch {
+		case problem != nil && (len(transfers) == 1 || ctx.Err() != nil):
+			return nil, total, problem
+		case problem != nil:
+			err = problem
+			stays = append(stays, fmt.Sprintf("%s: %s", transfer.Title, problem))
+			continue
+		case len(ready) == 0:
+			total = preview
+		default:
+			total.Add(preview)
+		}
+		ready = append(ready, transfer)
+	}
+	if len(ready) == 0 {
+		return nil, total, err
+	}
+	total.Stays = stays
+	return ready, total, nil
+}
+
+func counted(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// Lines say it to the user: what goes to the device named to, what does not.
+// keep says that a copy stays where it was.
+func (preview Preview) Lines(to string, keep bool) []string {
+	what := counted(len(preview.Chats), "chat", "chats")
+	if n := len(preview.Working); n > 0 {
+		what += fmt.Sprintf(" (%d at work)", n)
+	}
+	if preview.Files > 0 {
+		what += fmt.Sprintf(" and %s, %s to send", counted(preview.Files, "file", "files"), core.ByteSize(preview.Bytes))
+	} else {
+		what += "; the files are there already"
+	}
+	lines := []string{what + "."}
+	switch {
+	case preview.Folder != "" && preview.New:
+		lines = append(lines, "In a new folder: "+preview.Folder)
+	case preview.Folder != "":
+		lines = append(lines, "In the project that is already there: "+preview.Folder)
+	}
+	if len(preview.Left) > 0 {
+		var size int64
+		for _, bytes := range preview.Left {
+			size += bytes
+		}
+		names, more := slices.Sorted(maps.Keys(preview.Left)), ""
+		if len(names) > 3 {
+			names, more = names[:3], "…"
+		}
+		why := "Not sent, because tools make them again: "
+		if !keep {
+			why = "Removed without being sent, because tools make them again: "
+		}
+		lines = append(lines, fmt.Sprintf("%s%s%s (%s).", why, strings.Join(names, ", "), more, core.ByteSize(size)))
+	}
+	if preview.Both > 0 {
+		lines = append(lines, fmt.Sprintf("Changed on both devices: %s. Both versions are kept.", counted(preview.Both, "file", "files")))
+	}
+	if n := len(preview.Refused); n > 0 {
+		lines = append(lines, fmt.Sprintf("%s cannot be written on %s, such as %s.", counted(n, "file", "files"), to, preview.Refused[0]))
+	}
+	for _, stay := range preview.Stays {
+		lines = append(lines, "Stays: "+stay+".")
+	}
+	return append(lines, "Terminals, background commands and browser tabs do not go.")
 }
 
 // ID names the transfer on both devices.
@@ -521,7 +620,9 @@ func (transfer *Transfer) Forget() {
 
 // Run makes the transfer. When it returns an error, the work goes on where
 // it was. It returns nil once the work left the source, even if a last step
-// waits for a device that does not answer: Resume takes it up again.
+// waits for a device that does not answer: it is asked again as long as ctx,
+// the application's, lasts, then by Resume. Only PhaseDone says that nothing
+// is left to do.
 func (transfer *Transfer) Run(ctx context.Context) error {
 	app := ctx
 	ctx, cancel := context.WithCancel(ctx)
@@ -548,10 +649,11 @@ func (transfer *Transfer) Run(ctx context.Context) error {
 		}
 		task.Placed, task.Problem = nil, err.Error()
 		transfer.phase(PhaseReturning)
-		if transfer.finish(later, task, min(patience, 30*time.Second)) != nil {
+		undone := transfer.finish(later, task, min(patience, 30*time.Second))
+		transfer.fail(err, false)
+		if undone != nil {
 			transfer.after.Go(func() { transfer.Finish(app, task) }) // the other device hears of it later
 		}
-		transfer.fail(err, false)
 		return err
 	}
 	switch err := transfer.finish(later, task, patience); {
@@ -562,6 +664,13 @@ func (transfer *Transfer) Run(ctx context.Context) error {
 		transfer.after.Go(func() { transfer.Finish(app, task) })
 	}
 	return nil
+}
+
+// wait says which device is waited for.
+func (state *Progress) wait(device string) {
+	if !state.Finished() {
+		state.Trouble = device + " does not answer, trying again"
+	}
 }
 
 func (transfer *Transfer) fail(err error, moved bool) {
@@ -855,7 +964,7 @@ func retry[T any](ctx context.Context, transfer *Transfer, device string, ask fu
 			}
 			return result, err
 		}
-		transfer.update(func(state *Progress) { state.Trouble = device + " does not answer, trying again" })
+		transfer.update(func(state *Progress) { state.wait(device) })
 		if pause(ctx, wait) != nil {
 			return result, err
 		}
@@ -930,7 +1039,7 @@ func (transfer *Transfer) send(ctx context.Context, list []Want, bytes int64) (m
 					if transfer.Push == false {
 						device = fromName
 					}
-					transfer.update(func(state *Progress) { state.Trouble = device + " does not answer, trying again" })
+					transfer.update(func(state *Progress) { state.wait(device) })
 					if pause(ctx, wait) != nil {
 						return
 					}

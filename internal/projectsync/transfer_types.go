@@ -497,7 +497,23 @@ func AwayText(away *Away) string {
 type Worker struct {
 	ID, Title, Folder string
 	Scratch           bool
+	Problem           string // why it cannot go
 }
+
+// Staying are the chats at work that cannot go, and why.
+func Staying(chats []Worker) []string {
+	var list []string
+	for _, chat := range chats {
+		if chat.Problem != "" {
+			list = append(list, "“"+chat.Title+"”: "+chat.Problem)
+		}
+	}
+	return list
+}
+
+// OnMachine is the problem of a chat that works on an SSH machine: its agent
+// runs here, its files are there.
+const OnMachine = "it works on an SSH machine: add that machine on the other device instead"
 
 // Work is what one transfer takes of it: the chats of a project.
 type Work struct {
@@ -509,6 +525,9 @@ type Work struct {
 func Working(chats []Worker) []Work {
 	var list []Work
 	for _, chat := range chats {
+		if chat.Problem != "" {
+			continue
+		}
 		project := MainFolder(chat.Folder)
 		if chat.Scratch {
 			list = append(list, Work{Project: project, Title: chat.Title})

@@ -24,6 +24,10 @@ internal fun projectMachine(machines: List<SshMachine>, projectMachines: Map<Str
     return machines.firstOrNull { it.id == id } ?: SshMachine(id, "a removed SSH machine", "")
 }
 
+/** The machine of each project that is on one, by project. */
+internal fun machinesByProject(machines: List<SshMachine>, projectMachines: Map<String, String>): Map<String, SshMachine> =
+    projectMachines.keys.mapNotNull { project -> projectMachine(machines, projectMachines, project)?.let { project to it } }.toMap()
+
 /**
  * Where a project is, in words: its folder, and its machine. A desktop's
  * project on a machine is named "ssh:<machine>|<folder>", since the desktop

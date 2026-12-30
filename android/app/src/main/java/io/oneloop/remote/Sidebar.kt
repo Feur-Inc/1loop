@@ -123,7 +123,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                     target.reach == Reach.Offline && !target.active -> offlineMark(target.target.kind)
                     target.active && !app.connected -> "reconnecting…"
                     // A project on an SSH machine says so, beside its branch.
-                    else -> listOfNotNull(git?.current?.takeIf { it.isNotEmpty() }, group.project?.takeIf { onOpenTarget }?.let { app.machineOf(it) }?.let { "on ${it.label}" })
+                    else -> listOfNotNull(git?.current?.takeIf { it.isNotEmpty() }, group.project?.let { target.machines[it] }?.let { "on ${it.label}" })
                         .joinToString(" · ").ifEmpty { null }
                 }
                 val hasMenu = group.project != null || group.key == SCRATCH_GROUP
@@ -134,6 +134,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                     mark = if (target?.active == true && group.project != null && app.sidebar.pinned(SidebarOrder.projectKey(group.project))) Icons.bookmark
                         else markIcon(target?.let { projectMark(it.target.kind) }),
                     markLabel = if (target?.active == true && group.project != null && app.sidebar.pinned(SidebarOrder.projectKey(group.project))) "Pinned" else target?.target?.name,
+                    ssh = group.project?.let { target?.sshMark(it) },
                     running = folded && group.chats.any { side.workingHere(it) },
                     trailing = trailing,
                     onLongClick = if (hasMenu) ({ groupMenu = group.key }) else null,

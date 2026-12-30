@@ -424,7 +424,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** Every linked target as the drawer lists it. */
     fun drawerTargets(): List<TargetGroup> = targetGroups(
-        linked, server?.key, if (liveLoaded) TargetListing(projects, chats.toList(), worktrees) else null,
+        linked, server?.key, if (liveLoaded) TargetListing(projects, chats.toList(), worktrees, machinesByProject(machines, projectMachines)) else null,
         listings, reaches, remembered,
     )
 
@@ -437,7 +437,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     /** The open target's listing, kept for the drawer while another one opens. */
     private fun keepListing() {
         val open = server ?: return
-        if (liveLoaded) listings[open.key] = TargetListing(projects, chats.toList(), worktrees)
+        if (liveLoaded) listings[open.key] = TargetListing(projects, chats.toList(), worktrees, machinesByProject(machines, projectMachines))
         liveLoaded = false
     }
 
@@ -455,7 +455,8 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             try {
                 val state = withContext(Dispatchers.IO) { Api(reached).get("/api/state") }
                 if (key == server?.key) continue // opened meanwhile: its own listing counts
-                val listing = TargetListing(strings(state.optJSONArray("projects")), parseChats(state.optJSONArray("chats")), stringMap(state.optJSONObject("worktrees")))
+                val listing = TargetListing(strings(state.optJSONArray("projects")), parseChats(state.optJSONArray("chats")), stringMap(state.optJSONObject("worktrees")),
+                    machinesByProject(parseMachines(state.optJSONArray("machines")), stringMap(state.optJSONObject("projectMachines"))))
                 listings[key] = listing
                 reaches[key] = Reach.Online
                 remember(key, listing.projects)

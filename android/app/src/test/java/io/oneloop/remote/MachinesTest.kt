@@ -26,6 +26,23 @@ class MachinesTest {
     }
 
     @Test
+    fun marksTheSshProjectsOfEveryTarget() {
+        val onHost = "ssh:ssh-1|/srv/app"
+        val desk = LinkedTarget("desk", "Desk", TargetKind.Desktop)
+        val listing = TargetListing(listOf("/srv/app", onHost), machines = machinesByProject(machines, mapOf(onHost to "ssh-1")))
+        // The open target, and another one: the same mark, only on the machine's project.
+        for (open in listOf("desk", null)) {
+            val group = targetGroups(listOf(desk), open, null, mapOf("desk" to listing), emptyMap(), emptyMap()).single()
+            assertEquals("SSH: Host", group.sshMark(onHost))
+            assertNull(group.sshMark("/srv/app"))
+        }
+        // Offline: only the projects' names are left.
+        val offline = targetGroups(listOf(desk), null, null, emptyMap(), emptyMap(), mapOf("desk" to listOf("/srv/app", onHost))).single()
+        assertEquals("SSH", offline.sshMark(onHost))
+        assertNull(offline.sshMark("/srv/app"))
+    }
+
+    @Test
     fun saysWhereAProjectIs() {
         assertEquals("/projects/app", projectPlace("/projects/app", null))
         assertEquals("/srv/app · on Host", projectPlace("/srv/app", machines[0]))

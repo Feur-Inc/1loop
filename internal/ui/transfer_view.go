@@ -629,8 +629,10 @@ func (ui *desktopUI) showTransfers() {
 		case finished:
 			text = ""
 		}
+		moves := false
 		show := func(row fyne.CanvasObject, on bool) {
 			if on != row.Visible() {
+				moves = true
 				if on {
 					row.Show()
 				} else {
@@ -647,6 +649,10 @@ func (ui *desktopUI) showTransfers() {
 		open.onTap = func() { dialog.dismiss(); run(last.Folder) }
 		if finished && hide.text != "Close" {
 			hide.SetText("Close")
+			moves = true
+		}
+		if moves { // the others take the place of what is hidden
+			dialog.content.Refresh()
 		}
 	}
 	ui.transferDrawn = draw

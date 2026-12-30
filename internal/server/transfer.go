@@ -267,8 +267,8 @@ func (server *headlessServer) continueHere(w http.ResponseWriter, r *http.Reques
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	if chat.Away != nil && chat.Away.State == projectsync.Leaving {
-		core.Fail(w, 409, "It is being transferred: cancel the transfer instead")
+	if problem := projectsync.StaysAway(chat.Away); problem != "" {
+		core.Fail(w, 409, problem)
 		return
 	}
 	if chat.Away != nil {
@@ -300,21 +300,7 @@ func (server *headlessServer) arrivedConfigLocked(arrival projectsync.Arrival, e
 	base.Workspace, base.MachineID, base.Scratch = arrival.Folder, "", ""
 	base.ClearSessions()
 	base.RanWith = nil
-	var best *agent.ModelChoice
-	session := false
-	for _, label := range slices.Sorted(mapKeys(server.choices)) {
-		choice := server.choices[label]
-		if choice.Connection.Provider != from.Provider || choice.ID != from.Model {
-			continue
-		}
-		if arrival.Session != nil && arrival.Session.SessionFolder(choice.Connection, arrival.Folder) != "" {
-			best, session = &choice, true
-			break
-		}
-		if best == nil || choice.Connection.ID == base.ConnectionID {
-			best = &choice
-		}
-	}
+	best, session := arrival.Choose(server.choices, base)
 	cfg := base
 	if best != nil {
 		previous := base
@@ -332,16 +318,6 @@ func (server *headlessServer) arrivedConfigLocked(arrival projectsync.Arrival, e
 		cfg.Scratch = arrival.Folder
 	}
 	return cfg
-}
-
-func mapKeys[V any](m map[string]V) func(yield func(string) bool) {
-	return func(yield func(string) bool) {
-		for key := range m {
-			if !yield(key) {
-				return
-			}
-		}
-	}
 }
 
 func (server transferHost) Arrive(arrivals []projectsync.Arrival) error {
@@ -557,6 +533,10 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 	server.localTransfers(w, r)
 }
 
+func workerOf(chat *serverChat) projectsync.Worker {
+	return projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()}
+}
+
 // workingChats are the chats at work here, for "Transfer running work".
 func (server *headlessServer) workingChats() []projectsync.Worker {
 	server.mu.Lock()
@@ -564,9 +544,15 @@ func (server *headlessServer) workingChats() []projectsync.Worker {
 	var working []projectsync.Worker
 	for _, chat := range server.chats {
 		if chat.Away == nil && (chat.run != nil || chat.QueuedSubchat != nil || len(chat.queue) > 0 || chat.Goal.Active()) {
-			worker := projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()}
+			worker := workerOf(chat)
 			if chat.Config.MachineID != "" {
 				worker.Problem = projectsync.OnMachine
+			}
+			for above := chat; above.Subchat != nil && len(worker.Above) <= agent.MaxSubchatDepth; {
+				if above = server.chatLocked(above.Subchat.Parent); above == nil || above.Away != nil || above.Config.MachineID != "" {
+					break
+				}
+				worker.Above = append(worker.Above, workerOf(above))
 			}
 			working = append(working, worker)
 		}
@@ -608,9 +594,10 @@ func (server *headlessServer) changeTransfer(w http.ResponseWriter, r *http.Requ
 	server.localTransfers(w, r)
 }
 
-func awayOf(chat *serverChat) *remoteapi.Away {
+func (server *headlessServer) awayOf(chat *serverChat) *remoteapi.Away {
 	if chat.Away == nil {
 		return nil
 	}
-	return &remoteapi.Away{Device: strings.TrimSpace(chat.Away.Device), State: chat.Away.State, Folder: chat.Away.Folder, Chat: chat.Away.Chat}
+	return &remoteapi.Away{Device: strings.TrimSpace(chat.Away.Device), State: chat.Away.State, Folder: chat.Away.Folder, Chat: chat.Away.Chat,
+		Peer: chat.Away.Peer(server.syncEngine())}
 }

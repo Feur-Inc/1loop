@@ -523,8 +523,8 @@ func (ui *desktopUI) watchTransfers() {
 	go func() {
 		for busy := true; busy && ui.ctx.Err() == nil; {
 			time.Sleep(300 * time.Millisecond)
-			busy = ui.leader.Busy()
-			fyne.Do(func() {
+			fyne.DoAndWait(func() { // one that starts meanwhile is seen, or starts its own watch
+				busy = ui.leader.Busy()
 				ui.transfersShown = busy
 				ui.drawTransfers()
 			})
@@ -601,6 +601,7 @@ func (ui *desktopUI) showTransfers() {
 			list.Add(row)
 		}
 		waiting, cancels, finished, moved, done := false, false, true, 0, 0
+		var last projectsync.Progress // of those that went
 		for i, state := range states {
 			text := state.Title + ": " + state.Text()
 			say(rows[i], text)
@@ -612,9 +613,9 @@ func (ui *desktopUI) showTransfers() {
 			}
 			if state.Phase == projectsync.PhaseDone || state.Moved {
 				moved++
+				last = state
 			}
 		}
-		last := states[len(states)-1]
 		text := "This can go on while you do something else. Leave both devices on."
 		switch {
 		case waiting:

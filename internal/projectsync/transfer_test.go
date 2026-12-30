@@ -1166,6 +1166,50 @@ func (before *beforeCommit) Commit(ctx context.Context, id string, order Order) 
 	return before.End.Commit(ctx, id, order)
 }
 
+// Stopped while the source is set aside, it is looked at again before
+// anything is deleted: the user may have worked there since.
+func TestTransferLooksAgainBeforeItDeletes(t *testing.T) {
+	defer func(was time.Duration) { patience = was }(patience)
+	patience = 200 * time.Millisecond
+	for _, edited := range []bool{false, true} {
+		a, b := newDevice(t, "A"), newDevice(t, "B")
+		root := a.project(t, "p", map[string]string{"f": "1"})
+		a.chat("chat-1", "One", root, false)
+		transfer := send(a, b, root, nil, false)
+		transfer.remote = &flaky{End: b.Local, dead: map[string]bool{"start": true}, before: true}
+		ctx, stop := context.WithCancel(t.Context())
+		transfer.Run(ctx)
+		stop()
+		transfer.after.Wait()
+		id := transfer.ID()
+		if state := a.Transfers.records[id].State; state != stateReleased {
+			t.Fatalf("it should have left: %s", state)
+		}
+		if err := os.Rename(root, filepath.Join(filepath.Dir(root), ".1loop-removed-"+id+"-0")); err != nil {
+			t.Fatal(err)
+		}
+		if edited {
+			fill(t, filepath.Join(filepath.Dir(root), ".1loop-removed-"+id+"-0"), map[string]string{"f": "2"})
+		}
+		a.restart(t)
+		erased, err := a.Erase(t.Context(), id)
+		if err != nil || edited != (erased.Kept != "") || edited != exists(filepath.Join(root, "f")) {
+			t.Fatalf("edited %v: %+v %v", edited, erased, err)
+		}
+	}
+	folder := t.TempDir()
+	fill(t, folder, map[string]string{"node_modules/x": "1", "f": "1"})
+	os.Chtimes(filepath.Join(folder, "f"), time.Unix(1, 0), time.Unix(1, 0))
+	moment := time.Unix(2, 0)
+	if name := writtenSince(folder, moment); name != "" {
+		t.Fatal(name)
+	}
+	fill(t, folder, map[string]string{"src/g": "1"})
+	if name := writtenSince(folder, moment); name != "src/g" {
+		t.Fatal(name)
+	}
+}
+
 // A file the target deleted since the last time is no error, and a stalled
 // connection is asked again.
 func TestTransferForGoodAfterADeletion(t *testing.T) {
@@ -1198,4 +1242,73 @@ func (stuck *stuckOnce) Put(ctx context.Context, id string, r io.Reader) (out []
 		return nil, err
 	}
 	return stuck.End.Put(ctx, id, r)
+}
+
+// The session's account is kept even when it no longer offers the model:
+// what the agent has in mind is worth more than its model.
+func TestArrivalChoosesItsAccount(t *testing.T) {
+	claude := func(id string) agent.Connection {
+		return agent.Connection{ID: id, Provider: "claudecode", Enabled: true}
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	fill(t, home, map[string]string{".claude.json": `{"oauthAccount":{"accountUuid":"u","organizationUuid":"o"}}`})
+	key := agent.TravelAccounts([]agent.Connection{claude("own")})[0].Key
+	arrival := Arrival{Chat: Chat{Config: agent.Config{Provider: "claudecode", Model: "opus"}}, Folder: "/p"}
+	choices := map[string]agent.ModelChoice{
+		"a": {Connection: claude("own"), ID: "haiku"},
+		"b": {Connection: claude("own"), ID: "sonnet"},
+		"c": {Connection: agent.Connection{ID: "other", Provider: "openrouter", Enabled: true}, ID: "opus"},
+	}
+	base := agent.Config{Model: "sonnet", ConnectionID: "other"}
+	if best, _ := arrival.Choose(choices, base); best != nil {
+		t.Fatalf("no session and not its model: %+v", best)
+	}
+	arrival.Session = &agent.TravelSession{Provider: "claudecode", ID: "0b0e7b0e-1111-4222-8333-444455556666", Account: key}
+	if best, session := arrival.Choose(choices, base); best == nil || !session || best.ID != "sonnet" {
+		t.Fatalf("%+v %v", best, session)
+	}
+	choices["d"] = agent.ModelChoice{Connection: claude("own"), ID: "opus"}
+	if best, session := arrival.Choose(choices, base); best == nil || !session || best.ID != "opus" {
+		t.Fatalf("%+v %v", best, session)
+	}
+}
+
+// A subchat at work goes with the chats it works for, once.
+func TestWorkingTakesTheParents(t *testing.T) {
+	root, elsewhere := t.TempDir(), t.TempDir()
+	parent := Worker{ID: "parent", Title: "Parent", Folder: root}
+	under := func(id string, above ...Worker) Worker {
+		return Worker{ID: id, Title: id, Folder: root, Above: above}
+	}
+	work := Working([]Worker{under("one", parent), under("deep", under("two"), parent), parent, under("alone", Worker{ID: "x", Folder: elsewhere})})
+	if len(work) != 1 || !slices.Equal(work[0].Chats, []string{"parent", "alone"}) {
+		t.Fatalf("%+v", work)
+	}
+	loose := Worker{ID: "loose", Folder: elsewhere, Scratch: true}
+	if work := Working([]Worker{loose, {ID: "sub", Folder: elsewhere, Scratch: true, Above: []Worker{loose}}}); len(work) != 1 || work[0].Chats != nil {
+		t.Fatalf("%+v", work)
+	}
+}
+
+// The phone keeps an engine alive while another device takes from it.
+func TestTransfersActive(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"f": "1"})
+	a.chat("chat-1", "One", root, false)
+	seen := false
+	transfer := send(a, b, root, nil, true)
+	transfer.remote = &beforeCommit{End: b.Local, change: func() { seen = a.Transfers.Active() && b.Transfers.Active() }}
+	if err := transfer.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !seen || a.Transfers.Active() || b.Transfers.Active() {
+		t.Fatalf("during %v, after %v %v", seen, a.Transfers.Active(), b.Transfers.Active())
+	}
+	peer := Peer{Fingerprint: "AA:BB"}
+	if away := (&Away{Between: between(a.ID(), peer.ID())}); away.Peer(a.Local) != "aabb" || !away.Is(a.Local, peer) || (&Away{}).Peer(a.Local) != "" {
+		t.Fatalf("%q", away.Peer(a.Local))
+	}
 }

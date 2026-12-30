@@ -746,7 +746,7 @@ func (server *headlessServer) summariesLocked() []remoteapi.Chat {
 				summary.Branch = chat.Subchat.Branch
 			}
 		}
-		summary.Away = awayOf(chat)
+		summary.Away = server.awayOf(chat)
 		out = append(out, summary)
 	}
 	return out
@@ -757,7 +757,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		Chat:    chat.ID,
 		Title:   chat.Title,
 		Running: chat.run != nil,
-		Away:    awayOf(chat),
+		Away:    server.awayOf(chat),
 		Items:   len(chat.Items),
 		Queue:   []string{},
 		Steer:   []string{},

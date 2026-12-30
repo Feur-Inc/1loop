@@ -34,12 +34,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Where a chat that was transferred is (remoteapi.Away). */
-data class Away(val device: String, val state: String, val folder: String = "", val chat: String = "") {
+data class Away(val device: String, val state: String, val folder: String = "", val chat: String = "", val peer: String = "") {
     /** It is there: not on its way. */
     val gone get() = state == "away"
 
     companion object {
-        fun from(o: JSONObject) = Away(o.optString("device"), o.optString("state"), o.optString("folder"), o.optString("chat"))
+        fun from(o: JSONObject) = Away(o.optString("device"), o.optString("state"), o.optString("folder"), o.optString("chat"), o.optString("peer"))
+    }
+
+    /** That device among the paired ones: by its certificate, as two can have the same name. */
+    fun among(servers: List<Server>): Server? {
+        val paired = servers.filter { !it.localPhone && it.token.isNotEmpty() }
+        return paired.firstOrNull { peer.isNotEmpty() && it.fingerprint.replace(":", "").lowercase() == peer }
+            ?: paired.firstOrNull { (peer.isEmpty() || it.fingerprint.isEmpty()) && it.name == device }
     }
 }
 
@@ -59,6 +66,8 @@ data class TransferOffer(val title: String, val project: String, val chat: Strin
 data class TransferProgress(val id: String, val title: String, val to: String, val phase: String, val text: String, val finished: Boolean, val cancel: Boolean, val moved: Boolean)
 
 data class Transfers(val list: List<TransferProgress> = emptyList(), val part: Float = 0f, val busy: Boolean = false, val working: Int = 0) {
+    /** Some did not go: one that failed after its work moved did. */
+    val stayed get() = list.any { it.phase != "done" && !it.moved }
     val headline: String get() {
         val last = list.lastOrNull() ?: return ""
         val failed = list.count { it.phase == "failed" && !it.moved }
@@ -122,6 +131,8 @@ class TransferStore(private val app: RemoteApp, private val scope: CoroutineScop
                     throw cancelled
                 } catch (_: Exception) { // the engine stopped: it takes them up again when it starts
                     if (app.local.activeServer.value == null) return@launch
+                    delay(2000)
+                    continue
                 }
                 if (!now.busy) return@launch
                 delay(500)
@@ -254,7 +265,7 @@ private fun ProgressSheet(store: TransferStore) {
             val hint = when {
                 waiting -> "Each agent ends its current step first, so nothing is cut in the middle. “Interrupt now” stops the step at once: the agent checks it again there."
                 now.busy -> "This can go on while you do something else. Leave both devices on."
-                now.list.any { it.phase != "done" } -> "What was not transferred goes on where it was, as before."
+                now.stayed -> "What was not transferred goes on where it was, as before."
                 store.allOfThem && now.working == 0 -> "No agent works on this phone any more: you can turn it off."
                 store.allOfThem -> "Agents that still work on this phone: ${now.working}. They stop if you turn it off."
                 else -> null
@@ -287,7 +298,7 @@ internal fun AwayTray(app: RemoteApp, chat: String, away: Away) {
     var problem by remember(chat) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val onPhone = app.server?.localPhone == true
-    val there = app.servers.firstOrNull { !it.localPhone && it.token.isNotEmpty() && it.name == away.device }.takeIf { onPhone }
+    val there = if (onPhone) away.among(app.servers) else null
     Column(
         Modifier.widthIn(max = 728.dp).fillMaxWidth().background(Palette.popover, RoundedCornerShape(12.dp)).border(1.dp, Palette.borderSoft, RoundedCornerShape(12.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

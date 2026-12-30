@@ -78,6 +78,8 @@ type Away struct {
 	// The project's folder there, and the chat's identity: to bring it back.
 	Folder string `json:"folder,omitempty"`
 	Chat   string `json:"chat,omitempty"`
+	// Peer is that device's certificate fingerprint: names can be the same.
+	Peer string `json:"peer,omitempty"`
 }
 
 type Item struct {

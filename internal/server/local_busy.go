@@ -9,14 +9,14 @@ import (
 )
 
 // localBusy tells the phone whether its engine still works for the user: a
-// turn, a message waiting for one, a background command or an open
-// terminal. In the background, the app stops an engine that stays idle.
+// turn, a message waiting for one, a background command, an open terminal or
+// a transfer. In the background, the app stops an engine that stays idle.
 func (server *headlessServer) localBusy(w http.ResponseWriter, r *http.Request) {
 	server.loopyMu.Lock()
 	woken := server.loopy
 	server.loopyMu.Unlock()
 	busy := woken != nil && (woken.Busy() || woken.Wakes()) // its routines go on without the app
-	busy = busy || server.leader.Busy()
+	busy = busy || server.leader.Busy() || server.transfers.Active()
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for _, chat := range server.panelContextsLocked() {

@@ -358,7 +358,7 @@ func (transfer *Transfer) Progress() Progress {
 	state.Waiting = slices.Clone(state.Waiting)
 	state.Speed = transfer.rate.speed(time.Now())
 	state.Left = -1
-	if state.Speed > 0 && state.Phase == PhaseSending || state.Phase == PhaseLast {
+	if state.Speed > 0 && (state.Phase == PhaseSending || state.Phase == PhaseLast) {
 		state.Left = int(max(0, state.Total-state.Bytes) / max(1, state.Speed))
 	}
 	return state

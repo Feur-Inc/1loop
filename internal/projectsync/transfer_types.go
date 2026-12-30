@@ -439,9 +439,77 @@ func (store *Transfers) setErrand(id string, task *errand) error {
 	return store.saveLocked()
 }
 
+// Active says whether another device leads a transfer with this one now: it
+// asked something a moment ago, and is not done.
+func (store *Transfers) Active() bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for _, kept := range store.records {
+		switch kept.State {
+		case stateReturned, stateErased, stateStarted, stateDropped:
+			continue
+		case stateReleased:
+			if kept.Keep {
+				continue
+			}
+		}
+		if time.Since(kept.touched) < leaseLimit {
+			return true
+		}
+	}
+	return false
+}
+
+// Choose is the account and the model a chat that comes works with here, nil
+// when none suits. Its session's account comes first, even without its model:
+// the session goes on with another one. Else it is its own model. session
+// says that it is the session's account.
+func (arrival *Arrival) Choose(choices map[string]agent.ModelChoice, base agent.Config) (best *agent.ModelChoice, session bool) {
+	most := 0
+	for _, label := range slices.Sorted(maps.Keys(choices)) {
+		choice := choices[label]
+		if choice.Connection.Provider != arrival.Config.Provider {
+			continue
+		}
+		holds := arrival.Session != nil && arrival.Session.SessionFolder(choice.Connection, arrival.Folder) != ""
+		rank := 1
+		switch {
+		case choice.ID == arrival.Config.Model:
+			rank += 8
+		case !holds:
+			continue
+		case choice.ID == base.Model:
+			rank += 4
+		case choice.ID == "default":
+			rank += 2
+		}
+		if holds {
+			rank += 16
+		}
+		if choice.Connection.ID == base.ConnectionID {
+			rank++
+		}
+		if rank > most {
+			best, session, most = &choice, holds, rank
+		}
+	}
+	return best, session
+}
+
 // Is says whether the other device is this peer.
 func (away *Away) Is(local *Local, peer Peer) bool {
 	return away.Between != "" && away.Between == between(local.ID(), peer.ID())
+}
+
+// Peer is the identity of the other device, "" while it is not known.
+func (away *Away) Peer(local *Local) string {
+	own := Peer{Fingerprint: local.ID()}
+	for _, id := range strings.Split(away.Between, "+") {
+		if id != own.ID() {
+			return id
+		}
+	}
+	return ""
 }
 
 // between names a pair of devices the same way from either.
@@ -482,6 +550,20 @@ func MergeEnv(here, came map[string]string) map[string]string {
 	return merged
 }
 
+// StaysAway is why the user cannot go on here with a chat yet, "" when they
+// can.
+func StaysAway(away *Away) string {
+	switch {
+	case away == nil:
+		return ""
+	case away.State == Leaving:
+		return "It is being transferred: cancel the transfer instead"
+	case away.State == Arriving:
+		return "It is still arriving: it goes on by itself once the transfer ends"
+	}
+	return ""
+}
+
 // AwayText says in a line where a chat that starts nothing here is.
 func AwayText(away *Away) string {
 	switch away.State {
@@ -498,6 +580,9 @@ type Worker struct {
 	ID, Title, Folder string
 	Scratch           bool
 	Problem           string // why it cannot go
+	// Above are the chats it is a subchat of, the nearest first: they go with
+	// it, for its report to reach them.
+	Above []Worker
 }
 
 // Staying are the chats at work that cannot go, and why.
@@ -529,11 +614,20 @@ func Working(chats []Worker) []Work {
 			continue
 		}
 		project := MainFolder(chat.Folder)
+		for _, above := range chat.Above {
+			if MainFolder(above.Folder) != project {
+				break
+			}
+			chat = above // its subchats go with it
+		}
+		i := slices.IndexFunc(list, func(work Work) bool { return work.Project == project })
+		if i >= 0 && (list[i].Chats == nil || slices.Contains(list[i].Chats, chat.ID)) {
+			continue
+		}
 		if chat.Scratch {
 			list = append(list, Work{Project: project, Title: chat.Title})
 			continue
 		}
-		i := slices.IndexFunc(list, func(work Work) bool { return work.Project == project })
 		if i < 0 {
 			list = append(list, Work{Project: project, Title: chat.Title, Chats: []string{chat.ID}})
 			continue

@@ -129,10 +129,13 @@ func TestTransferRunningWork(t *testing.T) {
 	ui.addTestChat("busy", "/src/a").run = &chatRun{}
 	machine := ui.addTestChat("ssh", "/srv/b")
 	machine.run, machine.Config.MachineID = &chatRun{}, "box"
+	ui.addTestChat("asks", "/src/a")
+	below := ui.addTestChat("below", "/src/a")
+	below.run, below.Subchat = &chatRun{}, &agent.SubchatLink{Parent: "asks"}
 	ui.renderWork()
 	working := ui.workingChats()
 	work, stays := projectsync.Working(working), projectsync.Staying(working)
-	if !ui.workRow.Visible() || len(work) != 1 || !slices.Equal(work[0].Chats, []string{"busy"}) || len(stays) != 1 {
+	if !ui.workRow.Visible() || len(work) != 1 || !slices.Equal(slices.Sorted(slices.Values(work[0].Chats)), []string{"asks", "busy"}) || len(stays) != 1 {
 		t.Fatalf("offered: %+v, stays: %v", work, stays)
 	}
 }

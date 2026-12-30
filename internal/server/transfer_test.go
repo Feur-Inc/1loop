@@ -140,6 +140,14 @@ func TestTransferRunningChat(t *testing.T) {
 	}
 	request := httptest.NewRequest("POST", "/api/chats/chat1/continue", nil)
 	request.SetPathValue("id", "chat1")
+	for _, state := range []string{projectsync.Leaving, projectsync.Arriving} { // it would work on both
+		chat.Away.State = state
+		reply = httptest.NewRecorder()
+		if first.continueHere(reply, request); reply.Code != 409 || chat.Away == nil {
+			t.Fatalf("continued while %s: %d", state, reply.Code)
+		}
+	}
+	chat.Away.State = projectsync.Gone
 	reply = httptest.NewRecorder()
 	first.continueHere(reply, request)
 	if reply.Code != 200 || chat.Away != nil {

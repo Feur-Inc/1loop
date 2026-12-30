@@ -585,33 +585,20 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 		return Erased{}, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
 	}
 	folders := foldersOf(kept.Root, kept.Worktrees)
+	aside := make([]string, len(folders))
+	for i, folder := range folders {
+		aside[i] = filepath.Join(filepath.Dir(folder), fmt.Sprintf(".1loop-removed-%s-%d", id, i))
+	}
 	if kept.State == stateReleased {
-		reason, err := local.stays(ctx, kept, folders)
-		if err != nil {
-			return Erased{}, err
-		}
-		if reason != "" {
-			return Erased{Kept: reason}, nil
+		reason, err := local.setAside(ctx, kept, folders, aside)
+		if err != nil || reason != "" {
+			return Erased{Kept: reason}, err
 		}
 		if err := local.Transfers.change(kept, func() { kept.State = stateErasing }); err != nil {
 			return Erased{}, err
 		}
 	}
 	var erased Erased
-	var aside []string
-	for i := len(folders) - 1; i >= 0; i-- { // the project last: its worktrees may be in it
-		folder := folders[i]
-		away := filepath.Join(filepath.Dir(folder), ".1loop-removed-"+id+fmt.Sprintf("-%d", i))
-		if err := os.Rename(folder, away); err != nil && !errors.Is(err, os.ErrNotExist) {
-			// In use, on Windows. What was set aside comes back.
-			for j := len(folders) - 1; j > i; j-- {
-				os.Rename(filepath.Join(filepath.Dir(folders[j]), ".1loop-removed-"+id+fmt.Sprintf("-%d", j)), folders[j])
-			}
-			local.Transfers.change(kept, func() { kept.State = stateReleased })
-			return Erased{Kept: fmt.Sprintf("a program still uses %s", folder)}, nil
-		}
-		aside = append(aside, away)
-	}
 	ids := slices.Clone(kept.Seats)
 	for _, chat := range local.Host.Passengers(folders, nil) {
 		if chat.Away != nil && chat.Away.State == Gone && !slices.Contains(ids, chat.ID) {
@@ -628,6 +615,61 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 		}
 	}
 	return erased, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
+}
+
+// setAside renames the folders of a project that left, or says why they stay
+// where they are. Nothing is deleted before: stopped in between, they come
+// back and are looked at again.
+func (local *Local) setAside(ctx context.Context, kept *record, folders, aside []string) (string, error) {
+	back := func() {
+		for i, folder := range folders { // the project first: its worktrees may be in it
+			if exists(aside[i]) && !exists(folder) {
+				rename(aside[i], folder)
+			}
+		}
+	}
+	back()
+	began := time.Now()
+	if reason, err := local.stays(ctx, kept, folders); err != nil || reason != "" {
+		return reason, err
+	}
+	for i := len(folders) - 1; i >= 0; i-- {
+		if err := os.Rename(folders[i], aside[i]); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			back() // in use, on Windows
+			return fmt.Sprintf("a program still uses %s", folders[i]), nil
+		}
+	}
+	for _, folder := range aside {
+		if name := writtenSince(folder, began); name != "" {
+			back()
+			return fmt.Sprintf("%s was just changed here", name), nil
+		}
+	}
+	return "", nil
+}
+
+// writtenSince is a file of a folder that was written after a moment, but for
+// what tools make again.
+func writtenSince(folder string, moment time.Time) (found string) {
+	filepath.WalkDir(folder, func(full string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		relative, _ := filepath.Rel(folder, full)
+		name := filepath.ToSlash(relative)
+		if entry.IsDir() {
+			if name != "." && (rebuilt(name) || cacheFolder(full)) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && info.ModTime().After(moment) {
+			found = name
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // stays says what of a project that left is still only here.

@@ -42,8 +42,16 @@ func (host transferHost) do(f func(ui *desktopUI)) error {
 // save writes the chats on the disk before it returns, without holding the
 // window up.
 func (host transferHost) save() error {
+	return host.saveWith(func(*desktopUI) {})
+}
+
+// saveWith writes what an edit leaves, before anything else changes.
+func (host transferHost) saveWith(edit func(ui *desktopUI)) error {
 	var write func() error
-	if err := host.do(func(ui *desktopUI) { write = ui.stateWrite() }); err != nil {
+	if err := host.do(func(ui *desktopUI) {
+		edit(ui)
+		write = ui.stateWrite()
+	}); err != nil {
 		return err
 	}
 	if write == nil {
@@ -232,16 +240,13 @@ func (ui *desktopUI) awayChanged(chat *conversation) {
 
 func (host transferHost) Mark(states map[string]*projectsync.Away) error {
 	before := map[*conversation]*projectsync.Away{}
-	if err := host.do(func(ui *desktopUI) {
+	saveErr := host.saveWith(func(ui *desktopUI) {
 		for id, away := range states {
 			if chat := ui.chatByID(id); chat != nil {
 				before[chat], chat.Away = chat.Away, away
 			}
 		}
-	}); err != nil {
-		return err
-	}
-	saveErr := host.save()
+	})
 	if err := host.do(func(ui *desktopUI) {
 		for chat, away := range before {
 			if saveErr != nil {
@@ -293,12 +298,10 @@ func (ui *desktopUI) goOn(chat *conversation, message func(projectsync.Away) age
 // continueHere goes on here with a chat that is on another device. It says
 // why it cannot, "" when it does.
 func (ui *desktopUI) continueHere(chat *conversation) string {
-	switch {
-	case chat.Away == nil:
-		return ""
-	case chat.Away.State == projectsync.Leaving:
-		return "It is being transferred: cancel the transfer instead"
-	case chat.Away.Working && ui.modelsLoading:
+	if problem := projectsync.StaysAway(chat.Away); problem != "" || chat.Away == nil {
+		return problem
+	}
+	if chat.Away.Working && ui.modelsLoading {
 		return "The models are still loading."
 	}
 	ui.goOn(chat, func(away projectsync.Away) agent.Message {
@@ -339,21 +342,7 @@ func (ui *desktopUI) arrivedConfig(arrival projectsync.Arrival, existing *conver
 	}
 	base.Workspace, base.MachineID, base.Scratch, base.RanWith = arrival.Folder, "", "", nil
 	base.ClearSessions()
-	var best *agent.ModelChoice
-	session := false
-	for _, label := range slices.Sorted(maps.Keys(ui.choices)) {
-		choice := ui.choices[label]
-		if choice.Connection.Provider != from.Provider || choice.ID != from.Model {
-			continue
-		}
-		if arrival.Session != nil && arrival.Session.SessionFolder(choice.Connection, arrival.Folder) != "" {
-			best, session = &choice, true
-			break
-		}
-		if best == nil || choice.Connection.ID == base.ConnectionID {
-			best = &choice
-		}
-	}
+	best, session := arrival.Choose(ui.choices, base)
 	cfg := base
 	if best != nil {
 		previous := base
@@ -376,7 +365,7 @@ func (host transferHost) Arrive(arrivals []projectsync.Arrival) error {
 	var added []*conversation
 	before := map[*conversation]conversation{}
 	var problem error
-	if err := host.do(func(ui *desktopUI) {
+	saveErr := host.saveWith(func(ui *desktopUI) {
 		for _, arrival := range arrivals {
 			if existing := ui.chatByID(arrival.ID); existing != nil && existing.run != nil {
 				problem = fmt.Errorf("“%s” is at work here", existing.Title)
@@ -416,10 +405,10 @@ func (host transferHost) Arrive(arrivals []projectsync.Arrival) error {
 			}
 			agent.DropClaudeChat(chat.ID)
 		}
-	}); err != nil || problem != nil {
-		return errors.Join(err, problem)
+	})
+	if problem != nil {
+		return problem
 	}
-	saveErr := host.save()
 	err := host.do(func(ui *desktopUI) {
 		if saveErr != nil {
 			ui.chats = slices.DeleteFunc(slices.Clone(ui.chats), func(chat *conversation) bool { return slices.Contains(added, chat) })
@@ -504,15 +493,25 @@ func (host transferHost) Accounts() []agent.TravelAccount {
 	return agent.TravelAccounts(host.connections())
 }
 
+func workerOf(chat *conversation) projectsync.Worker {
+	return projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()}
+}
+
 // workingChats are the chats at work on this computer, for "Transfer
 // running work".
 func (ui *desktopUI) workingChats() []projectsync.Worker {
 	var working []projectsync.Worker
 	for _, chat := range ui.chats {
 		if chat.Away == nil && (chat.run != nil || len(chat.queue) > 0 || chat.Goal.Active()) {
-			worker := projectsync.Worker{ID: chat.ID, Title: chat.Title, Folder: chat.Config.Workspace, Scratch: chat.Config.InScratch()}
+			worker := workerOf(chat)
 			if chat.Config.MachineID != "" {
 				worker.Problem = projectsync.OnMachine
+			}
+			for above := chat; above.Subchat != nil && len(worker.Above) <= agent.MaxSubchatDepth; {
+				if above = ui.chatByID(above.Subchat.Parent); above == nil || above.Away != nil || above.Config.MachineID != "" {
+					break
+				}
+				worker.Above = append(worker.Above, workerOf(above))
 			}
 			working = append(working, worker)
 		}

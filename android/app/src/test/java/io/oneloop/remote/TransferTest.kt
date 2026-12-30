@@ -41,6 +41,23 @@ class TransferTest {
     }
 
     @Test
+    fun oneThatFailedAfterItMovedDidNotStay() {
+        fun failed(moved: Boolean) = Transfers.from(JSONObject("""{"transfers":[{"state":{"id":"a","to":"Desk","phase":"failed","moved":$moved},"text":"…","finished":true}],"part":1}"""))
+        assertTrue(failed(false).stayed)
+        assertFalse(failed(true).stayed)
+    }
+
+    @Test
+    fun findsTheDeviceByItsCertificate() {
+        val twin = desk.copy(host = "192.168.1.21", fingerprint = "BB")
+        val servers = listOf(desk, twin)
+        assertEquals(twin, Away("Desk", "away", peer = "bb").among(servers))
+        assertEquals(twin, Away("Renamed", "away", peer = "bb").among(servers))
+        assertNull(Away("Desk", "away", peer = "cc").among(servers)) // another one of that name
+        assertEquals(desk, Away("Desk", "away").among(servers))
+    }
+
+    @Test
     fun aChatThatLeftSaysWhereItIs() {
         val chat = ChatSummary("c", "Chat", "/p", false, status = "Tests pass")
         assertEquals("Tests pass", chat.under)

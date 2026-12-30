@@ -189,10 +189,7 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["POST /api/chats/{id}/rename"] = server.renameChat
 	routes["POST /api/chats/{id}/tasks/{task}/stop"] = server.stopTask
 	routes["POST /api/browser/clear"] = server.clearBrowser
-	for path, handler := range extensions.Handlers(func() {
-		server.broadcast("extensions", map[string]bool{"changed": true})
-		server.onUI(server.ui.extensionsChanged)
-	}) {
+	for path, handler := range extensions.Handlers(ui.extensionHost()) {
 		routes[path] = handler
 	}
 	for path, handler := range server.loopyHandlers() { // this computer's Loopy

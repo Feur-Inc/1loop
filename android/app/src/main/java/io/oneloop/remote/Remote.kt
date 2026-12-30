@@ -1251,6 +1251,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         if (id != null) scope.launch { load(id, target, generation) }
     }
 
+    /** Leaves Settings → Extensions for the chat whose agent installs an extension. */
+    fun openInstaller(project: String, chat: String) {
+        extensionsOpen = false
+        settingsOpen = false
+        loopyOpen = false
+        open(chat)
+        if (project.isNotEmpty()) selectedProject = project // the chat may not be in the list yet
+    }
+
     /** The target's chats found by their title or messages (#700): ids and, for a match in the messages, the words around it. */
     suspend fun searchChats(query: String): List<Pair<String, String>> {
         val target = server ?: error("Connect first.")

@@ -144,6 +144,7 @@ func (server *headlessServer) settingsAccess() *agent.SettingsAccess {
 		return "off"
 	}
 	return &agent.SettingsAccess{
+		ExtensionsChanged: server.extensionsChanged,
 		Get: func(_ context.Context, key string) (string, bool) {
 			server.mu.Lock()
 			defer server.mu.Unlock()

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"1loop/internal/agent"
+	"1loop/internal/core"
 )
 
 // leaseLimit is how long the agents stay paused without news of the device
@@ -62,6 +63,9 @@ func (local *Local) opened(opening Opening, root string) (*record, error) {
 	if kept.Root != root || kept.Leaves != opening.Leaves {
 		return nil, fmt.Errorf("Invalid transfer")
 	}
+	if kept.State == stateOpen { // what is asked may have changed since a preview
+		kept.Opening = opening
+	}
 	kept.touched = time.Now()
 	return kept, nil
 }
@@ -80,6 +84,9 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 		return Opened{}, err
 	}
 	root := MainFolder(folder)
+	if local.Host.Scratch(root) { // the chat and its folder are one
+		opening.Chats, opening.Scope.All = nil, true
+	}
 	trees := worktreesOf(root)
 	all := local.Host.Passengers(foldersOf(root, trees), nil)
 	chosen, err := choose(all, opening.Chats)
@@ -119,7 +126,7 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 	if err != nil {
 		return Opened{}, err
 	}
-	result := Opened{Project: filepath.Base(root), Inventory: inventory, Scope: scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows"}
+	result := Opened{Project: filepath.Base(root), Inventory: inventory, Scope: scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows", Scratch: local.Host.Scratch(root)}
 	err = local.Transfers.change(kept, func() {
 		kept.Scope, kept.Seats = scope, nil
 		for _, chat := range chosen {
@@ -281,6 +288,9 @@ func (local *Local) Hold(_ context.Context, id string, now bool) ([]string, erro
 		return nil, err
 	}
 	others, err := local.Host.Pause(id, kept.Device, kept.Beside, PauseBeside)
+	if now { // what they still write is seen when it arrives (Commit)
+		others = nil
+	}
 	return append(busy, others...), err
 }
 
@@ -320,7 +330,7 @@ func (local *Local) Pack(ctx context.Context, id string, accounts []agent.Travel
 	if err != nil {
 		return Packed{}, err
 	}
-	packed := Packed{Inventory: inventory, Packed: readRefs(kept.Root).onlyPacked(), Scope: kept.Scope, Modes: runtime.GOOS != "windows"}
+	packed := Packed{Inventory: inventory, Packed: readRefs(kept.Root).onlyPacked(), Scope: kept.Scope, Modes: runtime.GOOS != "windows", Scratch: local.Host.Scratch(kept.Root)}
 	if kept.Scope.All {
 		packed.Settings = local.Host.SettingsOf(kept.Root)
 	}
@@ -359,11 +369,14 @@ func (local *Local) spool(id string) string {
 }
 
 func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder string, accounts []agent.TravelAccount, paths map[string]string) (Seat, error) {
-	seat := Seat{ID: chat.ID, Title: chat.Title, Working: chat.Away.Working, Queue: chat.Away.Queue, Cut: chat.Away.Cut, Goal: chat.Goal.Active()}
+	seat := Seat{ID: chat.ID, Title: chat.Title, Working: chat.Away.Working, Queue: chat.Away.Queue, Cut: chat.Away.Cut, Goal: chat.Away.Goal, ReportTo: chat.Away.ReportTo}
 	for _, tree := range trees {
 		if tree.Folder == chat.Config.Workspace {
 			seat.Folder = tree.Prefix
 		}
+	}
+	if seat.Folder == "" && chat.Config.Workspace != kept.Root {
+		return seat, fmt.Errorf("it moved to another folder meanwhile")
 	}
 	session, files := agent.PackSession(chat.ID, chat.Config, accounts)
 	if session != nil {
@@ -626,4 +639,27 @@ func removeAll(folder string) error {
 		return nil
 	})
 	return os.RemoveAll(folder)
+}
+
+// Removable says why a project's folder cannot be deleted with it: others are
+// the other projects, kept the folders 1loop and the user need.
+func Removable(folder string, others []string, kept ...string) error {
+	if info, err := os.Lstat(folder); err != nil {
+		return err
+	} else if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a link to a folder elsewhere", folder)
+	}
+	home, _ := os.UserHomeDir()
+	real := realFolder(folder)
+	for _, needed := range append(kept, home) {
+		if needed != "" && core.Within(real, realFolder(needed)) {
+			return fmt.Errorf("%s holds more than this project", folder)
+		}
+	}
+	for _, other := range others {
+		if other = realFolder(other); other != real && core.Within(real, other) {
+			return fmt.Errorf("the project %s is in it", filepath.Base(other))
+		}
+	}
+	return nil
 }

@@ -45,6 +45,10 @@ func (server *headlessServer) editMessage(w http.ResponseWriter, r *http.Request
 		core.Fail(w, 409, "Stop the current response before editing or retrying")
 		return
 	}
+	if refusal := chat.awayRefusal(); refusal != "" {
+		core.Fail(w, 409, refusal)
+		return
+	}
 	index := args.Index
 	if args.Action == "retry" {
 		for index >= 0 && chat.Items[index].Kind != "user" {
@@ -92,6 +96,10 @@ func (server *headlessServer) selectVersion(w http.ResponseWriter, r *http.Reque
 	}
 	if chat.run != nil {
 		core.Fail(w, 409, "Stop the current response before switching versions")
+		return
+	}
+	if refusal := chat.awayRefusal(); refusal != "" {
+		core.Fail(w, 409, refusal)
 		return
 	}
 	state := chat.branching()

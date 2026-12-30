@@ -62,6 +62,10 @@ func (peer *Peer) step(ctx context.Context, id, name string, args, reply any) er
 	}
 	response, err := peer.request(ctx, "POST", "/api/transfers/"+url.PathEscape(id)+"/"+name, bytes.NewReader(data), "application/json")
 	if err != nil {
+		var answered *peerError
+		if errors.As(err, &answered) && answered.status == http.StatusNotFound {
+			return errors.New("update 1loop there first: its version does not know transfers")
+		}
 		return err
 	}
 	defer response.Body.Close()

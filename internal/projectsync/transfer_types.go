@@ -21,8 +21,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -41,7 +44,10 @@ type Away struct {
 	// What it was doing: an agent at work, and the messages waiting.
 	Working bool            `json:"working,omitempty"`
 	Queue   []agent.Message `json:"queue,omitempty"`
-	Cut     bool            `json:"cut,omitempty"` // its last step was interrupted
+	Cut     bool            `json:"cut,omitempty"`  // its last step was interrupted
+	Goal    bool            `json:"goal,omitempty"` // it was working on its goal
+	// ReportTo are the chats told when its turn ends.
+	ReportTo []string `json:"reportTo,omitempty"`
 }
 
 const (
@@ -59,7 +65,7 @@ func (away *Away) Copy() *Away {
 		return nil
 	}
 	saved := *away
-	saved.Queue = slices.Clone(away.Queue)
+	saved.Queue, saved.ReportTo = slices.Clone(away.Queue), slices.Clone(away.ReportTo)
 	return &saved
 }
 
@@ -83,8 +89,13 @@ const (
 type Host interface {
 	// Find is the folder of a project of this device, by folder or by name.
 	Find(project string) (string, error)
-	// Place is where a project of that name goes on this device.
-	Place(name string) (string, error)
+	// Place is where a project of that name goes on this device; scratch,
+	// the folder of a chat that has none of the user's.
+	Place(name string, scratch bool) (string, error)
+	// Scratch says whether folder is the one of such a chat.
+	Scratch(folder string) bool
+	// Ready says why no agent could work here: no model.
+	Ready() error
 	// Register lists a project, its worktrees and its settings.
 	Register(folder string, worktrees []Worktree, settings Settings) error
 	SettingsOf(folder string) Settings
@@ -122,9 +133,9 @@ type Settings struct {
 // Arrival is a chat to store on the target.
 type Arrival struct {
 	Chat
-	Folder string // where it works here
-	Away   *Away
-	Goal   bool // its goal was active
+	Folder  string // where it works here
+	Scratch bool
+	Away    *Away
 	// Session is its harness's session, put in place for this account.
 	Session *agent.TravelSession
 }
@@ -138,9 +149,10 @@ type Opening struct {
 	Chats   []string `json:"chats"`   // the source: nil for the whole project; the target: those that come
 	Keep    bool     `json:"keep"`    // nothing is removed from the source
 	Scope   Scope    `json:"scope"`
-	Between string   `json:"between"` // the two devices, for what they shared last time
-	Folder  string   `json:"folder"`  // the project's folder on the source
-	Remote  bool     `json:"-"`       // another device leads: the agents go on here without news of it
+	Between string   `json:"between"`           // the two devices, for what they shared last time
+	Folder  string   `json:"folder"`            // the project's folder on the source
+	Scratch bool     `json:"scratch,omitempty"` // it is a chat's own folder, not a project of the user's
+	Remote  bool     `json:"-"`                 // another device leads: the agents go on here without news of it
 }
 
 // Opened is what a side says of the project.
@@ -152,7 +164,9 @@ type Opened struct {
 	Chats     map[string]ChatState  `json:"chats"`
 	Working   []string              `json:"working"` // titles of the chats at work
 	Modes     bool                  `json:"modes"`
-	Names     string                `json:"names,omitempty"` // which file names it refuses (unusable)
+	Scratch   bool                  `json:"scratch,omitempty"`
+	NotReady  string                `json:"notReady,omitempty"` // why no agent could work on the target
+	Names     string                `json:"names,omitempty"`    // which file names it refuses (unusable)
 	Base      *Base                 `json:"base,omitempty"`
 	Free      int64                 `json:"free"` // bytes left on the target's disk, -1 unknown
 	Have      []string              `json:"have"` // what an earlier try left there
@@ -176,6 +190,7 @@ type Seat struct {
 	Queue    []agent.Message      `json:"queue,omitempty"`
 	Cut      bool                 `json:"cut,omitempty"`
 	Goal     bool                 `json:"goal,omitempty"`
+	ReportTo []string             `json:"reportTo,omitempty"`
 	Item     Item                 `json:"item"`
 	Session  *agent.TravelSession `json:"session,omitempty"`
 	Files    []Item               `json:"files,omitempty"` // the session's
@@ -192,6 +207,7 @@ type Packed struct {
 	Packed    map[string]string `json:"packed"` // the refs that are only in packed-refs
 	Scope     Scope             `json:"scope"`
 	Modes     bool              `json:"modes"`
+	Scratch   bool              `json:"scratch,omitempty"`
 }
 
 // Order is what the target puts in place once it has everything.
@@ -420,4 +436,77 @@ func between(a, b string) string {
 	pair := []string{clean(a), clean(b)}
 	slices.Sort(pair)
 	return pair[0] + "+" + pair[1]
+}
+
+// PlaceIn is a free folder of that name in base.
+func PlaceIn(base, name string) (string, error) {
+	name = filepath.Base(filepath.Clean(name))
+	if name == "." || name == string(filepath.Separator) || strings.HasPrefix(name, ".") || !windowsName(name) {
+		return "", fmt.Errorf("A project called %q cannot come here", name)
+	}
+	base = realFolder(base)
+	for i := 1; i < 1000; i++ {
+		folder := filepath.Join(base, name)
+		if i > 1 {
+			folder += fmt.Sprintf("-%d", i)
+		}
+		if Vacant(folder) {
+			return folder, nil
+		}
+	}
+	return "", fmt.Errorf("No free folder for %s in %s", name, base)
+}
+
+// MergeEnv adds the variables that came to those of a project here, which
+// win.
+func MergeEnv(here, came map[string]string) map[string]string {
+	merged := maps.Clone(came)
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	maps.Copy(merged, here)
+	return merged
+}
+
+// AwayText says in a line where a chat that starts nothing here is.
+func AwayText(away *Away) string {
+	switch away.State {
+	case Leaving:
+		return "This chat is being transferred to " + away.Device + ": write to it there in a moment"
+	case Arriving:
+		return "This chat is arriving from " + away.Device
+	}
+	return "This chat is on " + away.Device + " now: open it there, bring it back, or continue here"
+}
+
+// Worker is a chat at work, for a transfer of all of them.
+type Worker struct {
+	ID, Title, Folder string
+	Scratch           bool
+}
+
+// Work is what one transfer takes of it: the chats of a project.
+type Work struct {
+	Project, Title string
+	Chats          []string // nil: a chat with its own folder
+}
+
+// Working groups the chats at work by project: each goes in one transfer.
+func Working(chats []Worker) []Work {
+	var list []Work
+	for _, chat := range chats {
+		project := MainFolder(chat.Folder)
+		if chat.Scratch {
+			list = append(list, Work{Project: project, Title: chat.Title})
+			continue
+		}
+		i := slices.IndexFunc(list, func(work Work) bool { return work.Project == project })
+		if i < 0 {
+			list = append(list, Work{Project: project, Title: chat.Title, Chats: []string{chat.ID}})
+			continue
+		}
+		list[i].Chats = append(list[i].Chats, chat.ID)
+		list[i].Title = fmt.Sprintf("%s (%d chats)", filepath.Base(project), len(list[i].Chats))
+	}
+	return list
 }

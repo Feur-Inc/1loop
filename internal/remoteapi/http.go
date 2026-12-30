@@ -25,6 +25,9 @@ func Protect(w http.ResponseWriter, r *http.Request) {
 	case "/api/sync/export", "/api/sync/base":
 		r.Body = http.MaxBytesReader(w, r.Body, MaxListingBody)
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/transfers/") { // lists of files, or files (projectsync.ServeTransfer)
+			break
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")

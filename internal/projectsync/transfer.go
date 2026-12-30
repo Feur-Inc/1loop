@@ -25,6 +25,7 @@ import (
 
 // The phases of a transfer, in order.
 const (
+	PhaseQueued    = "queued"    // after another transfer
 	PhaseReading   = "reading"   // comparing both devices
 	PhaseSending   = "sending"   // the agents still work
 	PhaseWaiting   = "waiting"   // for the agents to end their step
@@ -64,11 +65,71 @@ func (progress Progress) Finished() bool {
 	return progress.Phase == PhaseDone || progress.Phase == PhaseFailed
 }
 
+// Text says it in a line, for whoever watches.
+func (progress Progress) Text() string {
+	text := ""
+	switch progress.Phase {
+	case PhaseQueued:
+		text = "Waiting for its turn"
+	case PhaseReading:
+		text = "Comparing both devices…"
+	case PhaseSending, PhaseLast:
+		text = "Sending"
+		if progress.Phase == PhaseLast {
+			text = "Sending the last changes"
+		}
+		if progress.Total > 0 {
+			text += fmt.Sprintf(" · %s of %s", core.ByteSize(progress.Bytes), core.ByteSize(progress.Total))
+		}
+		if progress.Speed > 0 {
+			text += fmt.Sprintf(" · %s/s", core.ByteSize(progress.Speed))
+		}
+		if progress.Left > 1 {
+			text += " · " + leftText(progress.Left)
+		}
+	case PhaseWaiting:
+		text = "Waiting for the agents to end their step…"
+		if len(progress.Waiting) == 1 {
+			text = "Waiting for “" + progress.Waiting[0] + "” to end its step…"
+		} else if n := len(progress.Waiting); n > 1 {
+			text = fmt.Sprintf("Waiting for %d agents to end their step…", n)
+		}
+	case PhasePlacing:
+		text = "Putting everything in place on " + progress.To + "…"
+	case PhaseChecking:
+		text = "Checking every file on " + progress.To + "…"
+	case PhaseStarting:
+		text = "Going on on " + progress.To + "…"
+	case PhaseRemoving:
+		text = "Making room on " + progress.From + "…"
+	case PhaseReturning:
+		text = "Going back to " + progress.From + "…"
+	case PhaseDone:
+		text = progress.Report
+	case PhaseFailed:
+		text = "Not transferred: " + progress.Error + ". The work goes on on " + progress.From + "."
+	}
+	if progress.Trouble != "" {
+		text = progress.Trouble
+	}
+	return text
+}
+
+func leftText(seconds int) string {
+	if seconds < 90 {
+		return fmt.Sprintf("%d s left", seconds)
+	}
+	if seconds < 90*60 {
+		return fmt.Sprintf("%d min left", (seconds+30)/60)
+	}
+	return fmt.Sprintf("%d h left", (seconds+1800)/3600)
+}
+
 // Part is how much of the transfer is done, from 0 to 1: sending is most of
 // it.
 func (progress Progress) Part() float64 {
 	switch progress.Phase {
-	case PhaseReading:
+	case PhaseQueued, PhaseReading:
 		return 0
 	case PhaseSending, PhaseWaiting, PhaseLast:
 		if progress.Total == 0 {
@@ -102,11 +163,13 @@ type Transfer struct {
 	now     atomic.Bool
 	cancel  context.CancelFunc
 	started time.Time
-	mu      sync.Mutex
-	state   Progress
-	rate    rate
-	last    atomic.Int64 // when a piece last arrived, in Unix nanoseconds
-	remote  End          // tests: the peer, without a network
+	// cancelled before it started.
+	cancelled bool
+	mu        sync.Mutex
+	state     Progress
+	rate      rate
+	last      atomic.Int64 // when a piece last arrived, in Unix nanoseconds
+	remote    End          // tests: the peer, without a network
 }
 
 // Preview is what a transfer would do.
@@ -134,6 +197,13 @@ func (transfer *Transfer) ID() string {
 	return transfer.id
 }
 
+// GoOnFrom makes it the transfer that was previewed under this ID.
+func (transfer *Transfer) GoOnFrom(id string) {
+	transfer.mu.Lock()
+	defer transfer.mu.Unlock()
+	transfer.id = id
+}
+
 func (transfer *Transfer) ends() (from, to End) {
 	other := transfer.remote
 	if other == nil {
@@ -159,7 +229,11 @@ func (transfer *Transfer) Hurry() { transfer.now.Store(true) }
 func (transfer *Transfer) Cancel() {
 	transfer.mu.Lock()
 	defer transfer.mu.Unlock()
-	if transfer.cancel != nil && transfer.state.Cancel {
+	if !transfer.state.Cancel {
+		return
+	}
+	transfer.cancelled = true
+	if transfer.cancel != nil {
 		transfer.cancel()
 	}
 }
@@ -251,7 +325,7 @@ func (transfer *Transfer) open(ctx context.Context) (*sides, error) {
 	if both.source, err = from.Open(ctx, source); err != nil {
 		return nil, named(fromName, err)
 	}
-	target.Project, target.Scope, target.Folder = both.source.Project, both.source.Scope, both.source.Inventory.Folder
+	target.Project, target.Scope, target.Folder, target.Scratch = both.source.Project, both.source.Scope, both.source.Inventory.Folder, both.source.Scratch
 	target.Chats = slices.Sorted(maps.Keys(both.source.Chats))
 	if both.target, err = to.Open(ctx, target); err != nil {
 		return nil, named(toName, err)
@@ -424,6 +498,8 @@ func (transfer *Transfer) Preview(ctx context.Context) (Preview, error) {
 	slices.Sort(preview.Chats)
 	if err := room(items, bytes, both.target.Free); err != nil {
 		preview.Problem = err.Error()
+	} else if len(preview.Working) > 0 {
+		preview.Problem = both.target.NotReady
 	}
 	return preview, nil
 }
@@ -446,6 +522,9 @@ func (transfer *Transfer) Run(ctx context.Context) error {
 	transfer.mu.Lock()
 	transfer.cancel, transfer.started = cancel, time.Now()
 	transfer.state = Progress{Phase: PhaseReading, Cancel: true}
+	if transfer.cancelled {
+		cancel()
+	}
 	transfer.mu.Unlock()
 	task := &errand{ID: transfer.ID(), Peer: transfer.Peer, PeerName: transfer.PeerName, Push: transfer.Push, Keep: transfer.Keep, Title: transfer.Title, At: time.Now(),
 		Problem: "1loop was closed during the transfer"}
@@ -487,6 +566,9 @@ func (transfer *Transfer) prepare(ctx context.Context, task *errand) error {
 	both, err := transfer.open(ctx)
 	if err != nil {
 		return err
+	}
+	if both.target.NotReady != "" && len(both.source.Working) > 0 {
+		return named(toName, errors.New(both.target.NotReady))
 	}
 	// The agents work while most of it is sent, and again while what they
 	// changed meanwhile is, if that was long.
@@ -547,7 +629,7 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 		}
 		_, opening := transfer.openings()
 		opening.Project, opening.Folder = path.Base(strings.ReplaceAll(packed.Inventory.Folder, `\`, "/")), packed.Inventory.Folder
-		opening.Scope = packed.Scope
+		opening.Scope, opening.Scratch = packed.Scope, packed.Scratch
 		for _, seat := range packed.Seats {
 			opening.Chats = append(opening.Chats, seat.ID)
 		}
@@ -585,6 +667,9 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 			order.Base.Chats[seat.ID] = seat.Revision
 			order.Seats = append(order.Seats, seat)
 			items = append(append(items, seat.Item), seat.Files...)
+		}
+		if target.NotReady != "" && slices.ContainsFunc(order.Seats, func(seat Seat) bool { return seat.Working || seat.Goal || len(seat.Queue) > 0 }) {
+			return named(toName, errors.New(target.NotReady))
 		}
 		list, bytes := wants(items, target.Have)
 		if err := room(items, bytes, target.Free); err != nil {

@@ -16,6 +16,7 @@ func (server *headlessServer) localBusy(w http.ResponseWriter, r *http.Request) 
 	woken := server.loopy
 	server.loopyMu.Unlock()
 	busy := woken != nil && (woken.Busy() || woken.Wakes()) // its routines go on without the app
+	busy = busy || server.leader.Busy()
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for _, chat := range server.panelContextsLocked() {

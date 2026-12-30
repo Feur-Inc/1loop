@@ -28,6 +28,7 @@ import (
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/loopy/engine"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 	"1loop/internal/usage"
 )
@@ -72,7 +73,9 @@ func (server *headlessServer) routes() http.Handler {
 		mux.HandleFunc("GET /api/local/claude/login", server.localOnly(server.claudeLoginState))
 		mux.HandleFunc("POST /api/local/claude/login", server.localOnly(server.beginClaudeLogin))
 		mux.HandleFunc("POST /api/local/sync", server.localOnly(server.localSync))
-		mux.HandleFunc("POST /api/local/move", server.localOnly(server.localMove))
+		mux.HandleFunc("GET /api/local/transfers", server.localOnly(server.localTransfers))
+		mux.HandleFunc("POST /api/local/transfers", server.localOnly(server.startTransfers))
+		mux.HandleFunc("POST /api/local/transfers/{id}/{action}", server.localOnly(server.changeTransfer))
 		mux.HandleFunc("GET /api/local/sharing", server.localOnly(server.sharingState))
 		mux.HandleFunc("POST /api/local/sharing", server.localOnly(server.setSharing))
 		mux.HandleFunc("POST /api/local/pairings/{id}", server.localOnly(server.answerPairing))
@@ -184,8 +187,8 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 	syncEngine := server.syncEngine()
 	syncManifest, syncExport, syncImport := syncEngine.Routes()
 	endpoints["GET /api/sync/base"] = syncEngine.BaseRoute
-	pause, resume, moved := syncEngine.MoveRoutes()
-	endpoints["POST /api/chats/{id}/pause"], endpoints["POST /api/chats/{id}/resume"], endpoints["POST /api/chats/{id}/moved"] = pause, resume, moved
+	endpoints[projectsync.TransferRoute] = syncEngine.ServeTransfer
+	endpoints["POST /api/chats/{id}/continue"] = server.continueHere
 	endpoints["POST /api/sync/base"] = syncEngine.BaseRoute
 	endpoints["GET /api/sync/manifest"] = syncManifest
 	endpoints["POST /api/sync/export"] = syncExport
@@ -650,6 +653,10 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	if chat != nil && chat.Away.Holds() {
+		core.Fail(w, 409, chat.awayRefusal())
+		return
+	}
 	if chat == nil {
 		if server.cfg.Model == "" {
 			core.Fail(w, 409, "Configure a provider and model on the server first")

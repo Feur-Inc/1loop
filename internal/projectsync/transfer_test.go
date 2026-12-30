@@ -72,7 +72,10 @@ func (host *memoryHost) Find(project string) (string, error) {
 	return "", os.ErrNotExist
 }
 
-func (host *memoryHost) Place(name string) (string, error) {
+func (host *memoryHost) Scratch(string) bool { return false }
+func (host *memoryHost) Ready() error        { return nil }
+
+func (host *memoryHost) Place(name string, _ bool) (string, error) {
 	for i := 1; ; i++ {
 		folder := filepath.Join(host.base, name)
 		if i > 1 {

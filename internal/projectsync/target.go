@@ -31,6 +31,9 @@ import (
 func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, error) {
 	result := Opened{Project: opening.Project, Scope: opening.Scope, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows", Names: runtime.GOOS,
 		Inventory: Inventory{Files: map[string]FileState{}}, Accounts: local.Host.Accounts()}
+	if err := local.Host.Ready(); err != nil {
+		result.NotReady = err.Error()
+	}
 	root := ""
 	if local.Bases != nil {
 		root = local.Bases.Paired(opening.Between, opening.Folder)
@@ -50,7 +53,7 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 		root = found
 	}
 	if root == "" {
-		folder, err := local.Host.Place(opening.Project)
+		folder, err := local.Host.Place(opening.Project, opening.Scratch)
 		if err != nil {
 			return Opened{}, err
 		}
@@ -522,8 +525,10 @@ func (local *Local) place(kept *record) (Placed, error) {
 	if err != nil {
 		return Placed{}, err
 	}
-	if err := local.Host.Register(kept.Root, written.Trees, order.Settings); err != nil {
-		return Placed{}, err
+	if !kept.Scratch {
+		if err := local.Host.Register(kept.Root, written.Trees, order.Settings); err != nil {
+			return Placed{}, err
+		}
 	}
 	if err := local.Host.Arrive(arrivals); err != nil {
 		return Placed{}, err
@@ -700,8 +705,13 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 			link.Parent = ids[link.Parent]
 			chat.Subchat = &link
 		}
-		arrival := Arrival{Chat: chat, Folder: kept.Root, Goal: seat.Goal,
-			Away: &Away{Transfer: kept.ID, Device: kept.Device, State: Arriving, Working: seat.Working, Queue: seat.Queue, Cut: seat.Cut}}
+		arrival := Arrival{Chat: chat, Folder: kept.Root, Scratch: kept.Scratch,
+			Away: &Away{Transfer: kept.ID, Device: kept.Device, State: Arriving, Working: seat.Working, Queue: seat.Queue, Cut: seat.Cut, Goal: seat.Goal}}
+		for _, id := range seat.ReportTo {
+			if ids[id] != "" {
+				arrival.Away.ReportTo = append(arrival.Away.ReportTo, ids[id])
+			}
+		}
 		for _, tree := range written.Trees {
 			if seat.Folder != "" && tree.Prefix == seat.Folder {
 				arrival.Folder = tree.Folder

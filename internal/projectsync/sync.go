@@ -101,7 +101,7 @@ func (chat Chat) Portable() Chat {
 			identity = *cfg.RanWith
 		}
 		identity.AuthProfile = ""
-		return agent.Config{Provider: cfg.Provider, Model: cfg.Model, Workspace: cfg.Workspace, RanWith: &identity}
+		return agent.Config{Provider: cfg.Provider, Model: cfg.Model, Effort: cfg.Effort, Workspace: cfg.Workspace, RanWith: &identity}
 	}
 	cleanHistory := func(history []agent.Message) []agent.Message {
 		out := make([]agent.Message, 0, len(history))
@@ -166,6 +166,15 @@ func (chat Chat) AtWorkspace(cfg agent.Config) Chat {
 			snapshot.Config = chat.Config
 		}
 	}
+	return chat
+}
+
+// InSession is the chat where its own session goes on (Config.Session): the
+// session has the conversation, and is only told of the new folder.
+func (chat Chat) InSession(cfg agent.Config) Chat {
+	session, mark, ranWith := cfg.Session, cfg.SessionMark, cfg.RanWith
+	chat = chat.AtWorkspace(cfg)
+	chat.Config.Session, chat.Config.SessionMark, chat.Config.RanWith = session, mark, ranWith
 	return chat
 }
 

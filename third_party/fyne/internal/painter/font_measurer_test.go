@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver"
 	"fyne.io/fyne/v2/internal/painter"
 	"fyne.io/fyne/v2/test"
@@ -105,5 +107,35 @@ func TestShapersKeptGiveTheSame(t *testing.T) {
 				t.Errorf("%q at %v in %+v differs after other texts", text, size, style)
 			}
 		})
+	}
+}
+
+type otherFont struct {
+	fyne.Theme
+	font fyne.Resource
+}
+
+func (other otherFont) Font(fyne.TextStyle) fyne.Resource { return other.font }
+
+// 1loop: the texts under a theme of their own share the fonts they have in
+// common with the app, and with one another.
+func TestOverriddenTextsShareFonts(t *testing.T) {
+	test.NewTempApp(t)
+	face := func(th fyne.Theme) *painter.FontCacheItem {
+		text := canvas.NewText("text", color.Black)
+		container.NewThemeOverride(container.NewStack(text), th)
+		return painter.CachedFontFace(fyne.TextStyle{}, nil, text)
+	}
+	app := painter.CachedFontFace(fyne.TextStyle{}, nil, nil)
+	if face(struct{ fyne.Theme }{test.Theme()}) != app {
+		t.Error("the same font is read again")
+	}
+	own := otherFont{test.Theme(), theme.DefaultTextMonospaceFont()}
+	first := face(own)
+	if first == app {
+		t.Error("the theme's own font is not used")
+	}
+	if face(own) != first {
+		t.Error("the theme's own font is read again")
 	}
 }

@@ -203,6 +203,17 @@ shows every change.
   (which laid it out) nor a reason to drop the themed icons of the whole
   window. Each code block of a chat did both.
   `container/theme_1loop_test.go` checks it.
+- `internal/cache/theme.go` (`setOverride`), `base.go`, `widget.go`: the
+  texts, lines and pictures under a theme override are forgotten with its
+  last widget. Only widgets were, so what each code block of a chat drew
+  stayed for good, with the block: some 10 MB each time a long chat was
+  made. `container/theme_1loop_test.go` checks it.
+- `internal/cache/base.go` (`destroyBudget`): the renderers that expire
+  together are destroyed over several frames, 4 ms in each, not in one.
+- `internal/painter/font.go` (`CachedFontFace`): the fonts of an overridden
+  theme are kept by font, and are the app's when they are the same. They were
+  kept by override: each code block drawn read them again, and kept its own.
+  `internal/painter/font_measurer_test.go` checks it.
 - `internal/driver/glfw/driver_desktop.go` (runSystray, #475): a tray set
   once the app runs is started at once; before, only `runGL` started it,
   so 1loop had to make the tray (its hidden window and GL context,

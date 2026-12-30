@@ -167,6 +167,7 @@ var tintedFrom = map[fyne.Resource]struct {
 // repaint maps the colours of everything in the app's windows to the new
 // theme's, then has Fyne draw it all again.
 func repaint(changed recolour, fontsChanged bool) {
+	paintRevision++
 	for name, c := range tintColors {
 		next := changed.of(c)
 		tintColors[name] = next

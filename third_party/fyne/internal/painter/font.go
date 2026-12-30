@@ -179,12 +179,18 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		return val
 	}
 
-	scope := ""
-	if o != nil { // for overridden themes get the cache key right
-		scope = cache.WidgetScopeID(o)
+	// 1loop: for overridden themes the key is their font, none when it is the
+	// app's. It was the scope: each code block drawn read the fonts again, and
+	// kept its own for good.
+	var own fyne.Resource
+	if o != nil && cache.WidgetScopeID(o) != "" {
+		own = theme.CurrentForWidget(o).Font(style)
+		if app := fyne.CurrentApp(); app != nil && app.Settings().Theme() != nil && own == app.Settings().Theme().Font(style) {
+			own = nil
+		}
 	}
 
-	val, ok := fontCache.Load(cacheID{style: style, scope: scope})
+	val, ok := fontCache.Load(cacheID{style: style, font: own})
 	if !ok {
 		var faces *dynamicFontMap
 
@@ -219,7 +225,7 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		}
 
 		val = &FontCacheItem{Fonts: faces}
-		fontCache.Store(cacheID{style: style, scope: scope}, val)
+		fontCache.Store(cacheID{style: style, font: own}, val)
 	}
 
 	return val
@@ -540,7 +546,7 @@ type FontCacheItem struct {
 
 type cacheID struct {
 	style fyne.TextStyle
-	scope string
+	font  fyne.Resource // of an overridden theme (1loop), nil for the app's
 }
 
 var (

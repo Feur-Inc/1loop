@@ -58,7 +58,7 @@ func DestroyRenderer(wid fyne.Widget) {
 	if rinfo != nil {
 		rinfo.renderer.Destroy()
 	}
-	overrides.Delete(wid)
+	forgetOverride(wid)
 }
 
 // IsRendered returns true of the widget currently has a renderer.

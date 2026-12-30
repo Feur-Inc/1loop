@@ -1325,6 +1325,8 @@ func (ui *desktopUI) startNew() {
 	ui.transcript.RemoveAll()
 	ui.items.reset()
 	ui.views, ui.copyRows = map[int]any{}, map[int]*fyne.Container{}
+	ui.ahead.stop()
+	ui.ahead = nil
 	ui.showPanel(nil)
 	ui.find.reset()
 	ui.showTranscript(false)

@@ -1019,6 +1019,7 @@ type columnLayout struct {
 	width    float32
 	inset    float32
 	endInset func() float32 // optional extra right clearance (e.g. folded panel toggle)
+	fits     bool           // never wider than its view, whatever its widest row asks for
 }
 
 func (layoutSpec columnLayout) rightInset() float32 {
@@ -1034,6 +1035,9 @@ func (layoutSpec columnLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 		return fyne.Size{}
 	}
 	size := objects[0].MinSize()
+	if layoutSpec.fits {
+		size.Width = 0
+	}
 	size.Width = fyne.Min(size.Width, layoutSpec.width) + layoutSpec.inset + layoutSpec.rightInset()
 	size.Height += 2 * layoutSpec.inset
 	return size

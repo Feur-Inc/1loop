@@ -620,28 +620,45 @@ func (mode *loopyMode) cardOptions(message loopy.Message) fyne.CanvasObject {
 }
 
 // wrapLayout sets its objects side by side, on as many lines as it takes.
+// One wider than the line gets the line's width.
 type wrapLayout struct {
 	gap   float32
+	right bool // the lines end at the right edge
 	width float32
 }
 
 func (l *wrapLayout) place(objects []fyne.CanvasObject, width float32, move bool) float32 {
 	x, y, line := float32(0), float32(0), float32(0)
+	var row []fyne.CanvasObject // the line's objects, placed once it is full
+	end := func() {
+		start := float32(0)
+		if l.right {
+			start = fyne.Max(0, width-(x-l.gap))
+		}
+		for _, object := range row {
+			object.Move(fyne.NewPos(start+object.Position().X, y+(line-object.Size().Height)/2))
+		}
+		row = row[:0]
+	}
 	for _, object := range objects {
 		if !object.Visible() {
 			continue
 		}
 		size := object.MinSize()
+		size.Width = fyne.Min(size.Width, width)
 		if x > 0 && x+size.Width > width {
+			end()
 			x, y, line = 0, y+line+l.gap, 0
 		}
 		if move {
 			object.Resize(size)
 			object.Move(fyne.NewPos(x, y))
+			row = append(row, object)
 		}
 		x += size.Width + l.gap
 		line = fyne.Max(line, size.Height)
 	}
+	end()
 	return y + line
 }
 

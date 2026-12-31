@@ -221,7 +221,8 @@ func (ui *desktopUI) appendChatMessage(chat *conversation, item agent.ChatItem) 
 	text := newFlowText(plainSpans(item.Text), theme.TextSize(), colText)
 	text.tail, text.tight = "", true
 	pad := theme.InnerPadding()
-	body := container.NewVBox(container.NewHBox(from, layout.NewSpacer()))
+	// The sender's name is cut short when the chat is narrower (wrapLayout).
+	body := container.NewVBox(container.New(&wrapLayout{}, from))
 	if len(item.Images) > 0 { // the pictures its agent attached
 		pictures := &userImageView{pictures: newPictureStrip(0)}
 		ui.setUserImages(pictures, item.Images)

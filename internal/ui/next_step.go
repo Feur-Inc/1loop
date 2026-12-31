@@ -38,7 +38,7 @@ func nextStepCard(wrap agent.WrapUp, reply func(string), close *tapRow, chosen s
 	}
 	lines := []fyne.CanvasObject{recap, text(wrap.Ask, 14.5, colText, true)}
 	if reply != nil {
-		buttons := []fyne.CanvasObject{layout.NewSpacer()}
+		var buttons []fyne.CanvasObject
 		for i := len(wrap.Actions) - 1; i >= 0; i-- { // the model's pick, the main button, last
 			action := wrap.Actions[i]
 			style := styleOutline
@@ -47,7 +47,7 @@ func nextStepCard(wrap agent.WrapUp, reply func(string), close *tapRow, chosen s
 			}
 			buttons = append(buttons, newRow(action.Label, nil, style, func() { reply(action.Reply()) }))
 		}
-		lines = append(lines, padded(4, 0, 0, 0, container.New(layout.NewCustomPaddedHBoxLayout(8), buttons...)))
+		lines = append(lines, padded(4, 0, 0, 0, container.New(&wrapLayout{gap: 8, right: true}, buttons...)))
 	} else if label := chosenLabel(wrap, chosen); label != "" {
 		mark := canvas.NewImageFromResource(tinted(iconCheck, colFaint))
 		mark.SetMinSize(fyne.NewSquareSize(14))

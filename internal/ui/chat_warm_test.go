@@ -109,15 +109,15 @@ func TestLongChatOpensTheSameReadAhead(t *testing.T) {
 		ui.openLocalChat(ui.chats[0])
 		ui.cachedChat = nil
 		ui.openLocalChat(long)
-		if ui.loadingChat == nil {
-			t.Fatal("the chat was not loaded in slices")
+		if ui.earlier == nil {
+			t.Fatal("the chat has no rows left to make")
 		}
-		ui.loadingChat.warm.stop()
-		ui.loadingChat.warm = nil
+		ui.earlier.warm.stop()
+		ui.earlier.warm = nil
 		if ahead {
-			ui.loadingChat.warm = readAll(t, long.Items, ui.transcriptWidth())
+			ui.earlier.warm = readAll(t, long.Items[:ui.earlier.until], ui.transcriptWidth())
 		}
-		for ui.loadingChat != nil {
+		for ui.loading() {
 			ui.advanceChatLoad()
 		}
 		checkTranscript(t, ui, fmt.Sprintf("read ahead: %v", ahead))
@@ -164,7 +164,7 @@ func TestReadAheadStopsWithTheLoad(t *testing.T) {
 	ui.openLocalChat(&conversation{ID: "other", Items: perfItems(4)})
 	ui.cachedChat = nil
 	ui.openLocalChat(long)
-	warm := ui.loadingChat.warm
+	warm := ui.earlier.warm
 	if warm == nil || warm.stopped.Load() {
 		t.Fatal("the chat is not read ahead")
 	}
@@ -212,8 +212,8 @@ func TestFontsChangeWhileReadAhead(t *testing.T) {
 	}
 	ui.chats = append(ui.chats, long)
 	ui.openLocalChat(long)
-	ui.loadingChat.warm.stop()
-	ui.loadingChat.warm = readAll(t, long.Items, ui.transcriptWidth())
+	ui.earlier.warm.stop()
+	ui.earlier.warm = readAll(t, long.Items[:ui.earlier.until], ui.transcriptWidth())
 	late := &warmWords{fonts: measuresFonts.Load(), known: map[measureKey]measured{}} // a reader still at work
 	word := measureKey{"iiiiiiiiii", 14, fyne.TextStyle{}}
 	late.known[word], late.fresh = measured{1, 1, 1}, []measureKey{word}
@@ -223,7 +223,7 @@ func TestFontsChangeWhileReadAhead(t *testing.T) {
 	if width, _, _ := measureText(word.text, word.size, word.style); width == 1 {
 		t.Error("a size in the old font reached the interface")
 	}
-	for ui.loadingChat != nil {
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	fresh := newMarkdownView(text)
@@ -249,9 +249,9 @@ func TestFontsChangeAfterReadAhead(t *testing.T) {
 	}
 	ui.chats = append(ui.chats, long)
 	ui.openLocalChat(long)
-	ui.loadingChat.warm.stop()
-	ui.loadingChat.warm = readAll(t, long.Items, ui.transcriptWidth())
-	for ui.loadingChat != nil {
+	ui.earlier.warm.stop()
+	ui.earlier.warm = readAll(t, long.Items[:ui.earlier.until], ui.transcriptWidth())
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	size := ui.window.Canvas().Size()

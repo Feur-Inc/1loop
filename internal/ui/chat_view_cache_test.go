@@ -20,7 +20,7 @@ func keptChats(ui *desktopUI, chats ...*conversation) {
 	}
 	for _, chat := range chats {
 		ui.openLocalChat(chat)
-		for ui.loadingChat != nil {
+		for ui.loading() {
 			ui.advanceChatLoad()
 		}
 	}

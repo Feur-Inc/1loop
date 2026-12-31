@@ -103,6 +103,9 @@ func (find *chatFind) close() {
 		return
 	}
 	find.view.Hide()
+	if load := find.ui.earlier; load != nil {
+		load.after = nil
+	}
 	find.ui.clearSelection()
 	find.ui.window.Canvas().Focus(find.ui.prompt)
 }
@@ -197,6 +200,13 @@ func (find *chatFind) show() {
 		return
 	}
 	match := find.matches[find.at]
+	if load := ui.earlier; load != nil {
+		load.after = nil
+		if match.item < load.until {
+			load.after = find.show // once its message is there
+			return
+		}
+	}
 	object := ui.itemObject(match.item)
 	if object == nil {
 		return
@@ -236,6 +246,9 @@ func (find *chatFind) scrollTo(y, height float32) {
 // itemObject is the transcript's view of chat item index, nil when it has
 // none on screen.
 func (ui *desktopUI) itemObject(index int) fyne.CanvasObject {
+	if load := ui.earlier; load != nil && index < load.until {
+		return nil // made, perhaps, but not in the transcript yet
+	}
 	var part fyne.CanvasObject
 	switch view := ui.views[index].(type) {
 	case *markdownView:

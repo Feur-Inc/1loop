@@ -97,10 +97,10 @@ func (tile *pictureTile) MinSize() fyne.Size {
 }
 
 func (tile *pictureTile) CreateRenderer() fyne.WidgetRenderer {
-	if tile.img == nil && tile.ahead != nil {
-		tile.img = tile.ahead.thumbnail()
-	}
 	view := canvas.NewImageFromImage(tile.img)
+	if tile.ahead != nil {
+		tile.ahead.draw(view)
+	}
 	view.FillMode = canvas.ImageFillStretch // sized to its own shape by Layout
 	view.ScaleMode = canvas.ImageScaleSmooth
 	renderer := &pictureTileRenderer{tile: tile, view: view}
@@ -133,7 +133,9 @@ func (renderer *pictureTileRenderer) Layout(size fyne.Size) {
 
 func (renderer *pictureTileRenderer) MinSize() fyne.Size { return renderer.tile.MinSize() }
 func (renderer *pictureTileRenderer) Refresh() {
-	renderer.view.Image = renderer.tile.img
+	if renderer.tile.ahead == nil {
+		renderer.view.Image = renderer.tile.img
+	}
 	renderer.Layout(renderer.tile.Size())
 	renderer.view.Refresh()
 }

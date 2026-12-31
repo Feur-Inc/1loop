@@ -240,9 +240,9 @@ func (words *warmWords) size(text string, size float32, style fyne.TextStyle) (w
 	key := measureKey{text, size, style}
 	value, ok := words.known[key]
 	if !ok {
-		measuresMu.Lock()
+		measuresMu.RLock()
 		value, ok = measures[key]
-		measuresMu.Unlock()
+		measuresMu.RUnlock()
 		if !ok {
 			bounds, baseline, covered := words.measure(text, size, style)
 			if !covered {

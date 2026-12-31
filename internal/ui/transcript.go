@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -668,6 +669,31 @@ func (layoutSpec *transcriptLayout) restore(state transcriptState) {
 	}
 }
 
+// putAbove takes the rows of another layout, prepared, above its own. A few
+// rows are on screen and thousands may come: theirs are left as they are.
+func (layoutSpec *transcriptLayout) putAbove(above *transcriptLayout) {
+	count := len(above.rows)
+	for object, i := range layoutSpec.index {
+		above.index[object] = i + count
+	}
+	maps.Copy(above.owner, layoutSpec.owner)
+	maps.Copy(above.early, layoutSpec.early)
+	maps.Copy(above.apart, layoutSpec.apart)
+	layoutSpec.index, layoutSpec.owner, layoutSpec.early, layoutSpec.apart = above.index, above.owner, above.early, above.apart
+	for _, i := range layoutSpec.todo {
+		above.todo = append(above.todo, i+count)
+	}
+	layoutSpec.todo, layoutSpec.pending = above.todo, layoutSpec.pending || above.pending
+	layoutSpec.rows = append(above.rows, layoutSpec.rows...)
+	layoutSpec.lo, layoutSpec.hi, layoutSpec.added = layoutSpec.lo+count, layoutSpec.hi+count, layoutSpec.added+count
+	layoutSpec.dirty = 0
+	for i, row := range above.rows {
+		if row.known {
+			layoutSpec.store(i, row.size, row.width) // they count in the column's size
+		}
+	}
+}
+
 // alone keeps a row out of the agent's cards: a message of the user's.
 func (layoutSpec *transcriptLayout) alone(row fyne.CanvasObject) {
 	if layoutSpec.apart == nil {
@@ -1306,6 +1332,10 @@ func (ui *desktopUI) liveView(chat *conversation, index int) any {
 	if load := ui.loadingChat; load != nil {
 		load.checked = min(load.checked, index)
 		return nil // changing messages are reconciled before the chat is shown
+	}
+	if load := ui.earlier; load != nil && index < load.until {
+		load.checked = min(load.checked, index)
+		return nil
 	}
 	return ui.views[index]
 }

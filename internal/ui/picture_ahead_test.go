@@ -4,6 +4,7 @@ package ui
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -71,8 +72,79 @@ func openPictures(t *testing.T, ui *desktopUI, chat *conversation) {
 	ui.openLocalChat(ui.chats[0])
 	ui.cachedChat = nil
 	ui.openLocalChat(chat)
-	if ui.loadingChat == nil {
-		t.Fatal("the chat was not loaded in slices")
+	if ui.earlier == nil {
+		t.Fatal("the chat has no rows left to make")
+	}
+}
+
+// drawPictures waits for the pictures asked for.
+func drawPictures(ahead *aheadPictures) {
+	for range 3 { // a row coming in asks for more
+		test.Drain()
+		for range cap(aheadJobs) {
+			aheadJobs <- struct{}{}
+		}
+		for range cap(aheadJobs) {
+			<-aheadJobs
+		}
+		ahead.busy.Lock()
+		ahead.busy.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		test.Drain()
+	}
+}
+
+// A chat's pictures are not all kept in memory, and each still shows.
+func TestFewPicturesStayDecoded(t *testing.T) {
+	ui, _ := perfWindow(t, 4)
+	long := pictureChat(t)
+	ui.chats = append(ui.chats, long)
+	openPictures(t, ui, long)
+	for ui.loading() {
+		ui.advanceChatLoad()
+	}
+	check := func(when string) {
+		t.Helper()
+		drawPictures(ui.ahead)
+		decoded := 0
+		for _, picture := range ui.ahead.all {
+			if picture.decoded() != nil {
+				decoded++
+			}
+		}
+		if len(ui.ahead.all) < 2*aheadKept || decoded > aheadKept || len(ui.ahead.kept) != decoded {
+			t.Errorf("%s: %d of %d pictures are decoded, %d kept", when, decoded, len(ui.ahead.all), len(ui.ahead.kept))
+		}
+	}
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if _, checked := readable.Load(sha256.Sum256([]byte(ui.ahead.all[0].part.Data))); checked {
+			break
+		}
+	}
+	check("open")
+	for part := float32(1); part >= 0; part -= 0.04 {
+		ui.scroll.ScrollToOffset(fyne.NewPos(0, part*ui.scroll.Content.Size().Height))
+		ui.relayoutColumn()
+	}
+	check("read through")
+
+	// Left, the chat keeps none; come back to, it shows and keeps a few again.
+	left := ui.ahead
+	ui.openLocalChat(ui.chats[0])
+	for i, picture := range left.all {
+		if picture.decoded() != nil {
+			t.Errorf("picture %d stays decoded in a chat that was left", i)
+		}
+	}
+	ui.openLocalChat(long)
+	if ui.loading() || ui.ahead != left {
+		t.Fatal("the chat was not kept")
+	}
+	ui.scroll.ScrollToOffset(fyne.NewPos(0, 0.5*ui.scroll.Content.Size().Height))
+	ui.relayoutColumn()
+	check("back")
+	if len(left.kept) == 0 {
+		t.Error("no picture is decoded once back")
 	}
 }
 
@@ -83,7 +155,7 @@ func TestPicturesOutOfSightAreNotDecodedToOpen(t *testing.T) {
 	long := pictureChat(t)
 	ui.chats = append(ui.chats, long)
 	load := func() {
-		for ui.loadingChat != nil {
+		for ui.loading() {
 			ui.advanceChatLoad()
 		}
 	}
@@ -102,6 +174,7 @@ func TestPicturesOutOfSightAreNotDecodedToOpen(t *testing.T) {
 	openPictures(t, ui, long)
 	ui.ahead.stop() // nothing beside the interface: what it decodes is its own doing
 	time.Sleep(50 * time.Millisecond)
+	ui.ahead.resume()
 	load()
 	checkTranscript(t, ui, "pictures ahead")
 	got := ui.items.rows
@@ -114,8 +187,9 @@ func TestPicturesOutOfSightAreNotDecodedToOpen(t *testing.T) {
 		}
 	}
 	tiles, decoded := pictureTiles(ui.transcript), 0
+	drawPictures(ui.ahead)
 	for _, tile := range tiles {
-		if tile.img != nil {
+		if tile.ahead.decoded() != nil {
 			decoded++
 		}
 	}
@@ -127,6 +201,7 @@ func TestPicturesOutOfSightAreNotDecodedToOpen(t *testing.T) {
 	for _, part := range []float32{0, 0.3, 0.7, 1} {
 		ui.scroll.ScrollToOffset(fyne.NewPos(0, part*ui.scroll.Content.Size().Height))
 		ui.relayoutColumn()
+		drawPictures(ui.ahead)
 		shown := 0
 		for _, row := range ui.transcript.Objects {
 			if !row.Visible() {
@@ -134,7 +209,7 @@ func TestPicturesOutOfSightAreNotDecodedToOpen(t *testing.T) {
 			}
 			for _, tile := range pictureTiles(row) {
 				shown++
-				if tile.img == nil || tile.Size().IsZero() {
+				if view := test.WidgetRenderer(tile).(*pictureTileRenderer).view; view.Image == nil || tile.Size().IsZero() {
 					t.Errorf("at %v a picture in view is blank", part)
 				}
 			}
@@ -156,19 +231,18 @@ func TestPictureCutShortIsLeftOut(t *testing.T) {
 	}
 	last := len(long.Items) - 2
 	long.Items[last].From = nil
-	long.Items[last].Images = []core.ImagePart{{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(whole[:len(whole)/2])}}
 	ui.chats = append(ui.chats, long)
 
+	long.Items[last].Images = []core.ImagePart{{Mime: "image/png", Data: "bm90IGEgcGljdHVyZQ=="}}
 	openPictures(t, ui, long)
-	ui.ahead.stop()
-	ui.ahead = nil
-	for ui.loadingChat != nil {
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	want := ui.items.heightOf(len(ui.items.rows) - 2)
 
+	long.Items[last].Images = []core.ImagePart{{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(whole[:len(whole)/2])}}
 	openPictures(t, ui, long)
-	for ui.loadingChat != nil {
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	picture := ui.ahead.items[last][0]
@@ -189,10 +263,10 @@ func TestPictureCutShortIsLeftOut(t *testing.T) {
 // A chat of many thousand rows is kept when another one opens, like the
 // shorter ones: coming back to it made them all again.
 func TestVeryLongChatStaysReady(t *testing.T) {
-	ui, long := perfWindow(t, 15000)
+	ui, long := perfWindow(t, chatViewCacheItems-100)
 	open := func(chat *conversation) {
 		ui.openLocalChat(chat)
-		for ui.loadingChat != nil {
+		for ui.loading() {
 			ui.advanceChatLoad()
 		}
 	}
@@ -200,7 +274,7 @@ func TestVeryLongChatStaysReady(t *testing.T) {
 	rows := len(ui.transcript.Objects)
 	open(&conversation{ID: "other", Items: perfItems(4)})
 	ui.openLocalChat(long)
-	if ui.loadingChat != nil {
+	if ui.loading() {
 		t.Fatal("the chat is made again")
 	}
 	if len(ui.transcript.Objects) != rows {

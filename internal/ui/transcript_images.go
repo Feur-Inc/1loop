@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"image"
-	"io"
 
 	"fyne.io/fyne/v2"
 
@@ -32,7 +31,12 @@ type cachedThumbnail struct {
 
 func imageHashKey(data string) [32]byte {
 	h := sha256.New()
-	_, _ = io.WriteString(h, data)
+	var part [4096]byte // not a copy of it all: a picture is megabytes
+	for len(data) > 0 {
+		n := copy(part[:], data)
+		h.Write(part[:n])
+		data = data[n:]
+	}
 	var key [32]byte
 	h.Sum(key[:0])
 	return key
@@ -124,6 +128,10 @@ func (ui *desktopUI) refreshItemImages(chat *conversation, index int) {
 		return
 	}
 	if load := ui.loadingChat; load != nil {
+		load.checked = min(load.checked, index)
+		return
+	}
+	if load := ui.earlier; load != nil && index < load.until {
 		load.checked = min(load.checked, index)
 		return
 	}

@@ -253,7 +253,8 @@ type desktopUI struct {
 	copyRows      map[int]*fyne.Container // Copy buttons under its answers, by item index
 	thumbnails    transcriptThumbnailCache
 	loadingChat   *conversationLoad
-	ahead         *aheadPictures // of the open chat's messages (picture_ahead.go)
+	earlier       *conversationLoad // the rows above those on screen, being made (chat_loading.go)
+	ahead         *aheadPictures    // of the open chat's messages (picture_ahead.go)
 	cachedChat    *conversationViewCache
 	chatWait      *loopMark
 	chatWaitView  *fyne.Container
@@ -918,6 +919,10 @@ func (ui *desktopUI) buildChat() {
 					view.items.reset()
 					load.measured = 0
 					continue
+				}
+				if load := view.earlier; load != nil {
+					clear(load.layout.early)
+					load.measured = 0
 				}
 				view.relayoutColumn()
 			}

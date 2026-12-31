@@ -13,7 +13,7 @@ import (
 
 const (
 	chatViewCacheEntries = 3     // in a pane
-	chatViewCacheItems   = 30000 // in all of them
+	chatViewCacheItems   = 10000 // in all of them
 	// A chat left for longer is made again when it is opened: 1loop stays
 	// open all day, and most chats are left for good.
 	chatViewCacheFor = 10 * time.Minute
@@ -43,6 +43,7 @@ type conversationViewEntry struct {
 	width    float32
 	scale    float32
 	paint    int // paintRevision
+	ahead    *aheadPictures
 	since    time.Time
 }
 
@@ -52,12 +53,12 @@ func (ui *desktopUI) rememberChatView(load *conversationLoad) {
 
 func (ui *desktopUI) cacheCurrentChatView() {
 	chat := ui.current
-	if chat == nil || ui.loadingChat != nil || len(ui.transcript.Objects) == 0 {
+	if !viewKept(chat) || ui.loading() || len(ui.transcript.Objects) == 0 {
 		return
 	}
 	width := ui.items.width
 	if width <= 0 {
-		width = fyne.Min(760, fyne.Max(0, ui.chatViewport.Size().Width-48))
+		width = ui.transcriptWidth()
 	}
 	if width <= 0 {
 		return
@@ -69,8 +70,14 @@ func (ui *desktopUI) cacheCurrentChatView() {
 	ui.cacheChatView(chat, items, width)
 }
 
+// viewKept tells whether chat's view may be kept: not one at work, whose
+// rows change, nor a very long one, which opens on its end (openAtEnd).
+func viewKept(chat *conversation) bool {
+	return chat != nil && chat.server == nil && chat.run == nil && len(chat.Items) > 0 && len(chat.Items) <= chatViewCacheItems
+}
+
 func (ui *desktopUI) cacheChatView(chat *conversation, items []agent.ChatItem, width float32) {
-	if chat == nil || chat.server != nil || chat.run != nil || len(chat.Items) == 0 || len(chat.Items) > chatViewCacheItems || width <= 0 {
+	if !viewKept(chat) || width <= 0 {
 		return
 	}
 	if ui.cachedChat == nil {
@@ -80,7 +87,7 @@ func (ui *desktopUI) cacheChatView(chat *conversation, items []agent.ChatItem, w
 		chat: chat, items: items, version: chat.Version, versions: len(chat.Versions),
 		objects: ui.transcript.Objects, views: ui.views, copies: ui.copyRows,
 		layout: ui.items.save(), width: width, scale: ui.window.Canvas().Scale(),
-		paint: paintRevision, since: time.Now(),
+		paint: paintRevision, since: time.Now(), ahead: ui.ahead,
 	}
 	entries := slices.DeleteFunc(ui.cachedChat.entries, func(e *conversationViewEntry) bool { return e.chat == chat })
 	entries = append([]*conversationViewEntry{entry}, entries...)
@@ -188,7 +195,7 @@ func (ui *desktopUI) restoreChatView(chat *conversation) bool {
 		ui.dropChatView(chat)
 		return false
 	}
-	width := fyne.Min(760, fyne.Max(0, ui.chatViewport.Size().Width-48))
+	width := ui.transcriptWidth()
 	if cache.paint != paintRevision || width != cache.width || ui.window.Canvas().Scale() != cache.scale || !slices.EqualFunc(chat.Items, cache.items, sameItem) {
 		ui.dropChatView(chat)
 		return false
@@ -202,6 +209,7 @@ func (ui *desktopUI) restoreChatView(chat *conversation) bool {
 	ui.scroll.Show() // refresh only the empty transcript, before restoring it
 	ui.transcript.Objects, ui.views, ui.copyRows = cache.objects, cache.views, cache.copies
 	ui.items.restore(cache.layout)
+	ui.ahead = cache.ahead.resume()
 	for _, object := range cache.objects {
 		if row, ok := object.(*toolRow); ok && row.hover != 0 {
 			if row.anim != nil {

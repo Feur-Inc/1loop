@@ -193,13 +193,13 @@ func TestTranscriptRowsKeepTheirHeight(t *testing.T) {
 	other := &conversation{ID: "short", Title: "Short", Items: perfItems(4)}
 	ui.chats = append(ui.chats, other)
 	ui.openLocalChat(other)
-	for ui.loadingChat != nil {
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	ui.window.Resize(fyne.NewSize(800, 760))
 	ui.cachedChat = nil
 	ui.openLocalChat(chat)
-	for ui.loadingChat != nil {
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	check("reopened narrower")

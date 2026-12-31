@@ -480,6 +480,10 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 	}
 	ui.ahead = ui.decodeAhead(chat)
 	if len(chat.Items) > chatLoadThreshold {
+		if ui.openAtEnd(chat) {
+			ui.finishChatLoad()
+			return
+		}
 		ui.beginChatLoad(chat)
 		return
 	}

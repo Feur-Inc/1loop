@@ -164,7 +164,7 @@ type measured struct{ width, height, base float32 }
 // measures keeps the size of every word drawn: shaping one is the costly
 // part of opening a chat, and the same words come back all the time.
 var (
-	measuresMu sync.Mutex
+	measuresMu sync.RWMutex
 	measures   = map[measureKey]measured{}
 	// measuresFonts changes with the fonts: what was measured beside the
 	// interface (chat_warm.go) in those before is worth nothing any more.
@@ -189,9 +189,9 @@ func textSize(text string, size float32, style fyne.TextStyle) fyne.Size {
 
 func measureText(text string, size float32, style fyne.TextStyle) (width, height, base float32) {
 	key := measureKey{text, size, style}
-	measuresMu.Lock()
+	measuresMu.RLock()
 	measuredValue, ok := measures[key]
-	measuresMu.Unlock()
+	measuresMu.RUnlock()
 	if !ok {
 		bounds, baseline := fyne.CurrentApp().Driver().RenderedTextSize(text, size, style, nil)
 		measuredValue = measured{bounds.Width, bounds.Height, baseline}

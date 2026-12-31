@@ -207,6 +207,9 @@ func keepMeasure(key measureKey, value measured) {
 	if len(measures) > 200000 {
 		clear(measures)
 	}
+	// A word is a piece of its message: as a key it held it all, and an
+	// answer being written is another text at each delta.
+	key.text = strings.Clone(key.text)
 	measures[key] = value
 }
 

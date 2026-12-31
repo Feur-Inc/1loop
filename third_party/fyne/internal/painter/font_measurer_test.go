@@ -130,7 +130,8 @@ func TestOverriddenTextsShareFonts(t *testing.T) {
 	if face(struct{ fyne.Theme }{test.Theme()}) != app {
 		t.Error("the same font is read again")
 	}
-	own := otherFont{test.Theme(), theme.DefaultTextMonospaceFont()}
+	mono := theme.DefaultTextMonospaceFont()
+	own := otherFont{test.Theme(), fyne.NewStaticResource(mono.Name(), mono.Content())}
 	first := face(own)
 	if first == app {
 		t.Error("the theme's own font is not used")

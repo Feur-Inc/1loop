@@ -21,8 +21,8 @@ type ThemeOverride struct {
 
 	holder *fyne.Container
 
-	mobile bool
-	themed bool // 1loop: the content took the theme when made (NewUndrawnThemeOverride)
+	mobile *bool // 1loop: apart from it, for featureTheme
+	themed bool  // 1loop: the content took the theme when made (NewUndrawnThemeOverride)
 }
 
 // NewThemeOverride provides a container where the child widgets are themed by the specified theme.
@@ -82,23 +82,29 @@ func (t *ThemeOverride) Refresh() {
 //
 // Since: 2.6
 func (t *ThemeOverride) SetDeviceIsMobile(on bool) {
-	t.mobile = on
+	addFeatures(nil, t)
+	*t.mobile = on
 	t.BaseWidget.Refresh()
 }
 
 type featureTheme struct {
 	fyne.Theme
 
-	over *ThemeOverride
+	// 1loop: not the container itself, which has all that is under it: the
+	// theme is kept for as long as any object it is for.
+	mobile *bool
 }
 
 func addFeatures(th fyne.Theme, o *ThemeOverride) fyne.Theme {
-	return &featureTheme{Theme: th, over: o}
+	if o.mobile == nil {
+		o.mobile = new(bool)
+	}
+	return &featureTheme{Theme: th, mobile: o.mobile}
 }
 
 func (f *featureTheme) Feature(n intTheme.FeatureName) any {
 	if n == intTheme.FeatureNameDeviceIsMobile {
-		return f.over.mobile
+		return *f.mobile
 	}
 
 	return nil

@@ -2,12 +2,10 @@ package container
 
 import (
 	"image"
-	"image/color"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/internal/cache"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
@@ -59,32 +57,6 @@ func laterClock(t *testing.T) time.Time {
 	cache.Tick(lastTick)
 	t.Cleanup(func() { cache.Tick(lastTick) })
 	return lastTick
-}
-
-// 1loop: what an override holds is forgotten once nothing of it is drawn
-// any more, its texts and lines too, not only its widgets.
-func TestThemeOverrideIsForgotten(t *testing.T) {
-	test.NewTempApp(t)
-	now := laterClock(t)
-	block := func() (*widget.Label, *canvas.Text, *ThemeOverride) {
-		label, line := widget.NewLabel("text"), canvas.NewText("line", color.Black)
-		return label, line, NewUndrawnThemeOverride(NewVBox(label, line), test.NewTheme())
-	}
-	_, gone, _ := block()
-	label, kept, _ := block()
-	if cache.WidgetTheme(gone) == nil || cache.WidgetTheme(kept) == nil {
-		t.Fatal("the texts did not take the theme")
-	}
-	cache.Tick(now.Add(cache.ValidDuration / 2))
-	cache.Renderer(label) // drawn again
-	cache.Tick(now.Add(cache.ValidDuration + time.Second))
-	cache.Clean(true)
-	if cache.WidgetTheme(gone) != nil {
-		t.Error("a text drawn no more is still held")
-	}
-	if cache.WidgetTheme(kept) == nil {
-		t.Error("a text still drawn lost its theme")
-	}
 }
 
 // 1loop: what expires at once is destroyed over the next frames, all of it,

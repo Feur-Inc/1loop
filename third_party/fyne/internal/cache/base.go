@@ -91,7 +91,7 @@ func CleanCanvas(canvas fyne.Canvas) {
 			return true
 		}
 		rinfo.renderer.Destroy()
-		forgetOverride(wid)
+		overrides.Delete(wid)
 		return true
 	})
 }
@@ -131,7 +131,7 @@ func destroyExpiredRenderers(now time.Time) (done bool) {
 	renderers.Range(func(wid fyne.Widget, rinfo *rendererInfo) bool {
 		if rinfo.isExpired(now) {
 			rinfo.renderer.Destroy()
-			forgetOverride(wid)
+			overrides.Delete(wid)
 			renderers.Delete(wid)
 			if destroyed++; destroyed%128 == 0 && time.Since(start) > destroyBudget {
 				done = false

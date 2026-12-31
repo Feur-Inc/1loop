@@ -140,3 +140,17 @@ func TestOverriddenTextsShareFonts(t *testing.T) {
 		t.Error("the theme's own font is read again")
 	}
 }
+
+// 1loop: a theme may lack the font of a style: its texts are only left to the
+// interface.
+func TestTextMeasurerWithoutAFont(t *testing.T) {
+	test.NewTempApp(t)
+	bold := fyne.TextStyle{Bold: true}
+	measure := driver.TextMeasurer(map[fyne.TextStyle]fyne.Resource{{}: theme.DefaultTextFont(), bold: nil})
+	if _, _, ok := measure("text", 14, bold); ok {
+		t.Error("measured with no font")
+	}
+	if _, _, ok := measure("text", 14, fyne.TextStyle{}); !ok {
+		t.Error("the font there is was not used")
+	}
+}

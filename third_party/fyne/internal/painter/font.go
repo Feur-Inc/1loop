@@ -85,6 +85,9 @@ func (own ownFace) covers(text string) bool {
 func textMeasurer(fonts map[fyne.TextStyle]fyne.Resource) driver.TextMeasure {
 	faces := make(map[fyne.TextStyle]ownFace, len(fonts))
 	for style, source := range fonts {
+		if source == nil { // a theme without that one
+			continue
+		}
 		if face := loadMeasureFont(source); face != nil {
 			faces[style] = ownFace{face}
 		}

@@ -94,7 +94,7 @@ func (android *androidLink) present(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, failure("pm", out, err)
 	}
-	var present []string
+	present := []string{} // never nil: a device with nothing on it is known too
 	for _, line := range strings.Split(out, "\n") {
 		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "package:"); ok {
 			present = append(present, "app "+name)
@@ -145,7 +145,7 @@ func (android *androidLink) clean(ctx context.Context, turn string, before []str
 		return errOr(err, listErr.Error())
 	}
 	if before == nil {
-		return err // the turn never began: nothing says what it added
+		return err // not known: nothing says what the turn added
 	}
 	for _, entry := range present {
 		if slices.Contains(before, entry) {

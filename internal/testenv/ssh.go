@@ -75,7 +75,9 @@ func (ssh *sshLink) isWindows(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, _ = wait()
+	if _, err := wait(); strings.TrimSpace(out.String()) == "" { // cut, not a POSIX shell
+		return false, errOr(err, "The machine did not answer")
+	}
 	platform.Devf("testenv", "system: %s", platform.DevText(out.String(), 80))
 	return strings.Contains(out.String(), "Windows_NT"), ctx.Err()
 }

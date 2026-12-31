@@ -75,7 +75,9 @@ the machine**: a folder, whose creation is atomic, naming its owner, with a
 counter the owner increases every 30 seconds. Another 1loop waits, and takes
 over only once the counter has not moved for 2 min 30 s by its own clock: the
 machines' clocks are never compared. An owner that comes back finds the lock
-gone and ends its turn. A container made for a turn needs no lock.
+taken and ends its turn without touching the machine: no cleaning, no *after*
+command. The new owner deleted its folder and stopped its programs already; on
+Android, the apps it installed stay. A container made for a turn needs no lock.
 
 ### Secrets
 

@@ -26,6 +26,7 @@ type fakeMachine struct {
 	beats    string
 	folders  map[string]bool
 	cleaned  []string
+	known    []string // what the last clean was told was there before
 	put      []string
 	running  int
 }
@@ -42,6 +43,9 @@ func (link fakeLink) connect(ctx context.Context) (string, error) {
 	link.mu.Lock()
 	defer link.mu.Unlock()
 	link.connects++
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	return "Linux", link.down
 }
 
@@ -115,7 +119,7 @@ func (link fakeLink) clean(ctx context.Context, turn string, before []string) er
 		return link.dirty
 	}
 	delete(link.folders, turn)
-	link.cleaned = append(link.cleaned, turn)
+	link.cleaned, link.known = append(link.cleaned, turn), before
 	return nil
 }
 func (link fakeLink) close() {}
@@ -584,6 +588,86 @@ func TestTwo1loopsShareAMachine(t *testing.T) {
 	machine.set(func() {
 		if !slices.Contains(machine.cleaned, left) {
 			t.Errorf("the lost turn was not cleaned: %v", machine.cleaned)
+		}
+	})
+}
+
+// This computer slept, and another 1loop took the machine meanwhile: the end
+// of the turn must not disturb it, whatever ends it.
+func TestTakenMachineIsLeftAlone(t *testing.T) {
+	for name, end := range map[string]func(*bench){
+		"the lock is lost": func(*bench) {},
+		"its time is up": func(b *bench) {
+			b.Manager.mu.Lock()
+			defer b.Manager.mu.Unlock()
+			b.tickets[0].Until = time.Now().Add(-time.Minute)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "log")
+			b := newBench(t, "", newMachine(), func(pace *timing) {
+				if name != "the lock is lost" {
+					pace.beat = time.Hour
+				}
+			})
+			b.env.After = "echo after >> " + log
+			if _, err := b.Save(b.env, Secrets{}, true); err != nil {
+				t.Fatal(err)
+			}
+			b.request("a")
+			b.until("a", Active)
+			b.machine.set(func() { b.machine.owner = "other 1loop-other 1loop on server" })
+			end(b)
+			eventually(t, "a's turn is over", func() bool { return b.state("a") == "" && len(b.Chat("a")) == 0 })
+			eventually(t, "a is told", func() bool { return b.chats.heard("a", "Your turn ended") })
+			b.machine.set(func() {
+				if len(b.machine.cleaned) != 0 || !strings.HasPrefix(b.machine.owner, "other ") {
+					t.Errorf("the other 1loop's machine was touched: cleaned %v, owner %q", b.machine.cleaned, b.machine.owner)
+				}
+			})
+			if data, _ := os.ReadFile(log); len(data) != 0 {
+				t.Error("the after command ran under the other 1loop")
+			}
+		})
+	}
+}
+
+// A lock that is only gone (a snapshot, an emptied folder) is nobody's: the
+// turn is cleaned as usual.
+func TestVanishedLockIsCleaned(t *testing.T) {
+	b := newBench(t, "", newMachine(), nil)
+	b.request("a")
+	b.until("a", Active)
+	held := b.Chat("a")[0].Ticket
+	b.machine.set(func() { b.machine.owner = "" })
+	eventually(t, "a's turn is over", func() bool { return len(b.Chat("a")) == 0 })
+	b.machine.set(func() {
+		if !slices.Contains(b.machine.cleaned, held) || b.machine.owner != "" {
+			t.Errorf("cleaned %v, owner %q", b.machine.cleaned, b.machine.owner)
+		}
+	})
+}
+
+// A turn taken up at the start and ended before the machine answers still
+// knows what was there before it.
+func TestResumedTurnEndedEarlyKeepsWhatWasThere(t *testing.T) {
+	dir, machine := t.TempDir(), newMachine()
+	first := newBench(t, dir, machine, nil)
+	first.request("a")
+	first.until("a", Active)
+	held := first.Chat("a")[0].Ticket
+	first.Close()
+	machine.set(func() { machine.down = errors.New("starting") })
+	second := newBench(t, dir, machine, func(pace *timing) { pace.connectWait = time.Second })
+	eventually(t, "it is tried", func() bool { machine.mu.Lock(); defer machine.mu.Unlock(); return machine.connects > 1 })
+	machine.set(func() { machine.down = nil })
+	if err := second.End(held); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "cleaned", func() bool { return len(second.Chat("a")) == 0 })
+	machine.set(func() {
+		if !slices.Equal(machine.known, []string{"app.before"}) {
+			t.Errorf("the cleaning was told %q", machine.known)
 		}
 	})
 }

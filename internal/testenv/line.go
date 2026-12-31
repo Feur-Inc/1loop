@@ -42,7 +42,7 @@ type ticket struct {
 	Used    bool      `json:"used,omitempty"`
 	Warned  bool      `json:"warned,omitempty"`
 	Resume  bool      `json:"resume,omitempty"` // a turn from before 1loop was closed
-	Before  []string  `json:"before,omitempty"` // what was there (link.prepare)
+	Before  []string  `json:"before"`           // what was there (link.prepare); nil: not known, empty: nothing
 
 	env     Environment // as they were when the turn began
 	secrets Secrets
@@ -330,7 +330,9 @@ func (manager *Manager) prepare(turn *ticket) {
 		return
 	}
 	if turn.State == Cleaning { // ended meanwhile
-		turn.Before = before
+		if !turn.Resume { // else what was there before the first run stays
+			turn.Before = before
+		}
 		if !turn.begun && !turn.Resume {
 			manager.removeLocked(turn)
 			manager.mu.Unlock()
@@ -607,7 +609,9 @@ func (manager *Manager) runHook(ctx context.Context, env Environment, command st
 	return nil
 }
 
-// clean ends a turn: nothing of it is left, then the next one can come.
+// clean ends a turn: nothing of it is left, then the next one can come. An
+// environment another 1loop took meanwhile (this computer slept) is its own:
+// nothing is touched there, it cleans what the turn left (take).
 func (manager *Manager) clean(turn *ticket) {
 	defer manager.work.Done()
 	manager.mu.Lock()
@@ -624,7 +628,7 @@ func (manager *Manager) clean(turn *ticket) {
 	if reach == nil {
 		reach, err = manager.open(turn.env, turn.secrets)
 	}
-	reached := false
+	reached, lost := false, false
 	if err == nil {
 		defer reach.close()
 		for try := 0; try < 3 && manager.ctx.Err() == nil; try++ {
@@ -634,7 +638,11 @@ func (manager *Manager) clean(turn *ticket) {
 			ctx, cancel := context.WithTimeout(manager.ctx, manager.time.clean)
 			if _, err = reach.connect(ctx); err == nil {
 				reached = true
-				err = reach.clean(ctx, turn.ID, before)
+				var holder string
+				if holder, err = reach.lock(ctx, me, ""); err == nil && holder == "" {
+					err = reach.clean(ctx, turn.ID, before)
+				}
+				lost = holder != ""
 			}
 			cancel()
 			if err == nil || permanent(err) {
@@ -645,7 +653,7 @@ func (manager *Manager) clean(turn *ticket) {
 	if manager.ctx.Err() != nil {
 		return // closing: done at the next start
 	}
-	if turn.env.After != "" {
+	if turn.env.After != "" && !lost {
 		if hookErr := manager.runHook(manager.ctx, turn.env, turn.env.After); hookErr != nil {
 			err = errors.Join(err, fmt.Errorf("its “after” command failed: %w", hookErr))
 		}
@@ -663,6 +671,10 @@ func (manager *Manager) clean(turn *ticket) {
 		return
 	}
 	delete(manager.troubles, turn.Env)
+	if lost {
+		platform.Devf("testenv", "%s: %q is another 1loop's now: left as it is", turn.ID, turn.env.Name)
+		manager.leaveLocked(turn.Env, turn.ID) // should the other one be gone too
+	}
 	if err != nil {
 		turn.cleaned = errors.New(turn.env.redact(turn.secrets, err.Error()))
 		platform.Devf("testenv", "%s: cleaning %q: %v", turn.ID, turn.env.Name, turn.cleaned)

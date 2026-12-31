@@ -514,7 +514,7 @@ func agyGuidance(cfg Config, profile string) string {
 	} else {
 		guidance = append(guidance, "Images: to look at a picture, call view_file on it. When a tool's picture (a screenshot of the browser, the phone or the screen) comes back as \"[Resource offloaded to file:///…]\", call view_file on that path to look at it.")
 	}
-	guidance = append(guidance, "1loop's tools on the 1loop_todo MCP server (update_todo, wrap_up, read_file, list_directory, search_files, edit_file, apply_patch, request_user_input, recall, memory, settings, subchat, chats, browser, terminals, phone, computer, GitHub, git forge) are invoked with call_mcp_tool (ServerName: \"1loop_todo\"). Each tool's description carries its rules.")
+	guidance = append(guidance, "1loop's tools on the 1loop_todo MCP server (update_todo, wrap_up, read_file, list_directory, search_files, edit_file, apply_patch, request_user_input, recall, memory, settings, subchat, chats, browser, terminals, phone, computer, GitHub, git forge, test environments) are invoked with call_mcp_tool (ServerName: \"1loop_todo\"). Each tool's description carries its rules.")
 	schemas := "Core 1loop_todo tool schemas (use exact field names in call_mcp_tool Arguments; never run shell commands to read schema files):\n" +
 		"- read_file: {path, offset: int|null, limit: int|null}\n" +
 		"- list_directory: {path}\n" +

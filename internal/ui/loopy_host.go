@@ -229,6 +229,7 @@ func (host loopyDesktop) config(settings loopy.Settings, workspace string) (agen
 	cfg = ui.runConfig(chat)
 	browserTools := cfg.Browser
 	cfg.Todo, cfg.Goal, cfg.Tasks, cfg.Subchats, cfg.Chats, cfg.Settings, cfg.Preferences, cfg.Move, cfg.Review = nil, nil, nil, nil, nil, nil, nil, nil, nil
+	cfg.Environments = nil
 	cfg.Terminal, cfg.Computer, cfg.Phone, cfg.Packages, cfg.ToolAllowed = nil, nil, nil, nil, nil
 	cfg.UserInstructions, cfg.AutoResume, cfg.WrapUpOff = "", nil, true
 	cfg.ContextKey, cfg.Browser = loopyChatID, browserTools

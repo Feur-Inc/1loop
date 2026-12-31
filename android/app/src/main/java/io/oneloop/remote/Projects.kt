@@ -129,6 +129,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                 "rename" -> "Rename project"
                 "env" -> "Environment variables"
                 "model" -> "Default model"
+                "environments" -> "Test environments"
                 "memory" -> "Project memory"
                 "delete" -> "Delete project?"
                 else -> projectName(path)
@@ -158,6 +159,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                 }
                 "env" -> ProjectEnvEditor(app, path) { action = "" }
                 "model" -> ProjectModelEditor(app, path) { action = "" }
+                "environments" -> ProjectEnvironmentsEditor(app, path) { action = "" }
                 "memory" -> ProjectMemoryEditor(app, path) { action = "" }
                 "delete" -> {
                     Text("Permanently deletes this folder, ALL its files and subfolders, and its chats. This cannot be undone. Stop its agents and close its terminals first.", style = Type.body)
@@ -177,6 +179,7 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                     // As in the desktop's project menu (#693, #694).
                     Pill("Environment variables", icon = Icons.terminal) { action = "env" }
                     Pill("Default model", icon = Icons.sliders) { action = "model" }
+                    Pill("Test environments", icon = Icons.computer) { action = "environments" }
                     Pill("Project memory", icon = Icons.document) { action = "memory" }
                     if (app.projectActions) {
                         Pill("Rename") { action = "rename" }

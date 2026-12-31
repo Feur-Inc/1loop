@@ -85,6 +85,7 @@ var subPages = map[string]string{
 	"Extensions":           registry.Tools,
 	"Connectors":           registry.Tools,
 	"Git servers":          registry.Tools,
+	environmentsPage:       registry.Tools,
 	registry.ShortcutsPage: registry.General,
 }
 
@@ -369,6 +370,8 @@ func (view *settingsView) build(page string) fyne.CanvasObject {
 		return ui.connectorSettings(localGitHub{}, container.NewVBox(view.pageTitle("Connectors", "Tools & extensions", nil), view.scope()))
 	case "Git servers":
 		return ui.gitServersSettings(localGitForge{}, container.NewVBox(view.pageTitle("Git servers", "Tools & extensions", nil), view.scope()))
+	case environmentsPage:
+		return ui.environmentsSettings(ui.localEnvironments(), container.NewVBox(view.pageTitle(environmentsPage, "Tools & extensions", nil), view.scope()))
 	case UsagePage:
 		return ui.usageSettings()
 	}
@@ -929,7 +932,8 @@ func (ui *desktopUI) toolSettings() fyne.CanvasObject {
 		sectionTitle("Extensions"),
 		card(view.mark("tools.extensions", settingRow("Skills, plugins and MCP servers", "", view.pageButton("Extensions"))),
 			view.mark("tools.github", settingRow("GitHub connector", "Lets the agent work on your repositories and issues. "+github, view.pageButton("Connectors"))),
-			view.mark("tools.git_servers", settingRow("Git servers", "Connect Gitea, Forgejo, GitLab, GitHub Enterprise or local Git servers. "+gitServersText, view.pageButton("Git servers")))),
+			view.mark("tools.git_servers", settingRow("Git servers", "Connect Gitea, Forgejo, GitLab, GitHub Enterprise or local Git servers. "+gitServersText, view.pageButton("Git servers"))),
+			view.mark("tools.test_environments", settingRow("Test environments", "A Windows PC, a phone, a container… for the agents to test on, in turns. "+environmentsText(ui.environments.Overview()), view.pageButton(environmentsPage)))),
 		sectionTitle("Browser"),
 		card(view.mark("tools.browser_data", settingRow("Browsing data", "Cookies, logins and history the agents' browser keeps.",
 			ui.clearBrowserButton())),

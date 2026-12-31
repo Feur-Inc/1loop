@@ -283,7 +283,7 @@ type ToolOutcome struct {
 // failure needs no error line of its own.
 func completeResult(tool, output string) bool {
 	switch tool {
-	case "shell":
+	case "shell", environmentTool:
 		return strings.HasPrefix(output, "exit ")
 	case "search_files":
 		return json.Valid([]byte(output))
@@ -409,6 +409,8 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 		outcome.Output, outcome.Images, outcome.Err = backend.callGitHub(ctx, cfg, call, begin, emit)
 	} else if isGitForgeTool(call.Function.Name) {
 		outcome.Output, outcome.Images, outcome.Err = backend.callGitForge(ctx, cfg, call, begin, emit)
+	} else if call.Function.Name == environmentTool {
+		outcome.Output, outcome.Err = backend.callEnvironment(ctx, cfg, root, call, begin, emit)
 	} else if extensions.IsToolName(call.Function.Name) {
 		outcome.Output, outcome.Images, outcome.Err = backend.callMCP(ctx, cfg, call, begin, emit)
 	} else if strings.HasPrefix(call.Function.Name, "browser_") {

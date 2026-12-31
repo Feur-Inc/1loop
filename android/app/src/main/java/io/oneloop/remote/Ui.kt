@@ -1173,6 +1173,7 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                 }
             }
         }
+        if (meta != null && meta.environments.isNotEmpty()) EnvironmentTray(app, meta.environments)
         if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
         // The chat's question waits here, above the composer; Answer opens its sheet.
         app.current?.let { app.questions[it] }?.takeIf { it.id !in app.questionsOpen }?.let { request ->

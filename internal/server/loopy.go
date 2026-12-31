@@ -188,6 +188,7 @@ func (host loopyHost) Config(settings loopy.Settings, workspace string) (agent.C
 // loopyStrip takes out of a run's configuration what is a coding chat's.
 func loopyStrip(cfg *agent.Config) {
 	cfg.Todo, cfg.Goal, cfg.Tasks, cfg.Subchats, cfg.Chats, cfg.Settings, cfg.Preferences, cfg.Move, cfg.Review = nil, nil, nil, nil, nil, nil, nil, nil, nil
+	cfg.Environments = nil
 	cfg.Terminal, cfg.Computer, cfg.Phone, cfg.Packages, cfg.Browser, cfg.ToolAllowed = nil, nil, nil, nil, nil, nil
 	cfg.UserInstructions, cfg.AutoResume, cfg.WrapUpOff = "", nil, true
 	cfg.ContextKey = loopyChat

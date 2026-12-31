@@ -24,6 +24,7 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/browser"
 	"1loop/internal/core"
+	"1loop/internal/testenv"
 	"1loop/internal/usage"
 )
 
@@ -132,6 +133,9 @@ type Meta struct {
 	Goal   *Goal  `json:"goal,omitempty"` // its /goal; "/goal pause", "resume" and "clear" sent as messages control it
 	// Its background commands; POST /api/chats/{id}/tasks/{task}/stop ends one.
 	Tasks []agent.BackgroundTaskInfo `json:"tasks"`
+	// The test environments it uses or waits for; POST
+	// /api/environments/end with a ticket gives one back.
+	Environments []testenv.Status `json:"environments,omitempty"`
 	// Its account's provider type.
 	Provider string `json:"provider,omitempty"`
 	// A subchat's parent, by ID and title; a chat's own subchats, the newest

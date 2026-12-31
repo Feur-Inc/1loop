@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -350,9 +351,172 @@ func commandScript(dir, command string, env ...string) string {
 		"exec 3<&-\n" +
 		"wait $pid\n" +
 		"status=$?\n" +
-		"kill $watcher 2>/dev/null\n" +
-		"wait $watcher 2>/dev/null\n" +
+		"kill $watcher 2>/dev/null\n" + // not waited for: Android's shell would then end by the same signal
 		"exit $status\n"
+}
+
+// CommandScript is commandScript, for a shell reached another way than a
+// machine's (internal/testenv): its input must stay open while it runs.
+func CommandScript(dir, command string, env ...string) string {
+	return commandScript(dir, command, env...)
+}
+
+// Exec runs a command line as the machine's own shell reads it, whatever
+// that shell is (PowerShell, cmd), in the user's home folder. A nil input
+// stays open until the command ends; cancelling ctx closes it, then the
+// session, which may leave what the command started.
+func (machine *Machine) Exec(ctx context.Context, line string, input io.Reader, stdout, stderr io.Writer) (func() (int, error), error) {
+	session, err := machine.session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	session.Stdout, session.Stderr = stdout, stderr
+	pipe, err := session.StdinPipe()
+	if err == nil {
+		err = session.Start(line)
+	}
+	if err != nil {
+		session.Close()
+		return nil, err
+	}
+	if input != nil {
+		go func() {
+			_, _ = io.Copy(pipe, input)
+			_ = pipe.Close()
+		}()
+	}
+	return waitSession(ctx, session, pipe), nil
+}
+
+// Put sends a file or a folder of this computer to the machine, over what
+// is already there. Links and special files of a folder are left out.
+func (machine *Machine) Put(ctx context.Context, local, remote string) error {
+	files, err := machine.files(ctx)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(local, func(name string, entry fs.DirEntry, err error) error {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		inside, err := filepath.Rel(local, name)
+		if err != nil {
+			return err
+		}
+		target := path.Join(remote, filepath.ToSlash(inside))
+		if entry.IsDir() {
+			return makeFolder(files, target)
+		}
+		info, err := os.Stat(name)
+		if name != local && !entry.Type().IsRegular() {
+			return nil
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a file nor a folder (%v)", name, err)
+		}
+		source, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		defer source.Close()
+		if name == local {
+			if err := makeFolder(files, path.Dir(target)); err != nil {
+				return err
+			}
+		}
+		file, err := files.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+		if err != nil {
+			return fmt.Errorf("%s: %w", target, err)
+		}
+		stop := context.AfterFunc(ctx, func() { file.Close() })
+		defer stop()
+		_, err = file.ReadFrom(source)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil && info.Mode()&0o111 != 0 {
+			_ = files.Chmod(target, 0o755) // a program stays one; Windows has no such mode
+		}
+		return err
+	})
+}
+
+// makeFolder is MkdirAll that stops at the first parent that exists: on
+// Windows, asking about the ones above it (/, /C:) can fail.
+func makeFolder(files *sftp.Client, name string) error {
+	if info, err := files.Stat(name); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s is a file", name)
+		}
+		return nil
+	}
+	if parent := path.Dir(name); parent != name {
+		if err := makeFolder(files, parent); err != nil {
+			return err
+		}
+	}
+	if err := files.Mkdir(name); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+// Get copies a file or a folder of the machine to this computer. Links and
+// special files of a folder are left out.
+func (machine *Machine) Get(ctx context.Context, remote, local string) error {
+	files, err := machine.files(ctx)
+	if err != nil {
+		return err
+	}
+	info, err := files.Stat(remote)
+	if err != nil {
+		return fmt.Errorf("%s: %w", remote, err)
+	}
+	return getTree(ctx, files, remote, local, info)
+}
+
+func getTree(ctx context.Context, files *sftp.Client, remote, local string, info fs.FileInfo) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(local, 0o755); err != nil {
+			return err
+		}
+		entries, err := files.ReadDir(remote)
+		if err != nil {
+			return fmt.Errorf("%s: %w", remote, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || !entry.IsDir() && !entry.Mode().IsRegular() {
+				continue // the machine names them: none may lead elsewhere
+			}
+			if err := getTree(ctx, files, path.Join(remote, name), filepath.Join(local, name), entry); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	source, err := files.Open(remote)
+	if err != nil {
+		return fmt.Errorf("%s: %w", remote, err)
+	}
+	defer source.Close()
+	stop := context.AfterFunc(ctx, func() { source.Close() })
+	defer stop()
+	file, err := os.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = source.WriteTo(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // Start runs a command in dir; output receives stdout and stderr. Cancelling
@@ -377,6 +541,12 @@ func (machine *Machine) StartStreams(ctx context.Context, dir, command string, s
 		session.Close()
 		return nil, err
 	}
+	return waitSession(ctx, session, input), nil
+}
+
+// waitSession is how a started session's command is waited for, and
+// stopped with ctx.
+func waitSession(ctx context.Context, session *ssh.Session, input io.Closer) func() (int, error) {
 	stop := context.AfterFunc(ctx, func() {
 		input.Close()
 		// A machine that does not end the group still gets its session closed.
@@ -397,7 +567,7 @@ func (machine *Machine) StartStreams(ctx context.Context, dir, command string, s
 			return -1, err
 		}
 		return 0, nil
-	}, nil
+	}
 }
 
 // Output runs a command and returns its output, for short ones.

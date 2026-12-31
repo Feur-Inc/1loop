@@ -504,7 +504,7 @@ func claudeTurnNote(cfg Config, prompt Message) string {
 // (Claude Code and Antigravity): workspace AGENTS.md, scratch, citations,
 // calculations, TODOs, goals, wrap-up, subchat context and model identity.
 func harnessBaseInstructions(cfg Config) string {
-	return mobileInstructions(cfg) + workspaceInstructions(cfg) + scratchInstructions(cfg) + citationInstructions + calculationInstructions + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + subchatParentInstructions(cfg) + modelNote(cfg)
+	return mobileInstructions(cfg) + workspaceInstructions(cfg) + scratchInstructions(cfg) + citationInstructions + calculationInstructions + todoInstructions(cfg) + goalInstructions(cfg) + wrapUpInstructions(cfg) + subchatParentInstructions(cfg) + environmentInstructions(cfg) + modelNote(cfg)
 }
 
 // claudeCodeGuidance settles where Claude Code's own instructions and 1loop's
@@ -518,7 +518,7 @@ func claudeCodeGuidance(cfg Config) string {
 		guidance = append(guidance, "Shells: Claude Code's Bash tool and 1loop's terminals run in the same environment. Use Bash for commands whose output you need; use a terminal when the user should see or reach the program: interactive programs, TUIs, servers and long watches. Bash follows Claude Code's permission rules, terminals follow 1loop's approval mode: neither is a way around the other's refusal.")
 	}
 	if cfg.Todo != nil {
-		guidance = append(guidance, "1loop's other tools (mcp__1loop_todo__*: memory, settings, subchats, other chats, browser, terminals, phone, computer, GitHub) are deferred: load the ones a task needs with ToolSearch. Each one's description carries its rules.")
+		guidance = append(guidance, "1loop's other tools (mcp__1loop_todo__*: memory, settings, subchats, other chats, browser, terminals, phone, computer, GitHub, test environments) are deferred: load the ones a task needs with ToolSearch. Each one's description carries its rules.")
 	}
 	guidance = append(guidance, "Tools: prefer a dedicated tool (Read, Edit, the GitHub and browser tools…) to a shell command doing the same, and send independent calls together in one response, where they run side by side.")
 	guidance = append(guidance, "Attribution: keep the lines Claude Code asks for (Co-Authored-By, Generated with Claude Code). When the project or the user also asks for an Assisted-by line, add it as well: one does not replace the other.")
@@ -668,6 +668,9 @@ func claudeApproval(root, name string, input json.RawMessage) (title, preview st
 		return claudeMultiEditApproval(root, input)
 	case "NotebookEdit":
 		return claudeNotebookApproval(root, input)
+	}
+	if name == "mcp__1loop_todo__"+environmentTool {
+		return environmentApproval(nil, environmentCall(input))
 	}
 	tool, args := claudeTool(root, name, input)
 	path, command, _ := ToolArgs(args)
@@ -1312,7 +1315,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				return answer.Allow
 			}
 			projectRead := cfg.ProjectTools != nil && (name == "read_file" || name == "list_directory" || name == "search_files" || name == "command_output" || name == "recall" || name == "request_user_input")
-			if projectRead || claudeEventValue.Request.ToolName == "WebSearch" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__update_todo" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__wrap_up" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__memory" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__settings" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__subchat" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__chats" || name == "change_directory" || name == "request_directory" || isGoalTool(name) || cfg.Assistant.has(name) || (claudeEventValue.Request.ToolName == "mcp__1loop_todo__computer_use" && !computerNeedsApproval(claudeEventValue.Request.Input)) || strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__browser_") || (strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__terminal_") && !terminalNeedsApproval(strings.TrimPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__"), claudeEventValue.Request.Input)) || ask() {
+			if projectRead || claudeEventValue.Request.ToolName == "WebSearch" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__update_todo" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__wrap_up" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__memory" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__settings" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__subchat" || claudeEventValue.Request.ToolName == "mcp__1loop_todo__chats" || name == "change_directory" || name == "request_directory" || isGoalTool(name) || cfg.Assistant.has(name) || environmentCompanion(cfg, name) || (name == environmentTool && !environmentAsks(cfg.Environments, environmentCall(claudeEventValue.Request.Input))) || (claudeEventValue.Request.ToolName == "mcp__1loop_todo__computer_use" && !computerNeedsApproval(claudeEventValue.Request.Input)) || strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__browser_") || (strings.HasPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__terminal_") && !terminalNeedsApproval(strings.TrimPrefix(claudeEventValue.Request.ToolName, "mcp__1loop_todo__"), claudeEventValue.Request.Input)) || ask() {
 				response = map[string]any{"behavior": "allow", "updatedInput": claudeEventValue.Request.Input}
 				if edited != nil {
 					response["updatedInput"] = edited

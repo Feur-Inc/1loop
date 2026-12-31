@@ -342,6 +342,10 @@ fun listedTask(tasks: List<BackgroundTask>, item: Item): BackgroundTask? {
     return tasks.lastOrNull { it.id == id || id.isEmpty() && it.silent && command.isNotEmpty() && it.command == command }
 }
 
+/** The tasks opened, as listed now; one that left the list while it ran has ended. */
+fun followed(opened: List<BackgroundTask>, listed: List<BackgroundTask>) =
+    opened.map { task -> listed.firstOrNull { it.id == task.id } ?: task.copy(running = false) }
+
 private fun strings(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { array!!.optString(it) }
 
 sealed interface Screen {

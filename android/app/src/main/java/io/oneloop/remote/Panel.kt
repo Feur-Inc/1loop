@@ -238,10 +238,6 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
 
 fun taskKey(task: BackgroundTask) = "task:" + task.id
 
-/** The tasks opened, as listed now; one that left the list while it ran has ended. */
-fun followed(opened: List<BackgroundTask>, listed: List<BackgroundTask>) =
-    opened.map { task -> listed.firstOrNull { it.id == task.id } ?: task.copy(running = false) }
-
 private fun tabIcon(kind: String) = when (kind) {
     "browser" -> Icons.globe
     "terminal" -> Icons.terminal

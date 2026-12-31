@@ -39,6 +39,8 @@ type Chat struct {
 	Todo     *agent.TodoState    `json:"todo,omitempty"`
 	Version  string              `json:"version,omitempty"`
 	Versions []agent.ChatVersion `json:"versions,omitempty"`
+	// TodoSeconds is the task list's total time (agent.TodoTime).
+	TodoSeconds float64 `json:"todoSeconds,omitempty"`
 }
 
 // Revision identifies a chat's content: what the user and the models wrote.
@@ -77,6 +79,9 @@ const relocationPrefix = "[Project copied between devices]"
 func (chat Chat) Portable() Chat {
 	copied := chat // its lists are made again below; texts and pictures, never edited in place, are shared
 	copied.Todo = chat.Todo.Copy()
+	if seconds := copied.Todo.Seconds(); seconds > 0 {
+		copied.TodoSeconds = seconds
+	}
 	copied.Versions = nil
 	for _, version := range agent.CopyVersions(chat.Versions) {
 		if version.Snapshot != nil {
@@ -149,6 +154,7 @@ func (chat Chat) AtWorkspace(cfg agent.Config) Chat {
 	from := chat.Config.Workspace
 	chat.Config = cfg
 	chat.Config.ClearSessions()
+	chat.Todo.SetSeconds(chat.TodoSeconds)
 	if from != cfg.Workspace {
 		note := fmt.Sprintf("%s Work now takes place in %s. Earlier absolute paths under %s refer to this project's files there. Use this destination's accounts and tools; keep work within the current project.", relocationPrefix, cfg.Workspace, from)
 		chat.History = append(chat.History, agent.Message{Role: "user", Internal: true, Content: note})

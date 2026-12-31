@@ -72,6 +72,11 @@ attach a file to your message, or add files to the project. On Linux the
 agent can also use the whole desktop (**Computer Use**) after you grant screen
 sharing.
 
+**Tasks** shows the time of each step and, above them, the total time the
+agent worked on the list. Steps done at the same time count once. Waits for
+you or for a usage limit, and the time 1loop is closed, are not counted. A
+new list starts again from zero.
+
 ## Prompts, models and context
 
 - Every conversation keeps its own **draft**: what you type survives a crash,

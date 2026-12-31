@@ -8,6 +8,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type TodoItem struct {
 type TodoState struct {
 	mu    sync.Mutex
 	items []TodoItem
+	clock todoClock // its total time (todo_time.go)
 }
 
 type todoContextKey struct{}
@@ -47,11 +49,24 @@ func (todo *TodoState) Copy() *TodoState {
 	if todo == nil {
 		return nil
 	}
-	return &TodoState{items: todo.Snapshot()}
+	copied := &TodoState{items: todo.Snapshot()}
+	todo.mu.Lock()
+	unknown := todo.clock.unknown
+	todo.mu.Unlock()
+	copied.SetSeconds(todo.Seconds())
+	copied.clock.unknown = unknown
+	return copied
 }
 
-func (todo *TodoState) MarshalJSON() ([]byte, error)    { return json.Marshal(todo.Snapshot()) }
-func (todo *TodoState) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, &todo.items) }
+func (todo *TodoState) MarshalJSON() ([]byte, error) { return json.Marshal(todo.Snapshot()) }
+func (todo *TodoState) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &todo.items); err != nil {
+		return err
+	}
+	// Its total is saved beside it: unknown until SetSeconds gives it.
+	todo.clock = todoClock{unknown: slices.ContainsFunc(todo.items, func(item TodoItem) bool { return item.StartedAt != nil })}
+	return nil
+}
 
 func todoRank(status string) int {
 	switch status {
@@ -173,7 +188,11 @@ func (todo *TodoState) update(raw json.RawMessage) ([]TodoItem, error) {
 		}
 		next = ordered
 	}
+	if request.Clear || len(next) == 0 {
+		todo.restartLocked()
+	}
 	todo.items = next
+	todo.tallyLocked(time.Now())
 	return append([]TodoItem{}, next...), nil
 }
 

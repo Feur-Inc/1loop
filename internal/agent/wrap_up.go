@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -198,6 +199,7 @@ func (todo *TodoState) checkOff() bool {
 			changed = true
 		}
 	}
+	todo.tallyLocked(time.Now())
 	return changed
 }
 

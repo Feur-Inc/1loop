@@ -1348,7 +1348,7 @@ func (remote *remoteDesktop) renderTasks() {
 	if remote.tabViews["todo"] == nil || remote.todoTasks == nil {
 		return
 	}
-	signature, _ := json.Marshal([]any{remote.meta.Todo, remote.meta.Tasks, remote.meta.Subchats, remote.meta.Goal})
+	signature, _ := json.Marshal([]any{remote.meta.Todo, remote.meta.TodoTime != nil, remote.meta.Tasks, remote.meta.Subchats, remote.meta.Goal})
 	if string(signature) != remote.todoSignature {
 		remote.todoSignature = string(signature)
 		remote.todoTasks.RemoveAll()
@@ -1364,7 +1364,7 @@ func (remote *remoteDesktop) renderTasks() {
 		remote.goalClock = drawGoalCard(remote.todoTasks, remote.meta.Goal.AgentGoal(), func(command string) {
 			remote.action("/api/send", map[string]any{"chat": chatID, "text": command})
 		})
-		remote.todoMarks = drawTaskList(remote.todoTasks, remote.todoItems(), live, remote.todoTimes)
+		remote.todoMarks = drawTaskList(remote.todoTasks, remote.todoItems(), live, remote.todoTimes, remote.meta.TodoTime.AgentTime(), remote.parent.tips)
 		// The server's background commands, newest first, each with its own Stop.
 		if len(remote.meta.Tasks) > 0 {
 			remote.todoTasks.Add(sectionTitle("Background"))
@@ -1396,6 +1396,7 @@ func (remote *remoteDesktop) renderTasks() {
 	}
 	now := time.Now()
 	tickGoalClock(remote.goalClock, remote.meta.Goal.AgentGoal())
+	tickTaskTotal(remote.todoTimes, remote.meta.TodoTime.AgentTime(), now)
 	for _, item := range remote.todoItems() {
 		if clock := remote.todoTimes[item.ID]; clock != nil {
 			if value := taskElapsed(item, now); value != clock.Text {

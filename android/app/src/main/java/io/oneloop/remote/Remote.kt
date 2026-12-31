@@ -120,6 +120,18 @@ data class Item(
 data class Task(val id: String, val text: String, val status: String, val started: Long, val completed: Long)
 
 /**
+ * The whole task list's total time (agent/todo_time.go): [seconds] counted so far, and,
+ * while the agent works on the list, counting from [running], Unix milliseconds.
+ */
+data class TodoTime(val seconds: Double, val running: Long) {
+    fun spentMillis(now: Long): Long = (seconds * 1000).toLong() + if (running > 0) (now - running).coerceAtLeast(0) else 0
+
+    companion object {
+        fun from(o: JSONObject) = TodoTime(o.optDouble("seconds", 0.0), o.optLong("running"))
+    }
+}
+
+/**
  * The chat's /goal (#444, agent/goal.go): its objective and state, and what it
  * used. [seconds] is the time spent, the running turn apart: that one counts
  * from [running], Unix milliseconds, while the agent works on it.
@@ -284,6 +296,7 @@ data class Meta(
     val subchats: List<Subchat> = emptyList(), // the chat's own, newest first
     val spent: String = "", // what the chat and its subchats spent (Usage.kt)
     val goal: Goal? = null, // its /goal
+    val todoTime: TodoTime? = null, // the task list's total; none from an older computer
 ) {
     companion object {
         fun from(o: JSONObject) = Meta(
@@ -310,6 +323,7 @@ data class Meta(
             },
             spentText(o.optJSONObject("spent")),
             o.optJSONObject("goal")?.let { Goal.from(it) },
+            o.optJSONObject("todoTime")?.let { TodoTime.from(it) },
         )
     }
 }

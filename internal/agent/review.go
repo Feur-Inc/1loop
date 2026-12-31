@@ -283,6 +283,7 @@ func (backend *App) askAnswer(ctx context.Context, emit emitter, title, preview 
 		delete(backend.reviews, id)
 		backend.mu.Unlock()
 	}()
+	defer todoWait(ctx, emit)()
 	emit("approval", map[string]any{"id": id, "title": title, "preview": preview, "review": len(files) > 0})
 	select {
 	case answer := <-ch:

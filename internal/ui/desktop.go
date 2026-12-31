@@ -75,6 +75,8 @@ type conversation struct {
 	Versions     []chatVersion           `json:"versions,omitempty"`
 	// Subchat links a subchat to the chat that started it (subchats.go).
 	Subchat *agent.SubchatLink `json:"subchat,omitempty"`
+	// TodoSeconds is Todo's total time as last saved: Todo counts it (agent.TodoTime).
+	TodoSeconds float64 `json:"todoSeconds,omitempty"`
 	// ReportTo: the chats whose message caused the running turn, told when
 	// it ends (chats.go). Saved, so a turn cut off by a restart shows so.
 	ReportTo []string `json:"reportTo,omitempty"`
@@ -2630,7 +2632,7 @@ func (ui *desktopUI) persist(wait bool) {
 	chats := make([]*conversation, len(ui.chats))
 	for i, chat := range ui.chats { // messages are never edited in place: copying the lists is enough
 		chats[i] = &conversation{ID: chat.ID, Title: chat.Title, Config: chat.Config, Panel: chat.Panel,
-			History: append([]agent.Message{}, chat.History...), Items: append([]agent.ChatItem{}, chat.Items...), Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(),
+			History: append([]agent.Message{}, chat.History...), Items: append([]agent.ChatItem{}, chat.Items...), Todo: chat.Todo.Copy(), TodoSeconds: chat.Todo.Seconds(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(),
 			Version: chat.Version, Versions: copyVersions(chat.Versions), ContextUsage: chat.ContextUsage,
 			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
 	}
@@ -2843,6 +2845,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 		chat.Items = upgradeItems(chat.Items)
 		chat.Versions = agent.ExpandVersions(chat.Versions, chat.History, chat.Items)
 		chat.todoCount = len(chat.Todo.Snapshot())
+		chat.Todo.SetSeconds(chat.TodoSeconds)
 		if len(chat.ReportTo) > 0 { // its turn was to report when 1loop closed: cut off (#584)
 			item := agent.CutOffTurn(chat.Config, "1loop closed", false, false).Item
 			item.ID = core.Identifier()[:16]

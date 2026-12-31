@@ -132,6 +132,8 @@ type Meta struct {
 	Goal   *Goal  `json:"goal,omitempty"` // its /goal; "/goal pause", "resume" and "clear" sent as messages control it
 	// Its background commands; POST /api/chats/{id}/tasks/{task}/stop ends one.
 	Tasks []agent.BackgroundTaskInfo `json:"tasks"`
+	// TodoTime is the whole task list's total, nil when there is none to show.
+	TodoTime *TodoTime `json:"todoTime,omitempty"`
 	// Its account's provider type.
 	Provider string `json:"provider,omitempty"`
 	// A subchat's parent, by ID and title; a chat's own subchats, the newest
@@ -291,6 +293,39 @@ type Todo struct {
 	Status    string `json:"status"`
 	Started   int64  `json:"started,omitempty"` // Unix milliseconds
 	Completed int64  `json:"completed,omitempty"`
+}
+
+// TodoTime is a task list's total time (agent.TodoTime): it counts from
+// Running, Unix milliseconds, while the agent works on the list.
+type TodoTime struct {
+	Seconds float64 `json:"seconds"`
+	Running int64   `json:"running,omitempty"`
+}
+
+// TodoTimeOf is a list's total for the clients, nil for none.
+func TodoTimeOf(total *agent.TodoTime) *TodoTime {
+	if total == nil {
+		return nil
+	}
+	out := &TodoTime{Seconds: total.Seconds}
+	if total.Since != nil {
+		out.Running = total.Since.UnixMilli()
+	}
+	return out
+}
+
+// AgentTime is TodoTimeOf the other way round, for the desktop's view of a
+// server's chat.
+func (total *TodoTime) AgentTime() *agent.TodoTime {
+	if total == nil {
+		return nil
+	}
+	out := &agent.TodoTime{Seconds: total.Seconds}
+	if total.Running > 0 {
+		since := time.UnixMilli(total.Running)
+		out.Since = &since
+	}
+	return out
 }
 
 func BrowserInputFromPhone(ctx context.Context, b *browser.Page, action string, x, y, dy float64, text string) error {

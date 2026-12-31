@@ -201,6 +201,9 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	for path, handler := range githubconnector.Handlers() {
 		routes[path] = handler
 	}
+	for path, handler := range server.environmentHandlers() {
+		routes[path] = handler
+	}
 	for path, handler := range gitforge.Handlers() {
 		routes[path] = handler
 	}
@@ -656,6 +659,7 @@ func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
 	remoteMetaValue.Model, remoteMetaValue.Effort, remoteMetaValue.Tier = ui.choiceLabel(chat.Config), chat.Config.Effort, chat.Config.ServiceTier
 	remoteMetaValue.Window = agent.ModelContextWindow(ui.resolveModel(chat.Config))
 	remoteMetaValue.Todo = todoForPhone(chat)
+	remoteMetaValue.Environments = ui.environments.Chat(chat.ID)
 	remoteMetaValue.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
 	remoteMetaValue.ContextUsage = ui.contextUsage(chat).Summary()
 	remoteMetaValue.Spent = ui.usage.ChatSpend(ui.prices, chat.ID)

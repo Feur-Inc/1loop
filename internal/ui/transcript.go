@@ -91,6 +91,8 @@ func toolGlyph(tool string) fyne.Resource {
 		return iconBookmark
 	case "settings":
 		return iconSliders
+	case "test_environment", "mcp__1loop_todo__test_environment":
+		return iconContainer
 	case "subchat":
 		return iconSubchat
 	}

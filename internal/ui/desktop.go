@@ -51,6 +51,7 @@ import (
 	"1loop/internal/remoteapi"
 	registry "1loop/internal/settings"
 	"1loop/internal/sshmachine"
+	"1loop/internal/testenv"
 	"1loop/internal/usage"
 )
 
@@ -181,24 +182,25 @@ type desktopUI struct {
 	updateRow *tapRow // the sidebar's "Update available" row
 
 	// Composer
-	editor          *promptEditor // the message box as a tall editor (prompt_editor.go)
-	prompt          *chatEntry
-	attach          *tapRow
-	attachRow       *fyne.Container
-	attachTray      fyne.CanvasObject // attachRow with its margins, hidden when empty
-	attachments     []core.ImagePart
-	fileAttachments []fileAttachment
-	parked          map[string]parkedAttachments // other drafts' attachments, by draft key (#409)
-	filesAttaching  int
-	editing         *queueEdit // a queued message being edited in the prompt
-	editBar         *fyne.Container
-	queueTray       *fyne.Container
-	questionSlot    *fyne.Container // the open chat's questions, above the composer (questions.go)
-	shownQuestions  *questionCard   // what questionSlot shows, nil when nothing
-	queueList       *fyne.Container
-	pendingBox      *fyne.Container // messages sent while the agent works, greyed at the conversation's end
-	nextStep        *fyne.Container // the turn's next-step card, while it waits on the user (next_step.go)
-	nextStepKey     string          // the call it shows
+	editor           *promptEditor // the message box as a tall editor (prompt_editor.go)
+	prompt           *chatEntry
+	attach           *tapRow
+	attachRow        *fyne.Container
+	attachTray       fyne.CanvasObject // attachRow with its margins, hidden when empty
+	attachments      []core.ImagePart
+	fileAttachments  []fileAttachment
+	parked           map[string]parkedAttachments // other drafts' attachments, by draft key (#409)
+	filesAttaching   int
+	editing          *queueEdit // a queued message being edited in the prompt
+	editBar          *fyne.Container
+	queueTray        *fyne.Container
+	environmentStrip *environmentStrip // what the open chat tests on (environments.go)
+	questionSlot     *fyne.Container   // the open chat's questions, above the composer (questions.go)
+	shownQuestions   *questionCard     // what questionSlot shows, nil when nothing
+	queueList        *fyne.Container
+	pendingBox       *fyne.Container // messages sent while the agent works, greyed at the conversation's end
+	nextStep         *fyne.Container // the turn's next-step card, while it waits on the user (next_step.go)
+	nextStepKey      string          // the call it shows
 	// The slash command menu over the composer (slash_commands.go).
 	commandTray, commandList        *fyne.Container
 	commandMatches                  []commandOption
@@ -299,8 +301,10 @@ type desktopUI struct {
 // desktopApp is what the windows share: the backend, the chats and
 // projects, the settings, the tray and the phone remote.
 type desktopApp struct {
-	carry            *paneDrag     // the chat or pane being dragged towards the panes, nil when none (split_drag.go)
-	usage            *usage.Ledger // every model call this computer made (internal/usage)
+	carry            *paneDrag         // the chat or pane being dragged towards the panes, nil when none (split_drag.go)
+	environmentsView *environmentsView // the settings page of the test environments, while it shows
+	environments     *testenv.Manager  // what the agents test on (environments.go)
+	usage            *usage.Ledger     // every model call this computer made (internal/usage)
 	prices           *usage.Prices
 	usageQuery       usage.Query // what the Usage page shows, kept while 1loop runs
 	usageHere        bool        // in a server window, the Usage page shows this computer's ledger
@@ -500,6 +504,7 @@ func runDesktop(backend *agent.App, root, asked string) {
 	ui.window.SetContent(container.NewStack(ui.backdrop.shader, ui.backdrop.picture, content))
 	benchMark("content built")
 	ui.syncBackdrop()
+	ui.openEnvironments()
 	ui.followUsage()
 	if ui.loopyShown && ui.owner == nil && len(ui.windows) <= 1 {
 		ui.openLoopy() // Loopy was on screen when 1loop closed
@@ -1268,7 +1273,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	// to the chat, not to the message being written (#434).
 	ui.questionSlot = container.New(&questionSlotLayout{gap: 8})
 	ui.questionSlot.Hide()
-	stack := container.New(layout.NewCustomPaddedVBoxLayout(0), ui.buildLendBar(), padded(0, 6, 4, 4, contextRow), ui.buildCommandMenu(), ui.questionSlot, ui.queueTray, composer)
+	stack := container.New(layout.NewCustomPaddedVBoxLayout(0), ui.buildLendBar(), padded(0, 6, 4, 4, contextRow), ui.buildCommandMenu(), ui.questionSlot, ui.buildEnvironmentStrip(), ui.queueTray, composer)
 	return padded(0, 0, 24, 24, container.New(columnLayout{width: 760, inset: 0}, padded(0, 18, 0, 0, stack)))
 }
 
@@ -1994,6 +1999,7 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 				text := err.Error()
 				if canceled {
 					text = agent.StoppedText
+					ui.environments.Stopped(chat.ID)
 				} else {
 					ui.runFailed(chat)
 				}
@@ -2032,6 +2038,7 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 	}
 	cfg.Goal = chat.Goal
 	cfg.Tasks = ui.chatTasks(chat)
+	cfg.Environments = &agent.EnvironmentAccess{Manager: ui.environments, Chat: chat.ID, Project: ui.environmentProject(cfg)}
 	cfg.Browser = ui.browserTools(chat)
 	cfg.Terminal = ui.terminalTools(chat)
 	cfg.Computer = ui.computerTools(chat)

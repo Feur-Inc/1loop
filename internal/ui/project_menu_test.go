@@ -20,7 +20,7 @@ func TestProjectMenuIsTheSameEverywhere(t *testing.T) {
 		}
 		return strings.Join(out, ", ")
 	}
-	const all = "Project memory…, Theme…, Environment variables…, Default model…"
+	const all = "Project memory…, Theme…, Environment variables…, Test environments…, Default model…"
 	const git = "New worktree…, Repository…, "
 	cases := []struct {
 		name   string

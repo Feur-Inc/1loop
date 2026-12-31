@@ -19,6 +19,7 @@ import (
 
 	"1loop/internal/keys"
 	registry "1loop/internal/settings"
+	"1loop/internal/testenv"
 )
 
 // shortcutActions is what each shortcut does.
@@ -210,6 +211,7 @@ func newDesktopAppMaps() *desktopApp {
 		foldedProjects: map[string]bool{},
 		allChatsShown:  map[string]bool{},
 		worktreesShown: map[string]bool{},
+		environments:   testenv.Open(""), // openEnvironments reads the saved ones
 	}
 }
 

@@ -114,6 +114,7 @@ func (remote *remoteDesktop) panelContent(tab remoteapi.Tab) (fyne.CanvasObject,
 	case "terminal":
 		reader, writer := io.Pipe()
 		shell := fyneterm.New()
+		shell.OnShortcut = remote.parent.panel.stepKey
 		shell.Resize(fyne.NewSize(600, 400))
 		connection := newRemoteTerminalWriter(remote, ctx, path)
 		active := &atomic.Bool{}
@@ -518,6 +519,8 @@ func (screen *remoteBrowserScreen) TypedShortcut(shortcut fyne.Shortcut) {
 		return
 	}
 	switch shortcut.(type) {
+	case *desktop.CustomShortcut: // the page gets none of them
+		screen.remote.parent.panel.tabKey(shortcut)
 	case *fyne.ShortcutPaste:
 		screen.input(map[string]any{"action": "text", "text": fyne.CurrentApp().Clipboard().Content()})
 	case *fyne.ShortcutSelectAll:

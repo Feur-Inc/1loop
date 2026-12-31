@@ -78,6 +78,7 @@ func (panel *toolPanel) terminalTab(dir, machineID string) (panelTab, error) {
 		return panelTab{}, err
 	}
 	w := fyneterm.New()
+	w.OnShortcut = panel.stepKey
 	w.SetStartDir(dir)
 	w.Resize(fyne.NewSize(600, 400))
 	panelTerminalValue := &panelTerminal{widget: w, file: file, cancel: cancel, id: core.Identifier()[:16], dir: dir, done: make(chan struct{})}
@@ -193,7 +194,7 @@ func (panel *toolPanel) changesTab(root, machineID string) panelTab {
 	mode.onChanged = func(string) { load() }
 	header := padded(10, 10, 12, 12, container.NewBorder(nil, nil, mode.row, refresh))
 	load()
-	return panelTab{kind: "changes", title: "Changes", icon: toolGlyph("edit_file"), cancel: cancel, workspace: root,
+	return panelTab{kind: "changes", title: "Changes", icon: iconBranch, cancel: cancel, workspace: root,
 		content: container.NewBorder(header, nil, nil, nil, body)}
 }
 

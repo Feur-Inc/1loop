@@ -68,7 +68,9 @@ The agent reads and edits files, runs shell commands (60 s by default, up to
 10 minutes, or in the background with no limit), and keeps a **task list**.
 The side panel holds its **Tasks**, **Terminal** tabs, a **Browser** it can use,
 **Git changes** and **Files**: browse the project, preview code and images,
-attach a file to your message, or add files to the project. On Linux the
+attach a file to your message, or add files to the project. Its tabs share one
+line: when they no longer fit, a button counts the others and lists them all.
+The wheel over the tabs goes from one to the next, a middle click closes one. On Linux the
 agent can also use the whole desktop (**Computer Use**) after you grant screen
 sharing.
 
@@ -191,6 +193,8 @@ work on this computer's projects only.
 | Ctrl+Z / Ctrl+Y | undo / redo in the prompt |
 | Ctrl+K | new chat |
 | Ctrl+B | show or hide the sidebar |
+| Ctrl+PageUp / Ctrl+PageDown | previous / next tab of the side panel, from a terminal or a page too |
+| Ctrl+W | close the side panel's tab (in a terminal, the shell keeps it) |
 | Ctrl+Shift+R | restart 1loop |
 | Ctrl+Q | quit 1loop, even when closing the window hides it in the tray |
 

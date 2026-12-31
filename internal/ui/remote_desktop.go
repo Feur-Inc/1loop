@@ -684,7 +684,7 @@ func (remote *remoteDesktop) panelMenu(anchor fyne.CanvasObject) {
 	showMenu(remote.window, anchor, []menuAction{
 		{label: "Tasks", icon: iconCheck, run: func() { remote.showTab("todo") }},
 		{label: "Background", icon: toolGlyph("shell"), run: remote.openBackground},
-		{label: "Git changes", icon: toolGlyph("edit_file"), run: func() { remote.showTab("changes") }},
+		{label: "Git changes", icon: iconBranch, run: func() { remote.showTab("changes") }},
 		{label: "Browser", icon: iconBrowser, run: func() { remote.addTab("browser") }},
 		{label: "Terminal", icon: toolGlyph("shell"), run: func() { remote.addTab("terminal") }},
 		{label: "Files", icon: iconFolder, run: remote.openFiles},
@@ -1201,7 +1201,7 @@ func (remote *remoteDesktop) syncTabs(conv *conversation, tabs []remoteapi.Tab) 
 func (remote *remoteDesktop) addPanelTab(key, title, kind string, content fyne.CanvasObject, cancel context.CancelFunc, activate func(bool), show bool) {
 	panel := remote.parent.panel
 	remote.tabViews[key], remote.tabCancel[key], remote.tabActivate[key] = content, cancel, activate
-	icons := map[string]fyne.Resource{"browser": iconBrowser, "terminal": toolGlyph("shell"), "todo": iconCheck, "commands": toolGlyph("shell"), "changes": toolGlyph("edit_file"), "files": iconFolder}
+	icons := map[string]fyne.Resource{"browser": iconBrowser, "terminal": toolGlyph("shell"), "todo": iconCheck, "commands": toolGlyph("shell"), "changes": iconBranch, "files": iconFolder}
 	chat := remote.current
 	panel.tabs = append(panel.tabs, panelTab{kind: "server:" + key, title: title, icon: icons[kind], content: content, cancel: func() {
 		cancel()

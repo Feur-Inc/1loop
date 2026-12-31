@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -33,8 +32,7 @@ import (
 type toolPanel struct {
 	ui     *desktopUI
 	view   fyne.CanvasObject
-	strip  *fyne.Container
-	strips *container.Scroll // the strip, scrolled sideways when the tabs outgrow the panel
+	strip  *tabStrip // the tabs (panel_strip.go)
 	body   *kineticScroll
 	page   *fyne.Container
 	texts  []*outputView // the code wells of the call on display
@@ -57,13 +55,9 @@ type toolPanel struct {
 	backgroundFocus string
 	backgroundOpen  map[string]bool
 
-	// The strip's arrows and list (panel_strip.go, #596), and each tab's
-	// view in it, by tab.
-	stripLeft, stripRight, stripList *tapRow
-	stripViews                       map[int]fyne.CanvasObject
-	stripMotion                      *fyne.Animation
-	stop                             chan struct{}
-	stopOnce                         sync.Once
+	uses     int64 // counts the tabs shown, to tell the last used (panelTab.used)
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 type panelTab struct {
@@ -88,6 +82,7 @@ type panelTab struct {
 	files           *fileBrowser
 	review          *reviewView // an edit waiting for approval (review.go)
 	ref             string      // github: the issue or pull request shown, owner/name#N
+	used            int64       // when it was last shown, by toolPanel.uses: the strip keeps the last ones in view
 
 	backgroundChat   *conversation // commands: the chat whose background commands it shows
 	backgroundView   *fyne.Container
@@ -95,6 +90,9 @@ type panelTab struct {
 }
 
 const panelWidth = 840
+
+// panelHeaderPad is the room around the panel's tabs.
+const panelHeaderPad = 6
 
 func newToolPanel(ui *desktopUI) *toolPanel {
 	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}, stop: make(chan struct{})}
@@ -117,7 +115,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 			}
 		}
 	}()
-	panel.strip = container.New(layout.NewCustomPaddedHBoxLayout(4))
+	panel.strip = newTabStrip(panel)
 	add := newRow("", iconPlus, styleWindow, nil)
 	add.onTap = func() {
 		ui := panel.ui // the pane with the focus, in a split window (panes.go)
@@ -126,10 +124,11 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 			return
 		}
 		showMenu(ui.window, add, []menuAction{
+			{label: "Tasks", icon: iconCheck, run: panel.openTodo},
 			{label: "Background", icon: toolGlyph("shell"), run: func() { panel.openBackground(ui.current, "") }},
 			{label: "Browser", icon: iconBrowser, run: panel.openBrowser},
 			{label: "Terminal", icon: toolGlyph("shell"), run: panel.openTerminal},
-			{label: "Git changes", icon: toolGlyph("edit_file"), run: panel.openChanges},
+			{label: "Git changes", icon: iconBranch, run: panel.openChanges},
 			{label: "Files", icon: iconFolder, run: panel.openFiles},
 		})
 	}
@@ -137,25 +136,8 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	// (splitLayout), so it stays where it is when the panel folds.
 	fold := canvas.NewRectangle(color.Transparent)
 	fold.SetMinSize(ui.panelToggle.MinSize())
-	todo := newRow("Tasks", iconCheck, styleChip, func() {
-		ui := panel.ui
-		if ui.server != nil { // a server chat's tasks are the server's (remote_desktop.go)
-			ui.server.showTab("todo")
-			return
-		}
-		panel.openTodo()
-	})
-	var strips fyne.CanvasObject
-	panel.strips, strips = panelStripScroll(panel.strip)
-	panel.strips.OnScrolled = func(fyne.Position) { panel.syncStripArrows() }
-	panel.stripLeft = newStripArrow(iconChevronLeft, func() { panel.scrollStrip(-panel.stripStep()) })
-	panel.stripRight = newStripArrow(iconChevronRight, func() { panel.scrollStrip(panel.stripStep()) })
-	panel.stripList = newStripArrow(iconChevron, panel.listTabs)
-	panel.stripList.Show()
-	strips = container.New(stripFrame{panel}, strips)
-	// The right arrow and the list button sit together, no gap between them.
-	ends := container.New(layout.NewCustomPaddedHBoxLayout(0), panel.stripRight, panel.stripList)
-	header := container.NewBorder(nil, nil, panel.stripLeft, container.NewHBox(ends, todo, add, fold), strips)
+	panel.hint(add, "Open a tab")
+	header := container.New(panelHeaderLayout{}, panel.strip, add, fold)
 	panel.header = header
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
@@ -166,7 +148,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	card.CornerRadius = rounded(12)
 	card.StrokeColor = colBorderSoft
 	card.StrokeWidth = 1
-	content := container.NewBorder(container.NewVBox(padded(6, 2, 8, 6, header), rule), nil, nil, nil, panel.page)
+	content := container.NewBorder(container.NewVBox(padded(panelHeaderPad, panelHeaderPad, panelHeaderPad, panelHeaderPad, header), rule), nil, nil, nil, panel.page)
 	// The panel goes nearly to the window's edges: only a thin margin, which
 	// also leaves the window's own resize border within reach.
 	panel.view = padded(0, 6, 0, 6, container.NewStack(blurBehind("panel", card, &colSurface), content))
@@ -267,7 +249,7 @@ func (layoutSpec splitLayout) Layout(objects []fyne.CanvasObject, size fyne.Size
 	if ui.isSplit() {
 		drop = paneHeadHeight * (1 - fyne.Min(1, layoutSpec.toolPanel.shown))
 	}
-	objects[3].Move(fyne.NewPos(size.Width-12-toggle.Width, drop+8+(row-toggle.Height)/2))
+	objects[3].Move(fyne.NewPos(size.Width-12-toggle.Width, drop+panelHeaderPad+(row-toggle.Height)/2))
 }
 
 type panelResizeHandle struct {
@@ -407,13 +389,27 @@ func (panel *toolPanel) open(chat *conversation, index int) {
 }
 
 func (panel *toolPanel) choose(i int) {
+	panel.display(i)
+	if terminal := panel.tabs[i].terminal; terminal != nil {
+		panel.ui.window.Canvas().Focus(terminal.widget)
+	}
+}
+
+// display is choose without giving the keyboard to what the tab holds.
+func (panel *toolPanel) display(i int) {
+	if left := panel.active; left != i && left >= 0 && left < len(panel.tabs) {
+		// What the tab left holds no longer shows: a terminal or a page must
+		// not go on taking the keys.
+		if view := panel.ui.window.Canvas(); view.Focused() != nil && panel.tabs[left].content != nil {
+			if object, ok := view.Focused().(fyne.CanvasObject); ok && holds(panel.tabs[left].content, object) {
+				view.Unfocus()
+			}
+		}
+	}
 	panel.active = i
 	panel.render()
 	panel.refreshTodoStatus() // the context changed while another tab was shown: it was not redrawn
 	panel.body.ScrollToTop()
-	if terminal := panel.tabs[i].terminal; terminal != nil {
-		panel.ui.window.Canvas().Focus(terminal.widget)
-	}
 	panel.ui.save()
 }
 
@@ -478,33 +474,60 @@ func (panel *toolPanel) changed(chat *conversation, index int) {
 }
 
 func (panel *toolPanel) renderStrip() {
-	panel.strip.RemoveAll()
-	panel.stripViews = map[int]fyne.CanvasObject{}
-	others := panel.otherPanes() // a split window's panel lists every pane's tabs (panes.go)
-	if len(others) == 0 {
-		panel.addOrderedTabs()
+	if panel.active >= 0 && panel.active < len(panel.tabs) {
+		panel.uses++
+		panel.tabs[panel.active].used = panel.uses
 	}
-	for _, pane := range others {
-		if pane == nil { // the pane with the focus: its tabs, as usual
-			if len(panel.tabs) > 0 {
-				panel.addStripGroup(panel.ui)
-			}
-			panel.addOrderedTabs()
+	panel.strip.set(panel.stripTabs())
+}
+
+// hint names one of the header's buttons under the pointer.
+func (panel *toolPanel) hint(button *tapRow, text string) {
+	button.onHover = func(in bool) {
+		if tips := panel.ui.tips; tips != nil && in {
+			tips.show(button, text)
+		} else if tips != nil {
+			tips.hide()
+		}
+	}
+}
+
+// panelHeaderLayout puts the strip first, then the buttons, against the
+// right edge: the strip takes the width those that show leave.
+type panelHeaderLayout struct{}
+
+const panelHeaderGap = 2
+
+func (panelHeaderLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	size := fyne.Size{}
+	for i, object := range objects {
+		if !object.Visible() {
 			continue
 		}
-		panel.addPaneTabs(pane)
+		least := object.MinSize()
+		size.Width += least.Width
+		if i > 0 {
+			size.Width += panelHeaderGap
+		}
+		size.Height = max(size.Height, least.Height)
 	}
-	// Refreshing the scroll, not only the strip, gives the strip its new
-	// width and brings the offset back within it at once: a closed tab
-	// left the old width, and empty space past the last tab, until the
-	// next layout.
-	panel.strips.Refresh()
-	if len(panel.tabs) == 0 { // nothing to list
-		panel.stripList.Hide()
-	} else {
-		panel.stripList.Show()
+	return size
+}
+
+func (panelHeaderLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	right := size.Width
+	for i := len(objects) - 1; i > 0; i-- {
+		if !objects[i].Visible() {
+			continue
+		}
+		least := objects[i].MinSize()
+		right -= least.Width
+		objects[i].Resize(least)
+		objects[i].Move(fyne.NewPos(right, (size.Height-least.Height)/2))
+		right -= panelHeaderGap
 	}
-	fyne.Do(panel.revealActive) // once laid out: the tab shown in view, the arrows in step
+	objects[0].Move(fyne.Position{})
+	objects[0].Resize(fyne.NewSize(max(0, right-2), size.Height))
 }
 
 func (panel *toolPanel) render() {
@@ -521,9 +544,9 @@ func (panel *toolPanel) render() {
 		} else {
 			item := tab.chat.Items[tab.index]
 			if item.Diff != "" {
-				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(12, 8, 12, 12, panel.ui.selectable(toolDetailHeading(item, runState(tab.chat, tab.index)))), nil, nil, nil, newDiffView(item.Diff))}
+				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(6, 8, 14, 14, panel.ui.selectable(toolDetailHeading(item, runState(tab.chat, tab.index)))), nil, nil, nil, newDiffView(item.Diff))}
 			} else {
-				panel.body.Content = padded(16, 20, 18, 18, panel.details(item, runState(tab.chat, tab.index)))
+				panel.body.Content = padded(6, 18, 14, 14, panel.details(item, runState(tab.chat, tab.index)))
 				panel.page.Objects = []fyne.CanvasObject{panel.body}
 			}
 		}
@@ -556,6 +579,12 @@ func (panel *toolPanel) place() {
 			text.show(top, top+panel.body.Size().Height)
 		}
 	}
+}
+
+// holds reports whether target is root or somewhere inside it.
+func holds(root, target fyne.CanvasObject) bool {
+	_, found := offsetIn(root, target)
+	return found
 }
 
 // offsetIn is where target sits inside root, through nested containers.
@@ -599,86 +628,6 @@ func (panel *toolPanel) syncRows() {
 			}
 		}
 	}
-}
-
-func (panel *toolPanel) tabView(i int, tab panelTab) fyne.CanvasObject {
-	target, icon := tab.title, tab.icon
-	if tab.chat != nil {
-		item := tab.chat.Items[tab.index]
-		_, target, _ = agent.DescribeTool(item, false)
-		switch item.Tool {
-		case "read_file", "list_directory", "edit_file", "apply_patch": // a path: its file's name
-			target = filepath.Base(target)
-		}
-		icon = itemGlyph(item)
-	}
-	tabFrame := newPanelTabFrame(fitText(target, 13, fyne.TextStyle{}, 190), icon, i == panel.active, func() { panel.choose(i) })
-	closeTab := newIconButton(iconClose, color.NRGBA{}, color.NRGBA{}, func() { panel.close(i) })
-	closeTab.iconPx, closeTab.padPx = 14, 6
-	closeTab.onHover = func(on bool) { tabFrame.closeHovered = on; tabFrame.paint() }
-	return container.NewStack(tabFrame, padded(4, 4, 10, 4, container.New(layout.NewCustomPaddedHBoxLayout(6),
-		container.NewCenter(tabFrame.icon), container.NewCenter(tabFrame.label), container.NewCenter(closeTab))))
-}
-
-// panelTabFrame is a tab of the side panel as a whole: the pointer over any
-// part of it lights it up, a click anywhere on it but its close button
-// opens it, and the open tab stands out as one raised block.
-type panelTabFrame struct {
-	widget.BaseWidget
-	active, hovered, closeHovered bool
-	onTap                         func()
-	back                          *canvas.Rectangle
-	icon                          *canvas.Image
-	label                         *canvas.Text
-	glyph                         fyne.Resource
-}
-
-func newPanelTabFrame(text string, glyph fyne.Resource, active bool, onTap func()) *panelTabFrame {
-	tab := &panelTabFrame{active: active, onTap: onTap, glyph: glyph, back: canvas.NewRectangle(color.Transparent), label: textLine(text, 13, colMuted)}
-	tab.back.CornerRadius = rounded(10)
-	tab.icon = canvas.NewImageFromResource(nil)
-	tab.icon.SetMinSize(fyne.NewSquareSize(15))
-	if glyph == nil {
-		tab.icon.Hide()
-	}
-	tab.ExtendBaseWidget(tab)
-	tab.paint()
-	return tab
-}
-
-func (tab *panelTabFrame) paint() {
-	lit := tab.hovered || tab.closeHovered
-	tab.back.FillColor, tab.back.StrokeColor, tab.back.StrokeWidth = color.Transparent, color.Transparent, 0
-	ink := colMuted
-	switch {
-	case tab.active:
-		tab.back.FillColor = colRaised
-		tab.back.StrokeColor, tab.back.StrokeWidth = colBorder, 1
-		if lit {
-			tab.back.StrokeColor = colBorderHot
-		}
-		ink = colText
-	case lit:
-		tab.back.FillColor = colHover
-		ink = colText
-	}
-	tab.label.Color = ink
-	if tab.glyph != nil {
-		tab.icon.Resource = tinted(tab.glyph, ink)
-	}
-	tab.back.Refresh()
-	tab.label.Refresh()
-	tab.icon.Refresh()
-}
-
-func (tab *panelTabFrame) Tapped(*fyne.PointEvent)        { tab.onTap() }
-func (tab *panelTabFrame) Cursor() desktop.Cursor         { return desktop.PointerCursor }
-func (tab *panelTabFrame) MouseIn(*desktop.MouseEvent)    { tab.hovered = true; tab.paint() }
-func (tab *panelTabFrame) MouseMoved(*desktop.MouseEvent) {}
-func (tab *panelTabFrame) MouseOut()                      { tab.hovered = false; tab.paint() }
-
-func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(tab.back)
 }
 
 // details lays out one call: a heading with its outcome, then the call and

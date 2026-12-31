@@ -442,6 +442,7 @@ type tapRow struct {
 	iconPx    float32       // optional icon size (styleIcon), 0 = style default
 	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
+	onBadge   func()        // optional: a click on the badge does this instead
 	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
 	markText  string        // optional short muted text after the mark (a chat's count of subchats, #426)
 	truncate  bool          // fills its column: truncates instead of forcing it wider
@@ -486,7 +487,11 @@ func (row *tapRow) SetSelected(selected bool) { row.selected = selected; row.Ref
 func (row *tapRow) Disable()                  { row.disabled = true; row.setHover(0, false); row.Refresh() }
 func (row *tapRow) Enable()                   { row.disabled = false; row.Refresh() }
 
-func (row *tapRow) Tapped(*fyne.PointEvent) {
+func (row *tapRow) Tapped(e *fyne.PointEvent) {
+	if row.onBadge != nil && e != nil && e.Position.X >= row.Size().Width-38 { // the badge and the room around it
+		row.onBadge()
+		return
+	}
 	if row.tips != nil {
 		row.tips.hide() // the sidebar is drawn again: the row may be gone before the pointer leaves it
 	}
@@ -757,8 +762,12 @@ func (renderer *tapRowRenderer) Layout(size fyne.Size) {
 	}
 	trailingWidth := float32(0)
 	if renderer.row.badge != nil {
-		renderer.badge.Resize(fyne.NewSquareSize(iconSize))
-		renderer.badge.Move(fyne.NewPos(size.Width-padX-iconSize-renderer.row.endInset, (size.Height-iconSize)/2))
+		badgeSize := iconSize
+		if renderer.row.onBadge != nil {
+			badgeSize = 14
+		}
+		renderer.badge.Resize(fyne.NewSquareSize(badgeSize))
+		renderer.badge.Move(fyne.NewPos(size.Width-padX-(iconSize+badgeSize)/2-renderer.row.endInset, (size.Height-badgeSize)/2))
 		trailingWidth = iconSize + gap
 	}
 	iconRoom := float32(0)
@@ -1050,7 +1059,11 @@ func (renderer *tapRowRenderer) Refresh() {
 	}
 	if row.badge != nil && renderer.marked != row.badge {
 		renderer.marked = row.badge
-		renderer.badge.Resource = tinted(row.badge, colAmber)
+		mark := colAmber
+		if row.onBadge != nil { // a button rather than a mark
+			mark = colMuted
+		}
+		renderer.badge.Resource = tinted(row.badge, mark)
 		renderer.badge.Refresh()
 	}
 	if row.mark != nil && (renderer.markedBy != row.mark || renderer.markTint != colMuted) {
@@ -1767,6 +1780,10 @@ type menuAction struct {
 	danger  bool
 	group   string // actions sharing one form a group: the filter keeps the first with any of them
 	run     func()
+	// Optional: short muted text on the right, and what a ✕ there does,
+	// which takes the entry out and leaves the menu open.
+	trailing string
+	remove   func()
 }
 
 // A menu longer than this gets a filter field, and scrolls past menuRows.
@@ -1805,6 +1822,25 @@ func showMenuOf(window fyne.Window, anchor fyne.CanvasObject, actions []menuActi
 		item.selected = action.checked
 		if action.checked {
 			item.badge = iconCheck
+		}
+		item.trailing = action.trailing
+		if action.remove != nil {
+			remove := func() {
+				if menu.closing {
+					return
+				}
+				action.remove()
+				item.Hide()
+				menu.items = slices.DeleteFunc(slices.Clone(menu.items), func(row *tapRow) bool { return row == item })
+				menu.highlight(-1)
+				if len(menu.items) == 0 {
+					menu.close()
+					return
+				}
+				list.Refresh()
+				menu.Refresh()
+			}
+			item.badge, item.onBadge, item.onMiddle = iconClose, remove, remove
 		}
 		item.alpha = 0
 		items = append(items, item)

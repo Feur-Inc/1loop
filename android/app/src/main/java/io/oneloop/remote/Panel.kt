@@ -210,7 +210,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
 private fun tabIcon(kind: String) = when (kind) {
     "browser" -> Icons.globe
     "terminal" -> Icons.terminal
-    "changes" -> Icons.pencil
+    "changes" -> Icons.branch
     else -> Icons.document
 }
 

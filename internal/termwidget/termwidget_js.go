@@ -32,6 +32,8 @@ type Terminal struct {
 	in        io.WriteCloser
 	listeners []chan Config
 	text      string
+
+	OnShortcut func(fyne.Shortcut) bool // as the desktop's; not needed here, the window gets them itself
 }
 
 // New makes a terminal widget.

@@ -46,6 +46,11 @@ const (
 type Terminal struct {
 	widget.BaseWidget
 	fyne.ShortcutHandler
+
+	// OnShortcut sees every key combination first; the ones it answers true
+	// to are not sent to the tty (1loop).
+	OnShortcut func(fyne.Shortcut) bool
+
 	content      *widget2.TermGrid
 	config       Config
 	listenerLock sync.Mutex

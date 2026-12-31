@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/widget"
 )
 
 // Tabs show by family, in the order each was opened within it (#596).
@@ -270,6 +272,89 @@ func TestListClosesTabs(t *testing.T) {
 	menu.items[0].Tapped(&fyne.PointEvent{Position: fyne.NewPos(20, 17)})
 	if panel.tabs[panel.active].title != "Tab number 13" {
 		t.Fatalf("the list opened %q", panel.tabs[panel.active].title)
+	}
+}
+
+// The filter's only match closed, the other tabs are still there: so is the
+// list.
+func TestClosingTheOnlyMatchKeepsTheList(t *testing.T) {
+	panel := stripWindow(t, 300, slices.Repeat([]string{"terminal"}, 14)...)
+	panel.strip.list()
+	menu := panel.ui.window.Canvas().Overlays().Top().(*sheet)
+	field := panel.ui.window.Canvas().Focused().(*keyEntry)
+	field.SetText("number 13")
+	menu.items[0].onBadge()
+	if len(panel.tabs) != 13 || !menu.shown() || menu.closing {
+		t.Fatalf("%d tabs left, the list open: %v", len(panel.tabs), menu.shown() && !menu.closing)
+	}
+	field.SetText("")
+	if len(menu.items) != 13 {
+		t.Fatalf("%d rows without the filter", len(menu.items))
+	}
+}
+
+// What a tab holds gives the keys back when the tab goes, whichever way: a
+// page hidden or closed kept them, and the shortcuts with them.
+func TestATabThatGoesReleasesTheKeys(t *testing.T) {
+	for name, leave := range map[string]func(*toolPanel){
+		"another tab": func(panel *toolPanel) { panel.choose(1) },
+		"closed":      func(panel *toolPanel) { panel.close(0) },
+		"calls closed": func(panel *toolPanel) {
+			panel.tabs[0].kind = "tool"
+			panel.closeCalls()
+		},
+	} {
+		for at, where := range []string{"beside", "in what scrolls"} {
+			panel := stripWindow(t, 900, "browser", "files")
+			entries := []*widget.Entry{widget.NewEntry(), widget.NewEntry()}
+			view := &browserView{content: container.NewStack(container.NewVBox(entries[0]), container.NewVScroll(entries[1]))}
+			view.ExtendBaseWidget(view)
+			panel.tabs[0].content = view
+			panel.choose(0)
+			panel.ui.window.SetContent(panel.page)
+			canvas := panel.ui.window.Canvas()
+			canvas.Focus(entries[at])
+			if canvas.Focused() != entries[at] {
+				t.Fatalf("%s, %s: the page did not get the keys", name, where)
+			}
+			leave(panel)
+			if canvas.Focused() != nil {
+				t.Errorf("%s, %s: %T still has the keys", name, where, canvas.Focused())
+			}
+		}
+	}
+}
+
+// The tabs' shortcuts do nothing behind the settings or a menu.
+func TestTabShortcutsBehindSettings(t *testing.T) {
+	panel := stripWindow(t, 900, "files", "terminal", "changes")
+	press := func(name fyne.KeyName) {
+		panel.ui.runShortcut(&desktop.CustomShortcut{KeyName: name, Modifier: fyne.KeyModifierControl})
+	}
+	unchanged := func(behind string) {
+		t.Helper()
+		before := panel.active
+		press(fyne.KeyPageDown)
+		press("W")
+		if panel.active != before || len(panel.tabs) != 3 {
+			t.Fatalf("behind %s: tab %d of %d", behind, panel.active, len(panel.tabs))
+		}
+	}
+	prefs := panel.ui.prefs
+	panel.ui.prefs = &settingsView{open: true}
+	unchanged("the settings")
+	panel.ui.prefs = prefs
+	panel.strip.list()
+	unchanged("a menu")
+}
+
+// With no room for a tab beside it, the list's button counts them all and
+// stays in the strip.
+func TestStripWithRoomForTheButtonOnly(t *testing.T) {
+	panel := stripWindow(t, 50, "files", "terminal", "changes")
+	strip := panel.strip
+	if shown := len(inStrip(t, panel)); !strip.more.Visible() || strip.more.Position().X < 0 || strip.hidden != 3-shown {
+		t.Fatalf("%d tabs drawn, %d said hidden, the button at %v", shown, strip.hidden, strip.more.Position())
 	}
 }
 

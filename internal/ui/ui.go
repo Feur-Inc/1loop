@@ -1839,7 +1839,7 @@ func showMenuOf(window fyne.Window, anchor fyne.CanvasObject, actions []menuActi
 				}
 				menu.items = slices.DeleteFunc(slices.Clone(menu.items), func(row *tapRow) bool { return row == item })
 				menu.highlight(-1)
-				if len(menu.items) == 0 {
+				if len(items) == 0 {
 					menu.close()
 					return
 				}

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -401,14 +402,8 @@ func (panel *toolPanel) choose(i int) {
 
 // display is choose without giving the keyboard to what the tab holds.
 func (panel *toolPanel) display(i int) {
-	if left := panel.active; left != i && left >= 0 && left < len(panel.tabs) {
-		// What the tab left holds no longer shows: a terminal or a page must
-		// not go on taking the keys.
-		if view := panel.ui.window.Canvas(); view.Focused() != nil && panel.tabs[left].content != nil {
-			if object, ok := view.Focused().(fyne.CanvasObject); ok && holds(panel.tabs[left].content, object) {
-				view.Unfocus()
-			}
-		}
+	if panel.active != i {
+		panel.releaseKeys()
 	}
 	panel.active = i
 	panel.render()
@@ -417,7 +412,19 @@ func (panel *toolPanel) display(i int) {
 	panel.ui.save()
 }
 
+// releaseKeys is for when the tab shown goes: a terminal or a page that no
+// longer shows must not go on taking the keys, nor the shortcuts.
+func (panel *toolPanel) releaseKeys() {
+	view := panel.ui.window.Canvas()
+	if object, ok := view.Focused().(fyne.CanvasObject); ok && holds(panel.page, object) {
+		view.Unfocus()
+	}
+}
+
 func (panel *toolPanel) close(i int) {
+	if i == panel.active {
+		panel.releaseKeys()
+	}
 	panel.tabs[i].dispose()
 	panel.tabs = append(panel.tabs[:i], panel.tabs[i+1:]...)
 	switch {
@@ -585,10 +592,23 @@ func (panel *toolPanel) place() {
 	}
 }
 
-// holds reports whether target is root or somewhere inside it.
+// holds reports whether target is root or somewhere inside it, in what
+// scrolls and in a browser's view too.
 func holds(root, target fyne.CanvasObject) bool {
-	_, found := offsetIn(root, target)
-	return found
+	if root == target {
+		return true
+	}
+	switch root := root.(type) {
+	case *fyne.Container:
+		return slices.ContainsFunc(root.Objects, func(object fyne.CanvasObject) bool { return holds(object, target) })
+	case *browserView:
+		return holds(root.content, target)
+	case *container.Scroll:
+		return holds(root.Content, target)
+	case *kineticScroll:
+		return holds(root.Content, target)
+	}
+	return false
 }
 
 // offsetIn is where target sits inside root, through nested containers.

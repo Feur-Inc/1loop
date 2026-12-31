@@ -393,7 +393,7 @@ func fitStrip(items []stripItem, room, more float32) (widths []float32, hidden i
 	for i := range items {
 		widths[i] = 0
 		if kept[i] {
-			widths[i] = min(room, float32(int(at(i, low))))
+			widths[i] = max(0, min(room, float32(int(at(i, low)))))
 			panes[items[i].pane] = true
 		}
 	}
@@ -402,7 +402,12 @@ func fitStrip(items []stripItem, room, more float32) (widths []float32, hidden i
 			widths[i] = stripRuleWidth
 		}
 	}
-	return widths, tabs - len(kept)
+	for i, item := range items { // the tab shown too, when there is room for the button only
+		if !item.heading && widths[i] <= 0 {
+			hidden++
+		}
+	}
+	return widths, hidden
 }
 
 // tabStrip draws the panel's tabs and lays them out in its width. Tabs take
@@ -545,7 +550,7 @@ func (strip *tabStrip) arrange() {
 	if strip.hidden > 0 {
 		strip.more.text = fmt.Sprintf("%d more", strip.hidden)
 		strip.more.Resize(fyne.NewSize(more, stripHeight))
-		strip.more.Move(fyne.NewPos(min(x-stripGap+stripMoreSpacing, size.Width-more), top)) // after the last tab
+		strip.more.Move(fyne.NewPos(max(0, min(x-stripGap+stripMoreSpacing, size.Width-more)), top)) // after the last tab
 		strip.more.Show()
 		strip.more.Refresh()
 	} else {
@@ -633,9 +638,10 @@ func (renderer *tabStripRenderer) Layout(size fyne.Size) {
 }
 
 // stepTab shows the tab step places further in the strip, round its ends.
-// With focus, what the tab holds takes the keyboard (a terminal).
+// With focus, for the shortcuts, what the tab holds takes the keyboard (a
+// terminal).
 func (panel *toolPanel) stepTab(step int, focus bool) {
-	if panel.target <= 0 || len(panel.tabs) < 2 {
+	if panel.target <= 0 || len(panel.tabs) < 2 || focus && panel.covered() {
 		return
 	}
 	order := stripOrder(panel.tabs)
@@ -669,9 +675,15 @@ func (panel *toolPanel) tabKey(s fyne.Shortcut) {
 	}
 }
 
-// closeShown closes the tab shown, unless a menu or a dialog is open over it.
+// covered says a menu, a dialog or the settings are over the tabs: their
+// shortcuts would change what the user does not see.
+func (panel *toolPanel) covered() bool {
+	return panel.ui.window.Canvas().Overlays().Top() != nil || panel.ui.prefs != nil && panel.ui.prefs.open
+}
+
+// closeShown closes the tab shown, unless something covers it.
 func (panel *toolPanel) closeShown() {
-	if panel.ui.window.Canvas().Overlays().Top() != nil {
+	if panel.covered() {
 		return
 	}
 	if panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) {
@@ -708,6 +720,9 @@ func (panel *toolPanel) closeCalls() {
 			active = len(kept)
 		}
 		kept = append(kept, tab)
+	}
+	if panel.active >= 0 && panel.tabs[panel.active].kind == "tool" {
+		panel.releaseKeys()
 	}
 	panel.tabs, panel.active = kept, active
 	if len(kept) > 0 && active < 0 {

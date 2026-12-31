@@ -1171,6 +1171,9 @@ func (remote *remoteDesktop) syncTabs(conv *conversation, tabs []remoteapi.Tab) 
 		delete(remote.tabActivate, key)
 		for i, tab := range panel.tabs {
 			if tab.kind == "server:"+key {
+				if i == panel.active {
+					panel.releaseKeys()
+				}
 				panel.tabs = append(panel.tabs[:i], panel.tabs[i+1:]...)
 				if panel.active >= len(panel.tabs) || panel.active > i {
 					panel.active--

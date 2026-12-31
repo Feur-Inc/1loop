@@ -89,16 +89,16 @@ func (panel *toolPanel) nextTitle(kind, title string) string {
 
 // The strip's measures, in points.
 const (
-	stripHeight      = 30
-	stripGap         = 2
+	stripHeight      = 38
+	stripGap         = 4
 	stripRuleWidth   = 9   // the rule before another pane's tabs
-	tabPad           = 8   // before the icon, and after the title
-	tabIconSize      = 14  // the glyph
-	tabIconGap       = 6   // between the glyph and the title
-	tabCloseWidth    = 24  // the ✕'s part of the tab, its whole height
-	tabTitleMost     = 170 // a title's widest, tabs all fitting
-	tabLeast         = 84  // a tab is not cut under this
-	tabShownLeast    = 124 // nor the tab shown, which has its ✕, under this
+	tabPad           = 10  // before the icon
+	tabIconSize      = 16  // the glyph
+	tabIconGap       = 8   // between the glyph and the title
+	tabTextSize      = 14  // the title
+	tabCloseWidth    = 28  // the ✕'s part of the tab, its whole height
+	tabTitleMost     = 190 // a title's widest, tabs all fitting
+	tabLeast         = 120 // a tab is not cut under this
 	stripMoreSpacing = 4
 )
 
@@ -289,6 +289,7 @@ func (panel *toolPanel) withTab(key stripKey, do func(int)) {
 
 // stripItem is what fitStrip needs to know of a tab.
 type stripItem struct {
+	key            stripKey
 	natural        float32 // with its whole title
 	pane           int
 	heading        bool
@@ -312,12 +313,7 @@ func fitStrip(items []stripItem, room, more float32) (widths []float32, hidden i
 		return widths, 0
 	}
 
-	least := func(i int) float32 {
-		if items[i].active {
-			return min(items[i].natural, tabShownLeast)
-		}
-		return min(items[i].natural, tabLeast)
-	}
+	least := func(i int) float32 { return min(items[i].natural, tabLeast) }
 	// Who stays: the tab shown, then this pane's before the others', the
 	// task list, and the last used.
 	order := make([]int, 0, tabs)
@@ -409,19 +405,20 @@ func fitStrip(items []stripItem, room, more float32) (widths []float32, hidden i
 	return widths, tabs - len(kept)
 }
 
-// tabStrip draws the panel's tabs and lays them out in its width.
+// tabStrip draws the panel's tabs and lays them out in its width. Tabs take
+// their place at once: tabs that slide would be harder to aim at.
 type tabStrip struct {
 	widget.BaseWidget
 	panel    *toolPanel
 	tabs     []stripTab
 	views    map[stripKey]*panelTabFrame
 	headings []*stripHeading
-	pill     *canvas.Rectangle // behind the tab shown: it glides from tab to tab
-	more     *tapRow           // opens the list of all tabs, when some do not fit
+	more     *tapRow // opens the list of all tabs, when some do not fit
 	objects  []fyne.CanvasObject
-	hidden   int
-	width    float32 // it was laid out in
-	anim     *fyne.Animation
+	items    []stripItem // as last laid out,
+	width    float32     // in this width,
+	widths   []float32   // each with this one,
+	hidden   int         // and this many left to the list
 
 	wheel   float32
 	wheelAt time.Time
@@ -435,12 +432,10 @@ type stripHeading struct {
 }
 
 func newTabStrip(panel *toolPanel) *tabStrip {
-	strip := &tabStrip{panel: panel, views: map[stripKey]*panelTabFrame{}, pill: canvas.NewRectangle(colRaised)}
-	strip.pill.CornerRadius = rounded(8)
-	strip.pill.StrokeColor, strip.pill.StrokeWidth = colBorder, 1
-	strip.pill.Hide()
+	strip := &tabStrip{panel: panel, views: map[stripKey]*panelTabFrame{}}
 	strip.more = newRow("", iconChevron, styleChip, strip.list)
 	strip.more.iconAfter = true
+	strip.more.size = tabTextSize
 	strip.more.onHover = func(in bool) {
 		if tips := panel.ui.tips; tips != nil && in {
 			tips.show(strip.more, "List all tabs")
@@ -453,17 +448,15 @@ func newTabStrip(panel *toolPanel) *tabStrip {
 	return strip
 }
 
-// set shows tabs in place of those there: a tab that stays keeps its view
-// and glides to its new place.
+// set shows tabs in place of those there: a tab that stays keeps its view.
 func (strip *tabStrip) set(tabs []stripTab) {
 	views := make(map[stripKey]*panelTabFrame, len(tabs))
-	kept := false
 	strip.headings = strip.headings[:0]
-	objects := []fyne.CanvasObject{strip.pill}
+	var objects []fyne.CanvasObject
 	for i := range tabs {
 		tab := tabs[i]
 		if tab.heading {
-			heading := &stripHeading{rule: canvas.NewRectangle(colBorder), text: textLine(fitText(tab.label, 12, fyne.TextStyle{}, 110), 12, colFaint)}
+			heading := &stripHeading{rule: canvas.NewRectangle(colBorder), text: textLine(fitText(tab.label, 13, fyne.TextStyle{}, 120), 13, colFaint)}
 			if tab.pane == 0 {
 				heading.text.Color = colMuted
 			}
@@ -475,7 +468,6 @@ func (strip *tabStrip) set(tabs []stripTab) {
 		if !old {
 			view = newPanelTabFrame(strip.panel)
 		}
-		kept = kept || old
 		view.show(tab)
 		views[tab.key] = view
 		objects = append(objects, view)
@@ -486,30 +478,32 @@ func (strip *tabStrip) set(tabs []stripTab) {
 		}
 	}
 	strip.tabs, strip.views, strip.objects = tabs, views, append(objects, strip.more)
-	strip.arrange(kept)
+	strip.arrange()
 	strip.Refresh()
 }
 
-// moreWidth is the room the list's button takes, whatever its count.
+// moreWidth is the room the list's button takes, whatever its count: with
+// few tabs, that of a single digit.
 func (strip *tabStrip) moreWidth() float32 {
 	count := strip.more.text
-	strip.more.text = "00 more"
+	strip.more.text = "0 more"
+	if len(strip.tabs) > 10 {
+		strip.more.text = "00 more"
+	}
 	width := strip.more.MinSize().Width
 	strip.more.text = count
 	return width
 }
 
-// arrange gives every tab its place in the strip's width; with glide, from
-// where it is now.
-func (strip *tabStrip) arrange(glide bool) {
+// arrange gives every tab its place in the strip's width.
+func (strip *tabStrip) arrange() {
 	size := strip.Size()
-	stopMotion(&strip.anim)
 	if size.Width <= 0 {
 		return
 	}
 	items := make([]stripItem, len(strip.tabs))
 	for i, tab := range strip.tabs {
-		items[i] = stripItem{pane: tab.pane, heading: tab.heading, active: tab.active, pinned: tab.pinned, used: tab.used}
+		items[i] = stripItem{key: tab.key, pane: tab.pane, heading: tab.heading, active: tab.active, pinned: tab.pinned, used: tab.used}
 	}
 	heading := 0
 	for i, tab := range strip.tabs {
@@ -521,19 +515,16 @@ func (strip *tabStrip) arrange(glide bool) {
 		}
 	}
 	more := strip.moreWidth()
-	widths, hidden := fitStrip(items, size.Width, more)
-	strip.hidden = hidden
-	strip.width = size.Width
+	if !strip.stays(items, size.Width) {
+		strip.widths, strip.hidden = fitStrip(items, size.Width, more)
+	}
+	strip.items, strip.width = items, size.Width
 
-	x := float32(0)
+	x, top := float32(0), (size.Height-stripHeight)/2
 	heading = 0
-	var before *panelTabFrame // the tab drawn just before, in the same pane
-	strip.pill.Hidden = true
-	var moves []func(float32)
 	for i, tab := range strip.tabs {
-		width := widths[i]
+		width := strip.widths[i]
 		if tab.heading {
-			before = nil
 			strip.headings[heading].place(x, width, size.Height, items[i].natural)
 			heading++
 			if width > 0 {
@@ -544,66 +535,37 @@ func (strip *tabStrip) arrange(glide bool) {
 		view := strip.views[tab.key]
 		if width <= 0 {
 			view.Hide()
-			view.placed = false
 			continue
 		}
-		from := rect{fyne.NewPos(x, 0), fyne.NewPos(0, stripHeight)} // a new tab opens from nothing
-		if view.placed {
-			from = rect{view.Position(), fyne.NewPos(view.Size().Width, stripHeight)}
-		}
-		to := x
-		top := (size.Height - stripHeight) / 2
-		move := func(p float32) {
-			view.Resize(fyne.NewSize(from.size.X+(width-from.size.X)*p, stripHeight))
-			view.Move(fyne.NewPos(from.pos.X+(to-from.pos.X)*p, top))
-		}
-		if tab.active {
-			strip.pill.Hidden = false
-			pill := rect{strip.pill.Position(), fyne.NewPos(strip.pill.Size().Width, 0)}
-			if pill.size.X <= 0 {
-				pill = rect{fyne.NewPos(to, 0), fyne.NewPos(width, 0)}
-			}
-			tabMove := move
-			move = func(p float32) {
-				tabMove(p)
-				strip.pill.Resize(fyne.NewSize(pill.size.X+(width-pill.size.X)*p, stripHeight))
-				strip.pill.Move(fyne.NewPos(pill.pos.X+(to-pill.pos.X)*p, top))
-			}
-		}
-		view.placed = true
-		if ruled := before != nil && !before.tab.active && !tab.active; ruled != view.ruled {
-			view.ruled = ruled
-			view.Refresh()
-		}
-		before = view
+		view.Resize(fyne.NewSize(width, stripHeight))
+		view.Move(fyne.NewPos(x, top))
 		view.Show()
-		moves = append(moves, move)
 		x += width + stripGap
 	}
-	if strip.pill.Hidden {
-		strip.pill.Resize(fyne.Size{})
-	}
-	if hidden > 0 {
-		strip.more.text = fmt.Sprintf("%d more", hidden)
+	if strip.hidden > 0 {
+		strip.more.text = fmt.Sprintf("%d more", strip.hidden)
 		strip.more.Resize(fyne.NewSize(more, stripHeight))
-		strip.more.Move(fyne.NewPos(min(x-stripGap+stripMoreSpacing, size.Width-more), (size.Height-stripHeight)/2)) // after the last tab
+		strip.more.Move(fyne.NewPos(min(x-stripGap+stripMoreSpacing, size.Width-more), top)) // after the last tab
 		strip.more.Show()
 		strip.more.Refresh()
 	} else {
 		strip.more.Hide()
 	}
-	tick := func(p float32) {
-		for _, move := range moves {
-			move(p)
+}
+
+// stays says the tabs can keep the places they have: only the tab shown
+// changed, and it is in the strip. Nothing then moves under the pointer.
+func (strip *tabStrip) stays(items []stripItem, width float32) bool {
+	if width != strip.width || len(items) != len(strip.items) {
+		return false
+	}
+	for i, item := range items {
+		old := strip.items[i]
+		if item.key != old.key || item.natural != old.natural || item.pane != old.pane || item.active && strip.widths[i] <= 0 {
+			return false
 		}
-		canvas.Refresh(strip.pill)
 	}
-	if !glide {
-		tick(1)
-		return
-	}
-	tick(0)
-	strip.anim = motion(180*time.Millisecond, easeOutCubic, tick)
+	return true
 }
 
 func (heading *stripHeading) place(x, width, height, natural float32) {
@@ -612,8 +574,8 @@ func (heading *stripHeading) place(x, width, height, natural float32) {
 	size := heading.text.MinSize()
 	heading.text.Resize(size)
 	heading.text.Move(fyne.NewPos(x+6, (height-size.Height)/2))
-	heading.rule.Resize(fyne.NewSize(1, 16))
-	heading.rule.Move(fyne.NewPos(x+(stripRuleWidth-1)/2, (height-16)/2))
+	heading.rule.Resize(fyne.NewSize(1, 18))
+	heading.rule.Move(fyne.NewPos(x+(stripRuleWidth-1)/2, (height-18)/2))
 }
 
 // list shows every tab, the hidden ones included: a click opens one, its ✕
@@ -666,7 +628,7 @@ func (renderer *tabStripRenderer) Destroy()                     {}
 func (renderer *tabStripRenderer) Refresh()                     { canvas.Refresh(renderer.strip) }
 func (renderer *tabStripRenderer) Layout(size fyne.Size) {
 	if size.Width != renderer.strip.width {
-		renderer.strip.arrange(false)
+		renderer.strip.arrange()
 	}
 }
 
@@ -707,8 +669,11 @@ func (panel *toolPanel) tabKey(s fyne.Shortcut) {
 	}
 }
 
-// closeShown closes the tab shown.
+// closeShown closes the tab shown, unless a menu or a dialog is open over it.
 func (panel *toolPanel) closeShown() {
+	if panel.ui.window.Canvas().Overlays().Top() != nil {
+		return
+	}
 	if panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) {
 		panel.close(panel.active)
 	}
@@ -762,11 +727,8 @@ type panelTabFrame struct {
 	widget.BaseWidget
 	panel     *toolPanel
 	tab       stripTab
-	placed    bool // it has a place in the strip
 	hovered   bool
-	onClose   bool              // the pointer is on the ✕
-	rule      *canvas.Rectangle // between it and the tab before, both at rest
-	ruled     bool              // there is such a tab
+	onClose   bool // the pointer is on the ✕
 	back      *canvas.Rectangle
 	closeBack *canvas.Rectangle
 	icon      *canvas.Image
@@ -775,8 +737,8 @@ type panelTabFrame struct {
 }
 
 func newPanelTabFrame(panel *toolPanel) *panelTabFrame {
-	tab := &panelTabFrame{panel: panel, back: canvas.NewRectangle(color.Transparent), closeBack: canvas.NewRectangle(color.Transparent), rule: canvas.NewRectangle(colBorder),
-		icon: canvas.NewImageFromResource(nil), cross: canvas.NewImageFromResource(nil), label: textLine("", 13, colMuted)}
+	tab := &panelTabFrame{panel: panel, back: canvas.NewRectangle(color.Transparent), closeBack: canvas.NewRectangle(color.Transparent),
+		icon: canvas.NewImageFromResource(nil), cross: canvas.NewImageFromResource(nil), label: textLine("", tabTextSize, colMuted)}
 	tab.back.CornerRadius, tab.closeBack.CornerRadius = rounded(8), rounded(5)
 	tab.icon.FillMode, tab.cross.FillMode = canvas.ImageFillContain, canvas.ImageFillContain
 	tab.ExtendBaseWidget(tab)
@@ -804,13 +766,10 @@ func (tab *panelTabFrame) hideTip() {
 	}
 }
 
-// natural is the width the whole title takes, up to tabTitleMost.
+// natural is the width the whole title takes, up to tabTitleMost, and the ✕
+// after it: a tab has the same width whether it is the one shown or not.
 func (tab *panelTabFrame) natural() float32 {
-	width := 2*tabPad + tabIconSize + tabIconGap + min(tabTitleMost, textSize(tab.tab.label, 13, fyne.TextStyle{}).Width+1)
-	if tab.tab.active {
-		width += tabCloseWidth - tabPad + 2
-	}
-	return width
+	return tabPad + tabIconSize + tabIconGap + min(tabTitleMost, textSize(tab.tab.label, tabTextSize, fyne.TextStyle{}).Width+1) + tabCloseWidth
 }
 
 // closable says the ✕ shows.
@@ -873,7 +832,7 @@ func (tab *panelTabFrame) MouseOut() {
 }
 
 func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
-	renderer := &panelTabRenderer{tab: tab, objects: []fyne.CanvasObject{tab.rule, tab.back, tab.icon, tab.label, tab.closeBack, tab.cross}}
+	renderer := &panelTabRenderer{tab: tab, objects: []fyne.CanvasObject{tab.back, tab.icon, tab.label, tab.closeBack, tab.cross}}
 	renderer.paint()
 	return renderer
 }
@@ -897,16 +856,17 @@ func (renderer *panelTabRenderer) Refresh() {
 
 func (renderer *panelTabRenderer) paint() {
 	tab := renderer.tab
-	tab.back.FillColor = color.Transparent // the tab shown has the strip's pill behind it
+	// Every tab has a fill, which shows where a click lands; the one shown
+	// also has an outline, a brighter title and its icon in the accent's colour.
+	tab.back.FillColor, tab.back.StrokeWidth = overlay(0x08), 0
 	ink, title := colMuted, colTextSoft
-	if tab.hovered && !tab.tab.active {
-		tab.back.FillColor = colHover
-	}
-	if tab.hovered || tab.tab.active {
+	switch {
+	case tab.tab.active:
+		tab.back.FillColor, tab.back.StrokeColor, tab.back.StrokeWidth = overlay(0x1c), colBorderHover, 1
+		ink, title = colAmber, colText
+	case tab.hovered:
+		tab.back.FillColor = overlay(0x12)
 		ink, title = colText, colText
-	}
-	if tab.tab.active {
-		ink = colAmber
 	}
 	tab.label.Color = title
 	if tab.tab.icon != nil {
@@ -928,11 +888,9 @@ func (renderer *panelTabRenderer) Layout(size fyne.Size) {
 		object.Resize(fyne.NewSize(width, height))
 		object.Move(fyne.NewPos(x, (size.Height-height)/2))
 	}
-	tab.rule.Hidden = !tab.ruled || tab.hovered
-	middle(tab.rule, -1.5, 1, 14)
 	tab.icon.Hidden = tab.tab.icon == nil || size.Width < tabIconSize
 	middle(tab.icon, min(tabPad, max(0, (size.Width-tabIconSize)/2)), tabIconSize, tabIconSize)
-	x, end := float32(tabPad+tabIconSize+tabIconGap), size.Width-tabPad+1
+	x, end := float32(tabPad+tabIconSize+tabIconGap), size.Width-tabPad
 	if tab.tab.icon == nil {
 		x = tabPad
 	}
@@ -940,16 +898,16 @@ func (renderer *panelTabRenderer) Layout(size fyne.Size) {
 	tab.cross.Hidden, tab.closeBack.Hidden = !closable, !closable
 	if closable {
 		end = size.Width - tabCloseWidth
-		middle(tab.closeBack, size.Width-tabCloseWidth, 20, 20)
-		middle(tab.cross, size.Width-tabCloseWidth+4, 12, 12)
+		middle(tab.closeBack, size.Width-tabCloseWidth, 24, 24)
+		middle(tab.cross, size.Width-tabCloseWidth+5, 14, 14)
 	}
-	tab.label.Hidden = end-x < 8 // opening
+	tab.label.Hidden = end-x < 8
 	if !tab.label.Hidden {
-		text := fitText(tab.tab.label, 13, fyne.TextStyle{}, end-x)
+		text := fitText(tab.tab.label, tabTextSize, fyne.TextStyle{}, end-x)
 		if closable && !tab.tab.active && text != tab.tab.label {
 			// The ✕ comes over the title's end: the letters before it stay
 			// as they were, none gives its place to an ellipsis.
-			text = strings.TrimRight(cutText(tab.tab.label, 13, end-x), " ")
+			text = strings.TrimRight(cutText(tab.tab.label, tabTextSize, end-x), " ")
 		}
 		if text != tab.label.Text {
 			tab.label.Text = text

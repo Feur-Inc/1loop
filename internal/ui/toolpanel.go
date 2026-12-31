@@ -91,8 +91,11 @@ type panelTab struct {
 
 const panelWidth = 840
 
+// panelButtonPad makes the header's buttons as high as its tabs.
+const panelButtonPad = (stripHeight - 18) / 2
+
 // panelHeaderPad is the room around the panel's tabs.
-const panelHeaderPad = 6
+const panelHeaderPad = 4
 
 func newToolPanel(ui *desktopUI) *toolPanel {
 	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}, stop: make(chan struct{})}
@@ -117,6 +120,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	}()
 	panel.strip = newTabStrip(panel)
 	add := newRow("", iconPlus, styleWindow, nil)
+	add.padPx = panelButtonPad
 	add.onTap = func() {
 		ui := panel.ui // the pane with the focus, in a split window (panes.go)
 		if ui.server != nil {
@@ -249,7 +253,7 @@ func (layoutSpec splitLayout) Layout(objects []fyne.CanvasObject, size fyne.Size
 	if ui.isSplit() {
 		drop = paneHeadHeight * (1 - fyne.Min(1, layoutSpec.toolPanel.shown))
 	}
-	objects[3].Move(fyne.NewPos(size.Width-12-toggle.Width, drop+panelHeaderPad+(row-toggle.Height)/2))
+	objects[3].Move(fyne.NewPos(size.Width-6-panelHeaderPad-toggle.Width, drop+panelHeaderPad+(row-toggle.Height)/2))
 }
 
 type panelResizeHandle struct {

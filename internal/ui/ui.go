@@ -440,7 +440,7 @@ type tapRow struct {
 	onMenu    func()        // optional: right click opens a context menu
 	onMiddle  func()        // optional: a middle click (a chat: in a new window)
 	iconPx    float32       // optional icon size (styleIcon), 0 = style default
-	padPx     float32       // optional padding around the icon (styleIcon), 0 = style default
+	padPx     float32       // optional padding around the icon (styleIcon, styleWindow), 0 = style default
 	badge     fyne.Resource // optional mark on the far edge (styleMenu: the active choice)
 	onBadge   func()        // optional: a click on the badge does this instead
 	mark      fyne.Resource // optional small icon right after the text (a project's target, #359)
@@ -695,6 +695,9 @@ func (renderer *tapRowRenderer) metrics() (padX, padY, iconSize, gap float32) {
 	case styleField:
 		return 10, 7, 16, 8
 	case styleWindow:
+		if pad := renderer.row.padPx; pad > 0 {
+			return pad, pad, 18, 0
+		}
 		return 8, 6, 18, 0
 	}
 	return 16, 7, 16, 8

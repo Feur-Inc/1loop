@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -91,6 +92,33 @@ func TestStripFitsAnyWidth(t *testing.T) {
 	}
 }
 
+// Showing a tab that is in the strip moves none of them: what the pointer
+// aims at stays there, roomy or crowded. Nothing slides either.
+func TestShowingATabMovesNone(t *testing.T) {
+	for _, width := range []float32{420, 700, 1600} {
+		panel := stripWindow(t, width, "todo", "tool", "tool", "terminal", "files", "tool", "tool", "terminal")
+		places := func() string {
+			var out []string
+			for _, i := range inStrip(t, panel) {
+				view := panel.strip.views[keyOfTab(panel.owner, panel.tabs[i])]
+				out = append(out, fmt.Sprint(i, view.Position(), view.Size()))
+			}
+			return strings.Join(out, " ")
+		}
+		before := places()
+		for _, i := range inStrip(t, panel) {
+			view := panel.strip.views[keyOfTab(panel.owner, panel.tabs[i])]
+			view.Tapped(&fyne.PointEvent{Position: fyne.NewPos(20, 19)})
+			if panel.active != i {
+				t.Fatalf("a click on tab %d shows %d", i, panel.active)
+			}
+			if now := places(); now != before {
+				t.Fatalf("in %v, showing tab %d moved the tabs:\n%s\n%s", width, i, before, now)
+			}
+		}
+	}
+}
+
 // Crowded, the strip keeps the tabs used last, and no title under the width
 // it can be read at.
 func TestStripKeepsTheLastUsed(t *testing.T) {
@@ -113,7 +141,7 @@ func TestStripKeepsTheLastUsed(t *testing.T) {
 // list's button used to end up under the +).
 func TestPanelHeaderButtonsNeverOverlap(t *testing.T) {
 	panel := stripWindow(t, 400, "tool", "tool", "tool", "tool", "tool", "tool")
-	panel.header.Resize(fyne.NewSize(360, 30))
+	panel.header.Resize(fyne.NewSize(360, stripHeight))
 	check := func(when string) {
 		t.Helper()
 		inStrip(t, panel)
@@ -225,6 +253,10 @@ func TestListClosesTabs(t *testing.T) {
 	row.Tapped(&fyne.PointEvent{Position: fyne.NewPos(250, 17)})
 	if len(panel.tabs) != 13 || !menu.shown() || slices.Contains(menu.items, row) {
 		t.Fatalf("the cross left %d tabs, the list open: %v", len(panel.tabs), menu.shown())
+	}
+	panel.ui.runShortcut(&desktop.CustomShortcut{KeyName: "W", Modifier: fyne.KeyModifierControl})
+	if len(panel.tabs) != 13 {
+		t.Fatal("Ctrl+W closed a tab behind the open list")
 	}
 	field := panel.ui.window.Canvas().Focused().(*keyEntry)
 	field.SetText("tab")

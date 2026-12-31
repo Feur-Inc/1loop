@@ -217,11 +217,7 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 		previousEntry.Problem = from + " has no session for this conversation."
 	default:
 		previousEntry.Window = ModelContextWindow(*previous)
-		previousEntry.Cached = previous.Cache != nil && cacheStale(*previous, time.Now()) == ""
-		if previous.Provider == "openai" && previous.AccountID == "" && previous.Cache != nil {
-			last := previous.Cache.snapshot().LastCall
-			previousEntry.Cached = !last.IsZero() && time.Since(last) < time.Hour
-		}
+		previousEntry.Cached = previous.Cache != nil && cacheWarm(*previous, time.Now())
 		previousEntry.Tokens = HistoryEstimate(history)
 		if CLIHarness(previous.Provider) {
 			previousEntry.Cached = true // Its session retains the input; provider cache billing is not guaranteed.

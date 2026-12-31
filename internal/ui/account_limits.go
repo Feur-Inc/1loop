@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -103,6 +104,45 @@ func (ui *desktopUI) noteLimits(connectionID string, every time.Duration, done f
 			}
 		})
 	}()
+}
+
+// resumeLimits reads what is left of an account, for a run that chooses one
+// (Config.ResumeLimits), and keeps it as the account's current limits. Never
+// on the interface's thread.
+func (ui *desktopUI) resumeLimits(ctx context.Context, id string) (agent.AccountLimits, error) {
+	var conn agent.Connection
+	var key string
+	var cached agent.AccountLimits
+	ui.onUI(ctx, func() {
+		for _, candidate := range ui.connectionsList {
+			if candidate.ID == id && candidate.Enabled {
+				conn, key, cached = candidate, ui.keys[id], ui.accountLimits[id]
+			}
+		}
+	})
+	if ctx.Err() != nil {
+		return cached, ctx.Err()
+	}
+	if conn.ID == "" {
+		return cached, errors.New("this account is not available any more")
+	}
+	if len(cached.Windows) > 0 && time.Since(cached.Checked) < agent.ResumeLimitsFor {
+		return cached, nil
+	}
+	limits, err := ui.backend.ConnectionLimits(ctx, conn, key)
+	if err != nil {
+		return limits, err
+	}
+	if limits.Checked.IsZero() {
+		limits.Checked = time.Now()
+	}
+	ui.onUI(ctx, func() {
+		if ui.accountLimits == nil {
+			ui.accountLimits = map[string]agent.AccountLimits{}
+		}
+		ui.accountLimits[id] = limits
+	})
+	return limits, nil
 }
 
 // noteAllLimits reads every subscription's windows not read in the last

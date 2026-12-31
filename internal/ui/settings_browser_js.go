@@ -35,6 +35,7 @@ func (ui *desktopUI) browserSettings(section string) fyne.CanvasObject {
 		return remote.instructionSettings()
 	case "Models & accounts":
 		return container.NewVBox(view.mark("models.connections", remote.connectionSettings(title(section, ""))),
+			sectionTitle("Rate limits"), card(view.mark(registry.KeyAutoResume, ui.resumeRow(remote.resumeSettings()))),
 			sectionTitle("Chat names"), card(view.mark(registry.KeyNamingModel, remote.namingSetting())))
 	case "Extensions":
 		return ui.extensionSettings(serverExtensions{remote, section}, title(section, "Tools & extensions")(nil))

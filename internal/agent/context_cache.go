@@ -56,6 +56,17 @@ func (cache *ContextCache) record(cfg Config, now time.Time) {
 	cache.cacheRecord = cacheRecord{Identity: cacheIdentity(cfg), LastCall: now}
 }
 
+// cacheWarm says whether the last request's cache may still serve cfg. A
+// ChatGPT account is known by its number only once a request is under way:
+// before that, the age alone tells.
+func cacheWarm(cfg Config, now time.Time) bool {
+	if cfg.Provider == "openai" && cfg.AccountID == "" {
+		last := cfg.Cache.snapshot().LastCall
+		return !last.IsZero() && now.Sub(last) < time.Hour
+	}
+	return cacheStale(cfg, now) == ""
+}
+
 func cacheStale(cfg Config, now time.Time) string {
 	cacheRecord := cfg.Cache.snapshot()
 	if cacheRecord.LastCall.IsZero() {

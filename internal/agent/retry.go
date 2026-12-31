@@ -56,6 +56,8 @@ func (failure requestFailed) Unwrap() error { return failure.err }
 type RateLimitError struct {
 	Cause error
 	Reset time.Time
+	// Cut are the tool calls the limit interrupted, without a result.
+	Cut []string
 }
 
 func (failure *RateLimitError) Error() string { return failure.Cause.Error() }

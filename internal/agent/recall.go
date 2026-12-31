@@ -94,6 +94,11 @@ func recallConversation(ctx context.Context, raw json.RawMessage) (string, error
 	if err != nil {
 		return "", err
 	}
+	for i, item := range items {
+		if item.Private {
+			items[i] = ChatItem{} // a copy of the chat's list: the others keep their place
+		}
+	}
 	encode := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	switch args.Action {
 	case "read":

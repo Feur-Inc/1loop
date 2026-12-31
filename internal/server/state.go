@@ -253,7 +253,7 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		server.classic = settings.ClassicCompaction
 		server.memoryOff = settings.MemoryOff
 		server.wrapUpOff = settings.WrapUpOff
-		server.autoResume = settings.AutoResume
+		server.autoResume = agent.SavedAutoResume(settings.AutoResume)
 		server.namingModel = settings.NamingModel
 		server.maxSubchats = settings.MaxSubchats
 		if settings.Sidebar != nil {
@@ -618,6 +618,9 @@ func (server *headlessServer) configFor(choice agent.ModelChoice, previous agent
 		identity := agent.IdentityOf(previous)
 		cfg.RanWith = &identity
 	}
+	if cfg.ConnectionID == previous.ConnectionID && cfg.Model == previous.Model {
+		cfg.Home = previous.Home // not another choice: the chat still goes back to its own
+	}
 
 	if !agent.Contains(choice.Efforts, cfg.Effort) {
 		cfg.Effort = choice.DefaultEffort
@@ -672,6 +675,7 @@ func (server *headlessServer) settingsLocked() map[string]any {
 	return map[string]any{
 		"defaultPresets":      true,
 		"autoResume":          server.autoResume,
+		"resumePlan":          true, // it follows AutoResume.Plan
 		"namingModel":         server.namingModel,
 		"maxSubchats":         server.maxSubchats,
 		"defaultMaxSubchats":  server.defaultMaxSubchats(),
@@ -1011,11 +1015,12 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		}
 		for _, choice := range server.choices {
 			if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
-				return agent.ResumeConfig(server.runConfigLocked(chat, capabilities), choice, server.keys[choice.Connection.ID], step.Effort), nil
+				return agent.ResumeStepConfig(server.runConfigLocked(chat, capabilities), choice, server.keys[choice.Connection.ID], step), nil
 			}
 		}
 		return agent.Config{}, fmt.Errorf("the selected model is no longer available")
 	}
+	cfg.ResumeLimits = server.resumeLimits
 	cfg.ResumeSwitched = func(ctx context.Context, next agent.Config) error {
 		server.mu.Lock()
 		defer server.mu.Unlock()
@@ -1271,6 +1276,10 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})
 	case "wait_note": // a usage limit wait: each client counts it down (agent.LiveNoteText)
 		index = server.addLocked(chat, value.(agent.ChatItem))
+	case "wait_over": // before the time its note counts down to: usage came back, or true when it did not
+		if at := agent.EndLimitWait(chat.Items, time.Now(), value == true); at >= 0 {
+			index = at
+		}
 	case "usage":
 		run.used = value.(int)
 		if chat.Config.Provider == "claudecode" { // its own count comes when the turn ends
@@ -1385,6 +1394,35 @@ func (server *headlessServer) noteLimits(connection agent.Connection, key string
 	}
 	server.limitsCache[connection.ID] = limits
 	server.mu.Unlock()
+}
+
+// resumeLimits reads what is left of an account, for a run that chooses one
+// (Config.ResumeLimits), and keeps it as the account's current limits.
+func (server *headlessServer) resumeLimits(ctx context.Context, id string) (agent.AccountLimits, error) {
+	server.mu.Lock()
+	connection, ok := server.connectionLocked(id)
+	key, cached := server.keys[id], server.limitsCache[id]
+	server.mu.Unlock()
+	if !ok || !connection.Enabled {
+		return agent.AccountLimits{}, fmt.Errorf("this account is not available any more")
+	}
+	if len(cached.Windows) > 0 && time.Since(cached.Checked) < agent.ResumeLimitsFor {
+		return cached, nil
+	}
+	limits, err := server.backend.ConnectionLimits(ctx, connection, key)
+	if err != nil {
+		return limits, err
+	}
+	if limits.Checked.IsZero() {
+		limits.Checked = time.Now()
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.limitsCache == nil {
+		server.limitsCache = map[string]agent.AccountLimits{}
+	}
+	server.limitsCache[id] = limits
+	return limits, nil
 }
 
 // noteAllLimits reads every subscription's windows that were not read in

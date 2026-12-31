@@ -815,10 +815,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
 		} else if resumed && cfg.SessionMark > 0 && cfg.Recall != nil {
 			if items, err := cfg.Recall(ctx); err == nil {
-				end := len(items)
-				if end > 0 && items[end-1].Kind == "user" {
-					end--
-				}
+				end := missedUntil(items, prompt)
 				if cfg.SessionMark < end {
 					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.SessionMark:end]) + "\n[End of what happened meanwhile]\n\n"
 				}

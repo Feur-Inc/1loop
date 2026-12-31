@@ -927,10 +927,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		// Back to Claude Code after another model: its session misses
 		// what happened meanwhile, which it now reads before the prompt.
 		if items, err := cfg.Recall(ctx); err == nil {
-			end := len(items)
-			if end > 0 && items[end-1].Kind == "user" {
-				end-- // the prompt itself
-			}
+			end := missedUntil(items, prompt)
 			if cfg.ClaudeMark() < end {
 				preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.ClaudeMark():end]) + "\n[End of what happened meanwhile]\n\n"
 			}
@@ -1433,7 +1430,17 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		emit("history", append([]Message(nil), messages...))
 		var limited *RateLimitError
 		if len(calls) > 0 && errors.As(failure, &limited) {
-			return fmt.Errorf("Claude Code reached a limit while a tool result was pending; automatic resumption is unsafe. Review the conversation before continuing.")
+			// The process stops with them (a subagent reached the limit while
+			// others worked): the model is told which, to look at what they did
+			// before it runs them again.
+			cut := &RateLimitError{Cause: fmt.Errorf("Claude Code reached a usage limit while a tool was running. Review what it did before continuing."), Reset: limited.Reset}
+			for _, p := range queue {
+				cut.Cut = append(cut.Cut, p.outcome.Name+" "+core.TruncateText(p.outcome.Args, 300))
+				p.outcome.Err = errors.New("Cut off by the usage limit")
+				p.outcome.Elapsed = time.Since(p.started)
+				emit("tool_result", p.outcome)
+			}
+			return cut
 		}
 		return failure // the deferred kill stops it now: nothing more may be spent
 	}
@@ -1497,6 +1504,20 @@ func claudeBrowserImages(raw json.RawMessage) []core.ImagePart {
 	return images
 }
 
+// missedUntil is where the items a harness has not seen end: before the
+// prompt it is sent next, whatever notes were shown since (a change of
+// account). An internal prompt is no item of the chat.
+func missedUntil(items []ChatItem, prompt Message) int {
+	last := len(items) - 1
+	for !prompt.Internal && last >= 0 && items[last].Kind == "note" {
+		last--
+	}
+	if last >= 0 && items[last].Kind == "user" {
+		return last
+	}
+	return len(items)
+}
+
 // itemsText is what a chat shows, as text for a model: what Claude Code
 // reads of the turns other models took while it was away.
 func itemsText(items []ChatItem) string {
@@ -1521,6 +1542,9 @@ func itemsText(items []ChatItem) string {
 				builder.WriteString("RESULT: " + item.Text + "\n\n")
 			}
 		case "note":
+			if item.Private {
+				continue
+			}
 			builder.WriteString("NOTE: " + item.Text + "\n\n")
 		}
 	}

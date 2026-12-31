@@ -319,6 +319,10 @@ func (ui *desktopUI) confirmDeleteSubchat(chat *conversation, text string) {
 	var dialog *sheet
 	remove := newRow("Delete", nil, stylePrimary, func() {
 		dialog.Hide()
+		// Since the dialog opened, a subchat can have become a chat of its
+		// own, which stays, and its folder with it.
+		unused := ui.treeWorktrees(chat)
+		folders := slices.DeleteFunc(slices.Clone(folders), func(folder string) bool { return !slices.Contains(unused, folder) })
 		ui.removeTree(chat)
 		if !removeWorktree {
 			return

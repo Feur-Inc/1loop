@@ -9,6 +9,7 @@ package ui
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/widget"
@@ -130,6 +131,13 @@ func (server *remoteServer) detachChat(writer http.ResponseWriter, req *http.Req
 	core.WriteJSON(writer, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// cannotDetach says a server's refusal comes from an older version, which has
+// no such route, and not from a chat that is gone.
+func cannotDetach(err error) bool {
+	var refused remoteError
+	return errors.As(err, &refused) && (refused.status == http.StatusNotFound && strings.HasPrefix(refused.message, "404") || refused.status == http.StatusMethodNotAllowed)
+}
+
 // askDetach converts a subchat of the server once the user confirms.
 func (remote *remoteDesktop) askDetach(id string) {
 	var chat remoteapi.Chat
@@ -145,9 +153,8 @@ func (remote *remoteDesktop) askDetach(id string) {
 	text := agent.DetachWarning(chat.Title, remote.parentTitle(id), chat.Running, chat.Queued, len(serverSubtree(remote.chats, id)))
 	ui.confirmDetach(text, func() {
 		remote.act("/api/chats/"+id+"/detach", map[string]any{}, remoteAction{key: "detach:" + id, done: func(err error) {
-			var refused remoteError
 			switch {
-			case errors.As(err, &refused) && refused.status == http.StatusNotFound && refused.message != "Chat not found":
+			case cannotDetach(err):
 				ui.notice(agent.DetachAction, "This server cannot convert a subchat yet: update 1loop on it.")
 			case err != nil:
 				remote.failed(agent.DetachAction, err)

@@ -64,10 +64,10 @@ func RemoveScratchWorkspace(base, path string) error {
 }
 
 // InScratch says whether the chat still works in the folder 1loop made for
-// it. Scratch stays set after a move that left files behind, so deleting
+// it, or in a worktree there (a subchat converted to a normal chat). Scratch stays set after a move that left files behind, so deleting
 // the chat still deletes them.
 func (cfg Config) InScratch() bool {
-	return cfg.Scratch != "" && cfg.Workspace == cfg.Scratch
+	return cfg.Scratch != "" && (cfg.Workspace == cfg.Scratch || strings.HasPrefix(cfg.Workspace, cfg.Scratch+string(filepath.Separator)))
 }
 
 // ScratchOf is the chat folder of base that folder is, or is in (a worktree
@@ -109,6 +109,9 @@ func CopyScratch(from, to string) (copied, left []string, err error) {
 		if rel == ".git" {
 			if historyOf(from) {
 				left = append(left, ".git (this folder's commits)")
+			}
+			if !entry.IsDir() { // a worktree's: SkipDir would leave the files after it out
+				return nil
 			}
 			return filepath.SkipDir
 		}
@@ -221,7 +224,7 @@ func FinishMove(cfg *Config, move *WorkspaceMove) string {
 	}
 	moveClaudeSession(*cfg, from, target)
 	cfg.Workspace = target
-	if len(left) == 0 && !move.Shared {
+	if from == cfg.Scratch && len(left) == 0 && !move.Shared { // the folder of a worktree goes with the chat
 		_ = os.RemoveAll(from)
 		cfg.Scratch = ""
 	}
@@ -366,7 +369,7 @@ func moveTarget(cfg Config, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rel, err := filepath.Rel(cfg.Workspace, target); err == nil && (rel == "." || !strings.HasPrefix(rel, "..")) {
+	if rel, err := filepath.Rel(cfg.Scratch, target); err == nil && (rel == "." || !strings.HasPrefix(rel, "..")) {
 		return "", fmt.Errorf("Choose a folder outside the one 1loop made for this chat")
 	}
 	if within := cfg.Move.Within; within != "" {

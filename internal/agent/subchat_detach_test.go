@@ -102,3 +102,39 @@ func TestSharedScratchStays(t *testing.T) {
 		t.Errorf("the other chat lost its folder: %v", err)
 	}
 }
+
+// A converted subchat that worked in a worktree of the chat folder is a chat
+// without a folder too: it can move, with its files, and the chat folder
+// stays until it is deleted.
+func TestScratchWorktreeChat(t *testing.T) {
+	folder, err := NewScratchWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested, target := filepath.Join(folder, ".worktrees", "fix"), t.TempDir()
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{".git": "gitdir: elsewhere", "a.txt": "a", "z.txt": "z"} {
+		if err := os.WriteFile(filepath.Join(nested, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if (Config{Workspace: folder + "2", Scratch: folder}).InScratch() || (Config{Workspace: nested}).InScratch() {
+		t.Error("a chat elsewhere is in a chat folder")
+	}
+	cfg := Config{Workspace: nested, Scratch: folder, Move: &WorkspaceMove{}}
+	if !cfg.InScratch() {
+		t.Fatal("a chat in a worktree of its chat folder is not in it")
+	}
+	if _, err := moveTarget(cfg, folder); err == nil {
+		t.Error("it may move to the chat folder itself")
+	}
+	cfg.Move.Set(target)
+	if note := FinishMove(&cfg, cfg.Move); !strings.Contains(note, "a.txt, z.txt") {
+		t.Errorf("copied: %s", note)
+	}
+	if cfg.Workspace != target || cfg.Scratch != folder || !exists(filepath.Join(nested, "a.txt")) || exists(filepath.Join(target, ".git")) {
+		t.Errorf("moved to %+v", cfg)
+	}
+}

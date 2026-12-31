@@ -4,9 +4,15 @@ package ui
 
 import (
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"fyne.io/fyne/v2"
 
 	"1loop/internal/agent"
 	"1loop/internal/remoteapi"
@@ -109,5 +115,71 @@ func TestDetachIsOffered(t *testing.T) {
 	}
 	if window.chatByID("b").Subchat != nil {
 		t.Fatal("the phone's request changed nothing")
+	}
+}
+
+// A chat that is gone is not an old server.
+func TestServerThatCannotDetach(t *testing.T) {
+	for answer, want := range map[remoteError]bool{
+		{404, "404 page not found"}:         true,
+		{405, "Method Not Allowed"}:         true,
+		{404, "Chat not found"}:             false,
+		{404, "This chat no longer exists"}: false,
+		{500, "404 lines"}:                  false,
+	} {
+		if cannotDetach(answer) != want {
+			t.Errorf("%+v: %v", answer, !want)
+		}
+	}
+}
+
+// A subchat converted while the deletion of its parent is asked stays, and
+// the folder it works in with it.
+func TestDetachWhileDeletionIsAsked(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	window.modelsLoading = true
+	project := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-C", project, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "start")
+	window.worktrees = map[string]string{}
+	folders := map[string]string{}
+	for _, id := range []string{"a", "b"} {
+		folder := filepath.Join(project, ".worktrees", id)
+		git("worktree", "add", "-q", "-b", "subchat/"+id, folder)
+		chat := window.chatByID(id)
+		chat.Config.Workspace, chat.Subchat.Branch = folder, "subchat/"+id
+		window.worktrees[folder], folders[id] = project, folder
+	}
+	root := window.chatByID("root")
+	window.confirmDeleteSubchat(root, "Delete it?")
+	window.detach(window.chatByID("a"))
+	var press *tapRow
+	walkObjects(window.window.Canvas().Overlays().Top(), func(object fyne.CanvasObject) {
+		if row, ok := object.(*tapRow); ok && row.text == "Delete" {
+			press = row
+		}
+	})
+	if press == nil {
+		t.Fatal("no Delete button")
+	}
+	press.onTap()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(folders["b"]); err != nil {
+			break
+		}
+		if fyne.DoAndWait(func() {}); time.Now().After(end) {
+			t.Fatal("the deleted subchat's folder is still there")
+		}
+	}
+	fyne.DoAndWait(func() {})
+	if _, err := os.Stat(folders["a"]); err != nil || window.chatByID("a") == nil || window.worktrees[folders["a"]] == "" {
+		t.Fatalf("the converted chat lost its folder: %v", err)
 	}
 }

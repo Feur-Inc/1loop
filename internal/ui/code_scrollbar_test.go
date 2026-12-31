@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -117,5 +118,26 @@ func TestCodeBlockUprightBarIsAbsentWhenShort(t *testing.T) {
 	window.Resize(fyne.NewSize(300, 500))
 	if upright.MinSize().Width != 0 {
 		t.Fatalf("a short block reserves room for an upright bar: width %v", upright.MinSize().Width)
+	}
+}
+
+// Measured once out of sight, as when a chat is opened, a block has the
+// height it has on screen: also when its text fits only without its bars.
+func TestCodeBlockMeasuredOnceHasItsHeight(t *testing.T) {
+	test.NewTempApp(t)
+	for _, lines := range []int{1, 3, 40} {
+		for columns := 20; columns < 50; columns++ {
+			text := "```\n" + strings.Repeat(strings.Repeat("a", columns)+"\n", lines) + "```"
+			box := newMarkdownView(text).box
+			box.Hide()
+			once := measureRow(box, 312).Height
+			box.Show()
+			for range 4 {
+				measureRow(box, 312)
+			}
+			if shown := measureRow(box, 312).Height; once != shown {
+				t.Errorf("%d lines of %d columns: %v high out of sight, %v on screen", lines, columns, once, shown)
+			}
+		}
 	}
 }

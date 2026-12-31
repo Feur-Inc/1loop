@@ -523,7 +523,7 @@ func newMarkdownCode(lang, text string) *codeView {
 	hidden := container.NewUndrawnThemeOverride(scroll, chatScrollTheme{flatScrollTheme{loopTheme{theme.DefaultTheme()}}})
 	frame := unplaced(&codeFrame{scroll: scroll}, hidden)
 	top := unplaced(layout.NewVBoxLayout(), unplacedPad(2, 2, 0, 2, header), rule)
-	inside := unplaced(layout.NewBorderLayout(nil, bar, nil, upright), frame, bar, upright)
+	inside := unplaced(&codeInside{layout.NewBorderLayout(nil, bar, nil, upright), bar, upright}, frame, bar, upright)
 	body := unplaced(layout.NewBorderLayout(top, nil, nil, nil), unplacedPad(10, 12, 12, 12, inside), top)
 	cv.box = unplacedSurface(body, colCode, colBorderSoft, 10, 0)
 	return cv

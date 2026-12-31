@@ -30,7 +30,7 @@ func TestRemoteTasksDrawnLikeLocalOnes(t *testing.T) {
 		t.Fatalf("items: %+v", items)
 	}
 	box, times := container.NewVBox(), map[string]*canvas.Text{}
-	marks := drawTaskList(box, items, func() bool { return false }, times)
+	marks := drawTaskList(box, items, func() bool { return false }, times, nil, nil)
 	if len(marks) != 3 || len(times) != 3 {
 		t.Fatalf("%d marks, %d clocks", len(marks), len(times))
 	}

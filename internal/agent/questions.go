@@ -89,6 +89,7 @@ func (backend *App) askUser(ctx context.Context, arguments string, begin func(),
 	backend.mu.Unlock()
 	defer func() { backend.mu.Lock(); delete(backend.answers, id); backend.mu.Unlock() }()
 	begin()
+	defer todoWait(ctx, emit)()
 	emit("question", QuestionRequest{ID: id, Questions: args.Questions})
 	select {
 	case answers := <-ch:

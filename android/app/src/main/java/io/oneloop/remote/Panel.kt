@@ -198,7 +198,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                     "changes" -> ChangesView(app, chat, tab)
                     "tool" -> ToolView(app, app.items.getOrNull(tab.index))
                     else -> if (loopy) Empty("No page open", "Loopy opens one when it needs the web.") else Column {
-                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
+                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand, app.meta?.todoTime) }
                         ContextFooter(app, chat, app.meta)
                     }
                 }
@@ -250,7 +250,7 @@ private fun Empty(title: String, detail: String) {
 private fun TasksView(
     tasks: List<Task>, background: List<BackgroundTask> = emptyList(), onStop: (String) -> Unit = {},
     subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
-    goal: Goal? = null, onGoal: (String) -> Unit = {},
+    goal: Goal? = null, onGoal: (String) -> Unit = {}, total: TodoTime? = null,
 ) {
     if (tasks.isEmpty() && background.isEmpty() && subchats.isEmpty() && goal == null) {
         Empty("No tasks yet", "When the agent plans its work, its task list shows here and follows its progress.")
@@ -265,7 +265,8 @@ private fun TasksView(
             Column(Modifier.padding(bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("$done of ${tasks.size} done", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    tasks.firstOrNull { it.status == "in_progress" }?.let { Text("In progress", style = Type.small.copy(color = Palette.amber)) }
+                    if (total != null) Text("${span(total.spentMillis(now))} total", style = Type.small.copy(color = Palette.muted, fontFeatureSettings = "tnum"), maxLines = 1)
+                    tasks.firstOrNull { it.status == "in_progress" }?.let { Text("In progress", style = Type.small.copy(color = Palette.amber), modifier = Modifier.padding(start = 12.dp)) }
                 }
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Palette.raised)) {

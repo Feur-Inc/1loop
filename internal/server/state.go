@@ -53,6 +53,8 @@ type serverChat struct {
 	Browsers     []browser.Info          `json:"browsers,omitempty"`
 	// Subchat links a subchat to the chat that started it (subchats.go).
 	Subchat *agent.SubchatLink `json:"subchat,omitempty"`
+	// TodoSeconds is Todo's total time as last saved: Todo counts it (agent.TodoTime).
+	TodoSeconds float64 `json:"todoSeconds,omitempty"`
 	// ReportTo: the chats whose message caused the running turn, told when
 	// it ends (chats.go). Saved, so a turn cut off by a restart shows so.
 	ReportTo []string `json:"reportTo,omitempty"`
@@ -300,6 +302,7 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		if chat.Todo == nil {
 			chat.Todo = &agent.TodoState{}
 		}
+		chat.Todo.SetSeconds(chat.TodoSeconds)
 		if chat.Cache == nil {
 			chat.Cache = &agent.ContextCache{}
 		}
@@ -370,7 +373,7 @@ func (server *headlessServer) stateLocked() (write func() error) {
 		}
 		chats[i] = &serverChat{ID: chat.ID, Title: chat.Title, Config: chat.Config, History: append([]agent.Message{}, chat.History...),
 			Items: append([]agent.ChatItem{}, chat.Items...), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions),
-			Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(), ContextUsage: chat.ContextUsage, Browsers: append([]browser.Info{}, chat.Browsers...),
+			Todo: chat.Todo.Copy(), TodoSeconds: chat.Todo.Seconds(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(), ContextUsage: chat.ContextUsage, Browsers: append([]browser.Info{}, chat.Browsers...),
 			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...), // its parent: forgetting it detached every subchat on restart (#356)
 			Working: chat.Working, Resumed: chat.Resumed, QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
 	}
@@ -765,6 +768,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		}
 		meta.Todo = append(meta.Todo, item)
 	}
+	meta.TodoTime = remoteapi.TodoTimeOf(chat.Todo.Time())
 	meta.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
 	meta.Used = agent.HistoryEstimate(chat.History) + agent.ContextOverhead(chat.Config)
 	if chat.Config.Provider == "claudecode" && chat.ContextUsage != nil {

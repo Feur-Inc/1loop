@@ -147,9 +147,12 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 				// Each client counts it down (LiveNoteText), and the line
 				// under the chat says what it waits for (#758).
 				reset := time.Now().Add(wait)
+				resume := todoWait(ctx, emit) // first: any event after the activity ends its countdown
 				emit("wait_note", ChatItem{Kind: "note", Text: limitNote(cfg.Model, wait), Until: reset.UnixMilli()})
 				emit("activity", Activity{State: "limit", Detail: cfg.Model, Until: reset})
-				if waitErr := sleepContext(ctx, wait); waitErr != nil {
+				waitErr := sleepContext(ctx, wait)
+				resume()
+				if waitErr != nil {
 					return waitErr
 				}
 				resumed = true

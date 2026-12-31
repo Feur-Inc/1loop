@@ -80,8 +80,9 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 		}
 		tab.todoMarks = nil
 		var items []agent.TodoItem
+		var total *agent.TodoTime
 		if chat != nil {
-			items = chat.Todo.Snapshot()
+			items, total = chat.Todo.Snapshot(), chat.Todo.Time()
 		}
 		live := func() bool { // the ring only turns where it is seen, while the agent works
 			return panel.owner == chat && chat != nil && chat.run != nil && panel.shown > 0 &&
@@ -91,7 +92,7 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 		if chat != nil { // the goal first, as Codex shows it above the plan (#444)
 			tab.goalClock = drawGoalCard(box, chat.Goal.Snapshot(), func(command string) { panel.ui.goalButton(chat, command) })
 		}
-		tab.todoMarks = drawTaskList(box, items, live, tab.todoTimes)
+		tab.todoMarks = drawTaskList(box, items, live, tab.todoTimes, total, panel.ui.tips)
 		panel.addBackgroundTasks(box, chat)
 		panel.addSubchats(box, chat)
 		box.Refresh()
@@ -99,11 +100,11 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 	panel.refreshTodoStatus()
 }
 
-// drawTaskList adds a task list to box: its title, how many are done with a
-// line that fills, then each task with its mark, its text and its clock,
-// kept in times by task. The desktop's chats and a server's (#542) both
+// drawTaskList adds a task list to box: its title, its total time (nil: none
+// to show), how many are done with a line that fills, then each task with its
+// mark, its text and its clock, kept in times by task. The desktop's chats and a server's (#542) both
 // draw theirs with it; the marks it returns are stopped before a redraw.
-func drawTaskList(box *fyne.Container, items []agent.TodoItem, live func() bool, times map[string]*canvas.Text) []*taskMark {
+func drawTaskList(box *fyne.Container, items []agent.TodoItem, live func() bool, times map[string]*canvas.Text, total *agent.TodoTime, tips *tipLayer) []*taskMark {
 	done := 0
 	for _, item := range items {
 		if item.Status == "completed" {
@@ -121,7 +122,8 @@ func drawTaskList(box *fyne.Container, items []agent.TodoItem, live func() bool,
 	track, fill := canvas.NewRectangle(colBorder), canvas.NewRectangle(colAmber)
 	track.CornerRadius, fill.CornerRadius = 1.5, 1.5
 	progress := container.New(progressLayout{float32(done) / float32(len(items))}, track, fill)
-	box.Add(container.NewBorder(nil, nil, title, textLine(fmt.Sprintf("%d of %d done", done, len(items)), 12.5, colMuted)))
+	count := textLine(fmt.Sprintf("%d of %d done", done, len(items)), 12.5, colMuted)
+	box.Add(container.NewBorder(nil, nil, title, container.New(layout.NewCustomPaddedHBoxLayout(0), taskTotal(total, times, tips), count)))
 	box.Add(padded(10, 12, 0, 0, progress))
 	var marks []*taskMark
 	for _, item := range items {
@@ -341,12 +343,15 @@ func (renderer *taskMarkRenderer) Destroy() { renderer.taskMark.stop() }
 // clock it can show. Its digits are not all as wide ("3 min 07 s" is wider
 // than "3 min 02 s"): a room fit to one of them moved the task's text at
 // each second, and its line breaks with it.
-func taskClockWidth() float32 {
+func taskClockWidth() float32 { return widestClock(11.5, "") }
+
+// widestClock is the width of the widest clock of that size, with suffix.
+func widestClock(size float32, suffix string) float32 {
 	widest := float32(0)
 	for digit := '0'; digit <= '9'; digit++ {
 		d := string(digit)
 		for _, text := range []string{d + d + " min " + d + d + " s", d + d + " h " + d + d + " min"} {
-			widest = max(widest, textSize(text, 11.5, fyne.TextStyle{}).Width)
+			widest = max(widest, textSize(text+suffix, size, fyne.TextStyle{}).Width)
 		}
 	}
 	return float32(math.Ceil(float64(widest)))
@@ -360,7 +365,12 @@ func taskElapsed(item agent.TodoItem, now time.Time) string {
 	if item.CompletedAt != nil {
 		end = *item.CompletedAt
 	}
-	seconds := max(0, int(end.Sub(*item.StartedAt).Seconds()))
+	return taskTime(end.Sub(*item.StartedAt))
+}
+
+// taskTime is a task's time, or the whole list's.
+func taskTime(spent time.Duration) string {
+	seconds := max(0, int(spent.Seconds()))
 	if seconds >= 3600 {
 		return fmt.Sprintf("%d h %02d min", seconds/3600, (seconds%3600)/60)
 	}
@@ -385,6 +395,7 @@ func (panel *toolPanel) refreshTodoStatus(rebuild ...bool) {
 	now := time.Now()
 	if panel.owner != nil {
 		tickGoalClock(tab.goalClock, panel.owner.Goal.Snapshot())
+		tickTaskTotal(tab.todoTimes, panel.owner.Todo.Time(), now)
 		for _, item := range panel.owner.Todo.Snapshot() {
 			if clock := tab.todoTimes[item.ID]; clock != nil {
 				value := taskElapsed(item, now)

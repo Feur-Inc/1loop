@@ -762,6 +762,8 @@ func (backend *App) Run(ctx context.Context, cfg Config, history []Message, inbo
 		return err
 	}
 	cfg = withTurn(cfg)
+	defer cfg.Todo.turn(emit)()
+	ctx = context.WithValue(ctx, todoContextKey{}, cfg.Todo) // for the waits outside its tools
 	if cfg.Goal != nil {
 		emit, inboxValue = goalTurn(ctx, cfg, history, inboxValue, emit)
 		defer func() { cfg.Goal.turnEnd(err, ctx.Err() != nil); emit("goal", nil) }()

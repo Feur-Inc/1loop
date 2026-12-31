@@ -29,6 +29,7 @@ import (
 	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 	"1loop/internal/sshmachine"
+	"1loop/internal/testenv"
 	"1loop/internal/usage"
 )
 
@@ -201,6 +202,8 @@ type headlessServer struct {
 	// The turns the last stop cut off, resumed and reported once the
 	// models are loaded (resumeCutOffLocked).
 	cutOffs []cutOffTurn
+	// The machines its agents test on, and their line (environments.go).
+	environments *testenv.Manager
 }
 
 func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*headlessServer, error) {
@@ -223,7 +226,9 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		cfg:              agent.Config{Provider: "compatible", Workspace: root},
 		readMemory:       platform.ReadMemory,
 		subchatQueuePoll: defaultSubchatQueuePoll,
+		environments:     testenv.Open(dir),
 	}
+	context.AfterFunc(ctx, server.environments.Close)
 	var err error
 	if server.chats, server.devices, err = readServerState(filepath.Join(dir, "state.json")); err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -765,6 +770,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		}
 		meta.Todo = append(meta.Todo, item)
 	}
+	meta.Environments = server.environments.Chat(chat.ID)
 	meta.Goal = remoteapi.GoalOf(chat.Goal.Snapshot())
 	meta.Used = agent.HistoryEstimate(chat.History) + agent.ContextOverhead(chat.Config)
 	if chat.Config.Provider == "claudecode" && chat.ContextUsage != nil {
@@ -956,6 +962,7 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 	}
 	cfg.Goal = chat.Goal
 	cfg.Tasks = server.chatTasksLocked(chat)
+	cfg.Environments = &agent.EnvironmentAccess{Manager: server.environments, Chat: chat.ID, Project: server.environmentProjectLocked(cfg.Workspace)}
 	if chat.Compaction == nil {
 		chat.Compaction = &agent.CompactionState{}
 	}
@@ -1126,6 +1133,7 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 			text := err.Error()
 			if ctx.Err() == context.Canceled { // the user's Stop, as on the desktop (#687)
 				ended, text = agent.SubchatStopped, agent.StoppedText
+				server.environments.Stopped(chat.ID)
 			}
 			server.addLocked(chat, agent.ChatItem{Kind: "error", Text: text})
 		}

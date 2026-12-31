@@ -244,6 +244,7 @@ func Main() {
 		server.mu.Lock()
 		server.resumeCutOffLocked(server.runLocked) // the turns the last stop cut off (#584)
 		server.mu.Unlock()
+		server.startEnvironments()
 		server.wakeLoopy() // its routines go on
 	}()
 	reportLastCrash(*dir)

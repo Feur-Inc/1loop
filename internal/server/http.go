@@ -202,6 +202,9 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 	for path, handler := range githubconnector.Handlers() {
 		endpoints[path] = handler
 	}
+	for path, handler := range server.environmentHandlers() {
+		endpoints[path] = handler
+	}
 	for path, handler := range gitforge.Handlers() {
 		endpoints[path] = handler
 	}

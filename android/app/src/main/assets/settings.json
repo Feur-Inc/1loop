@@ -735,6 +735,31 @@
       "protected": true
     },
     {
+      "key": "tools.test_environments",
+      "section": "tools",
+      "page": "Test environments",
+      "title": "Test environments",
+      "description": "The PCs, VMs, Android devices and containers the agents test on, in turns.",
+      "keywords": [
+        "test",
+        "vm",
+        "virtual machine",
+        "ssh",
+        "windows",
+        "linux",
+        "android",
+        "adb",
+        "docker",
+        "container",
+        "device",
+        "queue",
+        "debug"
+      ],
+      "kind": "action",
+      "where": "both",
+      "protected": true
+    },
+    {
       "key": "tools.browser_data",
       "section": "tools",
       "title": "Browsing data",

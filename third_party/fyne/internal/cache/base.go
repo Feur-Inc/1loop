@@ -43,11 +43,14 @@ func init() {
 // Clean run cache clean task, it should be called on paint events.
 func Clean(canvasRefreshed bool) {
 	now := timeNow()
-	if renderersLeft && !canvasRefreshed {
-		return // they go on a canvas refresh only
+	if renderersLeft { // the rest of this clean is done
+		if canvasRefreshed { // they go on a canvas refresh only
+			renderersLeft = !destroyExpiredRenderers(now)
+		}
+		return
 	}
 	// do not run clean task too fast
-	if !renderersLeft && now.Sub(lastClean) < 10*time.Second {
+	if now.Sub(lastClean) < 10*time.Second {
 		if canvasRefreshed {
 			skippedCleanWithCanvasRefresh = true
 		}

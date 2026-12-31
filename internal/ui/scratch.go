@@ -10,6 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"fyne.io/fyne/v2"
 
@@ -66,9 +67,16 @@ func (ui *desktopUI) scratchChat(chat *conversation) bool {
 	return true
 }
 
-// removeScratch deletes a deleted chat's folder.
+// scratchUsed says whether a chat other than one needs the chat folder
+// path: a subchat converted to a normal chat works on in its parent's.
+func (ui *desktopUI) scratchUsed(path string, one *conversation) bool {
+	return slices.ContainsFunc(ui.chats, func(chat *conversation) bool { return chat != one && chat.Config.UsesScratch(path) })
+}
+
+// removeScratch deletes a deleted chat's folder, unless another chat works
+// there.
 func (ui *desktopUI) removeScratch(chat *conversation) {
-	if path := chat.Config.Scratch; path != "" {
+	if path := chat.Config.Scratch; path != "" && !ui.scratchUsed(path, chat) {
 		go func() { _ = agent.RemoveScratchWorkspace(ui.scratchBase(), path) }()
 	}
 }
@@ -123,6 +131,7 @@ func (ui *desktopUI) finishMove(chat *conversation, move *agent.WorkspaceMove) {
 	if move.Target() == "" || ui.chatByID(chat.ID) != chat { // deleted meanwhile
 		return
 	}
+	move.Shared = ui.scratchUsed(chat.Config.Workspace, chat)
 	note := agent.FinishMove(&chat.Config, move)
 	if note == "" {
 		return

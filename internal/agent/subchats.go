@@ -694,7 +694,7 @@ func (backend *App) subchatTool(ctx context.Context, arguments string, begin fun
 			lines = append(lines, line)
 		}
 		if id != "" && len(lines) == 0 {
-			return "", fmt.Errorf("No subchat %s here", id)
+			return "", NoSubchat(id)
 		}
 		if len(lines) == 0 {
 			return "No subchat yet.", nil
@@ -708,6 +708,9 @@ func (backend *App) subchatTool(ctx context.Context, arguments string, begin fun
 			return "", fmt.Errorf("Give the id of one of this chat's subchats")
 		}
 		begin()
+		if !slices.ContainsFunc(access.List(ctx), func(info SubchatInfo) bool { return info.ID == id }) {
+			return "", NoSubchat(id)
+		}
 		if err := access.Stop(ctx, id); err != nil {
 			return "", err
 		}

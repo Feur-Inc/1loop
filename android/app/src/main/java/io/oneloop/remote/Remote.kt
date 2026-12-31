@@ -29,8 +29,9 @@ import org.json.JSONObject
  * scratch: a chat without a folder, in one 1loop made for it; it shows as "No folder", never its path.
  * parent: a subchat's parent chat, listed above it.
  * status and blocked come from the chat's last wrap_up: its recap's first sentence, and whether it waits on the user.
+ * queued: a subchat waiting for its turn to start, in a server's queue.
  */
-data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false)
+data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false, val queued: Boolean = false)
 
 /** The chats under the chat [id]: its subchats at every level, parents first (agent.SubchatSubtree). */
 fun chatSubtree(chats: List<ChatSummary>, id: String): List<String> {
@@ -54,6 +55,26 @@ fun subtreeNote(count: Int) = when (count) {
     0 -> ""
     1 -> " Its subchat will be deleted with it."
     else -> " Its $count subchats, at every level, will be deleted with it."
+}
+
+/**
+ * What converting the subchat [title] to a normal chat changes (agent.DetachWarning): [parent] is its parent's title,
+ * empty when that one was deleted; [subchats], how many are under it.
+ */
+fun detachWarning(title: String, parent: String, running: Boolean, queued: Boolean, subchats: Int): String {
+    if (parent.isEmpty()) return "“$title” becomes a chat of its own. The chat that started it was deleted, so nothing else changes."
+    val now = when {
+        queued -> "\n\nIt waits in the queue: it will start right away."
+        running -> "\n\nIts work goes on without a break."
+        else -> ""
+    }
+    val under = when (subchats) {
+        0 -> ""
+        1 -> " Its own subchat stays under it."
+        else -> " Its own $subchats subchats stay under it."
+    }
+    return "“$title” becomes a chat of its own. The agent of “$parent” can no longer follow it or stop it, and will not get its report." +
+        now + under + "\n\nIt cannot be made a subchat again."
 }
 
 /** A subchat as its parent's meta lists it; state is working, waiting, done, failed or stopped. */
@@ -1122,7 +1143,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     private fun parseChats(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { i ->
-        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked")) }
+        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked"), it.optBoolean("queued")) }
     }
 
     private suspend fun load(id: String, target: Server, generation: Long) {
@@ -1198,6 +1219,21 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         val kept = reply.optString("title").ifEmpty { title }
         val index = chats.indexOfFirst { it.id == id }
         if (index >= 0) chats[index] = chats[index].copy(title = kept)
+    }
+
+    /** Converts a subchat to a normal chat, at work or not: its parent no longer manages it. */
+    suspend fun detachChat(id: String) {
+        val generation = connectionGeneration
+        val target = server ?: error("Connect first.")
+        try {
+            onConnection(target, generation) { it.post("/api/chats/$id/detach", JSONObject()) }
+        } catch (failure: ApiError) {
+            if (failure.status == 404 && chats.any { it.id == id }) error("This 1loop cannot convert a subchat yet: update it.")
+            throw failure
+        }
+        if (generation != connectionGeneration) return
+        val index = chats.indexOfFirst { it.id == id }
+        if (index >= 0) chats[index] = chats[index].copy(parent = "")
     }
 
     /** An issue's or pull request's whole page, read by the target from GitHub (#698); ref: #12, owner/name#12 or its address. */

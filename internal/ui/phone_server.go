@@ -31,6 +31,7 @@ package ui
 //   GET  /api/events                    server-sent events (remoteapi.Events)
 //   POST /api/send       {chat,text,mode,workspace}  mode: send, queue or steer
 //   POST /api/stop       {chat}
+//   POST /api/chats/{id}/detach          a subchat becomes a normal chat, at work or not
 //   POST /api/next-step/dismiss {chat,index}     closes a next-step card, nothing sent (#869)
 //   POST /api/approve    {id,allow,note,files,denied}
 //   GET  /api/review?id=                      the files of an edit waiting for approval
@@ -187,6 +188,7 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["GET /api/mentions"] = server.mentions
 	routes["POST /api/chats/{id}/delete"] = server.deleteChat
 	routes["POST /api/chats/{id}/rename"] = server.renameChat
+	routes["POST /api/chats/{id}/detach"] = server.detachChat
 	routes["POST /api/chats/{id}/tasks/{task}/stop"] = server.stopTask
 	routes["POST /api/browser/clear"] = server.clearBrowser
 	for path, handler := range extensions.Handlers(func() {

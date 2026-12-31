@@ -364,7 +364,7 @@ func (ui *desktopUI) sideChatOf(chat *conversation) sideChat {
 			if parent := ui.parentOf(chat); parent != nil {
 				ui.openLocalChat(parent)
 			}
-		}}}, menu...)
+		}}, {label: agent.DetachAction, icon: iconDetach, run: func() { ui.askDetach(chat) }}}, menu...)
 		if chat.run != nil {
 			menu = append([]menuAction{{label: "Stop", icon: iconStop, run: func() { ui.stopSubchat(chat) }}}, menu...)
 		}
@@ -396,17 +396,21 @@ func (ui *desktopUI) serverSideChats(target projectTarget, chats []remoteapi.Cha
 	var side []sideChat
 	for _, chat := range chats {
 		chat := chat
+		var detach []menuAction
+		if chat.Parent != "" {
+			detach = []menuAction{{label: agent.DetachAction, icon: iconDetach, run: onServer(func(remote *remoteDesktop) { remote.askDetach(chat.ID) })}}
+		}
 		side = append(side, sideChat{
 			target: target.id, id: chat.ID, parent: chat.Parent, ended: chat.Ended,
 			title: chat.Title, folder: chat.Workspace, running: chat.Running, queued: chat.Queued, // the agent works on it on the server
 			status: chat.Status, blocked: chat.Blocked,
 			selected: current != nil && current.server != nil && current.server.client.address.URL == target.id && current.serverID == chat.ID,
 			open:     onServer(func(remote *remoteDesktop) { remote.openChat(chat.ID) }),
-			menu: []menuAction{{label: "Rename", icon: iconRename, run: onServer(func(remote *remoteDesktop) { remote.renameChat(chat) })},
+			menu: append(detach, []menuAction{{label: "Rename", icon: iconRename, run: onServer(func(remote *remoteDesktop) { remote.renameChat(chat) })},
 				{label: "Move to this computer…", icon: theme.ComputerIcon(), run: onServer(func(remote *remoteDesktop) {
 					remote.moveHere(chat.ID, chat.Title, chat.Workspace, chat.Running)
 				})},
-				{label: "Delete", icon: iconTrash, danger: true, run: onServer(func(remote *remoteDesktop) { remote.deleteChat(chat) })}},
+				{label: "Delete", icon: iconTrash, danger: true, run: onServer(func(remote *remoteDesktop) { remote.deleteChat(chat) })}}...),
 		})
 	}
 	return side

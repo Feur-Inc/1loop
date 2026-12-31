@@ -29,12 +29,20 @@ func (server *headlessServer) scratchChatLocked(folder string) bool {
 	return false
 }
 
+// scratchUsedLocked says whether a chat other than one needs the chat
+// folder path: a subchat converted to a normal chat works on in its
+// parent's.
+func (server *headlessServer) scratchUsedLocked(path string, one *serverChat) bool {
+	return slices.ContainsFunc(server.chats, func(chat *serverChat) bool { return chat != one && chat.Config.UsesScratch(path) })
+}
+
 // finishMoveLocked moves a chat whose turn was approved to, and returns
 // what its agent is told, "" when it stays.
 func (server *headlessServer) finishMoveLocked(chat *serverChat, move *agent.WorkspaceMove) string {
 	if move.Target() == "" {
 		return ""
 	}
+	move.Shared = server.scratchUsedLocked(chat.Config.Workspace, chat)
 	moved := agent.FinishMove(&chat.Config, move)
 	if moved != "" && !slices.Contains(server.projects, chat.Config.Workspace) && !server.worktreeLocked(chat.Config.Workspace) {
 		server.projects = append(server.projects, chat.Config.Workspace)

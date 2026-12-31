@@ -319,6 +319,10 @@ func (ui *desktopUI) confirmDeleteSubchat(chat *conversation, text string) {
 	var dialog *sheet
 	remove := newRow("Delete", nil, stylePrimary, func() {
 		dialog.Hide()
+		// Since the dialog opened, a subchat can have become a chat of its
+		// own, which stays, and its folder with it.
+		unused := ui.treeWorktrees(chat)
+		folders := slices.DeleteFunc(slices.Clone(folders), func(folder string) bool { return !slices.Contains(unused, folder) })
 		ui.removeTree(chat)
 		if !removeWorktree {
 			return
@@ -525,6 +529,7 @@ func (ui *desktopUI) showParentLink() {
 	}
 	if title == "" {
 		ui.parentLink.Hide()
+		ui.detachButton.Hide()
 		return
 	}
 	if runes := []rune(title); len(runes) > 28 {
@@ -532,6 +537,7 @@ func (ui *desktopUI) showParentLink() {
 	}
 	ui.parentLink.SetText("Subchat of " + title)
 	ui.parentLink.Show()
+	ui.detachButton.Show()
 }
 
 // parentOf is a server chat's parent, by its ID there.

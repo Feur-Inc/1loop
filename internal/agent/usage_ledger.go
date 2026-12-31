@@ -49,7 +49,7 @@ func recordUsage(cfg Config, spent spentTokens) {
 	}
 	record := usage.Record{Connection: cfg.ConnectionID, Provider: cfg.Provider, Model: model,
 		Chat: tag.Chat, Parent: tag.Parent, Turn: tag.turn, Tokens: spent.tokens, Cost: spent.cost}
-	if cfg.Scratch == "" || cfg.Scratch != cfg.Workspace {
+	if !cfg.InScratch() {
 		record.Project = cfg.Workspace
 	}
 	if cfg.MachineID == "" {

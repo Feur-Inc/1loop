@@ -119,6 +119,7 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		"GET /api/chats/{id}":                          server.chat,
 		"POST /api/chats/{id}/delete":                  server.deleteChat,
 		"POST /api/chats/{id}/rename":                  server.renameChat,
+		"POST /api/chats/{id}/detach":                  server.detachChat,
 		"POST /api/chats/{id}/tasks/{task}/stop":       server.stopTask,
 		"POST /api/browser/clear":                      server.clearBrowser,
 		"POST /api/chats/{id}/message":                 server.editMessage,
@@ -412,8 +413,8 @@ func (server *headlessServer) deleteChatsLocked(gone []*serverChat) ([]string, e
 		member.queue, member.steer = nil, nil
 		member.tasks.StopAll()
 		agent.DropClaudeChat(member.ID)
-		if member.Config.Scratch != "" {
-			go func(path string) { _ = agent.RemoveScratchWorkspace(server.scratchBase(), path) }(member.Config.Scratch)
+		if path := member.Config.Scratch; path != "" && !server.scratchUsedLocked(path, member) {
+			go func(path string) { _ = agent.RemoveScratchWorkspace(server.scratchBase(), path) }(path)
 		}
 		tabs = append(tabs, member.tabs...)
 		member.tabs = nil

@@ -131,7 +131,7 @@ func (pane *desktopUI) shareWindow(window *desktopUI) {
 	pane.window = window.window
 	pane.tips = window.tips
 	pane.prefs, pane.curtain, pane.sideApp = window.prefs, window.curtain, window.sideApp
-	pane.header, pane.headerBar, pane.parentLink, pane.expand = window.header, window.headerBar, window.parentLink, window.expand
+	pane.header, pane.headerBar, pane.parentLink, pane.detachButton, pane.expand = window.header, window.headerBar, window.parentLink, window.detachButton, window.expand
 	pane.newChat, pane.connections, pane.searchRow = window.newChat, window.connections, window.searchRow
 	pane.projectList, pane.sideGlide, pane.sideLists = window.projectList, window.sideGlide, window.sideLists
 	pane.pane, pane.sideHandle, pane.root = window.pane, window.sideHandle, window.root

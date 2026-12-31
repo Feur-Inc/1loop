@@ -82,6 +82,8 @@ object Icons {
     val trash = lineIcon("trash", line("M3 4.5h10M6.5 4.5V3.2h3v1.3M4.5 4.5l.6 8.3h5.8l.6-8.3M7 7v3.6M9 7v3.6"))
     // A conversation with a smaller one under it, as on the desktop (ui/subchats.go).
     val subchat = lineIcon("subchat", line("M3 3.5h7.5a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5H7l-2.5 2v-2H3A1.5 1.5 0 0 1 1.5 8V5A1.5 1.5 0 0 1 3 3.5z"), line("M9 12.5h2.5l2 1.5v-1.5h.5a1 1 0 0 0 1-1v-2"))
+    // A conversation with an arrow out of it, as on the desktop (ui/subchat_detach.go).
+    val detach = lineIcon("detach", line("M7.5 3.5h-4A1.5 1.5 0 0 0 2 5v4.5A1.5 1.5 0 0 0 3.5 11h.75v2.5L7 11h4a1.5 1.5 0 0 0 1.5-1.5v-1"), line("M10.5 2H14v3.5"), line("M14 2 8.5 7.5"))
     val tasks = lineIcon("tasks", line("M2.8 4.6l1.3 1.3 2.3-2.4M8.5 4.7h4.7M2.8 10.6l1.3 1.3 2.3-2.4M8.5 10.7h4.7"))
     val sliders = lineIcon("sliders", line("M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"), line("M10 3.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"), line("M6 9.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"))
     val puzzle = lineIcon("puzzle", line("M3 5.5h2.6a1.4 1.4 0 1 1 2.8 0H11v2.6a1.4 1.4 0 1 1 0 2.8V13.5H8.4a1.4 1.4 0 1 0-2.8 0H3v-2.6a1.4 1.4 0 1 0 0-2.8z"))

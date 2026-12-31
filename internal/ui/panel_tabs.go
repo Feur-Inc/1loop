@@ -264,6 +264,12 @@ func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 			}
 			return nil
 		},
+		open: localPreviewFile(root),
+		scope: func(file string) string {
+			home, _ := os.UserHomeDir()
+			return previewScope(followed(root), followed(home), file)
+		},
+		local: true,
 	}
 	actions := []fileAction{
 		{label: "Download", icon: iconDocument, run: func(file remoteapi.FileEntry) {
@@ -305,5 +311,6 @@ func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 		ui.pick(pickRequest{title: "Add files to the project", start: home, multiple: true}, done)
 	}
 	files := buildFileBrowser(ctx, ui.window, source, actions, pick)
+	files.previewer = ui.previewFile
 	return panelTab{kind: "files", title: "Files", icon: iconFolder, cancel: cancel, workspace: root, content: files.content, files: files}
 }

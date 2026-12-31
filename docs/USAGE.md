@@ -72,6 +72,14 @@ attach a file to your message, or add files to the project. On Linux the
 agent can also use the whole desktop (**Computer Use**) after you grant screen
 sharing.
 
+An HTML file has a **Preview** beside its code in **Files**, on the desktop:
+the page itself, with its styles, images and scripts, to use as in a browser.
+It loads again when its files change, and works for a project on an SSH machine
+or a server too. The page runs in a Chromium of its own: it gets the project's
+files (no hidden file such as `.env`, no key) and the internet, but not this
+computer's other files, 1loop's data, or any address of this computer or its
+network. It downloads nothing.
+
 ## Prompts, models and context
 
 - Every conversation keeps its own **draft**: what you type survives a crash,

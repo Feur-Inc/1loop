@@ -58,6 +58,11 @@ func TestFileRoutes(t *testing.T) {
 	if code != 200 || !strings.Contains(string(data), `"name":"src"`) || strings.Contains(string(data), ".git") {
 		t.Fatalf("list: %d %s", code, data)
 	}
+	var folders struct{ Root, Home string } // for a preview's scope
+	json.Unmarshal(data, &folders)
+	if real, _ := filepath.EvalSymlinks(root); folders.Root != real || folders.Home == "" {
+		t.Fatalf("folders: %+v, not %s", folders, real)
+	}
 	code, data = call("GET", "/api/files/content?path=src/main.go", nil)
 	var preview remoteapi.FilePreview
 	json.Unmarshal(data, &preview)

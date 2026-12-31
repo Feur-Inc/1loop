@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -25,6 +26,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
+	"1loop/internal/htmlpreview"
 	"1loop/internal/remoteapi"
 )
 
@@ -55,12 +57,25 @@ func (remote *remoteDesktop) openFiles() {
 	if workspace == "" {
 		name = "Project"
 	}
+	var folders atomic.Pointer[[2]string] // the project's folder and the user's, as the server says them
 	source := fileSource{
 		name: name,
 		list: func(ctx context.Context, folder string) ([]remoteapi.FileEntry, error) {
-			var reply struct{ Entries []remoteapi.FileEntry }
+			var reply struct {
+				Entries    []remoteapi.FileEntry
+				Root, Home string
+			}
 			err := remote.client.json(ctx, "GET", "/api/files?"+query(folder), nil, &reply)
+			if err == nil {
+				folders.Store(&[2]string{reply.Root, reply.Home})
+			}
 			return reply.Entries, err
+		},
+		scope: func(file string) string {
+			if known := folders.Load(); known != nil {
+				return serverPreviewScope(known[0], known[1], file)
+			}
+			return serverPreviewScope("", "", file)
 		},
 		preview: func(ctx context.Context, file string) (remoteapi.FilePreview, error) {
 			var preview remoteapi.FilePreview
@@ -75,6 +90,18 @@ func (remote *remoteDesktop) openFiles() {
 			defer response.Body.Close()
 			picture, _, err := image.Decode(io.LimitReader(response.Body, 64<<20))
 			return picture, err
+		},
+		open: func(ctx context.Context, file string) (htmlpreview.Content, error) {
+			response, err := remote.client.request(ctx, "GET", "/api/files/download?"+query(file), nil)
+			if err != nil {
+				return htmlpreview.Content{}, err
+			}
+			defer response.Body.Close()
+			data, err := io.ReadAll(io.LimitReader(response.Body, htmlpreview.Limit+1))
+			if err == nil && len(data) > htmlpreview.Limit {
+				err = fmt.Errorf("This file is too large to show")
+			}
+			return htmlpreview.Bytes(data, ""), err
 		},
 		add: func(ctx context.Context, folder string, paths []string) error {
 			for _, local := range paths {
@@ -105,6 +132,7 @@ func (remote *remoteDesktop) openFiles() {
 		remote.parent.pick(pickRequest{title: "Add files to the server project", start: home, multiple: true}, done)
 	}
 	browser := buildFileBrowser(ctx, remote.window, source, actions, pick)
+	browser.previewer = remote.parent.previewFile
 	remote.addPanelTab("files", "Files", "files", browser.content, cancel, func(bool) {}, true)
 	for i := len(panel.tabs) - 1; i >= 0; i-- {
 		if panel.tabs[i].kind == "server:files" {
@@ -112,6 +140,7 @@ func (remote *remoteDesktop) openFiles() {
 			break
 		}
 	}
+	panel.syncBrowsers() // the tab is on screen already
 }
 
 // openFileAt shows a citation or file link from a server chat in the server's

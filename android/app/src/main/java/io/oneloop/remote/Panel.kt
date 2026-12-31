@@ -947,7 +947,7 @@ private fun ToolView(app: RemoteApp, item: Item?) {
             Spacer(Modifier.width(10.dp))
             Text("${item.verb} ${item.target}", style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        CallStatus(item)
+        if (item.meta.isNotEmpty()) Text(item.meta, style = Type.small)
         if (item.tool == "shell") CodeWell(args.optString("command"), "Command", wrap = true)
         if (item.diff.isNotEmpty()) CodeWell(item.diff, "Changes", diff = true)
         if (item.text.isNotEmpty()) CodeWell(toolPreviewText(item.text.trimEnd()), "Output", wrap = true)

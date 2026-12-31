@@ -57,6 +57,9 @@ func (page *backgroundPage) show(task agent.BackgroundTaskInfo) {
 		return
 	}
 	page.task = task
+	if task.Running {
+		page.complete = false
+	}
 	status, state := backgroundState(task, time.Now())
 	page.state = textLine(state, 12.5, colMuted)
 	title := plainFlow(task.Name(), 16, colText)
@@ -155,12 +158,22 @@ func (page *backgroundPage) tick(now time.Time) {
 	}
 }
 
-// read shows a task of this computer as it is now. One no longer kept stays
-// as it was last read.
+// gone is for a task that is no longer kept: it has ended, and stays as it
+// was last read.
+func (page *backgroundPage) gone() {
+	if task := page.task; task.Running {
+		task.Running = false
+		page.show(task)
+	}
+}
+
+// read shows a task of this computer as it is now.
 func (page *backgroundPage) read(tasks *agent.BackgroundTasks) {
 	if task, output, ok := tasks.Output(page.task.ID, remoteapi.TaskOutputShown); ok {
 		page.show(task)
 		page.write(output, true)
+	} else {
+		page.gone()
 	}
 	page.tick(time.Now())
 }
@@ -211,11 +224,15 @@ func (panel *toolPanel) openBackground(chat *conversation, id string) {
 }
 
 // backgroundChanged follows the panel's chat when one of its tasks starts,
-// is named or ends, in the tabs open on them.
+// is named or ends, in the tabs open on them. Those of a chat not on screen
+// too: its task may have left the list by the time it comes back.
 func (panel *toolPanel) backgroundChanged(chat *conversation) {
-	renamed := false
-	for i := range panel.tabs {
-		tab := &panel.tabs[i]
+	renamed, tabs := false, panel.tabs
+	if chat != panel.owner {
+		tabs = panel.stateOf(chat).tabs
+	}
+	for i := range tabs {
+		tab := &tabs[i]
 		if tab.kind != "task" || chat == nil {
 			continue
 		}

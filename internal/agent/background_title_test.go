@@ -26,6 +26,8 @@ func TestTaskTitle(t *testing.T) {
 		{"", "X=$(date) echo hi", "X=$(date) echo hi"},
 		{"", "cd ~/app", "cd ~/app"},
 		{"", " \n ", "Background task"},
+		{"Dev\x00server\a \u202eexe.cod\u200b", "make", "Dev server exe.cod"},
+		{"\x00\a\u200b", "cd /x && make", "make"},
 	} {
 		if got := TaskTitle(c.title, c.command); got != c.want {
 			t.Errorf("%q, %q: %q, want %q", c.title, c.command, got, c.want)

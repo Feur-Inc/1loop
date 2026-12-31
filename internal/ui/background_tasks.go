@@ -28,6 +28,8 @@ func backgroundState(task agent.BackgroundTaskInfo, now time.Time) (status, stat
 	}
 	took := task.Ended.Sub(task.Started).Round(time.Second).String()
 	switch {
+	case task.Ended.IsZero(): // it left the list before its end was read
+		return "pending", "Ended"
 	case task.Stopped:
 		return "pending", "Stopped after " + took
 	case task.ExitCode == 0:

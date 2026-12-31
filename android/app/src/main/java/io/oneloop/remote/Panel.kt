@@ -79,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -142,7 +143,9 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
     // stays readable once it has left the list.
     var opened by remember(chat) { mutableStateOf<List<BackgroundTask>>(emptyList()) }
     val listed = app.meta?.background.orEmpty()
-    LaunchedEffect(listed) { opened = opened.map { task -> listed.firstOrNull { it.id == task.id } ?: task } }
+    LaunchedEffect(listed) { opened = followed(opened, listed) }
+    // The end of their output, by id: a tab left and shown again has it.
+    val outputs = remember(chat) { mutableStateMapOf<String, String>() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(chat) {
         while (true) {
@@ -190,6 +193,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                 task.title, Icons.terminal, selected == taskKey(task),
                 onClose = if (selected == taskKey(task)) ({
                     opened = opened.filter { it.id != task.id }
+                    outputs.remove(task.id)
                     selected = initialTab
                 }) else null,
             ) { selected = taskKey(task) }
@@ -214,7 +218,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                     return@Crossfade
                 }
                 if (key.startsWith("task:")) {
-                    opened.firstOrNull { taskKey(it) == key }?.let { BackgroundTaskView(it, app::stopTask, app::taskOutput) }
+                    opened.firstOrNull { taskKey(it) == key }?.let { BackgroundTaskView(it, outputs[it.id], { text -> outputs[it.id] = text }, app::stopTask, app::taskOutput) }
                     return@Crossfade
                 }
                 when (tab?.kind) {
@@ -233,6 +237,10 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
 }
 
 fun taskKey(task: BackgroundTask) = "task:" + task.id
+
+/** The tasks opened, as listed now; one that left the list while it ran has ended. */
+fun followed(opened: List<BackgroundTask>, listed: List<BackgroundTask>) =
+    opened.map { task -> listed.firstOrNull { it.id == task.id } ?: task.copy(running = false) }
 
 private fun tabIcon(kind: String) = when (kind) {
     "browser" -> Icons.globe
@@ -384,6 +392,7 @@ private fun TaskState(task: BackgroundTask, now: Long) = Text(
     when {
         task.running -> "Running · " + span(now - task.started)
         task.stopped -> "Stopped"
+        task.ended <= 0 -> "Ended" // it left the list before its end was read
         task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
         else -> "Failed with code ${task.exitCode}"
     },
@@ -391,16 +400,20 @@ private fun TaskState(task: BackgroundTask, now: Long) = Text(
 )
 
 // A background task's own tab: its title and state, its whole command, and
-// the end of its output, read again while it runs.
+// the end of its output, read again while it runs, and a few times more when
+// the last reading fails.
 @Composable
-private fun BackgroundTaskView(task: BackgroundTask, onStop: (String) -> Unit, read: suspend (String) -> String?) {
+private fun BackgroundTaskView(task: BackgroundTask, output: String?, onOutput: (String) -> Unit, onStop: (String) -> Unit, read: suspend (String) -> String?) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
-    var output by remember(task.id) { mutableStateOf<String?>(null) }
+    var failed by remember(task.id) { mutableStateOf(false) }
     LaunchedEffect(task.id, task.running) {
+        var tries = 0
         while (true) {
-            read(task.id)?.let { output = it.trimEnd() }
-            if (!task.running || task.silent) break
+            val text = read(task.id)
+            text?.let { onOutput(it.trimEnd()) }
+            failed = text == null
+            if ((!task.running || task.silent) && (text != null || ++tries >= 5)) break
             delay(2000)
         }
     }
@@ -413,12 +426,12 @@ private fun BackgroundTaskView(task: BackgroundTask, onStop: (String) -> Unit, r
             if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
         }
         if (!task.described && task.command.isNotBlank()) CodeWell(task.command, "Command", wrap = true)
-        val shown = output
-        if (!shown.isNullOrEmpty()) CodeWell(shown, "Output", wrap = true)
+        if (!output.isNullOrEmpty()) CodeWell(output, "Output", wrap = true)
         else Text(
             when {
                 task.running && task.silent -> "Its output comes when it ends."
-                shown == null -> "Loading its output…"
+                output == null && failed -> "Its output could not be read."
+                output == null -> "Loading its output…"
                 task.running -> "No output yet."
                 else -> "No output."
             },

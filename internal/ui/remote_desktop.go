@@ -1325,6 +1325,9 @@ func (remote *remoteDesktop) followTaskPages() {
 		panel.renderStrip()
 	}
 	for id, page := range remote.taskPages {
+		if !slices.ContainsFunc(remote.meta.Tasks, func(task agent.BackgroundTaskInfo) bool { return task.ID == id }) {
+			page.gone()
+		}
 		page.tick(time.Now())
 		if panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) && panel.tabs[panel.active].kind == "server:task-"+id {
 			remote.readTaskOutput(id, page)
@@ -1349,7 +1352,11 @@ func (remote *remoteDesktop) readTaskOutput(id string, page *backgroundPage) {
 		var answer remoteapi.TaskOutput
 		err := remote.client.json(ctx, "GET", path, nil, &answer)
 		fyne.Do(func() {
-			page.reading, page.complete = false, ended
+			page.reading = false
+			var refused remoteError
+			// Read again at the next tick after a failure, unless the server
+			// no longer has it.
+			page.complete = ended && !page.task.Running && (err == nil || errors.As(err, &refused) && refused.status == http.StatusNotFound)
 			if err != nil {
 				page.fail("The output could not be read: " + err.Error())
 				return

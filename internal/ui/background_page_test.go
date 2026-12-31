@@ -66,6 +66,38 @@ func TestBackgroundTaskTab(t *testing.T) {
 	}
 }
 
+// A task can end, and leave the list, while its chat is not on screen: its
+// tab there still says so when the chat comes back.
+func TestBackgroundTabOfAnotherChat(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	chat := window.chatByID("root")
+	window.openLocalChat(chat)
+	tasks, panel := window.chatTasks(chat), window.panel.of(chat)
+	for _, id := range []string{"b1", "b2"} {
+		tasks.Adopt(agent.BackgroundTaskInfo{ID: id, Title: id, Command: "make"}, func() {})
+		fyne.DoAndWait(func() { panel.openBackground(chat, id) })
+	}
+	pages := map[string]*backgroundPage{}
+	for _, tab := range panel.tabs {
+		if tab.task != nil {
+			pages[tab.ref] = tab.task
+		}
+	}
+	fyne.DoAndWait(func() { panel.switchTo(nil) })
+	tasks.EndAdopted("b1", 0, false, "built\n")
+	fyne.DoAndWait(func() {})
+	fyne.DoAndWait(func() {
+		if page := pages["b1"]; page.task.Running || page.text != "built" {
+			t.Errorf("behind: %q %q", page.state.Text, page.text)
+		}
+		page := pages["b2"]
+		page.read(&agent.BackgroundTasks{}) // no longer kept, its end never seen
+		if page.task.Running || page.state.Text != "Ended" {
+			t.Errorf("no longer kept: %q", page.state.Text)
+		}
+	})
+}
+
 // New output takes the place of the old in the same well.
 func TestBackgroundPageOutput(t *testing.T) {
 	window, _ := deleteTreeWindow(t)

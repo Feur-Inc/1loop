@@ -33,7 +33,9 @@ func TaskTitle(title, command string) string {
 	return title
 }
 
-func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
+// oneLine is text the model wrote as a line may show it: a control character
+// or a direction mark would break or disguise it.
+func oneLine(text string) string { return todoText(text) }
 
 // Name is the task's title; one listed by an older server has none.
 func (info BackgroundTaskInfo) Name() string {

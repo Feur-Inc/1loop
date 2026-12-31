@@ -18,6 +18,14 @@ class BackgroundTaskTest {
     }
 
     @Test
+    fun openedTasksAreFollowed() {
+        fun task(json: String) = BackgroundTask.from(JSONObject(json))
+        val opened = listOf(task("""{"id":"1","title":"Dev","running":true}"""), task("""{"id":"2","title":"Tests","running":true}"""))
+        val now = followed(opened, listOf(task("""{"id":"1","title":"Dev server","running":true}""")))
+        assertEquals(listOf("Dev server" to true, "Tests" to false), now.map { it.title to it.running }) // 2 ended and left the list
+    }
+
+    @Test
     fun taskOfACall() {
         val tasks = listOf(
             """{"id":"1","command":"npm run dev"}""", """{"id":"b1","command":"make"}""", """{"id":"agy","command":"sleep 9","silent":true}""",

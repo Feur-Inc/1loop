@@ -5,6 +5,7 @@ package ui
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,5 +120,64 @@ func TestServerTasksPerChat(t *testing.T) {
 	remote.openBackground("1")
 	if page := remote.taskPages["1"]; page == nil || page.text != "" {
 		t.Errorf("before its output came: %+v", page)
+	}
+}
+
+// A last reading that fails is made again; a task the server no longer has
+// has ended, and is not asked for without end.
+func TestServerTaskOutputAfterAFailure(t *testing.T) {
+	var calls, status atomic.Int32
+	status.Store(http.StatusBadGateway)
+	_, remote, _ := serverWindow(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/tasks/") {
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		calls.Add(1)
+		if code := int(status.Load()); code != http.StatusOK {
+			w.WriteHeader(code)
+			return
+		}
+		_, _ = w.Write([]byte(`{"output":"done"}`))
+	})
+	settle := func(page *backgroundPage) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); page.reading; time.Sleep(5 * time.Millisecond) {
+			if test.Drain(); time.Now().After(end) {
+				t.Fatal("no answer")
+			}
+		}
+	}
+	openRead(remote, "c1", 1, remoteapi.Item{ID: "u", Kind: "user", Text: "c1"})
+	remote.syncTabs(remote.convs["c1"], []remoteapi.Tab{{Key: "todo", Kind: "todo", Title: "Tasks"}})
+	remote.meta.Tasks = []agent.BackgroundTaskInfo{{ID: "1", Command: "ls", Started: time.Now(), Ended: time.Now()}, {ID: "2", Command: "make", Running: true, Started: time.Now()}}
+	remote.openBackground("1")
+	page := remote.taskPages["1"]
+	settle(page)
+	if page.complete || page.text != "" {
+		t.Fatalf("after a failure: complete %v, %q", page.complete, page.text)
+	}
+	status.Store(http.StatusOK)
+	remote.renderTasks() // the next second
+	settle(page)
+	if !page.complete || page.text != "done" {
+		t.Fatalf("read again: complete %v, %q", page.complete, page.text)
+	}
+
+	status.Store(http.StatusNotFound)
+	remote.openBackground("2")
+	page = remote.taskPages["2"]
+	settle(page)
+	remote.meta.Tasks = nil
+	remote.renderTasks()
+	settle(page)
+	if page.task.Running || page.state.Text != "Ended" || !page.complete {
+		t.Fatalf("no longer listed: %q, complete %v", page.state.Text, page.complete)
+	}
+	before := calls.Load()
+	remote.renderTasks()
+	settle(page)
+	if calls.Load() != before {
+		t.Error("asked again for a task the server no longer has")
 	}
 }

@@ -65,7 +65,8 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 	panel = panel.of(chat)
 	panel.ui.remote.metaChanged(chat) // the phone shows the list too
 	if chat != panel.owner {
-		return // drawn when its chat comes back on screen
+		panel.backgroundChanged(chat)
+		return // the rest is drawn when its chat comes back on screen
 	}
 	for n := range panel.tabs {
 		tab := &panel.tabs[n]

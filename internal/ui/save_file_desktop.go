@@ -20,12 +20,9 @@ import (
 // tell the user, on the interface thread; it is not called when the user
 // closes the window without choosing.
 func (ui *desktopUI) saveCopy(ctx context.Context, file savedCopy, done func(text string, err error)) {
-	request := pickRequest{title: file.title, start: file.start, save: true, name: file.name, filterName: file.filterName, extensions: file.extensions}
+	request := pickRequest{title: file.title, start: file.start, save: true, name: proposedName(runtime.GOOS, file.name), filterName: file.filterName, extensions: file.extensions}
 	if request.start == "" {
 		request.start = platform.DownloadsDir()
-	}
-	if runtime.GOOS == "windows" {
-		request.name = windowsFileName(file.name)
 	}
 	ui.pick(request, func(paths []string) {
 		if len(paths) == 0 {

@@ -12,7 +12,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"regexp"
 	"strings"
+	"unicode"
 
 	"1loop/internal/core"
 )
@@ -35,20 +37,34 @@ func bytesReader(data []byte, err error) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// windowsFileName is name without what Windows refuses in one: a file of a
-// Linux machine or server can be called "10:30?.log".
-func windowsFileName(name string) string {
+// proposedName is name as the Save window of a system can take it. The file
+// can come from another system, or from a server that names it as it likes:
+// a Linux one can be called "10:30?.log", which Windows refuses, or CON,
+// which is a device there.
+func proposedName(system, name string) string {
+	refused := "/"
+	if system == "windows" {
+		refused = `<>:"/\|?*`
+	}
 	name = strings.Map(func(r rune) rune {
-		if r < ' ' || strings.ContainsRune(`<>:"/\|?*`, r) {
+		if unicode.IsControl(r) || strings.ContainsRune(refused, r) {
 			return '_'
 		}
 		return r
 	}, name)
-	if name = strings.TrimRight(name, ". "); name == "" {
+	if system == "windows" {
+		name = strings.TrimRight(name, ". ")
+		if stem, _, _ := strings.Cut(name, "."); windowsDevice.MatchString(strings.TrimRight(stem, " ")) {
+			name = "_" + name
+		}
+	}
+	if name == "" || name == "." || name == ".." {
 		return "file"
 	}
 	return name
 }
+
+var windowsDevice = regexp.MustCompile(`(?i)^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³])$`)
 
 // temporaryName is a file being written, beside the one it will become.
 func temporaryName() string { return ".1loop-save-" + core.Identifier()[:12] }

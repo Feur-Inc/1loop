@@ -5,7 +5,8 @@ package ui
 // A citation in the model's answer: <cite file="path" lines="12-30"/>, as
 // AI search engines cite their sources. It shows as a chip, the file's name
 // and lines; a click opens the file in the Files tab, those lines marked, or
-// with the desktop's app for it when it is not text (an image, a program…).
+// with the desktop's app for it when it is not text (an image, a program…)
+// and belongs to the project.
 
 import (
 	"fmt"
@@ -65,13 +66,26 @@ func (ui *desktopUI) openCitation(link string) {
 	}
 	root := ui.cfg.Workspace
 	file = ui.citedFile(root, file)
-	if preview, err := localPreview(root, file); from == 0 && err == nil && (preview.Binary || preview.Image) {
-		if target, err := localFile(root, file); err == nil {
-			if err := openLocal(target); err != nil {
-				ui.notice("Open file", err.Error())
-			}
+	if target := citedProgram(root, file); from == 0 && target != "" {
+		if err := openLocal(target); err != nil {
+			ui.notice("Open file", err.Error())
 		}
 		return
 	}
 	ui.panel.openFileAt(file, from, to)
+}
+
+// citedProgram is where a file of the project that is not text is, for the
+// desktop's app to open; "" is one the Files tab shows. A file elsewhere
+// never starts on a click: the chip says its name, not where it is, and it
+// can be any program.
+func citedProgram(root, file string) string {
+	if absoluteOn(file) {
+		return ""
+	}
+	if preview, err := localPreview(root, file); err != nil || !preview.Binary && !preview.Image {
+		return ""
+	}
+	target, _ := localFile(root, file)
+	return target
 }

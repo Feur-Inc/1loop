@@ -167,20 +167,10 @@ func (ui *desktopUI) fynePick(pickRequestValue pickRequest, done func([]string))
 		start, _ = storage.ListerForURI(storage.NewFileURI(pickRequestValue.start))
 	}
 	if pickRequestValue.save {
-		d := dialog.NewFileSave(func(file fyne.URIWriteCloser, err error) {
-			if err != nil {
-				ui.notice(pickRequestValue.title, err.Error())
-				return
-			}
-			if file != nil {
-				file.Close()
-				// Fyne already made the file, empty: nothing stays there if
-				// what comes next fails.
-				path := file.URI().Path()
-				if info, err := os.Stat(path); err == nil && info.Size() == 0 {
-					os.Remove(path)
-				}
-				done([]string{path})
+		// The place only: the file there stays until the copy replaces it.
+		d := dialog.NewFileSaveLocation(func(place fyne.URI) {
+			if place != nil {
+				done([]string{place.Path()})
 			}
 		}, ui.window)
 		d.SetLocation(start)

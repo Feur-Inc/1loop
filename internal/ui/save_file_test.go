@@ -18,6 +18,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/remoteapi"
 )
@@ -37,6 +38,10 @@ func TestFullPath(t *testing.T) {
 		{`C:\Users\me\app`, `D:/tmp/x.png`, `D:\tmp\x.png`},
 		{`\\nas\share\app`, "src/main.go", `\\nas\share\app\src\main.go`},
 		{"", "src/main.go", "src/main.go"},
+		{`C:\Users\me\app`, "../../../../foo.txt", `C:\foo.txt`},
+		{`C:\Users\me\app`, "../../../..", `C:\`},
+		{`\\nas\share\app`, "../../../foo.txt", `\\nas\share\foo.txt`},
+		{`\\nas\share`, ".", `\\nas\share`},
 	} {
 		if got := fullPath(c[0], c[1]); got != c[2] {
 			t.Errorf("fullPath(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
@@ -73,10 +78,16 @@ func TestProjectFile(t *testing.T) {
 	}
 }
 
-func TestWindowsFileName(t *testing.T) {
-	for name, want := range map[string]string{"10:30?.log": "10_30_.log", "été 1.png": "été 1.png", "end. ": "end", "..": "file"} {
-		if got := windowsFileName(name); got != want {
-			t.Errorf("%q: got %q, want %q", name, got, want)
+func TestProposedName(t *testing.T) {
+	for _, c := range [][3]string{
+		{"windows", "10:30?.log", "10_30_.log"}, {"windows", "été 1.png", "été 1.png"}, {"windows", "end. ", "end"}, {"windows", "..", "file"},
+		{"windows", "CON", "_CON"}, {"windows", "nul.txt", "_nul.txt"}, {"windows", "Com1 .tar.gz", "_Com1 .tar.gz"}, {"windows", "console.log", "console.log"},
+		{"windows", `a\b`, "a_b"}, {"windows", "a\x7fb", "a_b"},
+		{"linux", "10:30?.log", "10:30?.log"}, {"linux", "CON", "CON"}, {"linux", `odd\name`, `odd\name`},
+		{"linux", "../../.bashrc", ".._.._.bashrc"}, {"linux", "..", "file"}, {"linux", ".", "file"}, {"linux", "", "file"}, {"darwin", "a\nb\".txt", "a_b\".txt"},
+	} {
+		if got := proposedName(c[0], c[1]); got != c[2] {
+			t.Errorf("%s, %q: got %q, want %q", c[0], c[1], got, c[2])
 		}
 	}
 }
@@ -297,4 +308,98 @@ func TestCitedFile(t *testing.T) {
 	if _, err := localPreview(root, "../"+filepath.Base(filepath.Dir(temporary))+"/note.txt"); err == nil {
 		t.Error("a relative path left the project")
 	}
+}
+
+// A link in a temporary folder can lead to another folder.
+func TestTemporaryLinkIsShown(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "report.txt")
+	os.WriteFile(target, []byte("hello"), 0o644)
+	link := filepath.Join(t.TempDir(), "latest.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	if preview, err := localPreview(t.TempDir(), link); err != nil || preview.Text != "hello" || preview.Path != link {
+		t.Errorf("%+v, %v", preview, err)
+	}
+}
+
+// Looking at a path of another computer already signs in to it on Windows.
+func TestNetworkPathIsRefused(t *testing.T) {
+	ui, root := &desktopUI{}, t.TempDir()
+	for _, file := range []string{`\\host\share\a.png`, "//host/share/a.png", `\/host/share/a.png`, `\??\UNC\host\share\a.png`} {
+		cited := ui.citedFile(root, file)
+		if _, err := localFile(root, cited); err != errNetworkPath {
+			t.Errorf("localFile(%q): %v", file, err)
+		}
+		if _, err := localPreview(root, cited); err != errNetworkPath {
+			t.Errorf("localPreview(%q): %v", file, err)
+		}
+	}
+	for _, file := range []string{"/tmp/a", `C:\Temp\a`, "src/a", `odd\name`} {
+		if networkPath(file) {
+			t.Errorf("%q is on this computer", file)
+		}
+	}
+}
+
+// A chip shows a name only: a click starts a program of the project, and
+// shows one from elsewhere in the Files tab.
+func TestCitedProgramIsTheProjects(t *testing.T) {
+	ui, root, outside := &desktopUI{}, t.TempDir(), filepath.Join(t.TempDir(), "setup.exe")
+	inside := filepath.Join(root, "setup.exe")
+	for _, file := range []string{outside, inside} {
+		os.WriteFile(file, []byte("MZ\x00\x01"), 0o755)
+	}
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("text"), 0o644)
+	for file, starts := range map[string]bool{"setup.exe": true, inside: true, outside: false, "../" + filepath.Base(filepath.Dir(outside)) + "/setup.exe": false, "a.txt": false} {
+		if got := citedProgram(root, ui.citedFile(root, file)); (got != "") != starts {
+			t.Errorf("%s: started %q", file, got)
+		}
+	}
+}
+
+// 1loop's own Save window gives the place: the file there is replaced by the
+// copy, or stays when the copy fails.
+func TestOwnSaveDialogKeepsTheFile(t *testing.T) {
+	ui := addProjectUI(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "a.txt")
+	os.WriteFile(target, []byte("old"), 0o644)
+	var got []string
+	ui.fynePick(pickRequest{title: "Save", start: dir, save: true, name: "a.txt"}, func(paths []string) { got = paths })
+	for _, label := range []string{"Save", "Yes"} {
+		press := fyneButton(ui.window.Canvas().Overlays().Top(), label)
+		if press == nil {
+			t.Fatalf("no %s button", label)
+		}
+		test.Tap(press)
+	}
+	if len(got) != 1 || got[0] != target {
+		t.Fatalf("got %q", got)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "old" {
+		t.Errorf("the file was touched before the copy: %q, %v", data, err)
+	}
+}
+
+func fyneButton(object fyne.CanvasObject, label string) *widget.Button {
+	if button, ok := object.(*widget.Button); ok {
+		if button.Text == label {
+			return button
+		}
+		return nil
+	}
+	var children []fyne.CanvasObject
+	switch object := object.(type) {
+	case *fyne.Container:
+		children = object.Objects
+	case fyne.Widget:
+		children = test.WidgetRenderer(object).Objects()
+	}
+	for _, child := range children {
+		if button := fyneButton(child, label); button != nil {
+			return button
+		}
+	}
+	return nil
 }

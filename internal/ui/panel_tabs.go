@@ -281,7 +281,11 @@ func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 			ui.renderAttachments()
 		}},
 		{label: "Open", icon: iconDocument, run: func(file remoteapi.FileEntry) {
-			if err := openLocal(fullPath(root, file.Path)); err != nil {
+			err := errNetworkPath
+			if !networkPath(file.Path) {
+				err = openLocal(fullPath(root, file.Path))
+			}
+			if err != nil {
 				ui.notice("Open file", err.Error())
 			}
 		}},

@@ -83,6 +83,7 @@ type fileDialog struct {
 // FileDialog is a dialog containing a file picker for use in opening or saving files.
 type FileDialog struct {
 	callback         any
+	saveLocation     func(fyne.URI) // gets the chosen place instead of callback (1loop)
 	onClosedCallback func(bool)
 	parent           fyne.Window
 	dialog           *fileDialog
@@ -272,7 +273,13 @@ func (f *fileDialog) makeOpenButton(label string) *widget.Button {
 		}
 
 		if f.file.save {
-			callback := f.file.callback.(func(fyne.URIWriteCloser, error))
+			save := func(location fyne.URI) {
+				if f.file.saveLocation != nil {
+					f.file.saveLocation(location)
+					return
+				}
+				f.file.callback.(func(fyne.URIWriteCloser, error))(storage.Writer(location))
+			}
 			name := f.fileName.(*widget.Entry).Text
 			location, _ := storage.Child(f.dir, name)
 
@@ -282,7 +289,7 @@ func (f *fileDialog) makeOpenButton(label string) *widget.Button {
 				if f.file.onClosedCallback != nil {
 					f.file.onClosedCallback(true)
 				}
-				callback(storage.Writer(location))
+				save(location)
 				return
 			}
 
@@ -300,7 +307,7 @@ func (f *fileDialog) makeOpenButton(label string) *widget.Button {
 					}
 					f.win.Hide()
 
-					callback(storage.Writer(location))
+					save(location)
 					if f.file.onClosedCallback != nil {
 						f.file.onClosedCallback(true)
 					}
@@ -890,6 +897,13 @@ func NewFileOpen(callback func(reader fyne.URIReadCloser, err error), parent fyn
 func NewFileSave(callback func(writer fyne.URIWriteCloser, err error), parent fyne.Window) *FileDialog {
 	dialog := &FileDialog{callback: callback, parent: parent, save: true}
 	return dialog
+}
+
+// NewFileSaveLocation is NewFileSave for a caller that writes the file
+// itself: the callback gets the chosen place, or nil when the user cancels.
+// The file there is neither opened nor emptied (1loop).
+func NewFileSaveLocation(callback func(place fyne.URI), parent fyne.Window) *FileDialog {
+	return &FileDialog{callback: func(fyne.URIWriteCloser, error) { callback(nil) }, saveLocation: callback, parent: parent, save: true}
 }
 
 // ShowFileOpen creates and shows a file dialog allowing the user to choose a

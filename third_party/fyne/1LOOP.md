@@ -204,3 +204,7 @@ shows every change.
   `~/Downloads` where the folder has another name; Windows is asked where
   each folder is, as they can be moved. A folder the system does not define
   is left out (the check read the wrong error).
+- `dialog/file.go` (`NewFileSaveLocation`): a save dialog that gives the
+  chosen place without opening it. `NewFileSave` empties an existing file
+  as soon as the user agrees to replace it, so a copy that fails after that
+  lost it. `internal/ui/save_file_test.go` checks it.

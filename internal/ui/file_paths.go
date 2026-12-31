@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path"
@@ -50,17 +51,33 @@ func fullPath(root, file string) string {
 	if !windowsPath(full) {
 		return path.Clean(full)
 	}
+	// The drive, or the server and its share, stays whatever ".." follows.
 	full = strings.ReplaceAll(full, `\`, "/")
-	share := strings.HasPrefix(full, "//")
-	full = strings.ReplaceAll(path.Clean(full), "/", `\`)
-	switch {
-	case share:
-		full = `\` + full
-	case len(full) == 2: // C:
-		full += `\`
+	volume, rest := full[:2], full[2:]
+	if strings.HasPrefix(full, "//") {
+		parts := strings.SplitN(strings.TrimLeft(full, "/"), "/", 3)
+		volume, rest = "//"+strings.Join(parts[:min(2, len(parts))], "/"), ""
+		if len(parts) == 3 {
+			rest = parts[2]
+		}
+		if rest = path.Clean("/" + rest); rest == "/" {
+			rest = ""
+		}
+	} else {
+		rest = path.Clean("/" + rest)
 	}
-	return full
+	return strings.ReplaceAll(volume+rest, "/", `\`)
 }
+
+// networkPath says file names another computer (\\server\share, //server) or
+// a Windows device. Windows signs in to that server as soon as a program
+// looks at the path, so one the model writes is refused before any look.
+func networkPath(file string) bool {
+	file = strings.ReplaceAll(file, `\`, "/")
+	return strings.HasPrefix(file, "//") || strings.HasPrefix(file, "/??/")
+}
+
+var errNetworkPath = errors.New("This file is on another computer: open it from your system's file manager")
 
 // fileName is the last element of file, as its own system splits it.
 func fileName(file string) string {
@@ -94,7 +111,7 @@ func projectFile(root, file string) string {
 // when this computer has no such file.
 func (ui *desktopUI) citedFile(root, file string) string {
 	file = projectFile(root, file)
-	if ui.cfg.MachineID == "" && strings.HasPrefix(file, "/") {
+	if ui.cfg.MachineID == "" && strings.HasPrefix(file, "/") && !networkPath(file) {
 		if _, err := os.Stat(file); err != nil {
 			return strings.TrimPrefix(file, "/")
 		}
@@ -106,6 +123,9 @@ func (ui *desktopUI) citedFile(root, file string) string {
 // the project stays inside it, links followed; one named by its full path is
 // a file the model gave the user to see, wherever it is.
 func localFile(root, file string) (string, error) {
+	if networkPath(file) {
+		return "", errNetworkPath
+	}
 	if filepath.IsAbs(file) {
 		return filepath.Clean(file), nil
 	}
@@ -124,10 +144,17 @@ func openLocal(file string) error {
 
 // localPreview is remoteapi.ReadPreview for localFile's files.
 func localPreview(root, file string) (remoteapi.FilePreview, error) {
+	if networkPath(file) {
+		return remoteapi.FilePreview{}, errNetworkPath
+	}
 	if !filepath.IsAbs(file) {
 		return remoteapi.ReadPreview(root, file)
 	}
-	preview, err := remoteapi.ReadPreview(filepath.Dir(file), filepath.Base(file))
+	target, err := filepath.EvalSymlinks(file) // a link may lead to another folder
+	if err != nil {
+		target = file
+	}
+	preview, err := remoteapi.ReadPreview(filepath.Dir(target), filepath.Base(target))
 	preview.Path = file
 	return preview, err
 }

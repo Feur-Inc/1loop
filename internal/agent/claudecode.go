@@ -998,6 +998,10 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	// still ask for a permission and the user can still send a message.
 	idle := false
 	var idleSince time.Time
+	// While Claude Code compacts, it reads nothing: a steered message stays
+	// in the chat's inbox, shown as waiting, and the line under the chat
+	// keeps saying what goes on.
+	compacting := false
 	// The window by category, asked when a turn ends: Claude Code's input
 	// stays open until it answers (or for five seconds), since it exits
 	// with its last turn.
@@ -1066,6 +1070,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			platform.Devf("claude", "stop asked: interrupting the input stream and waiting for shutdown")
 			return ctx.Err()
 		case <-tick.C:
+			if compacting {
+				continue
+			}
 			if extras := inboxValue.Steer(); len(extras) > 0 {
 				for _, extra := range extras {
 					inject(extra)
@@ -1111,6 +1118,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		switch claudeEventValue.Type {
 		case "stream_event", "assistant", "user", "control_request":
 			idle = false // a turn is running
+			compacting = false
+		case "result":
+			compacting = false
 		}
 		if claudeEventValue.Type == "control_response" && !contextAsked.IsZero() {
 			var answer struct {
@@ -1133,6 +1143,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		case "system":
 			switch claudeEventValue.Subtype {
 			case "compact_boundary":
+				compacting = false
 				// Claude owns compaction; send the live task position through its
 				// supported input stream without replacing its session context.
 				if reminder := todoResumeReminder(cfg); reminder != "" {
@@ -1165,19 +1176,29 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			case "status":
 				switch {
 				case claudeEventValue.Status == "requesting":
-					idle = false
+					idle, compacting = false, false
 					status.set(Activity{State: "wait"})
 				case claudeEventValue.Status == "compacting":
 					// Claude Code says when it starts compacting, automatically or
 					// on /compact: the chat shows it while it lasts, not only the
 					// "Context compacted" note once it is over.
-					idle = false
+					idle, compacting = false, true
 					status.set(Activity{State: "compact"})
-				case claudeEventValue.Status == "" && status.last.State == "compact":
-					status.set(Activity{State: "wait"}) // the compaction is over
+				case claudeEventValue.Status == "" && compacting:
+					// The compaction is over, done or failed: what was sent
+					// meanwhile goes in before the model's next request.
+					compacting = false
+					status.set(Activity{State: "wait"})
+					for _, extra := range inboxValue.Steer() {
+						inject(extra)
+					}
 				}
 			case "api_retry":
-				emit("notice", "Claude Code is retrying the request…")
+				if compacting {
+					emit("notice", ActivityLabel(Activity{State: "compact"}, time.Now())+" · retrying the request…")
+				} else {
+					emit("notice", "Claude Code is retrying the request…")
+				}
 			}
 		case "rate_limit_event":
 			if claudeEventValue.RateLimit != nil {

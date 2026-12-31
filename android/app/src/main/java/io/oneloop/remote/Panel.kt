@@ -198,7 +198,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                     "changes" -> ChangesView(app, chat, tab)
                     "tool" -> ToolView(app, app.items.getOrNull(tab.index))
                     else -> if (loopy) Empty("No page open", "Loopy opens one when it needs the web.") else Column {
-                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
+                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app::taskOutput, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
                         ContextFooter(app, chat, app.meta)
                     }
                 }
@@ -249,7 +249,7 @@ private fun Empty(title: String, detail: String) {
 @Composable
 private fun TasksView(
     tasks: List<Task>, background: List<BackgroundTask> = emptyList(), onStop: (String) -> Unit = {},
-    subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
+    output: suspend (String) -> String? = { null }, subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
     goal: Goal? = null, onGoal: (String) -> Unit = {},
 ) {
     if (tasks.isEmpty() && background.isEmpty() && subchats.isEmpty() && goal == null) {
@@ -301,29 +301,37 @@ private fun TasksView(
                 )
             }
         }
-        // The agent's background commands, newest first, each with its own Stop.
+        // The agent's background tasks, newest first, each with its own Stop;
+        // a tap opens one: its whole command and the end of its output.
         if (background.isNotEmpty()) item {
             Text("Background", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = if (tasks.isEmpty()) 0.dp else 18.dp, bottom = 6.dp))
         }
         items(background.reversed(), key = { "bg-" + it.id }) { task ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                    if (task.running) WorkRing("think", 22.dp) else TaskMark(!task.stopped && task.exitCode == 0)
+            var open by rememberSaveable(task.id) { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                        if (task.running) WorkRing("think", 22.dp) else TaskMark(!task.stopped && task.exitCode == 0)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (task.described) task.command else "$ " + task.command, style = if (task.described) Type.body else Type.mono,
+                            maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                task.running -> "Running · " + span(now - task.started)
+                                task.stopped -> "Stopped"
+                                task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
+                                else -> "Failed with code ${task.exitCode}"
+                            },
+                            style = Type.caption.copy(color = if (task.running) Palette.amber else Palette.faint),
+                        )
+                    }
+                    if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("$ " + task.command, style = Type.mono, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        when {
-                            task.running -> "Running · " + span(now - task.started)
-                            task.stopped -> "Stopped"
-                            task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
-                            else -> "Failed with code ${task.exitCode}"
-                        },
-                        style = Type.caption.copy(color = if (task.running) Palette.amber else Palette.faint),
-                    )
-                }
-                if (task.running) Pill("Stop") { onStop(task.id) }
+                if (open) TaskOutput(task, output)
             }
         }
         // The chat's subchats: their state, a tap opens one, Stop ends its turn.
@@ -357,6 +365,30 @@ private fun TasksView(
             }
         }
     }
+}
+
+// The end of a background task's output, read again while it runs.
+@Composable
+private fun TaskOutput(task: BackgroundTask, read: suspend (String) -> String?) {
+    var text by remember(task.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(task.id, task.running) {
+        while (true) {
+            read(task.id)?.let { text = it.trimEnd() }
+            if (!task.running || task.silent) break
+            delay(2000)
+        }
+    }
+    val shown = text ?: return
+    Text(
+        when {
+            shown.isNotEmpty() -> shown
+            task.running && task.silent -> "Its output comes when it ends."
+            task.running -> "No output yet."
+            else -> "No output."
+        },
+        style = if (shown.isEmpty()) Type.caption.copy(color = Palette.faint) else Type.mono,
+        modifier = Modifier.padding(start = 34.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Palette.raised).padding(10.dp),
+    )
 }
 
 // A finished task: the closed amber ring with its check; one to do: an empty ring.

@@ -315,7 +315,7 @@ data class Meta(
 }
 
 /** A shell command the agent runs in the background; times in Unix milliseconds (0: none). */
-data class BackgroundTask(val id: String, val command: String, val running: Boolean, val stopped: Boolean, val exitCode: Int, val started: Long, val ended: Long) {
+data class BackgroundTask(val id: String, val command: String, val running: Boolean, val stopped: Boolean, val exitCode: Int, val started: Long, val ended: Long, val described: Boolean = false, val silent: Boolean = false) {
     companion object {
         private fun millis(text: String): Long =
             runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrDefault(0L).coerceAtLeast(0L)
@@ -323,6 +323,7 @@ data class BackgroundTask(val id: String, val command: String, val running: Bool
         fun from(o: JSONObject) = BackgroundTask(
             o.optString("id"), o.optString("command"), o.optBoolean("running"), o.optBoolean("stopped"),
             o.optInt("exitCode"), millis(o.optString("started")), millis(o.optString("ended")),
+            o.optBoolean("described"), o.optBoolean("silent"),
         )
     }
 }
@@ -1802,6 +1803,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** A background task's own Stop; the list follows through the "meta" event. */
     fun stopTask(id: String) = chatAction("/tasks/$id/stop", JSONObject())
+
+    /** The end of a background task's output, null when it cannot be read (an older server). */
+    suspend fun taskOutput(id: String): String? {
+        val chat = current ?: return null
+        val target = server ?: return null
+        val generation = connectionGeneration
+        return runCatching { onConnection(target, generation) { it.get("/api/chats/$chat/tasks/$id") }.optString("output") }
+            .onFailure { if (it is CancellationException) throw it }.getOrNull()
+    }
 
     /** A goal card's control: the /goal command it names, sent as typed (agent/goal.go). */
     fun goalCommand(text: String) {

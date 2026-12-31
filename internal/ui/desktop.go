@@ -84,7 +84,6 @@ type conversation struct {
 	failed    bool        // its last run failed and the user has not looked at it since: the tray says so
 	todoCount int         // tasks last seen in its list: the first ones open the panel
 	goalShown string      // the goal last shown: a new one opens the panel on it
-	taskCount int         // background tasks last seen: a new one opens the panel on them
 
 	run     *chatRun        // the agent loop working on this chat, if any
 	asking  *questionCard   // the model's questions while they wait, this computer's or a server's (questions.go)
@@ -1845,13 +1844,7 @@ func (ui *desktopUI) chatTasks(chat *conversation) *agent.BackgroundTasks {
 			OnFinish: func(_ agent.BackgroundTaskInfo, message agent.Message) { fyne.Do(func() { ui.wake(chat, message) }) },
 			OnChange: func() {
 				fyne.Do(func() {
-					// A new task shows in the panel's task tab, as the first planned tasks do.
-					if count := len(chat.tasks.Snapshot()); count > chat.taskCount {
-						chat.taskCount = count
-						ui.panel.showTodo(chat)
-					}
 					ui.panel.todoChanged(chat)
-					ui.panel.backgroundChanged(chat)
 					// A task started or ended: the ring and the list's row follow.
 					if view := ui.viewOf(chat); chat == view.current && chat.run == nil {
 						view.syncRun()

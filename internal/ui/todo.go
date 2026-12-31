@@ -50,8 +50,9 @@ func (panel *toolPanel) openTodo() {
 func (panel *toolPanel) todoTab(chat *conversation) panelTab {
 	view := container.NewVBox()
 	footer := container.NewVBox()
-	return panelTab{kind: "todo", title: "Tasks", icon: iconCheck, todoChat: chat, todoView: view, todoContext: footer,
-		content: container.NewBorder(nil, padded(12, 14, 18, 18, footer), nil, nil, newKineticVScroll(padded(16, 18, 18, 18, view)))}
+	scroll := newKineticVScroll(padded(16, 18, 18, 18, view))
+	return panelTab{kind: "todo", title: "Tasks", icon: iconCheck, todoChat: chat, todoView: view, todoContext: footer, todoScroll: scroll,
+		content: container.NewBorder(nil, padded(12, 14, 18, 18, footer), nil, nil, scroll)}
 }
 
 // todoChanged draws a chat's task list again in its tab, when the panel on
@@ -92,7 +93,7 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 			tab.goalClock = drawGoalCard(box, chat.Goal.Snapshot(), func(command string) { panel.ui.goalButton(chat, command) })
 		}
 		tab.todoMarks = drawTaskList(box, items, live, tab.todoTimes)
-		panel.addBackgroundTasks(box, chat)
+		panel.addBackgroundTasks(tab, chat)
 		panel.addSubchats(box, chat)
 		box.Refresh()
 	}
@@ -143,91 +144,6 @@ func drawTaskList(box *fyne.Container, items []agent.TodoItem, live func() bool,
 		box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(slot), padded(1, 0, 12, 8, text))))
 	}
 	return marks
-}
-
-// addBackgroundTasks lists the chat's background commands under its tasks,
-// each with its own Stop (the chat's Stop leaves them running).
-func (panel *toolPanel) addBackgroundTasks(box *fyne.Container, chat *conversation) {
-	if chat == nil {
-		return
-	}
-	tasks := chat.tasks.Snapshot()
-	if len(tasks) == 0 {
-		return
-	}
-	title := textLine("Background", 16, colText)
-	title.TextStyle = fyne.TextStyle{Bold: true}
-	box.Add(padded(22, 6, 0, 0, title))
-	for i := len(tasks) - 1; i >= 0; i-- { // the newest first
-		task := tasks[i]
-		status, state := "in_progress", "Running since "+task.Started.Format("15:04")
-		switch {
-		case task.Running:
-		case task.Stopped:
-			status, state = "pending", "Stopped"
-		case task.ExitCode == 0:
-			status, state = "completed", "Done in "+task.Ended.Sub(task.Started).Round(time.Second).String()
-		default:
-			status, state = "pending", fmt.Sprintf("Failed with code %d", task.ExitCode)
-		}
-		mark := newTaskMark(status, func() bool { return false })
-		command := backgroundCommand(task.Command, panel.openCommands, task.ID, func() { panel.todoChanged(chat) })
-		var action fyne.CanvasObject = layout.NewSpacer()
-		if task.Running {
-			id := task.ID
-			action = newRow("Stop", iconStop, styleChip, func() { chat.tasks.Stop(id) })
-		}
-		box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(action),
-			padded(1, 0, 12, 8, container.NewVBox(command, textLine(state, 11.5, colMuted))))))
-	}
-}
-
-// backgroundCommand is a background command on one line, cut to the space
-// it gets, with a chevron that shows it in full when it does not fit. Which
-// ones are open is kept in open, by task, across the list's redraws.
-func backgroundCommand(command string, open map[string]bool, id string, redraw func()) fyne.CanvasObject {
-	toggle := func() {
-		open[id] = !open[id]
-		redraw()
-	}
-	if open[id] {
-		less := newIconButton(iconChevron, color.NRGBA{}, colMuted, toggle)
-		less.iconPx, less.padPx = 14, 3
-		return container.NewBorder(nil, nil, nil, container.NewVBox(less), plainFlow("$ "+command, 13, colText))
-	}
-	more := newIconButton(iconChevronRight, color.NRGBA{}, colMuted, toggle)
-	more.iconPx, more.padPx = 14, 3
-	summary := "$ " + strings.Join(strings.Fields(command), " ")
-	line := newFitLabel(summary, 13, colText)
-	return container.New(&foldLayout{full: summary, folded: strings.Contains(strings.TrimSpace(command), "\n")},
-		container.NewStack(line, newTapArea(toggle)), more)
-}
-
-// foldLayout lays a one-line summary out with its chevron, which only
-// shows when the summary leaves something out.
-type foldLayout struct {
-	full   string
-	folded bool // the summary is the command's lines joined: never all of it
-}
-
-func (layoutSpec *foldLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	return fyne.NewSize(objects[0].MinSize().Width+objects[1].MinSize().Width, fyne.Max(objects[0].MinSize().Height, objects[1].MinSize().Height))
-}
-
-func (layoutSpec *foldLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	line, chevron := objects[0], objects[1]
-	if !layoutSpec.folded && textSize(layoutSpec.full, 13, fyne.TextStyle{}).Width <= size.Width {
-		chevron.Hide()
-		line.Move(fyne.Position{})
-		line.Resize(size)
-		return
-	}
-	chevron.Show()
-	side := chevron.MinSize()
-	line.Move(fyne.Position{})
-	line.Resize(fyne.NewSize(size.Width-side.Width, size.Height))
-	chevron.Move(fyne.NewPos(size.Width-side.Width, (size.Height-side.Height)/2))
-	chevron.Resize(side)
 }
 
 // progressLayout draws a thin line filled up to a share of its width.

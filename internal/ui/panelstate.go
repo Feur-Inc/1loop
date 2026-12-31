@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"slices"
+
 	"1loop/internal/browser"
 	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
@@ -120,8 +122,17 @@ func (panel *toolPanel) stateOf(chat *conversation) *panelState {
 			opened = panelTab{kind: "tool", chat: chat, index: tab.Index}
 		case "todo":
 			opened = panel.todoTab(chat)
-		case "commands":
-			opened = panel.backgroundTab(chat)
+		case "commands": // the Background tab of earlier versions: its list is in Tasks
+			if at := slices.IndexFunc(saved.Tabs, func(tab savedTab) bool { return tab.Kind == "todo" }); at >= 0 {
+				if i == saved.Active {
+					saved.Active = at
+					if at < i {
+						state.active = slices.IndexFunc(state.tabs, func(tab panelTab) bool { return tab.kind == "todo" })
+					}
+				}
+				continue
+			}
+			opened = panel.todoTab(chat)
 		case "changes":
 			opened = panel.changesTab(chat.Config.Workspace, chat.Config.MachineID)
 		case "files":

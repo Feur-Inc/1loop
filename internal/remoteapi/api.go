@@ -130,7 +130,8 @@ type Meta struct {
 	Window int    `json:"window"`
 	Todo   []Todo `json:"todo"`           // the chat's task list
 	Goal   *Goal  `json:"goal,omitempty"` // its /goal; "/goal pause", "resume" and "clear" sent as messages control it
-	// Its background commands; POST /api/chats/{id}/tasks/{task}/stop ends one.
+	// Its background tasks, those that ended in the last minutes too: GET
+	// /api/chats/{id}/tasks/{task} is one's TaskOutput, POST …/stop ends it.
 	Tasks []agent.BackgroundTaskInfo `json:"tasks"`
 	// Its account's provider type.
 	Provider string `json:"provider,omitempty"`
@@ -216,6 +217,14 @@ type Account struct {
 	Kind          string            `json:"kind"` // the provider's name, "ChatGPT account"
 	Problem       string            `json:"problem,omitempty"`
 }
+
+// TaskOutput is the end of a background task's output.
+type TaskOutput struct {
+	Output string `json:"output"`
+}
+
+// TaskOutputShown is how much of it is sent.
+const TaskOutputShown = 6 << 10
 
 // Limits is how much of an account's usage windows is left.
 type Limits struct {

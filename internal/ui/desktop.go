@@ -946,8 +946,10 @@ func (ui *desktopUI) buildChat() {
 	ui.nextStep = container.NewVBox()
 	ui.column = container.NewVBox(ui.transcriptBox, ui.nextStep, ui.inlineRow, ui.pendingBox, ui.footerSpace)
 	// Behind the column, over the whole width: a press in the margins starts
-	// a selection too (selectCatcher).
-	ui.scroll = newKineticVScroll(container.NewStack(newSelectCatcher(ui), container.New(columnLayout{width: 760, inset: 24, endInset: ui.panelToggleInset}, ui.column)))
+	// a selection too (selectCatcher). The column keeps to the view's width: a
+	// vertical scroll gives its content all the width it asks for, so one row
+	// too wide drew the whole conversation under the side panel.
+	ui.scroll = newKineticVScroll(container.NewStack(newSelectCatcher(ui), container.New(columnLayout{width: 760, inset: 24, endInset: ui.panelToggleInset, fits: true}, ui.column)))
 	ui.followTail = true
 	ui.scroll.OnScrolled = func(position fyne.Position) {
 		// A small tolerance absorbs fractional pixel rounding at the bottom.

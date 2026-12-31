@@ -530,7 +530,6 @@ type transcriptLayout struct {
 	early   map[fyne.CanvasObject]transcriptRow     // measured before being laid out (chat_loading.go)
 	lo, hi  int                                     // the rows shown at the last layout
 	added   int                                     // rows from here on came since: shown, perhaps
-	widest  float32                                 // the widest row
 	pending bool                                    // some rows were never measured, or changed
 	todo    []int                                   // those rows (pending), so a change costs no walk of the chat
 	swapped bool                                    // a row was put in another's place (replaced): sync compares them all
@@ -632,7 +631,7 @@ func (layoutSpec *transcriptLayout) reset() {
 	layoutSpec.owner = map[fyne.CanvasObject]fyne.CanvasObject{}
 	layoutSpec.early = map[fyne.CanvasObject]transcriptRow{}
 	layoutSpec.apart = map[fyne.CanvasObject]bool{}
-	layoutSpec.lo, layoutSpec.hi, layoutSpec.added, layoutSpec.widest, layoutSpec.pending = 0, 0, 0, 0, false
+	layoutSpec.lo, layoutSpec.hi, layoutSpec.added, layoutSpec.pending = 0, 0, 0, false
 	layoutSpec.todo, layoutSpec.swapped = layoutSpec.todo[:0], false
 	layoutSpec.stale, layoutSpec.shift = false, 0
 	layoutSpec.reported = nil
@@ -660,7 +659,6 @@ func (layoutSpec *transcriptLayout) restore(state transcriptState) {
 	layoutSpec.hi = len(layoutSpec.rows) // any of them may be shown: the next layout looks at each once
 	layoutSpec.pending = true
 	for i, row := range layoutSpec.rows {
-		layoutSpec.widest = fyne.Max(layoutSpec.widest, row.size.Width)
 		if !row.known {
 			layoutSpec.todo = append(layoutSpec.todo, i)
 		}
@@ -720,10 +718,6 @@ func (layoutSpec *transcriptLayout) sync(objects []fyne.CanvasObject) {
 			rows = append(rows, row)
 		}
 		layoutSpec.lo, layoutSpec.hi = 0, len(rows) // look at each once: some may still be shown
-		layoutSpec.widest = 0
-		for _, row := range rows {
-			layoutSpec.widest = fyne.Max(layoutSpec.widest, row.size.Width)
-		}
 		layoutSpec.dirty = 0
 	}
 	for i := start; i < len(objects); i++ {
@@ -733,7 +727,6 @@ func (layoutSpec *transcriptLayout) sync(objects []fyne.CanvasObject) {
 		if early, ok := layoutSpec.early[objects[i]]; ok && !rows[i].known {
 			early.object = objects[i]
 			rows[i] = early
-			layoutSpec.widest = fyne.Max(layoutSpec.widest, early.size.Width)
 		}
 		delete(layoutSpec.early, objects[i])
 		layoutSpec.index[objects[i]] = i
@@ -844,7 +837,6 @@ func (layoutSpec *transcriptLayout) store(i int, measured fyne.Size, width float
 		layoutSpec.dirty = min(layoutSpec.dirty, i+1)
 	}
 	row.size, row.width, row.known = measured, width, true
-	layoutSpec.widest = fyne.Max(layoutSpec.widest, measured.Width)
 }
 
 func measureRow(object fyne.CanvasObject, width float32) fyne.Size {
@@ -1024,7 +1016,7 @@ func (layoutSpec *transcriptLayout) MinSize(objects []fyne.CanvasObject) fyne.Si
 		}
 	}
 	layoutSpec.sum()
-	return fyne.NewSize(fyne.Max(120, layoutSpec.widest), layoutSpec.height())
+	return fyne.NewSize(120, layoutSpec.height()) // the column gives the width, never a row (columnLayout.fits)
 }
 
 func (layoutSpec *transcriptLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {

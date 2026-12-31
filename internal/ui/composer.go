@@ -876,7 +876,7 @@ func (ui *desktopUI) renderPending() {
 			note = "Not sent yet · press Enter to send"
 		}
 		status := textLine(note, 12, colFaint)
-		row := container.New(layout.NewCustomPaddedHBoxLayout(2), layout.NewSpacer(), container.NewCenter(status))
+		row := container.New(&wrapLayout{gap: 2, right: true}, status)
 		if index := message.index; index >= 0 {
 			row.Add(newRow("Edit", iconPencil, styleChip, func() { ui.editQueued(true, index) }))
 			row.Add(newRow("Remove", iconClose, styleChip, func() { ui.dropQueued(true, index) }))

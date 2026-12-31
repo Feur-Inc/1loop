@@ -326,7 +326,9 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 					}
 				case call.Name == "change_directory" || call.Name == "request_directory" || isGoalTool(call.Name): // run as for every model
 					handler = runViaExecuteTool(false, false)
-				case isGitForgeTool(call.Name):
+				case environmentCompanion(cfg, call.Name): // the user answers nothing about them
+					handler = runViaExecuteTool(false, false)
+				case isGitForgeTool(call.Name) || call.Name == environmentTool:
 					handler = runViaExecuteTool(false, !selfApprove)
 				case isGitHubTool(call.Name):
 					// Keep the approved call bound to the connection of this run.
@@ -447,6 +449,11 @@ func claudeMCPDefinitions(cfg Config) []map[string]any {
 	}
 	if cfg.ProjectTools == nil && cfg.toolAvailable("chats") {
 		definitions = append(definitions, chatsToolDefinition())
+	}
+	for _, definition := range availableCoreTools(cfg) { // to follow a command left running there
+		if name, _ := definition["function"].(map[string]any)["name"].(string); environmentCompanion(cfg, name) {
+			definitions = append(definitions, definition)
+		}
 	}
 	if cfg.ProjectTools == nil && cfg.Goal != nil { // the chat's goal (goal.go)
 		definitions = append(definitions, goalToolDefinitions()...)

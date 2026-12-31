@@ -45,6 +45,9 @@ type Config struct {
 	// Subchats starts and follows the chat's subchats (subchats.go), or
 	// its parent in a subchat. Nil where the tool is not offered.
 	Subchats *SubchatAccess `json:"-"`
+	// Environments are the project's test environments (environments.go), or
+	// nil when this chat has none.
+	Environments *EnvironmentAccess `json:"-"`
 	// Chats lists the other chats of this 1loop and sends them messages
 	// (chats.go). Nil where the tool is not offered.
 	Chats *ChatAccess `json:"-"`

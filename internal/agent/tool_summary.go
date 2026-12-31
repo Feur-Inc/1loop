@@ -30,6 +30,8 @@ func describeAction(item ChatItem, running bool) (verb, target string, mono, ok 
 		described, ok = terminalAction(item.Tool, item.Args)
 	case item.Tool == "computer_use":
 		described, ok = desktopAction(item.Args), true
+	case item.Tool == environmentTool || item.Tool == "mcp__1loop_todo__"+environmentTool:
+		described, ok = environmentAction(item.Args), true
 	case item.Tool == "phone_use":
 		described, ok = phoneAction(item.Args), true
 	case strings.HasPrefix(item.Tool, "mcp__") && strings.Count(item.Tool, "__") >= 2:

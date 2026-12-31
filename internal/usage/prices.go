@@ -156,6 +156,10 @@ type Prices struct {
 	directoryURL     string
 	httpClient       *http.Client
 	syncing          bool
+
+	// Of once only.
+	from  *Prices
+	found map[pricedKind]foundPrice
 }
 
 // OpenPrices reads the user's prices and cached price catalogs at path.
@@ -284,8 +288,33 @@ func (prices *Prices) PriceSource(record Record) string {
 	return source
 }
 
+// pricedKind is all a price depends on.
+type pricedKind struct{ model, provider string }
+
+type foundPrice struct {
+	price  Price
+	source string
+	ok     bool
+}
+
+// once is prices for adding calls up: each model's is found once. It goes
+// through the whole table: found for each call, a long chat's total held the
+// window for a tenth of a second each time it was shown.
+func (prices *Prices) once() *Prices {
+	return &Prices{from: prices, found: map[pricedKind]foundPrice{}}
+}
+
 // price is the price a call is costed at, and where it comes from.
 func (prices *Prices) price(record Record) (Price, string, bool) {
+	if prices != nil && prices.found != nil {
+		kind := pricedKind{record.Model, record.Provider}
+		found, met := prices.found[kind]
+		if !met {
+			found.price, found.source, found.ok = prices.from.price(record)
+			prices.found[kind] = found
+		}
+		return found.price, found.source, found.ok
+	}
 	own, source, ok := prices.listed(record.Model)
 	if ok && source == "yours" {
 		return own, source, true

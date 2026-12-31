@@ -51,6 +51,7 @@ func (totals *Totals) add(prices *Prices, record Record) {
 // Sum adds calls up.
 func Sum(prices *Prices, records []Record) Totals {
 	var totals Totals
+	prices = prices.once()
 	for _, record := range records {
 		totals.add(prices, record)
 	}

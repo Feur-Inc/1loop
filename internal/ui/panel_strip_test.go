@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/theme"
 )
 
 // Tabs show by family, in the order each was opened within it (#596).
@@ -71,6 +72,57 @@ func TestStripArrowsAndList(t *testing.T) {
 	if panel.stripLeft.Visible() || panel.stripRight.Visible() {
 		t.Fatal("one tab fits: the arrows still show")
 	}
+}
+
+// The list button keeps its place while the panel is folded, when no frame
+// lays its header out: after a look at a chat with many tabs, a chat's first
+// tab opened the panel with the list button against the next one, where the
+// right arrow had pushed it, until the window was resized.
+func TestStripButtonsKeepTheirPlaces(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	panel := window.panel
+	var next *tapRow // the button after the list
+	for _, object := range panel.header.Objects {
+		if box, ok := object.(*fyne.Container); ok {
+			for _, inside := range box.Objects {
+				if row, ok := inside.(*tapRow); ok && row.Visible() && next == nil {
+					next = row
+				}
+			}
+		}
+	}
+	left := func(object fyne.CanvasObject) float32 {
+		at, ok := offsetIn(panel.header, object)
+		if !ok {
+			t.Fatal("not in the header")
+		}
+		return at.X
+	}
+	show := func(count int, width float32) {
+		panel.tabs = nil
+		for i := range count {
+			panel.tabs = append(panel.tabs, panelTab{kind: "files", title: fmt.Sprintf("Folder %d", i), icon: iconFolder, content: spacer(1, 1)})
+		}
+		panel.active = min(0, count-1)
+		panel.render()
+		if arrows := count > 1; panel.stripLeft.Visible() != arrows || panel.stripRight.Visible() != arrows || panel.stripList.Visible() != (count > 0) {
+			t.Fatalf("%d tabs: arrows shown %v %v, list %v", count, panel.stripLeft.Visible(), panel.stripRight.Visible(), panel.stripList.Visible())
+		}
+		if count > 0 {
+			if gap := left(next) - left(panel.stripList) - panel.stripList.MinSize().Width; gap != theme.Padding() {
+				t.Errorf("%d tabs: %v between the list and the next button, want %v", count, gap, theme.Padding())
+			}
+		}
+		panel.header.Resize(fyne.NewSize(width, 44)) // each chat has its panel's width
+	}
+	panel.header.Resize(fyne.NewSize(400, 44))
+	show(1, 400)
+	show(12, 440)
+	show(12, 480)
+	show(0, 500)
+	show(1, 500)
+	show(12, 440)
+	show(1, 400)
 }
 
 // A kind opened again is numbered: Terminal, Terminal 2, Terminal 3; a

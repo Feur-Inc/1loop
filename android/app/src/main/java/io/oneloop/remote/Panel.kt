@@ -157,7 +157,16 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         }
     }
     LaunchedEffect(app.fileFocus) { if (app.fileFocus != null) selected = "files" }
-    LaunchedEffect(app.panelFocus) { app.panelFocus?.let { selected = it; app.panelFocus = null } }
+    fun openTask(task: BackgroundTask) {
+        opened = opened.filter { it.id != task.id } + task
+        selected = taskKey(task)
+    }
+    LaunchedEffect(app.panelFocus) {
+        app.panelFocus?.let { key ->
+            listed.firstOrNull { taskKey(it) == key }?.let(::openTask) ?: run { selected = key }
+            app.panelFocus = null
+        }
+    }
     val tasks = app.meta?.todo.orEmpty()
     Column(back.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -214,7 +223,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                     "changes" -> ChangesView(app, chat, tab)
                     "tool" -> ToolView(app, app.items.getOrNull(tab.index))
                     else -> if (loopy) Empty("No page open", "Loopy opens one when it needs the web.") else Column {
-                        Box(Modifier.weight(1f)) { TasksView(tasks, listed, app::stopTask, { task -> opened = opened.filter { it.id != task.id } + task; selected = taskKey(task) }, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
+                        Box(Modifier.weight(1f)) { TasksView(tasks, listed, app::stopTask, ::openTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
                         ContextFooter(app, chat, app.meta)
                     }
                 }
@@ -223,7 +232,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
     }
 }
 
-private fun taskKey(task: BackgroundTask) = "task:" + task.id
+fun taskKey(task: BackgroundTask) = "task:" + task.id
 
 private fun tabIcon(kind: String) = when (kind) {
     "browser" -> Icons.globe

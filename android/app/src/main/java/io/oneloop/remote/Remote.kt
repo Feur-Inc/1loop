@@ -330,6 +330,18 @@ data class BackgroundTask(val id: String, val title: String, val command: String
     }
 }
 
+private val startedTask = Regex("^(?:Started background task ([^ \\n:]+):|Command running in background with ID: ([^ \\n.]+)\\.)")
+
+/** The listed task a call of the chat started or followed, as agent.ListedTask finds it; null when none. */
+fun listedTask(tasks: List<BackgroundTask>, item: Item): BackgroundTask? {
+    if (item.tool != "shell" && item.tool != "background_task") return null
+    val args = runCatching { JSONObject(item.args) }.getOrDefault(JSONObject())
+    val id = if (item.tool == "background_task") args.optString("id")
+    else startedTask.find(item.text)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }.orEmpty()
+    val command = args.optString("command")
+    return tasks.lastOrNull { it.id == id || id.isEmpty() && it.silent && command.isNotEmpty() && it.command == command }
+}
+
 private fun strings(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { array!!.optString(it) }
 
 sealed interface Screen {

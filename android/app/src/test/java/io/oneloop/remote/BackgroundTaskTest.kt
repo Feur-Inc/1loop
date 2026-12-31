@@ -16,4 +16,20 @@ class BackgroundTaskTest {
         assertEquals("cd shop && npm test", title("""{"id":"1","command":"cd shop &&\n  npm test\n"}"""))
         assertEquals("Background task", title("""{"id":"1"}"""))
     }
+
+    @Test
+    fun taskOfACall() {
+        val tasks = listOf(
+            """{"id":"1","command":"npm run dev"}""", """{"id":"b1","command":"make"}""", """{"id":"agy","command":"sleep 9","silent":true}""",
+        ).map { BackgroundTask.from(JSONObject(it)) }
+        fun task(tool: String, args: String, text: String) =
+            listedTask(tasks, Item.from(JSONObject().put("tool", tool).put("args", args).put("text", text)))?.id
+        assertEquals("1", task("shell", """{"command":"npm run dev"}""", "Started background task 1: $ npm run dev\nIt has no time limit."))
+        assertEquals("b1", task("shell", """{"command":"make"}""", "Command running in background with ID: b1. Output is being written"))
+        assertEquals("1", task("background_task", """{"id":"1","action":"output"}""", "ready"))
+        assertEquals("agy", task("shell", """{"command":"sleep 9"}""", ""))
+        assertEquals(null, task("shell", """{"command":"make"}""", "done"))
+        assertEquals(null, task("shell", """{"command":"npm run dev"}""", "Started background task 7: $ npm run dev"))
+        assertEquals(null, task("read_file", """{"path":"a"}""", "Started background task 1: x"))
+    }
 }

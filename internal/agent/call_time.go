@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -114,8 +115,10 @@ func StopOpenCalls(items []ChatItem) {
 }
 
 // AskingCall is the row of the call an approval is about, -1 for none: the
-// one the engine names, else the last one running, else the last one that
-// waits for an answer already, else the last one that has no result yet. calls gives the rows by call ID, states their state.
+// one the engine names, else the one of the same tool and arguments, else the
+// last one running, else the last one that waits for an answer already, else
+// the last one that has no result yet. calls gives the rows by call ID, states
+// their state.
 func AskingCall(items []ChatItem, calls map[string]int, states map[int]string, approval map[string]any) int {
 	id, _ := approval["call"].(string)
 	if index, ok := calls[id]; ok && states[index] != "" {
@@ -127,6 +130,17 @@ func AskingCall(items []ChatItem, calls map[string]int, states map[int]string, a
 	}
 	slices.Sort(open)
 	slices.Reverse(open)
+	if tool, _ := approval["tool"].(string); tool != "" {
+		args, _ := approval["args"].(json.RawMessage)
+		key := mcpOutcomeKey(tool, args)
+		for _, asking := range []bool{false, true} {
+			for _, index := range open {
+				if items[index].Tool == tool && items[index].asking == asking && mcpOutcomeKey(tool, json.RawMessage(items[index].Args)) == key {
+					return index
+				}
+			}
+		}
+	}
 	for _, asking := range []bool{false, true} {
 		for _, index := range open {
 			if items[index].Started != 0 && items[index].asking == asking {
@@ -149,4 +163,16 @@ func askingFor(emit emitter, call string) emitter {
 		}
 		emit(kind, value)
 	}
+}
+
+// askingForTool is askingFor for a call of 1loop's own MCP server, which
+// knows the call's ID only when the engine gives it (Claude Code does): its
+// tool and arguments tell the row otherwise.
+func askingForTool(emit emitter, call, tool string, args json.RawMessage) emitter {
+	return askingFor(func(kind string, value any) {
+		if approval, ok := value.(map[string]any); ok && kind == "approval" {
+			approval["tool"], approval["args"] = tool, args
+		}
+		emit(kind, value)
+	}, call)
 }

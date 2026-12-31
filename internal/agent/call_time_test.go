@@ -3,15 +3,20 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"1loop/internal/core"
+	"1loop/internal/settings"
 )
 
 func TestCallClock(t *testing.T) {
@@ -250,6 +255,50 @@ func TestAntigravityCallTimes(t *testing.T) {
 			if !strings.Contains(rows.items[0].Failed, "denied") {
 				t.Errorf("refused call: %+v", rows.items[0])
 			}
+		}
+	}
+}
+
+// Two calls of 1loop's own tools wait at once: each approval is shown on its
+// own row, by the ID Claude Code gives, or by the tool and its arguments.
+func TestMCPApprovalFindsItsCall(t *testing.T) {
+	sort := `{"action":"set","key":"` + settings.KeyWorktreeSort + `","value":"name"}`
+	for _, c := range []struct {
+		name  string
+		first string // the first row's arguments; the second row's are sort
+		meta  string
+	}{
+		{"its ID", sort, `,"_meta":{"claudecode/toolUseId":"a","progressToken":2}`},
+		{"its arguments", `{ "value":"off", "key":"` + settings.KeyMemory + `", "action":"set" }`, ""},
+	} {
+		_, access := fakeSettings()
+		backend, rows := &App{Approvals: map[string]chan ApprovalAnswer{}}, &callRows{}
+		emit := rows.follow(backend, false, time.Millisecond)
+		endpoint, token, stop, err := backend.startTodoMCPServer(newTodoMCPBinding(context.Background(), Config{Settings: access}, emit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		emit("tool", ToolOutcome{ID: "a", Name: "settings"})
+		emit("tool", ToolOutcome{ID: "b", Name: "settings"})
+		rows.Lock()
+		rows.items[0].Args, rows.items[1].Args = c.first, sort
+		rows.Unlock()
+		for _, id := range []string{"a", "b"} {
+			emit("tool_exec", ToolOutcome{ID: id, Started: time.Now()})
+		}
+		var arguments bytes.Buffer // the engine writes them its own way
+		_ = json.Compact(&arguments, []byte(c.first))
+		request, _ := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"settings","arguments":`+arguments.String()+c.meta+`}}`))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		stop()
+		if len(rows.asked) != 1 || rows.asked[0] != 0 {
+			t.Errorf("%s: asked on rows %v, want the first; %s", c.name, rows.asked, body)
 		}
 	}
 }

@@ -721,13 +721,17 @@ func (screen *browserScreen) Scrolled(e *fyne.ScrollEvent) {
 
 func (panel *toolPanel) syncBrowsers() {
 	var active *browser.Page
+	var files *fileBrowser // whose HTML preview is a page too
 	if panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) {
-		active = panel.tabs[panel.active].browser
+		active, files = panel.tabs[panel.active].browser, panel.tabs[panel.active].files
 	}
 	visit := func(tabs []panelTab) {
 		for _, tab := range tabs {
 			if tab.browser != nil {
 				tab.browser.SetVisible(tab.browser == active)
+			}
+			if tab.files != nil {
+				tab.files.setVisible(tab.files == files)
 			}
 		}
 	}

@@ -307,6 +307,7 @@ type desktopApp struct {
 	usageAccount     string      // the account whose limits the Usage page shows
 	computer         *computeruse.ComputerSession
 	browser          *browser.Engine
+	previews         htmlPreviews // the HTML files shown as pages (html_preview.go)
 	backend          *agent.App
 	keys             map[string]string
 	keyed            map[string]bool // connections that had a key (connection_keys.go)
@@ -737,7 +738,8 @@ func (ui *desktopUI) release() {
 	ui.presence.Close()
 	ui.persist(true)
 	ui.browser.WaitClosed() // Chrome writes its profile as it closes
-	crash.Clean()           // a clean quit or restart: nothing to report next time
+	ui.previews.engine.WaitClosed()
+	crash.Clean() // a clean quit or restart: nothing to report next time
 }
 
 // fitLabel is a single line of text that ellipsises to the space it gets.

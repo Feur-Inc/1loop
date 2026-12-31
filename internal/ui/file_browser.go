@@ -24,6 +24,7 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 
 	"1loop/internal/core"
+	"1loop/internal/htmlpreview"
 	"1loop/internal/remoteapi"
 )
 
@@ -34,6 +35,10 @@ type fileSource struct {
 	preview func(ctx context.Context, file string) (remoteapi.FilePreview, error)
 	picture func(ctx context.Context, file string) (image.Image, error)
 	add     func(ctx context.Context, folder string, paths []string) error // local files copied in
+	// For the preview of an HTML file (html_preview.go).
+	open  func(ctx context.Context, file string) (htmlpreview.Content, error)
+	scope func(file string) string // the folder the page may read, when not the whole project
+	local bool                     // on this computer
 }
 
 // fileAction is a button of a file's preview.
@@ -56,6 +61,11 @@ type fileBrowser struct {
 	list     *widget.List
 	location *canvas.Text
 	from, to int // a citation's lines: marked, and in view, in the next file shown
+
+	previewer func(fileSource, string) (*htmlPreview, error) // nil: no HTML preview here
+	page      *htmlPreview                                   // the shown file as a page, once asked for
+	asPage    bool                                           // the page shows, not the code
+	visible   bool                                           // the tab is on screen
 }
 
 func newFileBrowser(ctx context.Context, window fyne.Window, source fileSource, actions []fileAction, pick func(func([]string))) fyne.CanvasObject {
@@ -109,6 +119,7 @@ func (browser *fileBrowser) showLines(file string, from, to int) {
 
 // open lists a folder of the project ("" is its root).
 func (browser *fileBrowser) open(folder string) {
+	browser.closePage()
 	browser.folder = folder
 	label := browser.source.name
 	if folder != "" {
@@ -177,6 +188,7 @@ func (browser *fileBrowser) addFiles() {
 
 // show previews a file, with its actions.
 func (browser *fileBrowser) show(file remoteapi.FileEntry) {
+	browser.closePage()
 	back := newRow("", iconChevronLeft, styleWindow, func() { browser.open(browser.folder) })
 	title := textLine(file.Name, 13, colText)
 	buttons := container.NewHBox()
@@ -187,9 +199,79 @@ func (browser *fileBrowser) show(file remoteapi.FileEntry) {
 	from, to := browser.from, browser.to
 	browser.from, browser.to = 0, 0
 	body := container.NewStack(padded(20, 20, 18, 18, note("Loading…")))
-	header := padded(8, 8, 10, 10, container.NewVBox(container.NewBorder(nil, nil, back, nil, title), strip(buttons)))
+	load := func() { browser.load(file, body, from, to) }
+	var modes fyne.CanvasObject
+	if browser.previewer != nil && browser.source.open != nil && isHTML(file.Name) {
+		modes = browser.pageModes(file, body, load)
+	}
+	header := padded(8, 8, 10, 10, container.NewVBox(container.NewBorder(nil, nil, back, modes, title), strip(buttons)))
 	browser.content.Objects = []fyne.CanvasObject{container.NewBorder(header, nil, nil, nil, body)}
 	browser.content.Refresh()
+	load()
+}
+
+// pageModes are the two ways to see an HTML file: its code, and the page.
+func (browser *fileBrowser) pageModes(file remoteapi.FileEntry, body *fyne.Container, load func()) fyne.CanvasObject {
+	code := newRow("Code", toolGlyph("edit_file"), styleChip, nil)
+	page := newRow("Preview", iconBrowser, styleChip, nil)
+	choose := func(asPage bool) {
+		if asPage == browser.asPage {
+			return
+		}
+		if asPage && browser.page == nil {
+			preview, err := browser.previewer(browser.source, file.Path)
+			if err != nil {
+				body.Objects = []fyne.CanvasObject{padded(20, 20, 18, 18, note(err.Error()))}
+				body.Refresh()
+				return
+			}
+			browser.page = preview
+			context.AfterFunc(browser.ctx, func() {
+				fyne.Do(func() {
+					if browser.page == preview {
+						browser.closePage()
+					}
+				})
+			})
+		}
+		browser.asPage = asPage
+		code.SetSelected(!asPage)
+		page.SetSelected(asPage)
+		if asPage {
+			body.Objects = []fyne.CanvasObject{browser.page.content}
+			body.Refresh()
+		} else {
+			load() // it may have changed since
+		}
+		browser.syncPage()
+	}
+	code.onTap = func() { choose(false) }
+	page.onTap = func() { choose(true) }
+	code.SetSelected(true)
+	return container.NewHBox(code, page)
+}
+
+func (browser *fileBrowser) setVisible(visible bool) {
+	browser.visible = visible
+	browser.syncPage()
+}
+
+func (browser *fileBrowser) syncPage() {
+	if browser.page != nil {
+		browser.page.show(browser.visible && browser.asPage)
+	}
+}
+
+func (browser *fileBrowser) closePage() {
+	if browser.page != nil {
+		browser.page.close()
+		browser.page = nil
+	}
+	browser.asPage = false
+}
+
+// load puts a file's content in body.
+func (browser *fileBrowser) load(file remoteapi.FileEntry, body *fyne.Container, from, to int) {
 	go func() {
 		preview, err := browser.source.preview(browser.ctx, file.Path)
 		var picture image.Image
@@ -197,7 +279,7 @@ func (browser *fileBrowser) show(file remoteapi.FileEntry) {
 			picture, err = browser.source.picture(browser.ctx, file.Path)
 		}
 		fyne.Do(func() {
-			if browser.ctx.Err() != nil {
+			if browser.ctx.Err() != nil || browser.asPage {
 				return
 			}
 			switch {

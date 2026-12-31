@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	cdpbrowser "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/log"
@@ -70,6 +71,7 @@ type Engine struct {
 	Remote      RemoteHost // a browser a paired client lends, where there is none here (remote.go)
 	lent        atomic.Bool
 	Profile     string // a separate persistent profile, when this is not Browser Use
+	Proxy       string // when set, its pages are untrusted: all their traffic goes through this proxy, their profile lasts as long as Chrome and they download nothing (internal/htmlpreview)
 	Language    string // native pages' requests and navigator.language (WebView follows the phone's)
 	ctx         context.Context
 	Cancel      func()
@@ -162,7 +164,7 @@ func (engine *Engine) start() error {
 		// logged in, with its cookies and history, until the user clears
 		// it (Settings → Tools & extensions → Browser).
 		dir := engine.Profile
-		if dir == "" {
+		if dir == "" && engine.Proxy == "" { // chromedp makes a profile, and removes it
 			dir = ProfileDir()
 		}
 		if dir != "" {
@@ -173,6 +175,17 @@ func (engine *Engine) start() error {
 			if os.MkdirAll(dir, 0700) == nil {
 				opts = append(opts, chromedp.UserDataDir(dir))
 			}
+		}
+		if engine.Proxy != "" {
+			opts = append(opts,
+				chromedp.ProxyServer(engine.Proxy),
+				// Chrome reaches localhost itself unless told not to.
+				chromedp.Flag("proxy-bypass-list", "<-loopback>"),
+				// WebRTC's UDP does not go through a proxy: none at all. Older
+				// versions know the second name.
+				chromedp.Flag("webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+				chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+			)
 		}
 		if engine.Scale > 1 {
 			// Chrome draws its pages at the screen's density itself: frames
@@ -263,6 +276,9 @@ func (engine *Engine) start() error {
 		}
 		engine.listen(root)
 		engine.err = chromedp.Run(root)
+		if engine.err == nil && engine.Proxy != "" {
+			engine.err = chromedp.Run(root, onBrowser(cdpbrowser.SetDownloadBehavior(cdpbrowser.SetDownloadBehaviorBehaviorDeny)))
+		}
 	})
 	return engine.err
 }
@@ -377,6 +393,9 @@ type Page struct {
 	AttachTarget target.ID
 	closeOnce    sync.Once
 	OnPopup      func(target.ID, string)
+	OnWindowOpen func(url string)  // the user's click opened a window (preview.go)
+	Script       string            // run in each document before its own scripts, apart from them
+	OnDialog     func(*PageDialog) // the page waits for an answer, nil once it has one (preview.go)
 	OnClosed     func()
 	requests     *requestLog     // kept when Record was called (requests.go)
 	used         time.Time       // the user's last input
@@ -547,6 +566,12 @@ func (browser *Page) launch(first bool) {
 				return emulation.SetUserAgentOverride(agent).WithAcceptLanguage(language).Do(ctx)
 			}))
 		}
+		if browser.Script != "" {
+			actions = append(actions, chromedp.ActionFunc(func(ctx context.Context) error {
+				_, err := page.AddScriptToEvaluateOnNewDocument(browser.Script).WithWorldName("1loop").Do(ctx)
+				return err
+			}))
+		}
 		err = chromedp.Run(ctx, actions...)
 	}
 	if err != nil {
@@ -640,6 +665,16 @@ func (browser *Page) event(ctx context.Context, event any) {
 		browser.mainLoading(ctx, string(e.FrameID), false)
 	case *page.EventNavigatedWithinDocument:
 		browser.change(func(browserInfoValue *Info) { browserInfoValue.URL = e.URL })
+	case *page.EventWindowOpen:
+		if browser.OnWindowOpen != nil && e.UserGesture {
+			browser.OnWindowOpen(e.URL)
+		}
+	case *page.EventJavascriptDialogOpening:
+		browser.dialogOpened(e)
+	case *page.EventJavascriptDialogClosed:
+		if browser.OnDialog != nil {
+			browser.OnDialog(nil)
+		}
 	case *page.EventLoadEventFired:
 		go browser.refreshTitle()
 	case *runtime.EventConsoleAPICalled:

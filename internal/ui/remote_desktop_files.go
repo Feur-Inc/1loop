@@ -25,6 +25,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
+	"1loop/internal/htmlpreview"
 	"1loop/internal/remoteapi"
 )
 
@@ -76,6 +77,18 @@ func (remote *remoteDesktop) openFiles() {
 			picture, _, err := image.Decode(io.LimitReader(response.Body, 64<<20))
 			return picture, err
 		},
+		open: func(ctx context.Context, file string) (htmlpreview.Content, error) {
+			response, err := remote.client.request(ctx, "GET", "/api/files/download?"+query(file), nil)
+			if err != nil {
+				return htmlpreview.Content{}, err
+			}
+			defer response.Body.Close()
+			data, err := io.ReadAll(io.LimitReader(response.Body, htmlpreview.Limit+1))
+			if err == nil && len(data) > htmlpreview.Limit {
+				err = fmt.Errorf("This file is too large to show")
+			}
+			return htmlpreview.Bytes(data, ""), err
+		},
 		add: func(ctx context.Context, folder string, paths []string) error {
 			for _, local := range paths {
 				in, err := os.Open(local)
@@ -105,6 +118,7 @@ func (remote *remoteDesktop) openFiles() {
 		remote.parent.pick(pickRequest{title: "Add files to the server project", start: home, multiple: true}, done)
 	}
 	browser := buildFileBrowser(ctx, remote.window, source, actions, pick)
+	browser.previewer = remote.parent.previewFile
 	remote.addPanelTab("files", "Files", "files", browser.content, cancel, func(bool) {}, true)
 	for i := len(panel.tabs) - 1; i >= 0; i-- {
 		if panel.tabs[i].kind == "server:files" {
@@ -112,6 +126,7 @@ func (remote *remoteDesktop) openFiles() {
 			break
 		}
 	}
+	panel.syncBrowsers() // the tab is on screen already
 }
 
 // openFileAt shows a citation or file link from a server chat in the server's

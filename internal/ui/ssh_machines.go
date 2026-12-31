@@ -34,6 +34,7 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/htmlpreview"
 	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 	"1loop/internal/sshmachine"
@@ -436,6 +437,22 @@ func (ui *desktopUI) machineFiles(machine *sshmachine.Machine, root string) file
 			picture, _, err := image.Decode(bytes.NewReader(data))
 			return picture, err
 		},
+		open: func(ctx context.Context, file string) (htmlpreview.Content, error) {
+			target, err := resolve(ctx, file)
+			if err != nil {
+				return htmlpreview.Content{}, err
+			}
+			info, err := machine.Lstat(ctx, target)
+			if err != nil {
+				return htmlpreview.Content{}, err
+			}
+			if !info.Mode().IsRegular() || info.Size() > htmlpreview.Limit {
+				return htmlpreview.Content{}, fmt.Errorf("This file cannot be shown")
+			}
+			data, err := machine.ReadFile(ctx, target)
+			return htmlpreview.Bytes(data, strings.TrimPrefix(strings.TrimPrefix(target, root), "/")), err
+		},
+		scope: func(file string) string { return previewScope(root, machine.Path("~"), file) },
 		add: func(ctx context.Context, folder string, paths []string) error {
 			dir, err := resolve(ctx, folder)
 			if err != nil {
@@ -494,6 +511,7 @@ func (panel *toolPanel) machineFilesTab(machine *sshmachine.Machine, root string
 		ui.pick(pickRequest{title: "Add files to the project on " + machine.Label(), start: home, multiple: true}, done)
 	}
 	files := buildFileBrowser(ctx, ui.window, ui.machineFiles(machine, root), actions, pick)
+	files.previewer = ui.previewFile
 	return panelTab{kind: "files", title: "Files", icon: iconFolder, cancel: cancel, workspace: root, content: files.content, files: files}
 }
 

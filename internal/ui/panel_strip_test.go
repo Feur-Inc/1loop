@@ -210,6 +210,37 @@ func TestStepTab(t *testing.T) {
 	}
 }
 
+// The list's cross closes a tab and leaves the list open, without the tab:
+// the filter does not bring it back. A click elsewhere on a row opens it.
+func TestListClosesTabs(t *testing.T) {
+	kinds := slices.Repeat([]string{"terminal"}, 14)
+	panel := stripWindow(t, 300, kinds...)
+	panel.strip.list()
+	menu := panel.ui.window.Canvas().Overlays().Top().(*sheet)
+	if len(menu.items) != 14 {
+		t.Fatalf("the list has %d rows", len(menu.items))
+	}
+	row := menu.items[3]
+	row.Resize(fyne.NewSize(260, 34))
+	row.Tapped(&fyne.PointEvent{Position: fyne.NewPos(250, 17)})
+	if len(panel.tabs) != 13 || !menu.shown() || slices.Contains(menu.items, row) {
+		t.Fatalf("the cross left %d tabs, the list open: %v", len(panel.tabs), menu.shown())
+	}
+	field := panel.ui.window.Canvas().Focused().(*keyEntry)
+	field.SetText("tab")
+	if row.Visible() || len(menu.items) != 13 {
+		t.Fatalf("filtered, the closed tab is back: %d rows", len(menu.items))
+	}
+	field.SetText("number 13")
+	if len(menu.items) != 1 {
+		t.Fatalf("%d rows match the last tab", len(menu.items))
+	}
+	menu.items[0].Tapped(&fyne.PointEvent{Position: fyne.NewPos(20, 17)})
+	if panel.tabs[panel.active].title != "Tab number 13" {
+		t.Fatalf("the list opened %q", panel.tabs[panel.active].title)
+	}
+}
+
 // Closing the tool calls leaves the rest, and the tab shown when it stays.
 func TestCloseCalls(t *testing.T) {
 	panel := stripWindow(t, 900, "tool", "terminal", "tool", "files", "tool")

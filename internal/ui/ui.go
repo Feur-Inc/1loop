@@ -1831,6 +1831,9 @@ func showMenuOf(window fyne.Window, anchor fyne.CanvasObject, actions []menuActi
 				}
 				action.remove()
 				item.Hide()
+				if at := slices.Index(items, item); at >= 0 { // the filter must not bring it back
+					items, actions = slices.Delete(slices.Clone(items), at, at+1), slices.Delete(slices.Clone(actions), at, at+1)
+				}
 				menu.items = slices.DeleteFunc(slices.Clone(menu.items), func(row *tapRow) bool { return row == item })
 				menu.highlight(-1)
 				if len(menu.items) == 0 {

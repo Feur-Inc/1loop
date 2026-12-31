@@ -44,6 +44,9 @@ const (
 	ShortcutCopyAnswer   = "shortcuts.copy_answer"
 	ShortcutPreviousChat = "shortcuts.previous_chat"
 	ShortcutNextChat     = "shortcuts.next_chat"
+	ShortcutPreviousTab  = "shortcuts.previous_tab"
+	ShortcutNextTab      = "shortcuts.next_tab"
+	ShortcutCloseTab     = "shortcuts.close_tab"
 	ShortcutRestart      = "shortcuts.restart"
 	ShortcutQuit         = "shortcuts.quit"
 )
@@ -75,6 +78,9 @@ var shortcuts = []Setting{
 	shortcut(ShortcutCopyAnswer, "Copy the last answer", "Ctrl+Shift+C", "", "copy", "answer", "response", "clipboard"),
 	shortcut(ShortcutPreviousChat, "Previous chat", "Alt+ArrowUp", "", "previous", "chat", "up", "navigate", "switch"),
 	shortcut(ShortcutNextChat, "Next chat", "Alt+ArrowDown", "", "next", "chat", "down", "navigate", "switch"),
+	shortcut(ShortcutPreviousTab, "Previous side panel tab", "Ctrl+PageUp", "", "previous", "tab", "side panel", "switch"),
+	shortcut(ShortcutNextTab, "Next side panel tab", "Ctrl+PageDown", "", "next", "tab", "side panel", "switch"),
+	shortcut(ShortcutCloseTab, "Close the side panel tab", "Ctrl+W", "", "close", "tab", "side panel"),
 	shortcut(ShortcutRestart, "Restart 1loop", "Ctrl+Shift+R", "Saves everything, then starts 1loop again.", "restart", "reload", "relaunch"),
 	shortcut(ShortcutQuit, "Quit 1loop", "Ctrl+Q", "Quits 1loop, even when it stays in the tray.", "quit", "exit", "close", "tray"),
 }

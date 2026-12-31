@@ -54,6 +54,9 @@ func (ui *desktopUI) shortcutActions() map[string]func() {
 		registry.ShortcutCopyAnswer:   ui.copyLastAnswer,
 		registry.ShortcutPreviousChat: func() { ui.stepChat(-1) },
 		registry.ShortcutNextChat:     func() { ui.stepChat(1) },
+		registry.ShortcutPreviousTab:  func() { ui.panel.stepTab(-1, true) },
+		registry.ShortcutNextTab:      func() { ui.panel.stepTab(1, true) },
+		registry.ShortcutCloseTab:     func() { ui.panel.closeShown() },
 		registry.ShortcutRestart:      ui.restart,
 		registry.ShortcutQuit:         ui.quit, // really quits, even when closing hides the window in the tray
 	}

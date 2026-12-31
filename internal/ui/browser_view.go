@@ -589,6 +589,8 @@ func (screen *browserScreen) TypedShortcut(shortcut fyne.Shortcut) {
 		return
 	}
 	switch value := shortcut.(type) {
+	case *desktop.CustomShortcut: // the page gets none of them
+		screen.view.panel.tabKey(value)
 	case *fyne.ShortcutPaste:
 		clipboard := value.Clipboard
 		if clipboard == nil {

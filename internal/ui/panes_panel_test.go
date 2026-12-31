@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -41,11 +43,21 @@ func TestSplitWindowSharesOneSidePanel(t *testing.T) {
 	if len(window.panel.tabs) != 1 || window.panel.tabs[0].chat != right {
 		t.Fatalf("the panel shows %d tabs", len(window.panel.tabs))
 	}
-	// The left pane's tab is listed after its chat's title: a label and a
-	// tab for each pane.
-	if n := len(window.panel.strip.Objects); n != 4 {
-		t.Fatalf("the strip has %d objects, want both panes' tabs with their titles", n)
+	// The left pane's tab is listed after its chat's title: a title and a
+	// tab for each pane, and only this pane's own can be closed.
+	var listed []string
+	for _, tab := range window.panel.strip.tabs {
+		listed = append(listed, fmt.Sprint(tab.label, " ", tab.heading, " ", tab.close != nil))
 	}
+	if got, want := strings.Join(listed, ", "), "Right true false, pwd false true, Left true false, ls false false"; got != want {
+		t.Fatalf("the strip lists %s; want %s", got, want)
+	}
+
+	window.panel.strip.tabs[3].open() // the left pane's tab: the panel goes to that pane
+	if window.focused() != window || window.panel.owner != left {
+		t.Fatal("a click on the left pane's tab did not show it")
+	}
+	pane.activate()
 
 	window.activate()
 	if window.panel.owner != left || len(window.panel.tabs) != 1 || window.panel.tabs[0].chat != left {

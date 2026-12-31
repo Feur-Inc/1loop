@@ -34,3 +34,5 @@ Moving to them means moving Fyne first; this copy can then go.
   `recover` (`Terminal.do`, and `handleOutput` itself): a handler that still
   panics drops that output and logs it with its stack, and the terminal
   goes on.
+- `term.go`, `input.go`: `Terminal.OnShortcut` sees the key combinations
+  before the tty, so that the side panel's tabs change from a terminal too.

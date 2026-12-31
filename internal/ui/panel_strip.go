@@ -2,43 +2,53 @@
 
 package ui
 
-// The side panel's tab strip, kept in order as tabs pile up (#596). Tabs
-// are grouped by family (tasks, review, tool calls, terminals, browser,
-// Git and files), a thin rule between families. When they outgrow the
-// panel, arrows at both ends scroll the strip, as Firefox's do, and the
-// list button shows every tab, the hidden ones included, by family. The
-// tab shown is always scrolled into view.
+// The side panel's tab strip, after what browsers and editors settled on.
+// Tabs stay on one line that never scrolls. They keep their whole title while
+// there is room, then share what there is, down to a width a title can still
+// be read at: none is reduced to an icon, which would read as a button. Past
+// that, the tabs used longest ago wait in a list, opened by "N more" after
+// the last tab. The tab shown is always in the strip, and tabs keep their
+// order.
+//
+// Tabs are grouped by family (tasks, review, tool calls, terminals, browser,
+// Git and files), and by pane in a split window.
 
 import (
 	"fmt"
 	"image/color"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/widget"
+
+	"1loop/internal/agent"
+	registry "1loop/internal/settings"
 )
 
-// tabFamily is a tab's family: its rank in the strip and its name.
-func tabFamily(tab panelTab) (int, string) {
+// tabFamily is the rank in the strip of a tab's family: tasks, review, tool
+// calls, terminals, browser, then Git and files.
+func tabFamily(tab panelTab) int {
 	switch strings.TrimPrefix(tab.kind, "server:") {
 	case "todo", "commands":
-		return 0, "Tasks"
+		return 0
 	case "review":
-		return 1, "Review"
+		return 1
 	case "tool":
-		return 2, "Tool calls"
+		return 2
 	case "terminal":
-		return 3, "Terminals"
+		return 3
 	case "browser":
-		return 4, "Browser"
+		return 4
 	case "changes", "files", "github":
-		return 5, "Git and files"
+		return 5
 	}
-	return 6, "Other"
+	return 6
 }
 
 // stripOrder is the order the strip shows tabs in: by family, then as
@@ -49,33 +59,9 @@ func stripOrder(tabs []panelTab) []int {
 		order[i] = i
 	}
 	slices.SortStableFunc(order, func(a, b int) int {
-		ra, _ := tabFamily(tabs[a])
-		rb, _ := tabFamily(tabs[b])
-		return ra - rb
+		return tabFamily(tabs[a]) - tabFamily(tabs[b])
 	})
 	return order
-}
-
-// familyRule is the thin rule between two families of tabs.
-func familyRule() fyne.CanvasObject {
-	rule := canvas.NewRectangle(colBorder)
-	rule.SetMinSize(fyne.NewSize(1, 18))
-	return padded(0, 0, 2, 2, container.NewCenter(rule))
-}
-
-// addOrderedTabs adds the panel's tabs to the strip, by family.
-func (panel *toolPanel) addOrderedTabs() {
-	last := -1
-	for _, i := range stripOrder(panel.tabs) {
-		rank, _ := tabFamily(panel.tabs[i])
-		if last >= 0 && rank != last {
-			panel.strip.Add(familyRule())
-		}
-		last = rank
-		view := panel.tabView(i, panel.tabs[i])
-		panel.stripViews[i] = view
-		panel.strip.Add(view)
-	}
 }
 
 // nextTitle tells apart the tabs of a kind opened several times: the
@@ -101,138 +87,858 @@ func (panel *toolPanel) nextTitle(kind, title string) string {
 	return fmt.Sprintf("%s %d", title, highest+1)
 }
 
-// listTabs shows every tab of the panel in the strip's order, the one
-// shown checked. The panel is opaque: it opens over the terminal's text,
-// which the glass blurred into a smudge.
-func (panel *toolPanel) listTabs() {
-	var actions []menuAction
-	for _, i := range stripOrder(panel.tabs) {
-		i := i
-		tab := panel.tabs[i]
-		actions = append(actions, menuAction{label: fitText(tabLabel(tab), 13, fyne.TextStyle{}, 300), icon: tabIcon(tab),
-			checked: i == panel.active, run: func() { panel.choose(i); panel.unfold() }})
-	}
-	if len(actions) == 0 {
-		actions = append(actions, menuAction{label: "No tabs open", run: func() {}})
-	}
-	showMenuOf(panel.ui.window, panel.stripList, actions, true)
+// The strip's measures, in points.
+const (
+	stripHeight      = 38
+	stripGap         = 4
+	stripRuleWidth   = 9   // the rule before another pane's tabs
+	tabPad           = 10  // before the icon
+	tabIconSize      = 16  // the glyph
+	tabIconGap       = 8   // between the glyph and the title
+	tabTextSize      = 14  // the title
+	tabCloseWidth    = 28  // the ✕'s part of the tab, its whole height
+	tabTitleMost     = 190 // a title's widest, tabs all fitting
+	tabLeast         = 120 // a tab is not cut under this
+	stripMoreSpacing = 4
+)
+
+// stripKey says which tab a view of the strip draws, across renderings.
+type stripKey struct {
+	chat    *conversation // whose panel it is in
+	kind    string
+	index   int
+	content fyne.CanvasObject
+	ref     string
 }
 
-// stripStep is how far an arrow scrolls the strip: most of what shows.
-func (panel *toolPanel) stripStep() float32 { return fyne.Max(80, panel.strips.Size().Width*0.7) }
-
-// scrollStrip moves the strip by delta points, eased.
-func (panel *toolPanel) scrollStrip(delta float32) {
-	scroll := panel.strips
-	most := fyne.Max(0, scroll.Content.MinSize().Width-scroll.Size().Width)
-	from := scroll.Offset.X
-	to := fyne.Min(most, fyne.Max(0, from+delta))
-	stopMotion(&panel.stripMotion)
-	panel.stripMotion = motion(180*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
-		scroll.Offset.X = from + (to-from)*p
-		scroll.Refresh()
-		panel.syncStripArrows()
-	})
+// stripTab is one tab as the strip shows it, or the title of a pane before
+// its tabs (heading).
+type stripTab struct {
+	key     stripKey
+	icon    fyne.Resource
+	label   string
+	tip     string // the whole of it, for the pointer
+	group   string // in a split window, its pane's chat: the list says it beside the tab
+	pane    int    // 0: the pane the panel follows
+	heading bool
+	active  bool
+	pinned  bool  // it stays in the strip as long as it can: the task list
+	used    int64 // when it was last shown
+	open    func()
+	close   func()                  // nil: another pane's tab, closed from there
+	menu    func(fyne.CanvasObject) // its right click
 }
 
-// revealActive scrolls the strip so the tab shown is in view.
-func (panel *toolPanel) revealActive() {
-	view := panel.stripViews[panel.active]
-	if view == nil || panel.strips.Size().Width <= 0 {
-		panel.syncStripArrows()
-		return
-	}
-	scroll := panel.strips
-	x, w, width := view.Position().X, view.Size().Width, scroll.Size().Width
-	offset := scroll.Offset.X
-	switch {
-	case x < offset:
-		offset = x - 8
-	case x+w > offset+width:
-		offset = x + w - width + 8
-	}
-	offset = fyne.Min(fyne.Max(0, scroll.Content.MinSize().Width-width), fyne.Max(0, offset))
-	if offset != scroll.Offset.X {
-		scroll.Offset.X = offset
-		scroll.Refresh()
-	}
-	panel.syncStripArrows()
+func keyOfTab(owner *conversation, tab panelTab) stripKey {
+	key := stripKey{chat: owner, kind: tab.kind, index: tab.index, content: tab.content, ref: tab.ref}
+	return key
 }
 
-// syncStripArrows shows the arrows while the tabs outgrow the strip, each
-// dimmed at its end.
-func (panel *toolPanel) syncStripArrows() {
-	if panel.stripLeft == nil || panel.strips == nil {
-		return
+// callPrelude is what a command starts with before the part that says what
+// it does: where it runs, variables, options of the shell, a time limit.
+var callPrelude = regexp.MustCompile(`^(?:` +
+	`#[^\n]*\n` +
+	`|cd\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s*(?:&&|;|\n)` +
+	`|set\s+[-+][^;&\n]*(?:&&|;|\n)` +
+	`|(?:export\s+)?[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"'$(` + "`" + `]*)(?:\s*(?:&&|;|\n)|\s)` +
+	`|(?:sudo|time|nohup|env)\s+` +
+	`|timeout\s+(?:-\S+\s+)*\d\S*\s+` +
+	`)\s*`)
+
+// commandTitle is a command as a tab names it. Agents start nearly all of
+// them with the same "cd ~/project &&", which is all a tab had room for.
+func commandTitle(command string) string {
+	rest := strings.TrimSpace(command)
+	for {
+		cut := strings.TrimSpace(rest[len(callPrelude.FindString(rest)):])
+		if cut == rest || cut == "" {
+			break
+		}
+		rest = cut
 	}
-	scroll := panel.strips
-	room := scroll.Size().Width
-	if panel.stripLeft.Visible() {
-		room += panel.stripLeft.Size().Width + panel.stripRight.Size().Width
+	first, _, more := strings.Cut(rest, "\n")
+	first = strings.Join(strings.Fields(first), " ")
+	if more {
+		first += " …"
 	}
-	content := scroll.Content.MinSize().Width
-	over := content > room+1
-	for _, arrow := range []*tapRow{panel.stripLeft, panel.stripRight} {
-		if over != arrow.Visible() {
-			if over {
-				arrow.Show()
-			} else {
-				arrow.Hide()
+	return first
+}
+
+// tabTip is what the pointer over a tab reads: its whole title, or the
+// first lines of its command.
+func tabTip(tab panelTab) string {
+	text := tab.title
+	if item, ok := tab.call(); ok {
+		verb, target, _ := agent.DescribeTool(item, false)
+		text = verb + " " + target
+		if _, command, _ := agent.ToolArgs(item.Args); item.Tool == "shell" && command != "" {
+			text = strings.TrimSpace(command)
+		}
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > 5 {
+		lines = append(lines[:5], "…")
+	}
+	for i, line := range lines {
+		if runes := []rune(line); len(runes) > 160 {
+			lines[i] = string(runes[:160]) + "…"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// call is the tool call a tab shows, if it shows one.
+func (tab panelTab) call() (agent.ChatItem, bool) {
+	if tab.chat == nil || tab.index < 0 || tab.index >= len(tab.chat.Items) {
+		return agent.ChatItem{}, false
+	}
+	return tab.chat.Items[tab.index], true
+}
+
+// tabLabel is what a tab says: a call's target, else its title.
+func tabLabel(tab panelTab) string {
+	item, ok := tab.call()
+	if !ok {
+		return tab.title
+	}
+	verb, target, _ := agent.DescribeTool(item, false)
+	switch item.Tool {
+	case "shell":
+		_, command, _ := agent.ToolArgs(item.Args)
+		target = commandTitle(command)
+	case "read_file", "list_directory", "edit_file", "apply_patch": // a path: its file's name
+		target = filepath.Base(target)
+	}
+	if target == "" {
+		return verb
+	}
+	return target
+}
+
+// tabIcon is a tab's glyph: its tool's for a call.
+func tabIcon(tab panelTab) fyne.Resource {
+	if item, ok := tab.call(); ok {
+		return itemGlyph(item)
+	}
+	return tab.icon
+}
+
+// stripTabs are the tabs the strip lists: the panel's own, by family, then
+// in a split window those of the other panes' chats, each after its title.
+func (panel *toolPanel) stripTabs() []stripTab {
+	var out []stripTab
+	add := func(tabs []panelTab, owner *conversation, pane int, group string) {
+		for _, i := range stripOrder(tabs) {
+			tab := tabs[i]
+			shown := stripTab{key: keyOfTab(owner, tab), icon: tabIcon(tab), label: tabLabel(tab), tip: tabTip(tab), group: group, pane: pane, pinned: tabFamily(tab) == 0, used: tab.used}
+			out = append(out, shown)
+			last := &out[len(out)-1]
+			key := last.key
+			if pane == 0 {
+				last.active = i == panel.active
+				last.open = func() { panel.withTab(key, panel.choose) }
+				last.close = func() { panel.withTab(key, panel.close) }
+				last.menu = func(at fyne.CanvasObject) { panel.tabMenu(at, key) }
 			}
 		}
 	}
-	if !over {
-		if scroll.Offset.X != 0 {
-			scroll.Offset.X = 0
-			scroll.Refresh()
+	others := panel.otherPanes() // a split window's panel lists every pane's tabs (panes.go)
+	elsewhere := 0
+	for _, pane := range others {
+		if pane != nil {
+			elsewhere += len(panel.paneTabs(pane))
 		}
+	}
+	own := ""
+	if elsewhere > 0 && len(panel.tabs) > 0 {
+		own = paneTitle(panel.ui)
+		out = append(out, stripTab{heading: true, label: own})
+	}
+	add(panel.tabs, panel.owner, 0, own)
+	listed := map[*conversation]bool{panel.owner: true}
+	for i, pane := range others {
+		if pane == nil || listed[pane.current] {
+			continue
+		}
+		listed[pane.current] = true
+		tabs := panel.paneTabs(pane)
+		if len(tabs) == 0 {
+			continue
+		}
+		out = append(out, stripTab{heading: true, pane: i + 1, label: paneTitle(pane)})
+		from := len(out)
+		add(tabs, pane.current, i+1, paneTitle(pane))
+		for n, at := range stripOrder(tabs) {
+			tab := tabs[at]
+			out[from+n].open = func() { panel.choosePaneTab(pane, tab) }
+		}
+	}
+	return out
+}
+
+// withTab does something with one of the panel's tabs, by its place now:
+// other tabs may have closed since the strip or a menu was drawn.
+func (panel *toolPanel) withTab(key stripKey, do func(int)) {
+	for i, tab := range panel.tabs {
+		if keyOfTab(panel.owner, tab) == key {
+			do(i)
+			return
+		}
+	}
+}
+
+// stripItem is what fitStrip needs to know of a tab.
+type stripItem struct {
+	key            stripKey
+	natural        float32 // with its whole title
+	pane           int
+	heading        bool
+	active, pinned bool
+	used           int64
+}
+
+// fitStrip shares room between tabs and gives each its width, 0 for those
+// that wait in the list; the list's button then takes more of the room.
+func fitStrip(items []stripItem, room, more float32) (widths []float32, hidden int) {
+	widths = make([]float32, len(items))
+	total, tabs := float32(0), 0
+	for i, item := range items {
+		widths[i] = item.natural
+		total += item.natural + stripGap
+		if !item.heading {
+			tabs++
+		}
+	}
+	if total-stripGap <= room {
+		return widths, 0
+	}
+
+	least := func(i int) float32 { return min(items[i].natural, tabLeast) }
+	// Who stays: the tab shown, then this pane's before the others', the
+	// task list, and the last used.
+	order := make([]int, 0, tabs)
+	for i, item := range items {
+		if !item.heading {
+			order = append(order, i)
+		}
+	}
+	rank := func(yes bool) int {
+		if yes {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		x, y := items[a], items[b]
+		for _, by := range []int{rank(x.active) - rank(y.active), rank(x.pane == 0) - rank(y.pane == 0), rank(x.pinned) - rank(y.pinned)} {
+			if by != 0 {
+				return by
+			}
+		}
+		if x.used != y.used {
+			if x.used > y.used {
+				return -1
+			}
+			return 1
+		}
+		return b - a
+	})
+	pick := func(room float32) (kept map[int]bool, rules float32) {
+		kept = map[int]bool{}
+		panes := map[int]bool{}
+		used := float32(-stripGap)
+		for _, i := range order {
+			need := least(i) + stripGap
+			rule := items[i].pane != 0 && !panes[items[i].pane]
+			if rule {
+				need += stripRuleWidth + stripGap
+			}
+			if len(kept) > 0 && used+need > room {
+				continue
+			}
+			used += need
+			kept[i] = true
+			if rule {
+				panes[items[i].pane] = true
+				rules += stripRuleWidth + stripGap
+			}
+		}
+		return kept, rules
+	}
+	kept, rules := pick(room)
+	if len(kept) < tabs {
+		room = max(0, room-more-stripMoreSpacing)
+		kept, rules = pick(room)
+	}
+	room -= rules + stripGap*float32(len(kept)-1)
+
+	// The widest share at which they all fit: a tab takes no more than its
+	// title needs, and what it leaves goes to the others.
+	at := func(i int, share float32) float32 {
+		return min(items[i].natural, max(share, least(i)))
+	}
+	low, high := float32(0), room
+	for range 24 {
+		share, sum := (low+high)/2, float32(0)
+		for i := range kept {
+			sum += at(i, share)
+		}
+		if sum <= room {
+			low = share
+		} else {
+			high = share
+		}
+	}
+	panes := map[int]bool{}
+	for i := range items {
+		widths[i] = 0
+		if kept[i] {
+			widths[i] = max(0, min(room, float32(int(at(i, low)))))
+			panes[items[i].pane] = true
+		}
+	}
+	for i, item := range items { // crowded, a pane's title is a rule
+		if item.heading && item.pane != 0 && panes[item.pane] {
+			widths[i] = stripRuleWidth
+		}
+	}
+	for i, item := range items { // the tab shown too, when there is room for the button only
+		if !item.heading && widths[i] <= 0 {
+			hidden++
+		}
+	}
+	return widths, hidden
+}
+
+// tabStrip draws the panel's tabs and lays them out in its width. Tabs take
+// their place at once: tabs that slide would be harder to aim at.
+type tabStrip struct {
+	widget.BaseWidget
+	panel    *toolPanel
+	tabs     []stripTab
+	views    map[stripKey]*panelTabFrame
+	headings []*stripHeading
+	more     *tapRow // opens the list of all tabs, when some do not fit
+	objects  []fyne.CanvasObject
+	items    []stripItem // as last laid out,
+	width    float32     // in this width,
+	widths   []float32   // each with this one,
+	hidden   int         // and this many left to the list
+
+	wheel   float32
+	wheelAt time.Time
+}
+
+// stripHeading is a pane's title before its tabs, or the rule that stands
+// for it.
+type stripHeading struct {
+	rule *canvas.Rectangle
+	text *canvas.Text
+}
+
+func newTabStrip(panel *toolPanel) *tabStrip {
+	strip := &tabStrip{panel: panel, views: map[stripKey]*panelTabFrame{}}
+	strip.more = newRow("", iconChevron, styleChip, strip.list)
+	strip.more.iconAfter = true
+	strip.more.size = tabTextSize
+	strip.more.onHover = func(in bool) {
+		if tips := panel.ui.tips; tips != nil && in {
+			tips.show(strip.more, "List all tabs")
+		} else if tips != nil {
+			tips.hide()
+		}
+	}
+	strip.more.Hide()
+	strip.ExtendBaseWidget(strip)
+	return strip
+}
+
+// set shows tabs in place of those there: a tab that stays keeps its view.
+func (strip *tabStrip) set(tabs []stripTab) {
+	views := make(map[stripKey]*panelTabFrame, len(tabs))
+	strip.headings = strip.headings[:0]
+	var objects []fyne.CanvasObject
+	for i := range tabs {
+		tab := tabs[i]
+		if tab.heading {
+			heading := &stripHeading{rule: canvas.NewRectangle(colBorder), text: textLine(fitText(tab.label, 13, fyne.TextStyle{}, 120), 13, colFaint)}
+			if tab.pane == 0 {
+				heading.text.Color = colMuted
+			}
+			strip.headings = append(strip.headings, heading)
+			objects = append(objects, heading.rule, heading.text)
+			continue
+		}
+		view, old := strip.views[tab.key]
+		if !old {
+			view = newPanelTabFrame(strip.panel)
+		}
+		view.show(tab)
+		views[tab.key] = view
+		objects = append(objects, view)
+	}
+	for key, view := range strip.views {
+		if views[key] == nil {
+			view.leave()
+		}
+	}
+	strip.tabs, strip.views, strip.objects = tabs, views, append(objects, strip.more)
+	strip.arrange()
+	strip.Refresh()
+}
+
+// moreWidth is the room the list's button takes, whatever its count: with
+// few tabs, that of a single digit.
+func (strip *tabStrip) moreWidth() float32 {
+	count := strip.more.text
+	strip.more.text = "0 more"
+	if len(strip.tabs) > 10 {
+		strip.more.text = "00 more"
+	}
+	width := strip.more.MinSize().Width
+	strip.more.text = count
+	return width
+}
+
+// arrange gives every tab its place in the strip's width.
+func (strip *tabStrip) arrange() {
+	size := strip.Size()
+	if size.Width <= 0 {
 		return
 	}
-	atStart, atEnd := scroll.Offset.X <= 1, scroll.Offset.X >= content-scroll.Size().Width-1
-	if atStart != panel.stripLeft.disabled {
-		panel.stripLeft.disabled = atStart
-		panel.stripLeft.Refresh()
+	items := make([]stripItem, len(strip.tabs))
+	for i, tab := range strip.tabs {
+		items[i] = stripItem{key: tab.key, pane: tab.pane, heading: tab.heading, active: tab.active, pinned: tab.pinned, used: tab.used}
 	}
-	if atEnd != panel.stripRight.disabled {
-		panel.stripRight.disabled = atEnd
-		panel.stripRight.Refresh()
+	heading := 0
+	for i, tab := range strip.tabs {
+		if tab.heading {
+			items[i].natural = strip.headings[heading].text.MinSize().Width + 12
+			heading++
+		} else {
+			items[i].natural = strip.views[tab.key].natural()
+		}
+	}
+	more := strip.moreWidth()
+	if !strip.stays(items, size.Width) {
+		strip.widths, strip.hidden = fitStrip(items, size.Width, more)
+	}
+	strip.items, strip.width = items, size.Width
+
+	x, top := float32(0), (size.Height-stripHeight)/2
+	heading = 0
+	for i, tab := range strip.tabs {
+		width := strip.widths[i]
+		if tab.heading {
+			strip.headings[heading].place(x, width, size.Height, items[i].natural)
+			heading++
+			if width > 0 {
+				x += width + stripGap
+			}
+			continue
+		}
+		view := strip.views[tab.key]
+		if width <= 0 {
+			view.Hide()
+			continue
+		}
+		view.Resize(fyne.NewSize(width, stripHeight))
+		view.Move(fyne.NewPos(x, top))
+		view.Show()
+		x += width + stripGap
+	}
+	if strip.hidden > 0 {
+		strip.more.text = fmt.Sprintf("%d more", strip.hidden)
+		strip.more.Resize(fyne.NewSize(more, stripHeight))
+		strip.more.Move(fyne.NewPos(max(0, min(x-stripGap+stripMoreSpacing, size.Width-more)), top)) // after the last tab
+		strip.more.Show()
+		strip.more.Refresh()
+	} else {
+		strip.more.Hide()
 	}
 }
 
-// newStripArrow is one of the strip's small buttons: an arrow, or the list.
-// Narrow, so the tabs keep the room.
-func newStripArrow(icon fyne.Resource, onTap func()) *tapRow {
-	arrow := newIconButton(icon, color.NRGBA{}, color.NRGBA{}, onTap)
-	arrow.iconPx, arrow.padPx = 13, 4
-	arrow.Hide()
-	return arrow
-}
-
-// panelStripScroll is the strip's scroll: no bar (stripScroll), and no
-// shadows at its ends either, the arrows saying more tabs lie beyond.
-func panelStripScroll(content fyne.CanvasObject) (*container.Scroll, fyne.CanvasObject) {
-	scroll := container.NewHScroll(content)
-	return scroll, container.NewThemeOverride(scroll, shadowlessTheme{barlessTheme{loopTheme{theme.DefaultTheme()}}})
-}
-
-// shadowlessTheme draws no shadow.
-type shadowlessTheme struct{ fyne.Theme }
-
-func (themeSpec shadowlessTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	if name == theme.ColorNameShadow {
-		return color.Transparent
+// stays says the tabs can keep the places they have: only the tab shown
+// changed, and it is in the strip. Nothing then moves under the pointer.
+func (strip *tabStrip) stays(items []stripItem, width float32) bool {
+	if width != strip.width || len(items) != len(strip.items) {
+		return false
 	}
-	return themeSpec.Theme.Color(name, variant)
+	for i, item := range items {
+		old := strip.items[i]
+		if item.key != old.key || item.natural != old.natural || item.pane != old.pane || item.active && strip.widths[i] <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
-// stripFrame lays the strip's scroll out and keeps its arrows in step with
-// its width.
-type stripFrame struct{ panel *toolPanel }
+func (heading *stripHeading) place(x, width, height, natural float32) {
+	heading.text.Hidden = width < natural || width <= 0
+	heading.rule.Hidden = width <= 0 || !heading.text.Hidden
+	size := heading.text.MinSize()
+	heading.text.Resize(size)
+	heading.text.Move(fyne.NewPos(x+6, (height-size.Height)/2))
+	heading.rule.Resize(fyne.NewSize(1, 18))
+	heading.rule.Move(fyne.NewPos(x+(stripRuleWidth-1)/2, (height-18)/2))
+}
 
-func (frame stripFrame) MinSize(objects []fyne.CanvasObject) fyne.Size { return objects[0].MinSize() }
+// list shows every tab, the hidden ones included: a click opens one, its ✕
+// closes it and leaves the list open. The menu is opaque: it opens over the
+// terminal's text, which the glass blurred into a smudge.
+func (strip *tabStrip) list() {
+	var actions []menuAction
+	for _, tab := range strip.tabs {
+		if tab.heading {
+			continue
+		}
+		open := tab.open
+		actions = append(actions, menuAction{label: fitText(tab.label, 14, fyne.TextStyle{}, 260), trailing: fitText(tab.group, 13, fyne.TextStyle{}, 110), icon: tab.icon,
+			checked: tab.active, run: func() { open(); strip.panel.unfold() }, remove: tab.close})
+	}
+	showMenuOf(strip.panel.ui.window, strip.more, actions, true)
+}
 
-func (frame stripFrame) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	objects[0].Move(fyne.Position{})
-	objects[0].Resize(size)
-	fyne.Do(frame.panel.syncStripArrows) // after this layout: showing an arrow lays the header out again
+// Scrolled goes from tab to tab: the wheel over the strip shows the next
+// one or the one before, a notch at a time.
+func (strip *tabStrip) Scrolled(e *fyne.ScrollEvent) {
+	moved := e.Scrolled.DY
+	if moved == 0 {
+		moved = e.Scrolled.DX
+	}
+	now := time.Now()
+	if now.Sub(strip.wheelAt) > 300*time.Millisecond || moved*strip.wheel < 0 {
+		strip.wheel = 0 // another gesture
+	}
+	strip.wheelAt = now
+	strip.wheel += moved
+	const notch = 10 // a wheel's smallest on any system; a touchpad gets there in a few steps
+	if strip.wheel >= notch {
+		strip.panel.stepTab(-1, false)
+	} else if strip.wheel <= -notch {
+		strip.panel.stepTab(1, false)
+	} else {
+		return
+	}
+	strip.wheel = 0
+}
+
+func (strip *tabStrip) CreateRenderer() fyne.WidgetRenderer { return &tabStripRenderer{strip} }
+
+type tabStripRenderer struct{ strip *tabStrip }
+
+func (renderer *tabStripRenderer) MinSize() fyne.Size           { return fyne.NewSize(tabLeast, stripHeight) }
+func (renderer *tabStripRenderer) Objects() []fyne.CanvasObject { return renderer.strip.objects }
+func (renderer *tabStripRenderer) Destroy()                     {}
+func (renderer *tabStripRenderer) Refresh()                     { canvas.Refresh(renderer.strip) }
+func (renderer *tabStripRenderer) Layout(size fyne.Size) {
+	if size.Width != renderer.strip.width {
+		renderer.strip.arrange()
+	}
+}
+
+// stepTab shows the tab step places further in the strip, round its ends.
+// With focus, for the shortcuts, what the tab holds takes the keyboard (a
+// terminal).
+func (panel *toolPanel) stepTab(step int, focus bool) {
+	if panel.target <= 0 || len(panel.tabs) < 2 || focus && panel.covered() {
+		return
+	}
+	order := stripOrder(panel.tabs)
+	at := slices.Index(order, panel.active)
+	next := order[(at+step+len(order))%len(order)]
+	if focus {
+		panel.choose(next)
+		return
+	}
+	panel.display(next)
+}
+
+// stepKey goes to the next or previous tab when their shortcut is pressed in
+// a terminal, which keeps the other keys for its programs (Ctrl+W deletes a
+// word in a shell).
+func (panel *toolPanel) stepKey(s fyne.Shortcut) bool {
+	chord := chordOf(s)
+	for key, step := range map[string]int{registry.ShortcutPreviousTab: -1, registry.ShortcutNextTab: 1} {
+		if chord != "" && chord == panel.ui.shortcutFor(key) {
+			panel.stepTab(step, true)
+			return true
+		}
+	}
+	return false
+}
+
+// tabKey is stepKey, and closes the tab too: for a browser's page.
+func (panel *toolPanel) tabKey(s fyne.Shortcut) {
+	if !panel.stepKey(s) && chordOf(s) == panel.ui.shortcutFor(registry.ShortcutCloseTab) {
+		panel.closeShown()
+	}
+}
+
+// covered says a menu, a dialog or the settings are over the tabs: their
+// shortcuts would change what the user does not see.
+func (panel *toolPanel) covered() bool {
+	return panel.ui.window.Canvas().Overlays().Top() != nil || panel.ui.prefs != nil && panel.ui.prefs.open
+}
+
+// closeShown closes the tab shown, unless something covers it.
+func (panel *toolPanel) closeShown() {
+	if panel.covered() {
+		return
+	}
+	if panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) {
+		panel.close(panel.active)
+	}
+}
+
+// tabMenu is a tab's right click.
+func (panel *toolPanel) tabMenu(at fyne.CanvasObject, key stripKey) {
+	ui := panel.ui
+	actions := []menuAction{{label: "Close", icon: iconClose, run: func() { panel.withTab(key, panel.close) }}}
+	calls := 0
+	for _, tab := range panel.tabs {
+		if tab.kind == "tool" {
+			calls++
+		}
+	}
+	if calls > 1 {
+		actions = append(actions, menuAction{label: fmt.Sprintf("Close the %d tool calls", calls), icon: iconClose, run: panel.closeCalls})
+	}
+	showMenu(ui.window, at, actions)
+}
+
+// closeCalls closes every tool call's tab: they come back with a click in
+// the conversation, unlike a terminal.
+func (panel *toolPanel) closeCalls() {
+	var kept []panelTab
+	active := -1
+	for i, tab := range panel.tabs {
+		if tab.kind == "tool" {
+			continue
+		}
+		if i <= panel.active {
+			active = len(kept)
+		}
+		kept = append(kept, tab)
+	}
+	if panel.active >= 0 && panel.tabs[panel.active].kind == "tool" {
+		panel.releaseKeys()
+	}
+	panel.tabs, panel.active = kept, active
+	if len(kept) > 0 && active < 0 {
+		panel.active = 0
+	}
+	panel.render()
+	if len(kept) == 0 {
+		panel.fold()
+	}
+	panel.ui.save()
+}
+
+// panelTabFrame draws one tab: the pointer over any part of it lights it
+// up, a click opens it, its ✕ or a middle click closes it. The ✕ shows on
+// the tab shown and on the one under the pointer, over the title's end.
+type panelTabFrame struct {
+	widget.BaseWidget
+	panel     *toolPanel
+	tab       stripTab
+	hovered   bool
+	onClose   bool // the pointer is on the ✕
+	back      *canvas.Rectangle
+	closeBack *canvas.Rectangle
+	icon      *canvas.Image
+	cross     *canvas.Image
+	label     *canvas.Text
+}
+
+func newPanelTabFrame(panel *toolPanel) *panelTabFrame {
+	tab := &panelTabFrame{panel: panel, back: canvas.NewRectangle(color.Transparent), closeBack: canvas.NewRectangle(color.Transparent),
+		icon: canvas.NewImageFromResource(nil), cross: canvas.NewImageFromResource(nil), label: textLine("", tabTextSize, colMuted)}
+	tab.back.CornerRadius, tab.closeBack.CornerRadius = rounded(8), rounded(5)
+	tab.icon.FillMode, tab.cross.FillMode = canvas.ImageFillContain, canvas.ImageFillContain
+	tab.ExtendBaseWidget(tab)
+	return tab
+}
+
+func (tab *panelTabFrame) show(shown stripTab) {
+	changed := tab.tab.label != shown.label || tab.tab.active != shown.active || tab.tab.icon != shown.icon
+	tab.tab = shown
+	if changed {
+		tab.Refresh()
+	}
+}
+
+// leave is the end of a tab that closed under the pointer.
+func (tab *panelTabFrame) leave() {
+	if tab.hovered {
+		tab.hideTip()
+	}
+}
+
+func (tab *panelTabFrame) hideTip() {
+	if tips := tab.panel.ui.tips; tips != nil {
+		tips.hide()
+	}
+}
+
+// natural is the width the whole title takes, up to tabTitleMost, and the ✕
+// after it: a tab has the same width whether it is the one shown or not.
+func (tab *panelTabFrame) natural() float32 {
+	return tabPad + tabIconSize + tabIconGap + min(tabTitleMost, textSize(tab.tab.label, tabTextSize, fyne.TextStyle{}).Width+1) + tabCloseWidth
+}
+
+// closable says the ✕ shows.
+func (tab *panelTabFrame) closable() bool {
+	return tab.tab.close != nil && (tab.hovered || tab.tab.active)
+}
+
+func (tab *panelTabFrame) overClose(at fyne.Position) bool {
+	return tab.closable() && at.X >= tab.Size().Width-tabCloseWidth
+}
+
+func (tab *panelTabFrame) Tapped(e *fyne.PointEvent) {
+	tab.hideTip()
+	if e != nil && tab.overClose(e.Position) {
+		tab.tab.close()
+		return
+	}
+	if tab.tab.open != nil {
+		tab.tab.open()
+	}
+}
+
+func (tab *panelTabFrame) TappedSecondary(*fyne.PointEvent) {
+	tab.hideTip()
+	if tab.tab.menu != nil {
+		tab.tab.menu(tab)
+	}
+}
+
+func (tab *panelTabFrame) MouseDown(e *desktop.MouseEvent) {
+	if e.Button == desktop.MouseButtonTertiary && tab.tab.close != nil {
+		tab.hideTip()
+		tab.tab.close()
+	}
+}
+func (tab *panelTabFrame) MouseUp(*desktop.MouseEvent) {}
+
+func (tab *panelTabFrame) Cursor() desktop.Cursor { return desktop.PointerCursor }
+
+func (tab *panelTabFrame) MouseIn(e *desktop.MouseEvent) {
+	tab.hovered = true
+	tab.onClose = tab.overClose(e.Position)
+	tab.Refresh()
+	if tips := tab.panel.ui.tips; tips != nil && tab.tab.tip != "" && tab.label.Text != tab.tab.tip {
+		tips.show(tab, tab.tab.tip)
+	}
+}
+
+func (tab *panelTabFrame) MouseMoved(e *desktop.MouseEvent) {
+	if over := tab.overClose(e.Position); over != tab.onClose {
+		tab.onClose = over
+		tab.Refresh()
+	}
+}
+
+func (tab *panelTabFrame) MouseOut() {
+	tab.hovered, tab.onClose = false, false
+	tab.hideTip()
+	tab.Refresh()
+}
+
+func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
+	renderer := &panelTabRenderer{tab: tab, objects: []fyne.CanvasObject{tab.back, tab.icon, tab.label, tab.closeBack, tab.cross}}
+	renderer.paint()
+	return renderer
+}
+
+type panelTabRenderer struct {
+	tab     *panelTabFrame
+	objects []fyne.CanvasObject
+}
+
+func (renderer *panelTabRenderer) MinSize() fyne.Size           { return fyne.NewSize(0, stripHeight) }
+func (renderer *panelTabRenderer) Objects() []fyne.CanvasObject { return renderer.objects }
+func (renderer *panelTabRenderer) Destroy()                     {}
+
+func (renderer *panelTabRenderer) Refresh() {
+	renderer.paint()
+	renderer.Layout(renderer.tab.Size())
+	for _, object := range renderer.objects {
+		object.Refresh()
+	}
+}
+
+func (renderer *panelTabRenderer) paint() {
+	tab := renderer.tab
+	// Every tab has a fill, which shows where a click lands; the one shown
+	// also has an outline, a brighter title and its icon in the accent's colour.
+	tab.back.FillColor, tab.back.StrokeWidth = overlay(0x08), 0
+	ink, title := colMuted, colTextSoft
+	switch {
+	case tab.tab.active:
+		tab.back.FillColor, tab.back.StrokeColor, tab.back.StrokeWidth = overlay(0x1c), colBorderHover, 1
+		ink, title = colAmber, colText
+	case tab.hovered:
+		tab.back.FillColor = overlay(0x12)
+		ink, title = colText, colText
+	}
+	tab.label.Color = title
+	if tab.tab.icon != nil {
+		tab.icon.Resource = tinted(tab.tab.icon, ink)
+	}
+	tab.closeBack.FillColor = color.Transparent
+	cross := colMuted
+	if tab.onClose {
+		tab.closeBack.FillColor = colHover
+		cross = colText
+	}
+	tab.cross.Resource = tinted(iconClose, cross)
+}
+
+func (renderer *panelTabRenderer) Layout(size fyne.Size) {
+	tab := renderer.tab
+	tab.back.Resize(size)
+	middle := func(object fyne.CanvasObject, x, width, height float32) {
+		object.Resize(fyne.NewSize(width, height))
+		object.Move(fyne.NewPos(x, (size.Height-height)/2))
+	}
+	tab.icon.Hidden = tab.tab.icon == nil || size.Width < tabIconSize
+	middle(tab.icon, min(tabPad, max(0, (size.Width-tabIconSize)/2)), tabIconSize, tabIconSize)
+	x, end := float32(tabPad+tabIconSize+tabIconGap), size.Width-tabPad
+	if tab.tab.icon == nil {
+		x = tabPad
+	}
+	closable := tab.closable()
+	tab.cross.Hidden, tab.closeBack.Hidden = !closable, !closable
+	if closable {
+		end = size.Width - tabCloseWidth
+		middle(tab.closeBack, size.Width-tabCloseWidth, 24, 24)
+		middle(tab.cross, size.Width-tabCloseWidth+5, 14, 14)
+	}
+	tab.label.Hidden = end-x < 8
+	if !tab.label.Hidden {
+		text := fitText(tab.tab.label, tabTextSize, fyne.TextStyle{}, end-x)
+		if closable && !tab.tab.active && text != tab.tab.label {
+			// The ✕ comes over the title's end: the letters before it stay
+			// as they were, none gives its place to an ellipsis.
+			text = strings.TrimRight(cutText(tab.tab.label, tabTextSize, end-x), " ")
+		}
+		if text != tab.label.Text {
+			tab.label.Text = text
+			tab.label.Refresh()
+		}
+		middle(tab.label, x, end-x, tab.label.MinSize().Height)
+	}
+}
+
+// cutText is as much of text as width holds.
+func cutText(text string, size, width float32) string {
+	runes := []rune(text)
+	for i := range runes {
+		if textSize(string(runes[:i+1]), size, fyne.TextStyle{}).Width > width {
+			return string(runes[:i])
+		}
+	}
+	return text
 }

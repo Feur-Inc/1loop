@@ -1541,6 +1541,71 @@
       "where": "desktop"
     },
     {
+      "key": "shortcuts.previous_tab",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Previous side panel tab",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "previous",
+        "tab",
+        "side panel",
+        "switch"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+PageUp",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.next_tab",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Next side panel tab",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "next",
+        "tab",
+        "side panel",
+        "switch"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+PageDown",
+      "where": "desktop"
+    },
+    {
+      "key": "shortcuts.close_tab",
+      "section": "general",
+      "page": "Keyboard shortcuts",
+      "title": "Close the side panel tab",
+      "description": "",
+      "keywords": [
+        "shortcut",
+        "keyboard",
+        "hotkey",
+        "keybinding",
+        "keybind",
+        "key",
+        "close",
+        "tab",
+        "side panel"
+      ],
+      "kind": "shortcut",
+      "default": "Ctrl+W",
+      "where": "desktop"
+    },
+    {
       "key": "shortcuts.restart",
       "section": "general",
       "page": "Keyboard shortcuts",

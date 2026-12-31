@@ -18,14 +18,12 @@ package ui
 import (
 	"fmt"
 	"image/color"
-	"path/filepath"
 	"slices"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
@@ -842,48 +840,29 @@ func (panel *toolPanel) paneTabs(pane *desktopUI) []panelTab {
 	return panel.stateOf(pane.current).tabs
 }
 
-// addStripGroup starts a pane's tabs in the strip with its chat's title.
-func (panel *toolPanel) addStripGroup(pane *desktopUI) {
-	title, ink := "New chat", colFaint
-	if pane.current != nil {
-		title = pane.current.Title
+// paneTitle is what the strip calls a pane: its chat's title.
+func paneTitle(pane *desktopUI) string {
+	if pane.current == nil {
+		return "New chat"
 	}
-	if pane == panel.ui {
-		ink = colMuted
-	}
-	label := textLine(fitText(title, 12, fyne.TextStyle{}, 110), 12, ink)
-	panel.strip.Add(container.NewCenter(padded(0, 0, 6, 2, label)))
+	return pane.current.Title
 }
 
-// addPaneTabs lists another pane's tabs in the strip: a click gives that
-// pane the focus, and the panel shows the tab.
-func (panel *toolPanel) addPaneTabs(pane *desktopUI) {
-	tabs := panel.paneTabs(pane)
-	if len(tabs) == 0 {
-		return
+// choosePaneTab shows a tab of another pane's chat: that pane takes the
+// focus, and the panel follows it.
+func (panel *toolPanel) choosePaneTab(pane *desktopUI, tab panelTab) {
+	pane.activate() // the panel now follows it (showPanel)
+	if pane.prompt != nil {
+		pane.window.Canvas().Focus(pane.prompt)
 	}
-	panel.addStripGroup(pane)
-	for _, tab := range tabs {
-		tab := tab
-		var frame *panelTabFrame
-		frame = newPanelTabFrame(fitText(tabLabel(tab), 13, fyne.TextStyle{}, 150), tabIcon(tab), false, func() {
-			pane.activate() // the panel now follows it (showPanel)
-			if pane.prompt != nil {
-				pane.window.Canvas().Focus(pane.prompt)
-			}
-			for i, shown := range panel.tabs {
-				if sameTab(shown, tab) {
-					panel.choose(i)
-					break
-				}
-			}
-			if panel.target <= 0 {
-				panel.unfold()
-			}
-		})
-		// The frame draws the block; its glyph and label go over it, as in tabView.
-		panel.strip.Add(container.NewStack(frame, padded(4, 4, 10, 10, container.New(layout.NewCustomPaddedHBoxLayout(6),
-			container.NewCenter(frame.icon), container.NewCenter(frame.label)))))
+	for i, shown := range panel.tabs {
+		if sameTab(shown, tab) {
+			panel.choose(i)
+			break
+		}
+	}
+	if panel.target <= 0 {
+		panel.unfold()
 	}
 }
 
@@ -891,26 +870,4 @@ func (panel *toolPanel) addPaneTabs(pane *desktopUI) {
 func sameTab(a, b panelTab) bool {
 	return a.kind == b.kind && a.chat == b.chat && a.index == b.index && a.content == b.content &&
 		a.browser == b.browser && a.terminal == b.terminal && a.ref == b.ref
-}
-
-// tabLabel is what a tab's frame says: a call's target, else its title.
-func tabLabel(tab panelTab) string {
-	if tab.chat != nil && tab.index >= 0 && tab.index < len(tab.chat.Items) {
-		item := tab.chat.Items[tab.index]
-		_, target, _ := agent.DescribeTool(item, false)
-		switch item.Tool {
-		case "read_file", "list_directory", "edit_file", "apply_patch":
-			target = filepath.Base(target)
-		}
-		return target
-	}
-	return tab.title
-}
-
-// tabIcon is a tab's glyph: its tool's for a call.
-func tabIcon(tab panelTab) fyne.Resource {
-	if tab.chat != nil && tab.index >= 0 && tab.index < len(tab.chat.Items) {
-		return itemGlyph(tab.chat.Items[tab.index])
-	}
-	return tab.icon
 }

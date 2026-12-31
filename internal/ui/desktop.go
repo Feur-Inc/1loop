@@ -1005,6 +1005,7 @@ func (ui *desktopUI) buildPanel() {
 		}
 	})
 	ui.panelToggle.surface = true
+	ui.panelToggle.padPx = panelButtonPad
 	ui.panelToggle.onHover = func(in bool) {
 		if in {
 			ui.tips.show(ui.panelToggle, "Toggle side panel")
@@ -1025,7 +1026,7 @@ func (ui *desktopUI) panelToggleInset() float32 {
 	if !ui.isTopRightPane() {
 		return 0
 	}
-	return 12 + ui.panelToggle.MinSize().Width + 8
+	return 6 + panelHeaderPad + ui.panelToggle.MinSize().Width + 8
 }
 
 // buildTitleBar builds the window around its panes: the title bar, the

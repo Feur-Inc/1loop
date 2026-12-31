@@ -174,3 +174,38 @@ func TestEditServerMessage(t *testing.T) {
 		t.Error("not sent from its own chat")
 	}
 }
+
+// Under the field, the hint and the buttons never overlap nor leave the
+// chat, however narrow it is: the hint goes above them.
+func TestEditMessageFootFits(t *testing.T) {
+	window, _ := deleteTreeWindow(t)
+	chat := window.chatByID("root")
+	chat.Items = []agent.ChatItem{{ID: "u1", Kind: "user", Text: "first"}, {Kind: "assistant", Text: "An answer."}}
+	window.openLocalChat(chat)
+	window.editMessage(chat, 0)
+	row := window.messageEdit.row
+	foot := row.(*fyne.Container).Objects[1].(*fyne.Container)
+	hint, buttons := foot.Objects[0], foot.Objects[1]
+	if need := row.MinSize().Width; need > chatLeast-48 {
+		t.Errorf("the editor asks for %v, wider than the narrowest chat", need)
+	}
+	above := 0
+	for width := float32(chatLeast - 48); width <= 760; width += 4 {
+		row.Resize(fyne.NewSize(width, 10))
+		row.Resize(fyne.NewSize(width, row.MinSize().Height)) // its height at this width
+		from, to := buttons.Position(), buttons.Position().AddXY(buttons.Size().Width, buttons.Size().Height)
+		end := hint.Position().AddXY(hint.Size().Width, hint.Size().Height)
+		if from.X < -0.5 || to.X > width+0.5 || end.X > width+0.5 || to.Y > foot.Size().Height+0.5 || end.Y > foot.Size().Height+0.5 {
+			t.Fatalf("at %v, the hint ends at %v and the buttons at %v, in %v", width, end, to, foot.Size())
+		}
+		if end.X > from.X+0.5 && end.Y > from.Y+0.5 {
+			t.Fatalf("at %v, the hint (to %v) is under the buttons (from %v)", width, end, from)
+		}
+		if from.Y > 0 {
+			above++
+		}
+	}
+	if above == 0 || buttons.Position().Y != 0 {
+		t.Errorf("above the buttons at %d widths, and beside them with all the room: %v", above, buttons.Position().Y == 0)
+	}
+}

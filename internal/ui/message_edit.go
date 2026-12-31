@@ -89,13 +89,59 @@ func (ui *desktopUI) drawMessageEdit(view *userImageView) {
 	cancel := newRow("Cancel", nil, styleOutline, ui.closeMessageEdit)
 	send := newRow("Save & send", nil, stylePrimary, ui.sendMessageEdit)
 	edit.entry, edit.view, edit.pictures = entry, view, pictures
+	hint := newFlowText(plainSpans("Starts a new version: the arrows go back to this one."), 12, colMuted)
+	hint.tail, hint.tight = "", true
 	edit.row = container.New(layout.NewCustomPaddedVBoxLayout(8), surface(content, colRaised, colAmber, 14, 2),
-		container.NewBorder(nil, nil, nil, container.New(layout.NewCustomPaddedHBoxLayout(8), cancel, send),
-			container.NewVBox(layout.NewSpacer(), textLine("Starts a new version: the arrows go back to this one.", 12, colMuted), layout.NewSpacer())))
+		container.New(&editFootLayout{hint: hint}, hint, container.New(layout.NewCustomPaddedHBoxLayout(8), cancel, send)))
 	for _, object := range view.message.Objects {
 		object.Hide()
 	}
 	view.message.Add(edit.row)
+}
+
+// editFootLayout sets the hint on the left of the buttons, or above them, on
+// as many lines as it takes, where the chat has no room for both side by side.
+type editFootLayout struct {
+	hint    *flowText
+	natural float32 // the hint's width on one line
+	width   float32
+}
+
+func (l *editFootLayout) beside(buttons fyne.Size, width float32) bool {
+	if l.natural == 0 {
+		l.natural, _ = l.hint.extent()
+		l.natural += 2 // a fraction of a pixel short, it would wrap
+	}
+	return l.natural+8+buttons.Width <= width
+}
+
+func (l *editFootLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	buttons := objects[1].MinSize()
+	if l.width > 0 && !l.beside(buttons, l.width) {
+		return fyne.NewSize(buttons.Width, objects[0].MinSize().Height+8+buttons.Height)
+	}
+	return buttons
+}
+
+func (l *editFootLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	l.width = size.Width
+	buttons := objects[1].MinSize()
+	width, top := size.Width, float32(0)
+	beside := l.beside(buttons, size.Width)
+	if beside {
+		width = l.natural
+	}
+	l.hint.Resize(fyne.NewSize(width, l.hint.Size().Height))
+	height := l.hint.MinSize().Height
+	l.hint.Resize(fyne.NewSize(width, height))
+	if beside {
+		l.hint.Move(fyne.NewPos(0, (buttons.Height-height)/2))
+	} else {
+		l.hint.Move(fyne.NewPos(0, 0))
+		top = height + 8
+	}
+	objects[1].Resize(buttons)
+	objects[1].Move(fyne.NewPos(size.Width-buttons.Width, top))
 }
 
 // messageResized lays the conversation out again around a message.

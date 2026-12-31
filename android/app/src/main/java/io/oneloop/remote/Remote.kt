@@ -284,6 +284,7 @@ data class Meta(
     val subchats: List<Subchat> = emptyList(), // the chat's own, newest first
     val spent: String = "", // what the chat and its subchats spent (Usage.kt)
     val goal: Goal? = null, // its /goal
+    val environments: List<EnvironmentTurn> = emptyList(), // the test environments it uses or waits for
 ) {
     companion object {
         fun from(o: JSONObject) = Meta(
@@ -310,6 +311,7 @@ data class Meta(
             },
             spentText(o.optJSONObject("spent")),
             o.optJSONObject("goal")?.let { Goal.from(it) },
+            EnvironmentTurn.list(o.optJSONArray("environments")),
         )
     }
 }
@@ -1812,6 +1814,22 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         scope.launch {
             try {
                 onConnection(target, generation) { it.post("/api/send", JSONObject().put("chat", id).put("text", text)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                actionFailed(generation, e)
+            }
+        }
+    }
+
+    /** Gives a test environment back, or leaves its line; the strip follows through the "meta" event. */
+    fun endEnvironment(ticket: String) {
+        val generation = connectionGeneration
+        val target = server ?: return
+        problem = null
+        scope.launch {
+            try {
+                onConnection(target, generation) { it.post("/api/environments/end", JSONObject().put("ticket", ticket)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

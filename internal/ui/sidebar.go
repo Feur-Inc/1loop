@@ -444,6 +444,7 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 	platform.Devf("ui", "open chat %q [%s]: %d items, running %v", chat.Title, chat.ID, len(chat.Items), chat.run != nil)
 	defer platform.DevSlow("opening the chat", 30*time.Millisecond, time.Now())
 	ui.finishEdit(false)
+	ui.leaveMessageEdit(chat)
 	ui.prefs.close()
 	ui.clearSelection()
 	ui.current = chat

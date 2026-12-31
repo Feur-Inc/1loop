@@ -83,7 +83,7 @@ func (state *panelState) saved() *savedPanel {
 	}
 	out := &savedPanel{Open: state.open, Width: state.width, Active: state.active}
 	for i, tab := range state.tabs {
-		if tab.review != nil { // ends with its run
+		if tab.review != nil || tab.task != nil { // ends with its run, or with 1loop
 			if state.active >= i {
 				out.Active--
 			}

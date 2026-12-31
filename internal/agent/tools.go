@@ -26,7 +26,7 @@ func coreToolDefinitions() []map[string]any {
 		name, description string
 		fields            []string
 	}{
-		{"shell", "Run a " + platform.ShellDescription() + " command after user approval, each call in a new shell (cd does not persist). workdir: a project directory or an absolute granted one; null is the project. Returns a line with the exit code, status and cwd, then stdout, then stderr after a [stderr] line. It stops after timeout_ms (null: 60000, up to 600000); for a server, a watcher or longer work, run_in_background returns at once with no limit, you are told when it ends, and background_task follows it. Output past max_output_tokens (null: 10000, up to 50000) keeps its start and end; command_output with the output_id it gives reads the rest. In Auto mode a sandbox may hold the command: escalate true, with a justification, only to rerun one that must write outside it (null otherwise).", []string{"command", "workdir:string?", "max_output_tokens:int", "timeout_ms:int", "run_in_background:bool", "escalate:bool", "justification:string?"}},
+		{"shell", "Run a " + platform.ShellDescription() + " command after user approval, each call in a new shell (cd does not persist). workdir: a project directory or an absolute granted one; null is the project. Returns a line with the exit code, status and cwd, then stdout, then stderr after a [stderr] line. It stops after timeout_ms (null: 60000, up to 600000); for a server, a watcher or longer work, run_in_background returns at once with no limit, you are told when it ends, and background_task follows it: name it with title, 2 to 6 words on what it does, in the user's language, shown to them instead of the command (null otherwise). Output past max_output_tokens (null: 10000, up to 50000) keeps its start and end; command_output with the output_id it gives reads the rest. In Auto mode a sandbox may hold the command: escalate true, with a justification, only to rerun one that must write outside it (null otherwise).", []string{"command", "workdir:string?", "max_output_tokens:int", "timeout_ms:int", "run_in_background:bool", "title:string?", "escalate:bool", "justification:string?"}},
 		{"search_files", "Search workspace file contents with ripgrep (rg must be installed). pattern is a regular expression; path is a file or directory, null uses the project. Honors ignore files, skips binary files and files over 1 MiB; returns at most 100 matching lines per file. no_matches is a successful empty search; failed means a real error. Narrow path or pattern when truncated.", []string{"path:string?", "pattern", "max_output_tokens:int"}},
 		{"command_output", "Read a retained shell output page in this conversation. Choose stdout or stderr. offset is a zero-based byte offset, limit defaults to 8192 bytes (maximum 32768). Retention is eight commands, up to 2 MiB per stream; totals and truncated report any discarded bytes. Logs disappear when the conversation runtime closes.", []string{"id", "stream", "offset:int", "limit:int"}},
 		{"read_file", "Read a UTF-8 text file in the workspace (maximum 1 MiB): limit lines from line offset (1-based; null: from line 1, 2000 lines). The reply says which lines it holds and how many the file has; read further only when you need them. On an image (PNG, JPEG, GIF, WebP, BMP; maximum 20 MiB) it returns the picture itself, for you to look at; offset and limit are then ignored.", []string{"path", "offset:int", "limit:int"}},
@@ -451,6 +451,7 @@ type toolArgs struct {
 	Reason    string `json:"justification"`
 	Timeout   *int   `json:"timeout_ms"`
 	Detach    *bool  `json:"run_in_background"`
+	Title     string `json:"title"`
 }
 
 func (backend *App) runTool(ctx context.Context, root string, call ToolCall, begin func(), emit emitter) (output, diff string, err error) {
@@ -584,7 +585,7 @@ func (backend *App) runTool(ctx context.Context, root string, call ToolCall, beg
 		begin()
 		if args.Detach != nil && *args.Detach {
 			tasks, _ := ctx.Value(tasksContextKey{}).(*BackgroundTasks)
-			output, err := startBackground(ctx, tasks, root, dir, args.Command, sandboxed)
+			output, err := startBackground(ctx, tasks, root, dir, args.Title, args.Command, sandboxed)
 			return output, "", err
 		}
 		timeout, cancel := context.WithTimeout(ctx, shellTimeout(args.Timeout))

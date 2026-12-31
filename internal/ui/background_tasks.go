@@ -4,14 +4,13 @@ package ui
 
 // The chat's background tasks, at the end of its Tasks tab: what 1loop,
 // Claude Code or Antigravity run behind the conversation, each with its
-// state and Stop. A click opens a task: its whole command and the end of
-// its output, followed while it runs. An ended one leaves after a few
-// minutes (agent.EndedTaskShown).
+// title, its state and Stop. A click opens the task in a tab of its own
+// (background_page.go). An ended one leaves the list after a few minutes
+// (agent.EndedTaskShown).
 
 import (
 	"fmt"
 	"image/color"
-	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -20,7 +19,6 @@ import (
 	"fyne.io/fyne/v2/layout"
 
 	"1loop/internal/agent"
-	"1loop/internal/remoteapi"
 )
 
 // backgroundState is a task's state in a few words, with how long it ran.
@@ -40,40 +38,15 @@ func backgroundState(task agent.BackgroundTaskInfo, now time.Time) (status, stat
 
 // backgroundList is the list as drawn, to follow its running tasks without
 // drawing the tab again.
-type backgroundList struct {
-	rows  []*backgroundRow
-	focus fyne.CanvasObject // the task to bring into view
-}
+type backgroundList struct{ rows []*backgroundRow }
 
 type backgroundRow struct {
-	task    agent.BackgroundTaskInfo
-	state   *canvas.Text
-	output  *fyne.Container // nil while closed
-	shown   string
-	reading bool // asked to the server, not answered yet
-	read    bool // the whole of it was read from the server: the task had ended
-}
-
-// openedTasks are the background tasks opened, by chat: each numbers its own.
-type openedTasks map[string]map[string]bool
-
-func (opened openedTasks) of(chat string) map[string]bool {
-	if opened[chat] == nil {
-		opened[chat] = map[string]bool{}
-	}
-	return opened[chat]
-}
-
-// backgroundActions are what a list needs of its chat.
-type backgroundActions struct {
-	open   map[string]bool // the tasks opened, by id
-	redraw func()
-	stop   func(id string)
-	focus  string // the task just asked for, "" for none
+	task  agent.BackgroundTaskInfo
+	state *canvas.Text
 }
 
 // drawBackgroundTasks adds the tasks to box, the newest first.
-func drawBackgroundTasks(box *fyne.Container, tasks []agent.BackgroundTaskInfo, do backgroundActions) *backgroundList {
+func drawBackgroundTasks(box *fyne.Container, tasks []agent.BackgroundTaskInfo, open, stop func(id string)) *backgroundList {
 	list := &backgroundList{}
 	if len(tasks) == 0 {
 		return list
@@ -86,91 +59,36 @@ func drawBackgroundTasks(box *fyne.Container, tasks []agent.BackgroundTaskInfo, 
 		task := tasks[i]
 		status, state := backgroundState(task, now)
 		row := &backgroundRow{task: task, state: textLine(state, 11.5, colMuted)}
-		toggle := func() {
-			do.open[task.ID] = !do.open[task.ID]
-			do.redraw()
-		}
-		command := task.Command
-		if !task.Described {
-			command = "$ " + command
-		}
-		open := do.open[task.ID]
-		icon := iconChevronRight
-		var head fyne.CanvasObject = container.NewStack(newFitLabel(strings.Join(strings.Fields(command), " "), 13, colText), newTapArea(toggle))
-		if open {
-			icon, head = iconChevron, plainFlow(command, 13, colText)
-		}
-		chevron := newIconButton(icon, color.NRGBA{}, colMuted, toggle)
+		show := func() { open(task.ID) }
+		chevron := newIconButton(iconChevronRight, color.NRGBA{}, colMuted, show)
 		chevron.iconPx, chevron.padPx = 14, 3
 		var action fyne.CanvasObject = layout.NewSpacer()
 		if task.Running && !task.Silent {
-			action = newRow("Stop", iconStop, styleChip, func() { do.stop(task.ID) })
+			action = newRow("Stop", iconStop, styleChip, func() { stop(task.ID) })
 		}
-		words := container.NewVBox(container.NewBorder(nil, nil, nil, container.NewVBox(chevron), head), row.state)
+		words := container.NewStack(container.NewVBox(newFitLabel(task.Name(), 13.5, colText), row.state), newTapArea(show))
 		mark := newTaskMark(status, func() bool { return false })
-		entry := container.NewVBox(container.NewBorder(nil, nil, container.NewVBox(mark), container.NewVBox(action), padded(1, 0, 12, 8, words)))
-		if open {
-			row.output = container.NewStack()
-			row.show("", false)
-			entry.Add(padded(6, 0, 32, 0, row.output))
-		}
-		object := padded(7, 7, 0, 0, entry)
-		if task.ID == do.focus {
-			list.focus = object
-		}
 		list.rows = append(list.rows, row)
-		box.Add(object)
+		box.Add(padded(7, 7, 0, 0, container.NewBorder(nil, nil, container.NewVBox(mark), container.NewHBox(container.NewCenter(action), container.NewCenter(chevron)),
+			padded(1, 0, 12, 8, words))))
 	}
 	return list
 }
 
-// show writes an open task's output; read is false until it was asked for.
-func (row *backgroundRow) show(output string, read bool) {
-	output = strings.TrimRight(output, "\n")
-	switch {
-	case output != "":
-	case !read:
-		output = "Loading…"
-	case row.task.Running && row.task.Silent:
-		output = "The output comes when the command ends."
-	case row.task.Running:
-		output = "(no output yet)"
-	default:
-		output = "(no output)"
-	}
-	if row.output == nil || output == row.shown {
-		return
-	}
-	row.shown = output
-	row.output.Objects = []fyne.CanvasObject{surface(codeText(output), colCode, colBorderSoft, 10, 4)}
-	row.output.Refresh()
-}
-
 // tick moves the running tasks' time.
-func (list *backgroundList) tick(now time.Time) (running bool) {
+func (list *backgroundList) tick(now time.Time) {
 	if list == nil {
-		return false
+		return
 	}
 	for _, row := range list.rows {
 		if !row.task.Running {
 			continue
 		}
-		running = true
 		if _, state := backgroundState(row.task, now); state != row.state.Text {
 			row.state.Text = state
 			row.state.Refresh()
 		}
 	}
-	return running
-}
-
-// openBackground opens a chat's task in its Tasks tab, in view.
-func (panel *toolPanel) openBackground(chat *conversation, id string) {
-	panel = panel.of(chat)
-	panel.openTasks.of(chat.ID)[id], panel.backgroundFocus = true, id
-	panel.openTodo()
-	panel.todoChanged(chat)
-	panel.backgroundFocus = ""
 }
 
 // addBackgroundTasks lists the chat's background tasks under its planned
@@ -180,39 +98,19 @@ func (panel *toolPanel) addBackgroundTasks(tab *panelTab, chat *conversation) {
 	if chat == nil {
 		return
 	}
-	tab.background = drawBackgroundTasks(tab.todoView, chat.tasks.Shown(), backgroundActions{
-		open: panel.openTasks.of(chat.ID), focus: panel.backgroundFocus,
-		redraw: func() { panel.todoChanged(chat) },
-		stop:   func(id string) { chat.tasks.Stop(id) },
-	})
-	tab.background.readOutputs(chat.tasks)
-	if focus, scroll := tab.background.focus, tab.todoScroll; focus != nil && scroll != nil {
-		fyne.Do(func() { scrollTo(scroll, focus) }) // once laid out
-	}
+	tab.background = drawBackgroundTasks(tab.todoView, chat.tasks.Shown(),
+		func(id string) { panel.openBackground(chat, id) }, func(id string) { chat.tasks.Stop(id) })
 }
 
-func scrollTo(scroll *kineticScroll, object fyne.CanvasObject) {
-	if pos, ok := offsetIn(scroll.Content, object); ok {
-		scroll.ScrollToOffset(fyne.NewPos(0, fyne.Max(0, pos.Y-12)))
-	}
-}
-
-// readOutputs shows what the open tasks wrote so far.
-func (list *backgroundList) readOutputs(tasks *agent.BackgroundTasks) {
-	for _, row := range list.rows {
-		if row.output != nil {
-			_, output, _ := tasks.Output(row.task.ID, remoteapi.TaskOutputShown)
-			row.show(output, true)
-		}
-	}
-}
-
-// tickBackground follows the running tasks while the Tasks tab is shown.
+// tickBackground follows the running tasks in the tab shown: their list, or
+// one of them.
 func (panel *toolPanel) tickBackground() {
 	if panel.active < 0 || panel.active >= len(panel.tabs) || panel.target == 0 {
 		return
 	}
-	if tab := panel.tabs[panel.active]; tab.background.tick(time.Now()) && tab.todoChat != nil {
-		tab.background.readOutputs(tab.todoChat.tasks)
+	tab := panel.tabs[panel.active]
+	tab.background.tick(time.Now())
+	if tab.kind == "task" && tab.task.task.Running && panel.owner != nil {
+		tab.task.read(panel.owner.tasks)
 	}
 }

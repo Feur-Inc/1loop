@@ -1447,17 +1447,19 @@ func (ui *desktopUI) warnFlatpakPermissions() {
 // runningBackgroundTasks counts the chat's commands still running in the
 // background: its ring turns, and its row in the list shows it busy, until
 // the last one ends.
-func (chat *conversation) runningBackgroundTasks() int {
+func (chat *conversation) runningBackgroundTasks() int { return len(chat.runningTasks()) }
+
+// runningTasks are their titles.
+func (chat *conversation) runningTasks() (titles []string) {
 	if chat == nil || chat.tasks == nil {
-		return 0
+		return nil
 	}
-	n := 0
 	for _, task := range chat.tasks.Snapshot() {
 		if task.Running {
-			n++
+			titles = append(titles, task.Name())
 		}
 	}
-	return n
+	return titles
 }
 
 // syncRun shows the open chat's run state: the stop button, the activity
@@ -1486,16 +1488,16 @@ func (ui *desktopUI) syncRun() {
 		ui.stop.Show()
 		ui.showActivityLine(true)
 		ui.applyActivity(currentTurn)
-	} else if bg := ui.current.runningBackgroundTasks(); bg > 0 {
+	} else if running := ui.current.runningTasks(); len(running) > 0 {
 		ui.send.Show()
 		ui.steer.Hide()
 		ui.stop.Hide()
 		ui.showActivityLine(true)
 		ui.workMark.setState("bash")
-		if bg == 1 {
-			ui.thinkLabel.SetText("Running background task…")
+		if len(running) == 1 {
+			ui.thinkLabel.SetText("Running in the background: " + running[0] + "…")
 		} else {
-			ui.thinkLabel.SetText(fmt.Sprintf("Running %d background tasks…", bg))
+			ui.thinkLabel.SetText(fmt.Sprintf("Running %d background tasks…", len(running)))
 		}
 	} else {
 		ui.send.Show()

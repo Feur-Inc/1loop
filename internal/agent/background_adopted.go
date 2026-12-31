@@ -8,6 +8,7 @@ package agent
 // 1loop's own, from what the harness says of them.
 
 import (
+	"cmp"
 	"io"
 	"os"
 	"slices"
@@ -29,9 +30,12 @@ func (tasks *BackgroundTasks) Adopt(info BackgroundTaskInfo, stop func()) {
 	}
 	tasks.mu.Lock()
 	if task := tasks.find(info.ID); task != nil {
-		changed := task.adopted && task.info.Running && info.Command != "" && info.Command != task.info.Command
+		changed := task.adopted && task.info.Running && info.Command != "" && (info.Command != task.info.Command || info.Described != task.info.Described)
 		if changed {
-			task.info.Command, task.info.Described = info.Command, info.Described
+			if info.Command != task.info.Command { // its command said later keeps its title
+				info.Title = cmp.Or(info.Title, task.info.Title)
+			}
+			task.info.Title, task.info.Command, task.info.Described = info.Name(), info.Command, info.Described
 		}
 		tasks.mu.Unlock()
 		if changed {
@@ -39,7 +43,7 @@ func (tasks *BackgroundTasks) Adopt(info BackgroundTaskInfo, stop func()) {
 		}
 		return
 	}
-	info.Running, info.Silent = true, stop == nil
+	info.Title, info.Running, info.Silent = info.Name(), true, stop == nil
 	if info.Started.IsZero() {
 		info.Started = time.Now()
 	}

@@ -36,7 +36,7 @@ func (tracked *claudeTasks) changed(running []claudeTask) {
 	now := map[string]bool{}
 	for _, task := range running {
 		now[task.ID] = true
-		info := BackgroundTaskInfo{ID: task.ID, Command: task.Description, Described: true}
+		info := BackgroundTaskInfo{ID: task.ID, Title: task.Description, Command: task.Description, Described: true}
 		if task.Started > 0 {
 			info.Started = time.UnixMilli(task.Started)
 		}

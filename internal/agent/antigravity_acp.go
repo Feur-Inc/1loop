@@ -525,7 +525,7 @@ func agyGuidance(cfg Config, profile string) string {
 		"- wrap_up: {recap, ask: string|null, actions: [{label, message}]|null, blocked: bool|null}\n" +
 		"- request_user_input: {questions: [{id, header, question, options: [{label, description}]}]}"
 	if cfg.Machine != nil {
-		schemas += "\n- shell: {command, workdir: string|null, max_output_tokens: int|null, timeout_ms: int|null, run_in_background: bool|null, escalate: bool|null, justification: string|null}\n" +
+		schemas += "\n- shell: {command, workdir: string|null, max_output_tokens: int|null, timeout_ms: int|null, run_in_background: bool|null, title: string|null (names a background command for the user, 2 to 6 words), escalate: bool|null, justification: string|null}\n" +
 			"- background_task: {action: \"list\"|\"output\"|\"wait\"|\"stop\", id: string|null}\n" +
 			"- command_output: {id, stream: \"stdout\"|\"stderr\", offset: int|null, limit: int|null}"
 	}
@@ -886,7 +886,8 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		// approval), and how long agy waits for it before going on without it.
 		runs       time.Time
 		foreground time.Duration
-		adopted    bool // in the background tasks' list
+		adopted    bool   // in the background tasks' list
+		summary    string // what agy's model calls it
 	}
 	calls := map[string]*pendingCall{}
 	doneCalls := map[string]bool{}
@@ -973,8 +974,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		for id, p := range calls {
 			if !p.adopted && p.foreground > 0 && !p.runs.IsZero() && time.Since(p.runs) > p.foreground+time.Second {
 				_, command, _ := ToolArgs(p.outcome.Args)
-				cfg.Tasks.Adopt(BackgroundTaskInfo{ID: id, Command: command, Started: p.runs}, nil)
+				cfg.Tasks.Adopt(BackgroundTaskInfo{ID: id, Title: p.summary, Command: command, Started: p.runs}, nil)
 				p.adopted = true
+				// Its row says so from now on, with its title.
+				p.outcome.Args = shellArgs(command, p.summary, true)
+				emit("tool_args", p.outcome)
 			}
 		}
 	}
@@ -1080,6 +1084,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			if p.tool == "run_command" {
 				if wait := agyForeground(input); wait > 0 { // said once, often before the approval
 					p.foreground = wait
+				}
+				if summary := agySummary(input); summary != "" {
+					p.summary = summary
 				}
 				switch {
 				case u.Status == "pending":
@@ -1341,6 +1348,17 @@ func agyForeground(input json.RawMessage) time.Duration {
 		return 0
 	}
 	return max(time.Millisecond, time.Duration(*args.Wait*float64(time.Millisecond)))
+}
+
+// agySummary is what the model says a call does: agy asks it for a few
+// words with each one, unless that is turned off.
+func agySummary(input json.RawMessage) string {
+	var args struct {
+		Summary string `json:"toolSummary"`
+		Action  string `json:"toolAction"`
+	}
+	_ = json.Unmarshal(input, &args)
+	return cmp.Or(oneLine(unquoted(args.Summary)), oneLine(unquoted(args.Action)))
 }
 
 // agyExitCode is a finished command's exit code.

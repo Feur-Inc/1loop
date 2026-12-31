@@ -314,14 +314,16 @@ data class Meta(
     }
 }
 
-/** A shell command the agent runs in the background; times in Unix milliseconds (0: none). */
-data class BackgroundTask(val id: String, val command: String, val running: Boolean, val stopped: Boolean, val exitCode: Int, val started: Long, val ended: Long, val described: Boolean = false, val silent: Boolean = false) {
+/** What the agent runs in the background, under its title; times in Unix milliseconds (0: none). */
+data class BackgroundTask(val id: String, val title: String, val command: String, val running: Boolean, val stopped: Boolean, val exitCode: Int, val started: Long, val ended: Long, val described: Boolean = false, val silent: Boolean = false) {
     companion object {
         private fun millis(text: String): Long =
             runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrDefault(0L).coerceAtLeast(0L)
 
         fun from(o: JSONObject) = BackgroundTask(
-            o.optString("id"), o.optString("command"), o.optBoolean("running"), o.optBoolean("stopped"),
+            // An older server gives no title: the command's lines in one.
+            o.optString("id"), o.optString("title").ifBlank { o.optString("command").trim().replace(Regex("\\s+"), " ") }.ifEmpty { "Background task" },
+            o.optString("command"), o.optBoolean("running"), o.optBoolean("stopped"),
             o.optInt("exitCode"), millis(o.optString("started")), millis(o.optString("ended")),
             o.optBoolean("described"), o.optBoolean("silent"),
         )

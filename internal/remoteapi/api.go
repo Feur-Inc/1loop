@@ -224,7 +224,7 @@ type TaskOutput struct {
 }
 
 // TaskOutputShown is how much of it is sent.
-const TaskOutputShown = 6 << 10
+const TaskOutputShown = 32 << 10
 
 // Limits is how much of an account's usage windows is left.
 type Limits struct {

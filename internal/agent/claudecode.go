@@ -379,6 +379,8 @@ func claudeTool(root, name string, input json.RawMessage) (tool, args string) {
 	}
 	var in struct {
 		Command  string `json:"command"`
+		About    string `json:"description"` // Bash: what the command does, in a few words
+		Detach   bool   `json:"run_in_background"`
 		FilePath string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
 		Old      string `json:"old_string"`
@@ -398,7 +400,7 @@ func claudeTool(root, name string, input json.RawMessage) (tool, args string) {
 	encode := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	switch name {
 	case "Bash":
-		return "shell", encode(map[string]string{"command": in.Command})
+		return "shell", shellArgs(in.Command, in.About, in.Detach)
 	case "Read":
 		return "read_file", encode(map[string]string{"path": path})
 	case "Edit", "MultiEdit":
@@ -1157,7 +1159,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			case "background_tasks_changed":
 				background = background[:0]
 				for _, task := range claudeEventValue.Tasks {
-					background = append(background, task.Description)
+					background = append(background, TaskTitle(task.Description, tracked.starts[task.ID]))
 				}
 				tracked.changed(claudeEventValue.Tasks)
 				if idle {

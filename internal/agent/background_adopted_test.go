@@ -58,7 +58,7 @@ func TestClaudeBackgroundTasksListed(t *testing.T) {
 
 	waitTask(t, tasks, "for the command", func(info BackgroundTaskInfo) bool {
 		_, text, _ := tasks.Output(info.ID, 1000)
-		return info.ID == "b1" && info.Running && info.Command == "npm run dev" && !info.Described && !info.Silent && text == "ready on 3000\n"
+		return info.ID == "b1" && info.Running && info.Title == "Start the dev server" && info.Command == "npm run dev" && !info.Described && !info.Silent && text == "ready on 3000\n"
 	})
 	waitTask(t, tasks, "for the subagent", func(info BackgroundTaskInfo) bool {
 		return info.ID == "a1" && info.Running && info.Command == "Review the change" && info.Described
@@ -100,7 +100,7 @@ func TestAntigravityBackgroundCommandListed(t *testing.T) {
 		t.Setenv("ONELOOP_PROJECT_LAUNCHER", "")
 		agy := filepath.Join(filepath.Dir(fakeAgyACP(t)), "agy")
 		script, _ := os.ReadFile(agy)
-		body := strings.Replace(string(script), `"rawInput": {"CommandLine": "ls"}`, `"rawInput": {"CommandLine": "ls", "WaitMsBeforeAsync": `+wait+`}`, 1)
+		body := strings.Replace(string(script), `"rawInput": {"CommandLine": "ls"}`, `"rawInput": {"CommandLine": "ls", "toolSummary": "List the files", "WaitMsBeforeAsync": `+wait+`}`, 1)
 		body = strings.Replace(body, `        if opt == "allow":
 `, `        if opt == "allow":
             import time
@@ -168,7 +168,7 @@ func TestEndedTasksLeaveTheList(t *testing.T) {
 	tasks := &BackgroundTasks{shownFor: 300 * time.Millisecond}
 	tasks.Adopt(BackgroundTaskInfo{ID: "own", Command: "x"}, nil)
 	dir := t.TempDir()
-	if _, err := startBackground(context.Background(), tasks, dir, dir, "echo hello", false); err != nil {
+	if _, err := startBackground(context.Background(), tasks, dir, dir, "", "echo hello", false); err != nil {
 		t.Fatal(err)
 	}
 	info := tasks.Snapshot()[1]

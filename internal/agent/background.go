@@ -24,6 +24,7 @@ import (
 // BackgroundTaskInfo is a task as the panels and the phone show it.
 type BackgroundTaskInfo struct {
 	ID       string    `json:"id"`
+	Title    string    `json:"title,omitempty"` // what it is called (background_title.go), never empty
 	Command  string    `json:"command"`
 	Running  bool      `json:"running"`
 	Stopped  bool      `json:"stopped,omitempty"` // ended by Stop
@@ -131,7 +132,7 @@ const maxEndedTasks = 16
 // start runs a command (already approved and prepared: workspace, sandbox)
 // without waiting for it: begin starts it writing to the task's output and
 // returns how to wait for its exit code.
-func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), error), kill func(), text string, cancel context.CancelFunc) (string, error) {
+func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), error), kill func(), title, text string, cancel context.CancelFunc) (string, error) {
 	tasks.mu.Lock()
 	running := 0
 	for _, task := range tasks.tasks {
@@ -145,7 +146,7 @@ func (tasks *BackgroundTasks) start(begin func(io.Writer) (func() (int, error), 
 		return "", fmt.Errorf("%d background tasks are already running; stop one (background_task) or wait for one to end", running)
 	}
 	tasks.next++
-	task := &backgroundTask{info: BackgroundTaskInfo{ID: fmt.Sprint(tasks.next), Command: text, Running: true, Started: time.Now()}, cancel: cancel, kill: kill, done: make(chan struct{})}
+	task := &backgroundTask{info: BackgroundTaskInfo{ID: fmt.Sprint(tasks.next), Title: TaskTitle(title, text), Command: text, Running: true, Started: time.Now()}, cancel: cancel, kill: kill, done: make(chan struct{})}
 	tasks.mu.Unlock()
 	wait, err := begin(&task.output)
 	if err != nil {
@@ -274,8 +275,8 @@ func WakeMessage(info BackgroundTaskInfo, output string) Message {
 	if info.Stopped {
 		ended = "was stopped by the user"
 	}
-	return Message{Role: "user", Internal: true, Content: fmt.Sprintf("[Background task %s %s after %s]\n$ %s\n%s",
-		info.ID, ended, info.Ended.Sub(info.Started).Round(time.Second), info.Command, strings.TrimSpace(output))}
+	return Message{Role: "user", Internal: true, Content: fmt.Sprintf("[Background task %s “%s” %s after %s]\n$ %s\n%s",
+		info.ID, info.Name(), ended, info.Ended.Sub(info.Started).Round(time.Second), info.Command, strings.TrimSpace(output))}
 }
 
 // WakeSummary is the line a chat shows for a wake message.
@@ -418,7 +419,7 @@ func shellTimeout(milliseconds *int) time.Duration {
 }
 
 // startBackground prepares and starts an approved command as a task.
-func startBackground(ctx context.Context, tasks *BackgroundTasks, root, dir, command string, sandboxed bool) (string, error) {
+func startBackground(ctx context.Context, tasks *BackgroundTasks, root, dir, title, command string, sandboxed bool) (string, error) {
 	if tasks == nil {
 		return "", fmt.Errorf("Background tasks are not attached to this conversation")
 	}
@@ -447,7 +448,7 @@ func startBackground(ctx context.Context, tasks *BackgroundTasks, root, dir, com
 			return cmd.ProcessState.ExitCode(), err
 		}, nil
 	}
-	id, err := tasks.start(begin, func() { platform.KillProcessTree(cmd) }, command, cancel)
+	id, err := tasks.start(begin, func() { platform.KillProcessTree(cmd) }, title, command, cancel)
 	if err != nil {
 		return "", err
 	}
@@ -460,7 +461,7 @@ func backgroundStarted(id, command string) string {
 
 // startMachineBackground starts an approved command on the machine as a
 // task: stopping it ends the command and what it started there.
-func startMachineBackground(ctx context.Context, tasks *BackgroundTasks, machine Machine, root, command string) (string, error) {
+func startMachineBackground(ctx context.Context, tasks *BackgroundTasks, machine Machine, root, title, command string) (string, error) {
 	if tasks == nil {
 		return "", fmt.Errorf("Background tasks are not attached to this conversation")
 	}
@@ -470,7 +471,7 @@ func startMachineBackground(ctx context.Context, tasks *BackgroundTasks, machine
 	begin := func(output io.Writer) (func() (int, error), error) {
 		return machine.Start(taskCtx, root, command, output)
 	}
-	id, err := tasks.start(begin, nil, command, cancel)
+	id, err := tasks.start(begin, nil, title, command, cancel)
 	if err != nil {
 		return "", err
 	}
@@ -478,7 +479,7 @@ func startMachineBackground(ctx context.Context, tasks *BackgroundTasks, machine
 }
 
 // Output is a task's state and the end of its output, at most limit bytes
-// cut at a line start, for the side panel's Tasks tab.
+// cut at a line start, for the task's own tab.
 func (tasks *BackgroundTasks) Output(id string, limit int) (BackgroundTaskInfo, string, bool) {
 	if tasks == nil {
 		return BackgroundTaskInfo{}, "", false

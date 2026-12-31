@@ -138,6 +138,11 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
     var tabs by remember(chat) { mutableStateOf<List<PanelTab>>(emptyList()) }
     var selected by rememberSaveable(chat) { mutableStateOf(initialTab) }
     var reachable by remember { mutableStateOf(true) }
+    // The background tasks open in a tab of their own, as last known: one
+    // stays readable once it has left the list.
+    var opened by remember(chat) { mutableStateOf<List<BackgroundTask>>(emptyList()) }
+    val listed = app.meta?.background.orEmpty()
+    LaunchedEffect(listed) { opened = opened.map { task -> listed.firstOrNull { it.id == task.id } ?: task } }
     val scope = rememberCoroutineScope()
     LaunchedEffect(chat) {
         while (true) {
@@ -146,7 +151,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
             if (list != null) {
                 tabs = list.filter { it.kind != "todo" && it.kind != "tool" && (!loopy || it.kind == "browser") } // the task list is always first
                 if (loopy && tabs.none { it.key == selected }) tabs.lastOrNull()?.let { selected = it.key }
-                else if (selected != "tasks" && selected != "files" && tabs.none { it.key == selected }) selected = initialTab
+                else if (selected != "tasks" && selected != "files" && tabs.none { it.key == selected } && opened.none { taskKey(it) == selected }) selected = initialTab
             }
             delay(2000)
         }
@@ -172,6 +177,13 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         ) {
             val done = tasks.count { it.status == "completed" }
             if (!home && !loopy) TabChip(if (tasks.isEmpty()) "Tasks" else "Tasks $done/${tasks.size}", Icons.tasks, selected == "tasks") { selected = "tasks" }
+            for (task in opened) TabChip(
+                task.title, Icons.terminal, selected == taskKey(task),
+                onClose = if (selected == taskKey(task)) ({
+                    opened = opened.filter { it.id != task.id }
+                    selected = initialTab
+                }) else null,
+            ) { selected = taskKey(task) }
             if (!loopy) TabChip("Files", Icons.folder, selected == "files") { selected = "files" }
             // The tab shown can be closed, as on the desktop.
             for (tab in tabs) TabChip(
@@ -185,11 +197,15 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val shown = if (selected == "files") "files" else tabs.firstOrNull { it.key == selected }?.key ?: initialTab
+            val shown = if (selected == "files" || opened.any { taskKey(it) == selected }) selected else tabs.firstOrNull { it.key == selected }?.key ?: initialTab
             Crossfade(shown, animationSpec = tween(180), label = "tab") { key ->
                 val tab = tabs.firstOrNull { it.key == key }
                 if (key == "files") {
                     FilesView(app, app.chats.firstOrNull { it.id == chat }?.workspace ?: app.selectedProject ?: app.workspace)
+                    return@Crossfade
+                }
+                if (key.startsWith("task:")) {
+                    opened.firstOrNull { taskKey(it) == key }?.let { BackgroundTaskView(it, app::stopTask, app::taskOutput) }
                     return@Crossfade
                 }
                 when (tab?.kind) {
@@ -198,7 +214,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                     "changes" -> ChangesView(app, chat, tab)
                     "tool" -> ToolView(app, app.items.getOrNull(tab.index))
                     else -> if (loopy) Empty("No page open", "Loopy opens one when it needs the web.") else Column {
-                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app::taskOutput, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
+                        Box(Modifier.weight(1f)) { TasksView(tasks, listed, app::stopTask, { task -> opened = opened.filter { it.id != task.id } + task; selected = taskKey(task) }, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
                         ContextFooter(app, chat, app.meta)
                     }
                 }
@@ -206,6 +222,8 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         }
     }
 }
+
+private fun taskKey(task: BackgroundTask) = "task:" + task.id
 
 private fun tabIcon(kind: String) = when (kind) {
     "browser" -> Icons.globe
@@ -249,7 +267,7 @@ private fun Empty(title: String, detail: String) {
 @Composable
 private fun TasksView(
     tasks: List<Task>, background: List<BackgroundTask> = emptyList(), onStop: (String) -> Unit = {},
-    output: suspend (String) -> String? = { null }, subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
+    onOpenTask: (BackgroundTask) -> Unit = {}, subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
     goal: Goal? = null, onGoal: (String) -> Unit = {},
 ) {
     if (tasks.isEmpty() && background.isEmpty() && subchats.isEmpty() && goal == null) {
@@ -301,37 +319,22 @@ private fun TasksView(
                 )
             }
         }
-        // The agent's background tasks, newest first, each with its own Stop;
-        // a tap opens one: its whole command and the end of its output.
+        // The agent's background tasks by their title, newest first, each with
+        // its own Stop; a tap opens one in its tab.
         if (background.isNotEmpty()) item {
             Text("Background", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = if (tasks.isEmpty()) 0.dp else 18.dp, bottom = 6.dp))
         }
         items(background.reversed(), key = { "bg-" + it.id }) { task ->
-            var open by rememberSaveable(task.id) { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                        if (task.running) WorkRing("think", 22.dp) else TaskMark(!task.stopped && task.exitCode == 0)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (task.described) task.command else "$ " + task.command, style = if (task.described) Type.body else Type.mono,
-                            maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            when {
-                                task.running -> "Running · " + span(now - task.started)
-                                task.stopped -> "Stopped"
-                                task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
-                                else -> "Failed with code ${task.exitCode}"
-                            },
-                            style = Type.caption.copy(color = if (task.running) Palette.amber else Palette.faint),
-                        )
-                    }
-                    if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onOpenTask(task) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    if (task.running) WorkRing("think", 22.dp) else TaskMark(!task.stopped && task.exitCode == 0)
                 }
-                if (open) TaskOutput(task, output)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(task.title, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TaskState(task, now)
+                }
+                if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
             }
         }
         // The chat's subchats: their state, a tap opens one, Stop ends its turn.
@@ -367,28 +370,52 @@ private fun TasksView(
     }
 }
 
-// The end of a background task's output, read again while it runs.
 @Composable
-private fun TaskOutput(task: BackgroundTask, read: suspend (String) -> String?) {
-    var text by remember(task.id) { mutableStateOf<String?>(null) }
+private fun TaskState(task: BackgroundTask, now: Long) = Text(
+    when {
+        task.running -> "Running · " + span(now - task.started)
+        task.stopped -> "Stopped"
+        task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
+        else -> "Failed with code ${task.exitCode}"
+    },
+    style = Type.caption.copy(color = if (task.running) Palette.amber else Palette.faint),
+)
+
+// A background task's own tab: its title and state, its whole command, and
+// the end of its output, read again while it runs.
+@Composable
+private fun BackgroundTaskView(task: BackgroundTask, onStop: (String) -> Unit, read: suspend (String) -> String?) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+    var output by remember(task.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(task.id, task.running) {
         while (true) {
-            read(task.id)?.let { text = it.trimEnd() }
+            read(task.id)?.let { output = it.trimEnd() }
             if (!task.running || task.silent) break
             delay(2000)
         }
     }
-    val shown = text ?: return
-    Text(
-        when {
-            shown.isNotEmpty() -> shown
-            task.running && task.silent -> "Its output comes when it ends."
-            task.running -> "No output yet."
-            else -> "No output."
-        },
-        style = if (shown.isEmpty()) Type.caption.copy(color = Palette.faint) else Type.mono,
-        modifier = Modifier.padding(start = 34.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Palette.raised).padding(10.dp),
-    )
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(task.title, style = Type.body.copy(fontWeight = FontWeight.Medium))
+                TaskState(task, now)
+            }
+            if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
+        }
+        if (!task.described && task.command.isNotBlank()) CodeWell(task.command, "Command", wrap = true)
+        val shown = output
+        if (!shown.isNullOrEmpty()) CodeWell(shown, "Output", wrap = true)
+        else Text(
+            when {
+                task.running && task.silent -> "Its output comes when it ends."
+                shown == null -> "Loading its output…"
+                task.running -> "No output yet."
+                else -> "No output."
+            },
+            style = Type.small.copy(color = Palette.faint),
+        )
+    }
 }
 
 // A finished task: the closed amber ring with its check; one to do: an empty ring.

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 
 	"1loop/internal/agent"
@@ -36,40 +35,6 @@ func TestBackgroundState(t *testing.T) {
 	}
 }
 
-// A task is listed at the end of the Tasks tab, opens on a click with its
-// output, and there is no tab apart for it any more.
-func TestBackgroundTasksInTasksTab(t *testing.T) {
-	window, _ := deleteTreeWindow(t)
-	chat := window.chatByID("root")
-	window.openLocalChat(chat)
-	tasks := window.chatTasks(chat)
-	tasks.Adopt(agent.BackgroundTaskInfo{ID: "b1", Command: "npm run dev"}, func() {})
-	tasks.Adopt(agent.BackgroundTaskInfo{ID: "g1", Command: "sleep 30"}, nil)
-	fyne.DoAndWait(func() { window.panel.openBackground(chat, "b1") })
-	panel := window.panel.of(chat)
-	tab := panel.tabs[panel.active]
-	if tab.kind != "todo" || tab.background == nil || len(tab.background.rows) != 2 {
-		t.Fatalf("tab %s with %+v", tab.kind, tab.background)
-	}
-	newest, asked := tab.background.rows[0], tab.background.rows[1]
-	if newest.output != nil || asked.output == nil || asked.shown != "(no output yet)" {
-		t.Errorf("open: %v %v %q", newest.output != nil, asked.output != nil, asked.shown)
-	}
-	tasks.EndAdopted("b1", 0, false, "ready on 3000\n")
-	fyne.DoAndWait(func() {})
-	fyne.DoAndWait(func() {
-		tab := panel.tabs[panel.active]
-		if row := tab.background.rows[1]; row.shown != "ready on 3000" || !strings.HasPrefix(row.state.Text, "Done in ") {
-			t.Errorf("ended: %q %q", row.state.Text, row.shown)
-		}
-	})
-	for _, tab := range panel.tabs {
-		if tab.title == "Background" {
-			t.Error("a Background tab is still there")
-		}
-	}
-}
-
 // The Background tab an earlier version saved opens as Tasks, once.
 func TestSavedBackgroundTab(t *testing.T) {
 	for _, saved := range [][]savedTab{{{Kind: "commands"}}, {{Kind: "todo"}, {Kind: "commands"}}, {{Kind: "commands"}, {Kind: "todo"}}} {
@@ -85,9 +50,9 @@ func TestSavedBackgroundTab(t *testing.T) {
 	}
 }
 
-// Each chat of a server numbers its own tasks: one opened in a chat is not
-// open in the next, nor shows the other's output. The server is asked only
-// for what the user can see and what can still change.
+// Each chat of a server numbers its own tasks: a tab on one goes with its
+// chat. The server is asked only for the output the user can see and that
+// can still change.
 func TestServerTasksPerChat(t *testing.T) {
 	asked := make(chan string, 100)
 	ui, remote, _ := serverWindow(t, func(w http.ResponseWriter, r *http.Request) {
@@ -120,23 +85,26 @@ func TestServerTasksPerChat(t *testing.T) {
 	silent := agent.BackgroundTaskInfo{ID: "2", Command: "sleep 9", Running: true, Silent: true, Started: time.Now()}
 	ended := agent.BackgroundTaskInfo{ID: "3", Command: "ls", Started: time.Now(), Ended: time.Now()}
 	show("c1", running, silent, ended)
-	for _, id := range []string{"1", "2", "3"} {
-		remote.openBackground(id)
+	remote.openBackground("1")
+	remote.syncTabs(remote.convs["c1"], []remoteapi.Tab{{Key: "todo", Kind: "todo", Title: "Tasks"}}) // the server lists no such tab
+	if len(requests(300*time.Millisecond)) == 0 {
+		t.Fatal("the task shown was not read")
 	}
-	if paths := requests(300 * time.Millisecond); len(paths) == 0 {
-		t.Fatal("the open tasks were not read")
+	page := remote.taskPages["1"]
+	if page == nil || page.text != "from /api/chats/c1/tasks/1" || tabLabel(ui.panel.tabs[ui.panel.active]) != "make" {
+		t.Fatalf("the tab shows %+v", page)
 	}
-	if row := remote.background.rows[2]; row.shown != "from /api/chats/c1/tasks/1" {
-		t.Errorf("the open task shows %q", row.shown)
-	}
+	remote.openBackground("2")
+	remote.openBackground("3")
+	requests(300 * time.Millisecond)
 	for range 3 {
-		remote.renderTasks() // each second
-		for _, path := range requests(100 * time.Millisecond) {
-			if !strings.HasSuffix(path, "/1") {
-				t.Errorf("%s was read again", path)
-			}
+		remote.renderTasks()                                            // each second
+		if paths := requests(100 * time.Millisecond); len(paths) != 0 { // 3 has ended, 1 is behind it
+			t.Errorf("read again: %q", paths)
 		}
 	}
+	remote.openBackground("1")
+	requests(100 * time.Millisecond)
 	ui.panel.fold()
 	remote.renderTasks()
 	if paths := requests(100 * time.Millisecond); len(paths) != 0 {
@@ -145,15 +113,11 @@ func TestServerTasksPerChat(t *testing.T) {
 	ui.panel.unfold()
 
 	show("c2", running)
-	if row := remote.background.rows[0]; row.output != nil {
-		t.Errorf("the other chat's task is open, with %q", row.shown)
+	if len(remote.taskPages) != 0 {
+		t.Error("the other chat's tasks are still open")
 	}
 	remote.openBackground("1")
-	if row := remote.background.rows[0]; row.shown != "Loading…" {
-		t.Errorf("before its output came: %q", row.shown)
-	}
-	show("c1", running)
-	if row := remote.background.rows[0]; row.output == nil {
-		t.Error("the task opened before is closed")
+	if page := remote.taskPages["1"]; page == nil || page.text != "" {
+		t.Errorf("before its output came: %+v", page)
 	}
 }

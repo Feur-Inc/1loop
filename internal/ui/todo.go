@@ -51,7 +51,7 @@ func (panel *toolPanel) todoTab(chat *conversation) panelTab {
 	view := container.NewVBox()
 	footer := container.NewVBox()
 	scroll := newKineticVScroll(padded(16, 18, 18, 18, view))
-	return panelTab{kind: "todo", title: "Tasks", icon: iconCheck, todoChat: chat, todoView: view, todoContext: footer, todoScroll: scroll,
+	return panelTab{kind: "todo", title: "Tasks", icon: iconCheck, todoChat: chat, todoView: view, todoContext: footer,
 		content: container.NewBorder(nil, padded(12, 14, 18, 18, footer), nil, nil, scroll)}
 }
 
@@ -97,6 +97,7 @@ func (panel *toolPanel) todoChanged(chat *conversation) {
 		panel.addSubchats(box, chat)
 		box.Refresh()
 	}
+	panel.backgroundChanged(chat)
 	panel.refreshTodoStatus()
 }
 

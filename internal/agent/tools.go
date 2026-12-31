@@ -274,6 +274,7 @@ type ToolOutcome struct {
 	ID, Name, Args string
 	Output         string
 	Diff           string        // edit_file: the unified diff that was applied
+	Started        time.Time     // when it began to run, known from "tool_exec" on
 	Elapsed        time.Duration // execution only, approval time excluded
 	Err            error
 }
@@ -311,6 +312,7 @@ func (backend *App) executeTool(ctx context.Context, root string, call ToolCall,
 	var started time.Time
 	begin := func() {
 		started = time.Now()
+		outcome.Started = started
 		emit("tool_exec", outcome)
 	}
 	defer func() {

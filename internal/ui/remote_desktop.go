@@ -839,6 +839,9 @@ func serverSubtree(chats []remoteapi.Chat, id string) []remoteapi.Chat {
 func chatItem(item remoteapi.Item) agent.ChatItem {
 	converted := agent.ChatItem{ID: item.ID, Kind: item.Kind, Text: item.Text, Tool: item.Tool, Args: item.Args,
 		Diff: item.Diff, Millis: item.Millis, Failed: item.Failed, From: item.From, Until: item.Until, Dismissed: item.Dismissed}
+	if item.Ran > 0 {
+		converted.Started = time.Now().UnixMilli() - item.Ran
+	}
 	for _, name := range item.Files {
 		converted.Files = append(converted.Files, agent.FileAttachment{Name: name})
 	}

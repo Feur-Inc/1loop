@@ -888,6 +888,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	var confirmMu sync.Mutex
 	var denialMu sync.Mutex
 	var denialNotes []string
+	denied := map[string]bool{} // the calls the user refused
 	status := &announcer{emit: emit}
 	var text strings.Builder
 	usage := 0
@@ -1031,6 +1032,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					emit("tool", p.outcome)
 					if u.Status != "pending" {
 						p.execSent = true
+						p.outcome.Started = p.started
 						emit("tool_exec", p.outcome)
 					}
 				} else {
@@ -1051,11 +1053,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				if u.Status != "pending" {
 					p.started = time.Now()
 					p.execSent = true
+					p.outcome.Started = p.started
 					emit("tool_exec", p.outcome)
 				}
 			} else if p.emitted && !p.execSent && u.Status == "in_progress" {
 				p.started = time.Now()
 				p.execSent = true
+				p.outcome.Started = p.started
 				emit("tool_exec", p.outcome)
 			}
 			if p.picture == "" && p.outcome.Name == "read_file" && !p.isMCP1loop {
@@ -1082,7 +1086,11 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				delete(calls, id)
 				doneCalls[id] = true
 				answered = true
-				p.outcome.Elapsed = time.Since(p.started)
+				denialMu.Lock()
+				if !denied[id] { // refused, it never ran
+					p.outcome.Elapsed = time.Since(p.started)
+				}
+				denialMu.Unlock()
 				p.outcome.Output = acpToolOutput(u.RawOutput, u.Content)
 				if p.isMCP1loop && binding != nil {
 					if recorded, ok := binding.popOutcome(p.mcpTool, p.mcpArgs); ok {
@@ -1167,7 +1175,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		go func() {
 			confirmMu.Lock()
-			answer := backend.confirmAnswer(ctx, emit, title, preview, nil)
+			answer := backend.confirmAnswer(ctx, askingFor(emit, req.ToolCall.ToolCallID), title, preview, nil)
 			confirmMu.Unlock()
 			if ctx.Err() != nil {
 				conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
@@ -1176,9 +1184,12 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			chosen := denyOpt
 			if answer.Allow {
 				chosen = allowOpt
-			} else if note := strings.TrimSpace(answer.Note); note != "" {
+			} else {
 				denialMu.Lock()
-				denialNotes = append(denialNotes, note)
+				denied[req.ToolCall.ToolCallID] = true
+				if note := strings.TrimSpace(answer.Note); note != "" {
+					denialNotes = append(denialNotes, note)
+				}
 				denialMu.Unlock()
 			}
 			conn.reply(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": chosen}})

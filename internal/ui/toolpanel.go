@@ -38,6 +38,7 @@ type toolPanel struct {
 	body   *kineticScroll
 	page   *fyne.Container
 	texts  []*outputView // the code wells of the call on display
+	clock  *canvas.Text  // the time of the call on display, while it runs
 	tabs   []panelTab
 	active int
 	owner  *conversation // the chat whose panel this is now; nil on the start screen
@@ -112,6 +113,7 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 					if ui.ctx.Err() == nil {
 						panel.tickTodoClocks()
 						panel.tickBackground()
+						panel.tickCall()
 					}
 				})
 			}
@@ -513,7 +515,7 @@ func (panel *toolPanel) render() {
 	}
 	panel.renderStrip()
 	panel.syncBrowsers()
-	panel.texts = nil
+	panel.texts, panel.clock = nil, nil
 	if panel.active >= 0 {
 		tab := panel.tabs[panel.active]
 		if tab.content != nil {
@@ -521,7 +523,7 @@ func (panel *toolPanel) render() {
 		} else {
 			item := tab.chat.Items[tab.index]
 			if item.Diff != "" {
-				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(12, 8, 12, 12, panel.ui.selectable(toolDetailHeading(item, runState(tab.chat, tab.index)))), nil, nil, nil, newDiffView(item.Diff))}
+				panel.page.Objects = []fyne.CanvasObject{container.NewBorder(padded(12, 8, 12, 12, panel.heading(item, runState(tab.chat, tab.index))), nil, nil, nil, newDiffView(item.Diff))}
 			} else {
 				panel.body.Content = padded(16, 20, 18, 18, panel.details(item, runState(tab.chat, tab.index)))
 				panel.page.Objects = []fyne.CanvasObject{panel.body}
@@ -534,6 +536,33 @@ func (panel *toolPanel) render() {
 	panel.body.Refresh()
 	panel.place()
 	panel.syncRows()
+}
+
+// tickCall is the once-a-second tick of the call on display: only its time
+// moves.
+func (panel *toolPanel) tickCall() {
+	if panel.clock == nil || panel.target == 0 || panel.active < 0 || panel.active >= len(panel.tabs) {
+		return
+	}
+	tab := panel.tabs[panel.active]
+	if tab.chat == nil || tab.index >= len(tab.chat.Items) {
+		return
+	}
+	if text := runningTime(tab.chat.Items[tab.index], time.Now()); text != panel.clock.Text {
+		panel.clock.Text = text
+		panel.clock.Resize(panel.clock.MinSize())
+		panel.clock.Refresh()
+	}
+}
+
+// runningTime is how long a call has been running, in whole seconds; empty
+// for the first one, and while it has not begun.
+func runningTime(item agent.ChatItem, now time.Time) string {
+	ran := item.RunningFor(now)
+	if ran < 1000 {
+		return ""
+	}
+	return elapsed(ran - ran%1000)
 }
 
 // redraw paints the panel again once it is back on screen. Texts that were
@@ -681,18 +710,25 @@ func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(tab.back)
 }
 
+// heading is the call's heading, its time followed by tickCall.
+func (panel *toolPanel) heading(item agent.ChatItem, state string) fyne.CanvasObject {
+	heading, clock := toolDetailHeading(item, state)
+	panel.clock = clock
+	return panel.ui.selectable(heading)
+}
+
 // details lays out one call: a heading with its outcome, then the call and
-// what it returned.
-func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
+// what it returned. clock is the time of a call still running, nil once over.
+func toolDetailHeading(item agent.ChatItem, state string) (heading fyne.CanvasObject, clock *canvas.Text) {
 	running := state == "pending" || state == "running"
 	verb, target, _ := agent.DescribeTool(item, running)
 	icon := canvas.NewImageFromResource(tinted(itemGlyph(item), colText))
 	icon.SetMinSize(fyne.NewSquareSize(20))
-	heading := verb + " " + target
+	name := verb + " " + target
 	if item.Tool == "shell" {
-		heading = verb + " a command"
+		name = verb + " a command"
 	}
-	title := plainFlow(heading, theme.TextSize(), colText)
+	title := plainFlow(name, theme.TextSize(), colText)
 	title.bold = true
 
 	// Outcome line: status, size of the change, timing.
@@ -717,18 +753,21 @@ func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
 		fact(fmt.Sprintf("+%d", added), colAdded)
 		fact(fmt.Sprintf("−%d", removed), colDanger)
 	}
-	if item.Millis > 0 {
+	if state == "running" { // last: it widens as it counts
+		clock = textLine(runningTime(item, time.Now()), 12.5, colMuted)
+		facts = append(facts, clock)
+	} else if state == "done" && item.Millis > 0 {
 		fact(elapsed(item.Millis), colMuted)
 	}
 	line := container.New(layout.NewCustomPaddedHBoxLayout(10), facts...)
 	return container.NewBorder(nil, nil, container.NewVBox(padded(9, 0, 0, 0, icon)), nil,
-		container.NewVBox(padded(8, 8, 8, 8, title), padded(0, 0, 8, 0, line)))
+		container.NewVBox(padded(8, 8, 8, 8, title), padded(0, 0, 8, 0, line))), clock
 }
 
 func (panel *toolPanel) details(item agent.ChatItem, state string) fyne.CanvasObject {
 	running := state == "pending" || state == "running"
 	_, command, _ := agent.ToolArgs(item.Args)
-	sections := container.New(placedLayout{layout.NewVBoxLayout(), panel.place}, panel.ui.selectable(toolDetailHeading(item, state)))
+	sections := container.New(placedLayout{layout.NewVBoxLayout(), panel.place}, panel.heading(item, state))
 	add := func(name, text, empty string) {
 		sections.Add(spacer(0, 10))
 		sections.Add(panel.section(name, text, empty))

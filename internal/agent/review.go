@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"1loop/internal/core"
 	"1loop/internal/platform"
@@ -284,6 +285,7 @@ func (backend *App) askAnswer(ctx context.Context, emit emitter, title, preview 
 		backend.mu.Unlock()
 	}()
 	emit("approval", map[string]any{"id": id, "title": title, "preview": preview, "review": len(files) > 0})
+	defer func() { emit("approval_end", ApprovalEnd{At: time.Now()}) }()
 	select {
 	case answer := <-ch:
 		return answer

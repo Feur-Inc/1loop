@@ -100,9 +100,11 @@ data class Item(
     val until: Long = 0,
     // A wrap_up whose next-step card the user closed without a reply (#869): drawn no more.
     val dismissed: Boolean = false,
+    // A call still running: when it began, Unix ms on this phone's clock, to count its time (CallStatus.kt). 0: not begun, or over.
+    val started: Long = 0,
 ) {
     companion object {
-        fun from(o: JSONObject) = Item(
+        fun from(o: JSONObject, now: Long = System.currentTimeMillis()) = Item(
             o.optString("kind"), o.optString("text"), o.optInt("images"),
             o.optString("tool"), o.optString("verb"), o.optString("target"), o.optBoolean("mono"),
             o.optString("meta"), o.optString("tone"), o.optString("state", "done"),
@@ -113,6 +115,7 @@ data class Item(
             AskedQuestion.list(o.optJSONArray("questions")),
             o.optLong("until"),
             o.optBoolean("dismissed"),
+            o.optLong("ran").let { if (it > 0) now - it else 0 },
         )
     }
 }

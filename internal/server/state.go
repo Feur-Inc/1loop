@@ -306,6 +306,7 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		if chat.Compaction == nil {
 			chat.Compaction = &agent.CompactionState{}
 		}
+		agent.StopOpenCalls(chat.Items)
 		chat.Versions = agent.ExpandVersions(chat.Versions, chat.History, chat.Items)
 		// A queued subchat has not started its turn yet: keep its brief and
 		// ReportTo and re-enqueue it instead of marking it interrupted (#649).
@@ -819,13 +820,21 @@ func (server *headlessServer) itemLocked(chat *serverChat, index int) remoteapi.
 		if state := chat.run.states[index]; state != "" {
 			out.State = state
 		}
+		if out.State == "running" {
+			out.Ran = item.RunningFor(time.Now())
+		}
 	}
 	if item.Kind != "tool" {
 		return out
 	}
 	out.Verb, out.Target, out.Mono = agent.DescribeTool(item, out.State != "done")
 	out.Questions, _ = agent.AskedQuestions(item)
-	if item.Failed != "" {
+	switch {
+	case out.State == "pending":
+		out.Meta, out.Tone = "Awaiting approval", "amber"
+	case item.Failed == agent.StoppedCall:
+		out.Meta, out.Tone = item.Failed, "muted"
+	case item.Failed != "":
 		out.Meta, out.Tone = item.Failed, "danger"
 	}
 	return out
@@ -1129,6 +1138,9 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 			}
 			server.addLocked(chat, agent.ChatItem{Kind: "error", Text: text})
 		}
+		for index := range run.states { // left without a result: stopped, as on the desktop
+			chat.Items[index].StopCall(time.Now())
+		}
 		moved := server.finishMoveLocked(chat, cfg.Move)
 		server.broadcastLocked("replace", map[string]string{"chat": chat.ID})
 		server.broadcastLocked("meta", server.metaLocked(chat))
@@ -1224,6 +1236,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		if at, ok := run.calls[outcome.ID]; ok {
 			index = at
 			run.states[index] = "running"
+			chat.Items[index].BeginCall(outcome.Started)
 		}
 		run.approval = nil
 		run.tool = outcome.Name
@@ -1243,11 +1256,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		}
 		if at, ok := run.calls[outcome.ID]; ok {
 			index = at
-			item := &chat.Items[index]
-			item.Text, item.Diff, item.Millis, item.Images = outcome.Output, outcome.Diff, outcome.Elapsed.Milliseconds(), outcome.Images
-			if outcome.Err != nil {
-				item.Failed = outcome.Err.Error()
-			}
+			chat.Items[index].EndCall(outcome, time.Now())
 			delete(run.states, index)
 		}
 		run.approval, run.question = nil, nil
@@ -1265,8 +1274,20 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		run.mark, run.label = "approval", "Waiting for your answer"
 	case "approval":
 		data := value.(map[string]any)
+		if index = agent.AskingCall(chat.Items, run.calls, run.states, data); index >= 0 {
+			run.states[index] = "pending"
+			chat.Items[index].AskCall(time.Now())
+		}
 		run.approval = &remoteapi.Approval{Chat: chat.ID, ID: fmt.Sprint(data["id"]), Title: fmt.Sprint(data["title"]), Preview: fmt.Sprint(data["preview"]), Review: data["review"] == true}
 		run.mark, run.label = "approval", "Waiting for your approval"
+	case "approval_end": // answered: the call goes on, or its refusal is on its way
+		for at, state := range run.states {
+			if state == "pending" {
+				run.states[at] = "running"
+				chat.Items[at].ResumeCall(value.(agent.ApprovalEnd).At)
+				server.changedLocked(chat, at)
+			}
+		}
 	case "context_note", "note":
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})
 	case "wait_note": // a usage limit wait: each client counts it down (agent.LiveNoteText)

@@ -752,10 +752,12 @@ private fun Conversation(app: RemoteApp, onMenu: (() -> Unit)?, modifier: Modifi
                     }
                 }
             }) { item ->
-                // A task list update opens the panel on Tasks, not its raw call (#702).
-                if (todoTool(item.tool)) {
+                // A task list update opens the panel on Tasks, not its raw call
+                // (#702), and a background command opens its task's tab.
+                val task = listedTask(app.meta?.background.orEmpty(), item)
+                if (todoTool(item.tool) || task != null) {
                     focus.clearFocus(force = true)
-                    app.panelFocus = "tasks"
+                    app.panelFocus = task?.let(::taskKey) ?: "tasks"
                     onPanelChange(true)
                 } else tool = item
             }
@@ -1407,7 +1409,7 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.forTool(item.tool, item.verb), null, tint = Palette.text, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(if (item.tool == "shell") "${item.verb} a command" else "${item.verb} ${item.target}", style = Type.title)
+                Text(if (item.tool == "shell" && !item.verb.endsWith(":")) "${item.verb} a command" else "${item.verb} ${item.target}", style = Type.title)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val (status, color) = when {

@@ -84,7 +84,6 @@ type conversation struct {
 	failed    bool        // its last run failed and the user has not looked at it since: the tray says so
 	todoCount int         // tasks last seen in its list: the first ones open the panel
 	goalShown string      // the goal last shown: a new one opens the panel on it
-	taskCount int         // background tasks last seen: a new one opens the panel on them
 
 	run     *chatRun        // the agent loop working on this chat, if any
 	asking  *questionCard   // the model's questions while they wait, this computer's or a server's (questions.go)
@@ -1448,17 +1447,19 @@ func (ui *desktopUI) warnFlatpakPermissions() {
 // runningBackgroundTasks counts the chat's commands still running in the
 // background: its ring turns, and its row in the list shows it busy, until
 // the last one ends.
-func (chat *conversation) runningBackgroundTasks() int {
+func (chat *conversation) runningBackgroundTasks() int { return len(chat.runningTasks()) }
+
+// runningTasks are their titles.
+func (chat *conversation) runningTasks() (titles []string) {
 	if chat == nil || chat.tasks == nil {
-		return 0
+		return nil
 	}
-	n := 0
 	for _, task := range chat.tasks.Snapshot() {
 		if task.Running {
-			n++
+			titles = append(titles, task.Name())
 		}
 	}
-	return n
+	return titles
 }
 
 // syncRun shows the open chat's run state: the stop button, the activity
@@ -1487,16 +1488,16 @@ func (ui *desktopUI) syncRun() {
 		ui.stop.Show()
 		ui.showActivityLine(true)
 		ui.applyActivity(currentTurn)
-	} else if bg := ui.current.runningBackgroundTasks(); bg > 0 {
+	} else if running := ui.current.runningTasks(); len(running) > 0 {
 		ui.send.Show()
 		ui.steer.Hide()
 		ui.stop.Hide()
 		ui.showActivityLine(true)
 		ui.workMark.setState("bash")
-		if bg == 1 {
-			ui.thinkLabel.SetText("Running background task…")
+		if len(running) == 1 {
+			ui.thinkLabel.SetText("Running in the background: " + running[0] + "…")
 		} else {
-			ui.thinkLabel.SetText(fmt.Sprintf("Running %d background tasks…", bg))
+			ui.thinkLabel.SetText(fmt.Sprintf("Running %d background tasks…", len(running)))
 		}
 	} else {
 		ui.send.Show()
@@ -1845,13 +1846,7 @@ func (ui *desktopUI) chatTasks(chat *conversation) *agent.BackgroundTasks {
 			OnFinish: func(_ agent.BackgroundTaskInfo, message agent.Message) { fyne.Do(func() { ui.wake(chat, message) }) },
 			OnChange: func() {
 				fyne.Do(func() {
-					// A new task shows in the panel's task tab, as the first planned tasks do.
-					if count := len(chat.tasks.Snapshot()); count > chat.taskCount {
-						chat.taskCount = count
-						ui.panel.showTodo(chat)
-					}
 					ui.panel.todoChanged(chat)
-					ui.panel.backgroundChanged(chat)
 					// A task started or ended: the ring and the list's row follow.
 					if view := ui.viewOf(chat); chat == view.current && chat.run == nil {
 						view.syncRun()

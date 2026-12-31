@@ -119,6 +119,7 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 		"GET /api/chats/{id}":                          server.chat,
 		"POST /api/chats/{id}/delete":                  server.deleteChat,
 		"POST /api/chats/{id}/rename":                  server.renameChat,
+		"GET /api/chats/{id}/tasks/{task}":             server.taskOutput,
 		"POST /api/chats/{id}/tasks/{task}/stop":       server.stopTask,
 		"POST /api/browser/clear":                      server.clearBrowser,
 		"POST /api/chats/{id}/message":                 server.editMessage,
@@ -527,6 +528,22 @@ func (server *headlessServer) itemImage(w http.ResponseWriter, r *http.Request) 
 		server.mu.Unlock()
 		return agent.ToolImages(item), true // may read a file: not under the lock
 	})
+}
+
+// taskOutput is the end of a background task's output.
+func (server *headlessServer) taskOutput(w http.ResponseWriter, r *http.Request) {
+	server.mu.Lock()
+	var tasks *agent.BackgroundTasks
+	if chat := server.chatLocked(r.PathValue("id")); chat != nil {
+		tasks = chat.tasks
+	}
+	server.mu.Unlock()
+	_, output, found := tasks.Output(r.PathValue("task"), remoteapi.TaskOutputShown)
+	if !found {
+		core.Fail(w, 404, "This task is no longer listed")
+		return
+	}
+	core.WriteJSON(w, 200, remoteapi.TaskOutput{Output: output})
 }
 
 // stopTask is a background task's own Stop.

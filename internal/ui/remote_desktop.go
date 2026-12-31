@@ -302,11 +302,10 @@ type remoteDesktop struct {
 	todoMarks     []*taskMark
 	goalClock     *canvas.Text // the goal card's time spent (goal.go)
 	todoSignature string
-	bgBox         *fyne.Container // the Background tab's list
-	bgSignature   string
-	openCommands  map[string]bool // the background commands shown in full, by task
-	connected     string          // the connection line show last wrote in status
-	live          remoteSync      // what is kept between the server's events (remote_desktop_sync.go)
+	background    *backgroundList            // the background tasks as drawn in the Tasks tab
+	taskPages     map[string]*backgroundPage // those open in a tab of their own, by id
+	connected     string                     // the connection line show last wrote in status
+	live          remoteSync                 // what is kept between the server's events (remote_desktop_sync.go)
 }
 
 // useServer makes a server the window's target: the sidebar lists its
@@ -324,7 +323,7 @@ func (ui *desktopUI) useServer(client *remoteClient) {
 	ctx, cancel := context.WithCancel(ui.ctx)
 	remote := &remoteDesktop{
 		parent: ui, client: client, ctx: ctx, cancel: cancel, window: ui.window, status: ui.serverStatus,
-		wake: make(chan struct{}, 1), convs: map[string]*conversation{}, openCommands: map[string]bool{},
+		wake: make(chan struct{}, 1), convs: map[string]*conversation{},
 	}
 	remote.resetTabs()
 	ui.server = remote
@@ -506,6 +505,7 @@ func (remote *remoteDesktop) openChat(id string) {
 func (remote *remoteDesktop) selectChat(id string) {
 	remote.current = id
 	remote.meta = remoteapi.Meta{}
+	remote.background = nil
 	remote.closeTabs()
 	if id != "" {
 		remote.want(wantChat | wantPanel) // read in full on opening, then kept by the events
@@ -519,6 +519,7 @@ func (remote *remoteDesktop) resetTabs() {
 	remote.tabCancel = map[string]context.CancelFunc{}
 	remote.tabActivate = map[string]func(bool){}
 	remote.hiddenTabs = map[string]bool{}
+	remote.taskPages = map[string]*backgroundPage{}
 	remote.asked = map[string]bool{}
 }
 
@@ -683,7 +684,6 @@ func (remote *remoteDesktop) addTab(kind string) {
 func (remote *remoteDesktop) panelMenu(anchor fyne.CanvasObject) {
 	showMenu(remote.window, anchor, []menuAction{
 		{label: "Tasks", icon: iconCheck, run: func() { remote.showTab("todo") }},
-		{label: "Background", icon: toolGlyph("shell"), run: remote.openBackground},
 		{label: "Git changes", icon: toolGlyph("edit_file"), run: func() { remote.showTab("changes") }},
 		{label: "Browser", icon: iconBrowser, run: func() { remote.addTab("browser") }},
 		{label: "Terminal", icon: toolGlyph("shell"), run: func() { remote.addTab("terminal") }},
@@ -1155,9 +1155,12 @@ func (remote *remoteDesktop) syncTabs(conv *conversation, tabs []remoteapi.Tab) 
 	if panel.owner != conv {
 		return
 	}
-	present := map[string]bool{"files": true, "commands": true} // the Files and Background tabs are this window's own
+	present := map[string]bool{"files": true} // the Files tab is this window's own
 	for _, tab := range tabs {
 		present[tab.Key] = true
+	}
+	for id := range remote.taskPages { // and those on a background task
+		present["task-"+id] = true
 	}
 	for key, cancel := range remote.tabCancel {
 		if present[key] {
@@ -1201,7 +1204,7 @@ func (remote *remoteDesktop) syncTabs(conv *conversation, tabs []remoteapi.Tab) 
 func (remote *remoteDesktop) addPanelTab(key, title, kind string, content fyne.CanvasObject, cancel context.CancelFunc, activate func(bool), show bool) {
 	panel := remote.parent.panel
 	remote.tabViews[key], remote.tabCancel[key], remote.tabActivate[key] = content, cancel, activate
-	icons := map[string]fyne.Resource{"browser": iconBrowser, "terminal": toolGlyph("shell"), "todo": iconCheck, "commands": toolGlyph("shell"), "changes": toolGlyph("edit_file"), "files": iconFolder}
+	icons := map[string]fyne.Resource{"browser": iconBrowser, "terminal": toolGlyph("shell"), "todo": iconCheck, "changes": toolGlyph("edit_file"), "files": iconFolder, "task": toolGlyph("shell")}
 	chat := remote.current
 	panel.tabs = append(panel.tabs, panelTab{kind: "server:" + key, title: title, icon: icons[kind], content: content, cancel: func() {
 		cancel()
@@ -1279,72 +1282,92 @@ func (remote *remoteDesktop) editHooks() {
 	}()
 }
 
-func (remote *remoteDesktop) openBackground() {
-	panel := remote.parent.panel
-	for i, tab := range panel.tabs {
-		if tab.kind == "server:commands" {
-			panel.choose(i)
-			panel.unfold()
-			remote.renderBackground()
-			return
-		}
+// openBackground shows one of the chat's background tasks in its tab.
+func (remote *remoteDesktop) openBackground(id string) {
+	key := "task-" + id
+	if remote.taskPages[id] != nil {
+		remote.showTab(key)
+		return
 	}
-	remote.bgBox = container.NewVBox()
-	remote.bgSignature = ""
-	scroll := newKineticVScroll(padded(16, 18, 18, 18, remote.bgBox))
-	remote.addPanelTab("commands", "Background", "commands", scroll, func() {
-		remote.bgBox = nil
-		remote.bgSignature = ""
-	}, func(bool) {}, true)
-	remote.renderBackground()
+	at := slices.IndexFunc(remote.meta.Tasks, func(task agent.BackgroundTaskInfo) bool { return task.ID == id })
+	if at < 0 {
+		return
+	}
+	task, chat := remote.meta.Tasks[at], remote.current
+	page := newBackgroundPage(remote.parent, task, func() { remote.stopTask(chat, id) })
+	remote.taskPages[id] = page
+	remote.addPanelTab(key, task.Name(), "task", page.view, func() { delete(remote.taskPages, id) }, func(bool) {}, true)
+	remote.followTaskPages()
 }
 
-func (remote *remoteDesktop) renderBackground() {
-	if remote.tabViews["commands"] == nil || remote.bgBox == nil {
-		return
-	}
-	signature, _ := json.Marshal(remote.meta.Tasks)
-	if string(signature) == remote.bgSignature {
-		return
-	}
-	remote.bgSignature = string(signature)
-	remote.bgBox.RemoveAll()
-	if len(remote.meta.Tasks) == 0 {
-		remote.bgBox.Add(note("No background commands in this chat. The agent runs one with run_in_background: a server, a watcher, a long build."))
-		remote.bgBox.Refresh()
-		return
-	}
-	title := textLine("Background commands", 16, colText)
-	title.TextStyle = fyne.TextStyle{Bold: true}
-	remote.bgBox.Add(padded(0, 10, 0, 0, title))
-	for i := len(remote.meta.Tasks) - 1; i >= 0; i-- {
-		task := remote.meta.Tasks[i]
-		state := "Running since " + task.Started.Format("15:04")
-		switch {
-		case task.Running:
-		case task.Stopped:
-			state = "Stopped"
-		case task.ExitCode == 0:
-			state = "Done in " + task.Ended.Sub(task.Started).Round(time.Second).String()
-		default:
-			state = fmt.Sprintf("Failed with code %d", task.ExitCode)
+func (remote *remoteDesktop) stopTask(chat, id string) {
+	remote.action("/api/chats/"+chat+"/tasks/"+id+"/stop", map[string]any{})
+}
+
+// followTaskPages keeps the tabs open on the chat's tasks as the server
+// says they are, and reads the output of the one shown: each second while
+// it runs, then once.
+func (remote *remoteDesktop) followTaskPages() {
+	panel, renamed := remote.parent.panel, false
+	for _, task := range remote.meta.Tasks {
+		page := remote.taskPages[task.ID]
+		if page == nil {
+			continue
 		}
-		var stop fyne.CanvasObject = layout.NewSpacer()
-		if task.Running {
-			path := "/api/chats/" + remote.meta.Chat + "/tasks/" + task.ID + "/stop"
-			stop = newRow("Stop", iconStop, styleChip, func() { remote.action(path, map[string]any{}) })
+		page.show(task)
+		for i := range panel.tabs {
+			if tab := &panel.tabs[i]; tab.kind == "server:task-"+task.ID && tab.title != task.Name() {
+				tab.title, renamed = task.Name(), true
+			}
 		}
-		command := backgroundCommand(task.Command, remote.openCommands, task.ID, func() {
-			remote.bgSignature = ""
-			remote.renderBackground()
+	}
+	if renamed {
+		panel.renderStrip()
+	}
+	for id, page := range remote.taskPages {
+		if !slices.ContainsFunc(remote.meta.Tasks, func(task agent.BackgroundTaskInfo) bool { return task.ID == id }) {
+			page.gone()
+		}
+		page.tick(time.Now())
+		if panel.target > 0 && panel.active >= 0 && panel.active < len(panel.tabs) && panel.tabs[panel.active].kind == "server:task-"+id {
+			remote.readTaskOutput(id, page)
+		}
+	}
+}
+
+func (remote *remoteDesktop) readTaskOutput(id string, page *backgroundPage) {
+	if page.reading || page.complete {
+		return
+	}
+	if page.task.Running && page.task.Silent {
+		page.write("", true) // it has none before its end
+		return
+	}
+	page.reading = true
+	ended := !page.task.Running
+	path := "/api/chats/" + remote.current + "/tasks/" + id
+	go func() {
+		ctx, cancel := context.WithTimeout(remote.ctx, 10*time.Second)
+		defer cancel()
+		var answer remoteapi.TaskOutput
+		err := remote.client.json(ctx, "GET", path, nil, &answer)
+		fyne.Do(func() {
+			page.reading = false
+			var refused remoteError
+			// Read again at the next tick after a failure, unless the server
+			// no longer has it.
+			page.complete = ended && !page.task.Running && (err == nil || errors.As(err, &refused) && refused.status == http.StatusNotFound)
+			if err != nil {
+				page.fail("The output could not be read: " + err.Error())
+				return
+			}
+			page.write(answer.Output, true)
 		})
-		remote.bgBox.Add(container.NewBorder(nil, nil, nil, stop, container.NewVBox(command, textLine(state, 11.5, colMuted))))
-	}
-	remote.bgBox.Refresh()
+	}()
 }
 
 func (remote *remoteDesktop) renderTasks() {
-	remote.renderBackground()
+	remote.followTaskPages()
 	if remote.tabViews["todo"] == nil || remote.todoTasks == nil {
 		return
 	}
@@ -1365,37 +1388,12 @@ func (remote *remoteDesktop) renderTasks() {
 			remote.action("/api/send", map[string]any{"chat": chatID, "text": command})
 		})
 		remote.todoMarks = drawTaskList(remote.todoTasks, remote.todoItems(), live, remote.todoTimes)
-		// The server's background commands, newest first, each with its own Stop.
-		if len(remote.meta.Tasks) > 0 {
-			remote.todoTasks.Add(sectionTitle("Background"))
-		}
-		for i := len(remote.meta.Tasks) - 1; i >= 0; i-- {
-			task := remote.meta.Tasks[i]
-			state := "Running since " + task.Started.Format("15:04")
-			switch {
-			case task.Running:
-			case task.Stopped:
-				state = "Stopped"
-			case task.ExitCode == 0:
-				state = "Done in " + task.Ended.Sub(task.Started).Round(time.Second).String()
-			default:
-				state = fmt.Sprintf("Failed with code %d", task.ExitCode)
-			}
-			var stop fyne.CanvasObject = layout.NewSpacer()
-			if task.Running {
-				path := "/api/chats/" + remote.meta.Chat + "/tasks/" + task.ID + "/stop"
-				stop = newRow("Stop", iconStop, styleChip, func() { remote.action(path, map[string]any{}) })
-			}
-			command := backgroundCommand(task.Command, remote.openCommands, task.ID, func() {
-				remote.todoSignature = "" // drawn again with the command open or closed
-				remote.renderTasks()
-			})
-			remote.todoTasks.Add(container.NewBorder(nil, nil, nil, stop, container.NewVBox(command, textLine(state, 11.5, colMuted))))
-		}
+		remote.background = drawBackgroundTasks(remote.todoTasks, remote.meta.Tasks, remote.openBackground, func(id string) { remote.stopTask(chatID, id) })
 		remote.addSubchats()
 	}
 	now := time.Now()
 	tickGoalClock(remote.goalClock, remote.meta.Goal.AgentGoal())
+	remote.background.tick(now)
 	for _, item := range remote.todoItems() {
 		if clock := remote.todoTimes[item.ID]; clock != nil {
 			if value := taskElapsed(item, now); value != clock.Text {

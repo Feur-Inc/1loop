@@ -68,7 +68,9 @@ The agent reads and edits files, runs shell commands (60 s by default, up to
 10 minutes, or in the background with no limit), and keeps a **task list**.
 The side panel holds its **Tasks**, **Terminal** tabs, a **Browser** it can use,
 **Git changes** and **Files**: browse the project, preview code and images,
-attach a file to your message, or add files to the project. On Linux the
+attach a file to your message, or add files to the project. **Tasks** also
+lists what runs in the background by the title the agent gave it; a click
+opens one in its own tab, with the whole command and its output. On Linux the
 agent can also use the whole desktop (**Computer Use**) after you grant screen
 sharing.
 

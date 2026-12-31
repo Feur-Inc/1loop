@@ -459,28 +459,25 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		if id := startedSubchat(item); id != "" { // the subchat itself, rather than the call
 			row.onTap = func() { ui.openSubchat(chat, id) }
 		}
-		// A background command: the command in the Background tab, rather
-		// than the call, while 1loop still holds it (#597). Asked at the
-		// click: the row is made before the call's result says which task.
+		// A background command: the task in its own tab, rather than the
+		// call, while it is kept (#597). Asked at the click: the row is made
+		// before the call's result says which task.
 		if item.Tool == "shell" || item.Tool == "background_task" {
 			call := row.onTap
 			row.onTap = func() {
-				if id := agent.BackgroundTaskOf(row.item.Tool, row.item.Args, row.item.Text); id != "" {
-					if chat.server != nil {
-						for _, task := range chat.server.meta.Tasks {
-							if task.ID == id {
-								chat.server.openBackground()
-								return
-							}
-						}
-					} else if chat.tasks != nil {
-						if _, _, ok := chat.tasks.Output(id, 1); ok {
-							ui.panel.openBackground(chat, id)
-							return
-						}
-					}
+				tasks := chat.tasks.Snapshot()
+				if chat.server != nil {
+					tasks = chat.server.meta.Tasks
 				}
-				call()
+				id := agent.ListedTask(tasks, row.item.Tool, row.item.Args, row.item.Text)
+				switch {
+				case id == "":
+					call()
+				case chat.server != nil:
+					chat.server.openBackground(id)
+				default:
+					ui.panel.openBackground(chat, id)
+				}
 			}
 		}
 		if agent.TodoTool(item.Tool) { // the tasks it updated, rather than the call (#612)
@@ -1530,6 +1527,15 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		currentTurn.showRun(toolOutcomeValue)
 		verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: toolOutcomeValue.Name, Args: toolOutcomeValue.Args}, true)
 		ui.loopyStep(currentTurn.chat, strings.TrimSpace(verb+" "+target), false)
+	case "tool_args": // a running command went to the background: its row and label say so
+		o := uiEventValue.data.(agent.ToolOutcome)
+		if index, ok := currentTurn.calls[o.ID]; ok {
+			currentTurn.chat.Items[index].Args = o.Args
+			currentTurn.setRow(index, currentTurn.states[index])
+			if currentTurn.mark == "bash" { // not over an approval or a question
+				currentTurn.showRun(o)
+			}
+		}
 	case "tool_output": // a running command's output so far
 		o := uiEventValue.data.(agent.ToolOutcome)
 		if index, ok := currentTurn.calls[o.ID]; ok {
@@ -1679,6 +1685,11 @@ func (currentTurn *turn) showRun(outcome agent.ToolOutcome) {
 	path, command, _ := agent.ToolArgs(outcome.Args)
 	switch outcome.Name {
 	case "shell":
+		if title, ok := agent.BackgroundTitle(outcome.Args); ok {
+			currentTurn.label, currentTurn.mark = "Running in the background: "+title+"…", "bash"
+			currentTurn.countWait("Running in the background: "+title, "bash", longCommand)
+			break
+		}
 		currentTurn.label, currentTurn.mark = "Running "+agent.FirstLine(command)+"…", "bash"
 		currentTurn.countWait("Running "+agent.FirstLine(command), "bash", longCommand)
 	case "read_file":

@@ -314,18 +314,37 @@ data class Meta(
     }
 }
 
-/** A shell command the agent runs in the background; times in Unix milliseconds (0: none). */
-data class BackgroundTask(val id: String, val command: String, val running: Boolean, val stopped: Boolean, val exitCode: Int, val started: Long, val ended: Long) {
+/** What the agent runs in the background, under its title; times in Unix milliseconds (0: none). */
+data class BackgroundTask(val id: String, val title: String, val command: String, val running: Boolean, val stopped: Boolean, val exitCode: Int, val started: Long, val ended: Long, val described: Boolean = false, val silent: Boolean = false) {
     companion object {
         private fun millis(text: String): Long =
             runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrDefault(0L).coerceAtLeast(0L)
 
         fun from(o: JSONObject) = BackgroundTask(
-            o.optString("id"), o.optString("command"), o.optBoolean("running"), o.optBoolean("stopped"),
+            // An older server gives no title: the command's lines in one.
+            o.optString("id"), o.optString("title").ifBlank { o.optString("command").trim().replace(Regex("\\s+"), " ") }.ifEmpty { "Background task" },
+            o.optString("command"), o.optBoolean("running"), o.optBoolean("stopped"),
             o.optInt("exitCode"), millis(o.optString("started")), millis(o.optString("ended")),
+            o.optBoolean("described"), o.optBoolean("silent"),
         )
     }
 }
+
+private val startedTask = Regex("^(?:Started background task ([^ \\n:]+):|Command running in background with ID: ([^ \\n.]+)\\.)")
+
+/** The listed task a call of the chat started or followed, as agent.ListedTask finds it; null when none. */
+fun listedTask(tasks: List<BackgroundTask>, item: Item): BackgroundTask? {
+    if (item.tool != "shell" && item.tool != "background_task") return null
+    val args = runCatching { JSONObject(item.args) }.getOrDefault(JSONObject())
+    val id = if (item.tool == "background_task") args.optString("id")
+    else startedTask.find(item.text)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }.orEmpty()
+    val command = args.optString("command")
+    return tasks.lastOrNull { it.id == id || id.isEmpty() && it.silent && command.isNotEmpty() && it.command == command }
+}
+
+/** The tasks opened, as listed now; one that left the list while it ran has ended. */
+fun followed(opened: List<BackgroundTask>, listed: List<BackgroundTask>) =
+    opened.map { task -> listed.firstOrNull { it.id == task.id } ?: task.copy(running = false) }
 
 private fun strings(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { array!!.optString(it) }
 
@@ -1802,6 +1821,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
 
     /** A background task's own Stop; the list follows through the "meta" event. */
     fun stopTask(id: String) = chatAction("/tasks/$id/stop", JSONObject())
+
+    /** The end of a background task's output, null when it cannot be read (an older server). */
+    suspend fun taskOutput(id: String): String? {
+        val chat = current ?: return null
+        val target = server ?: return null
+        val generation = connectionGeneration
+        return runCatching { onConnection(target, generation) { it.get("/api/chats/$chat/tasks/$id") }.optString("output") }
+            .onFailure { if (it is CancellationException) throw it }.getOrNull()
+    }
 
     /** A goal card's control: the /goal command it names, sent as typed (agent/goal.go). */
     fun goalCommand(text: String) {

@@ -746,7 +746,7 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		Tier:    chat.Config.ServiceTier,
 		Window:  agent.ModelContextWindow(server.resolveModelLocked(chat.Config)),
 		Todo:    []remoteapi.Todo{},
-		Tasks:   append([]agent.BackgroundTaskInfo{}, chat.tasks.Snapshot()...),
+		Tasks:   append([]agent.BackgroundTaskInfo{}, chat.tasks.Shown()...),
 	}
 	meta.Provider = chat.Config.Provider
 	for _, m := range chat.queue {
@@ -1230,6 +1230,16 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		// The row's own words, as the desktop says them (agent.DescribeTool).
 		verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: outcome.Name, Args: outcome.Args}, true)
 		run.mark, run.label = agent.CallMark(outcome.Name), strings.TrimSpace(verb+" "+target)+"…"
+	case "tool_args": // a running command went to the background: its row and label say so
+		outcome := value.(agent.ToolOutcome)
+		if at, ok := run.calls[outcome.ID]; ok {
+			index = at
+			chat.Items[index].Args = outcome.Args
+			if run.mark == "bash" { // not over an approval or a question
+				verb, target, _ := agent.DescribeTool(chat.Items[index], true)
+				run.label = strings.TrimSpace(verb+" "+target) + "…"
+			}
+		}
 	case "tool_output": // a running command's output so far
 		outcome := value.(agent.ToolOutcome)
 		if at, ok := run.calls[outcome.ID]; ok {

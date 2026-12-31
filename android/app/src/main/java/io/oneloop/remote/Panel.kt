@@ -79,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -138,6 +139,13 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
     var tabs by remember(chat) { mutableStateOf<List<PanelTab>>(emptyList()) }
     var selected by rememberSaveable(chat) { mutableStateOf(initialTab) }
     var reachable by remember { mutableStateOf(true) }
+    // The background tasks open in a tab of their own, as last known: one
+    // stays readable once it has left the list.
+    var opened by remember(chat) { mutableStateOf<List<BackgroundTask>>(emptyList()) }
+    val listed = app.meta?.background.orEmpty()
+    LaunchedEffect(listed) { opened = followed(opened, listed) }
+    // The end of their output, by id: a tab left and shown again has it.
+    val outputs = remember(chat) { mutableStateMapOf<String, String>() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(chat) {
         while (true) {
@@ -146,13 +154,22 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
             if (list != null) {
                 tabs = list.filter { it.kind != "todo" && it.kind != "tool" && (!loopy || it.kind == "browser") } // the task list is always first
                 if (loopy && tabs.none { it.key == selected }) tabs.lastOrNull()?.let { selected = it.key }
-                else if (selected != "tasks" && selected != "files" && tabs.none { it.key == selected }) selected = initialTab
+                else if (selected != "tasks" && selected != "files" && tabs.none { it.key == selected } && opened.none { taskKey(it) == selected }) selected = initialTab
             }
             delay(2000)
         }
     }
     LaunchedEffect(app.fileFocus) { if (app.fileFocus != null) selected = "files" }
-    LaunchedEffect(app.panelFocus) { app.panelFocus?.let { selected = it; app.panelFocus = null } }
+    fun openTask(task: BackgroundTask) {
+        opened = opened.filter { it.id != task.id } + task
+        selected = taskKey(task)
+    }
+    LaunchedEffect(app.panelFocus) {
+        app.panelFocus?.let { key ->
+            listed.firstOrNull { taskKey(it) == key }?.let(::openTask) ?: run { selected = key }
+            app.panelFocus = null
+        }
+    }
     val tasks = app.meta?.todo.orEmpty()
     Column(back.fillMaxSize().background(Palette.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -172,6 +189,14 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         ) {
             val done = tasks.count { it.status == "completed" }
             if (!home && !loopy) TabChip(if (tasks.isEmpty()) "Tasks" else "Tasks $done/${tasks.size}", Icons.tasks, selected == "tasks") { selected = "tasks" }
+            for (task in opened) TabChip(
+                task.title, Icons.terminal, selected == taskKey(task),
+                onClose = if (selected == taskKey(task)) ({
+                    opened = opened.filter { it.id != task.id }
+                    outputs.remove(task.id)
+                    selected = initialTab
+                }) else null,
+            ) { selected = taskKey(task) }
             if (!loopy) TabChip("Files", Icons.folder, selected == "files") { selected = "files" }
             // The tab shown can be closed, as on the desktop.
             for (tab in tabs) TabChip(
@@ -185,11 +210,15 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val shown = if (selected == "files") "files" else tabs.firstOrNull { it.key == selected }?.key ?: initialTab
+            val shown = if (selected == "files" || opened.any { taskKey(it) == selected }) selected else tabs.firstOrNull { it.key == selected }?.key ?: initialTab
             Crossfade(shown, animationSpec = tween(180), label = "tab") { key ->
                 val tab = tabs.firstOrNull { it.key == key }
                 if (key == "files") {
                     FilesView(app, app.chats.firstOrNull { it.id == chat }?.workspace ?: app.selectedProject ?: app.workspace)
+                    return@Crossfade
+                }
+                if (key.startsWith("task:")) {
+                    opened.firstOrNull { taskKey(it) == key }?.let { BackgroundTaskView(it, outputs[it.id], { text -> outputs[it.id] = text }, app::stopTask, app::taskOutput) }
                     return@Crossfade
                 }
                 when (tab?.kind) {
@@ -198,7 +227,7 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
                     "changes" -> ChangesView(app, chat, tab)
                     "tool" -> ToolView(app, app.items.getOrNull(tab.index))
                     else -> if (loopy) Empty("No page open", "Loopy opens one when it needs the web.") else Column {
-                        Box(Modifier.weight(1f)) { TasksView(tasks, app.meta?.background.orEmpty(), app::stopTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
+                        Box(Modifier.weight(1f)) { TasksView(tasks, listed, app::stopTask, ::openTask, app.meta?.subchats.orEmpty(), { app.open(it) }, { app.stop(it) }, app.meta?.goal, app::goalCommand) }
                         ContextFooter(app, chat, app.meta)
                     }
                 }
@@ -206,6 +235,8 @@ fun PanelScreen(app: RemoteApp, chat: String, onClose: () -> Unit) {
         }
     }
 }
+
+fun taskKey(task: BackgroundTask) = "task:" + task.id
 
 private fun tabIcon(kind: String) = when (kind) {
     "browser" -> Icons.globe
@@ -249,7 +280,7 @@ private fun Empty(title: String, detail: String) {
 @Composable
 private fun TasksView(
     tasks: List<Task>, background: List<BackgroundTask> = emptyList(), onStop: (String) -> Unit = {},
-    subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
+    onOpenTask: (BackgroundTask) -> Unit = {}, subchats: List<Subchat> = emptyList(), onOpenSubchat: (String) -> Unit = {}, onStopSubchat: (String) -> Unit = {},
     goal: Goal? = null, onGoal: (String) -> Unit = {},
 ) {
     if (tasks.isEmpty() && background.isEmpty() && subchats.isEmpty() && goal == null) {
@@ -301,29 +332,22 @@ private fun TasksView(
                 )
             }
         }
-        // The agent's background commands, newest first, each with its own Stop.
+        // The agent's background tasks by their title, newest first, each with
+        // its own Stop; a tap opens one in its tab.
         if (background.isNotEmpty()) item {
             Text("Background", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = if (tasks.isEmpty()) 0.dp else 18.dp, bottom = 6.dp))
         }
         items(background.reversed(), key = { "bg-" + it.id }) { task ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onOpenTask(task) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
                     if (task.running) WorkRing("think", 22.dp) else TaskMark(!task.stopped && task.exitCode == 0)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("$ " + task.command, style = Type.mono, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        when {
-                            task.running -> "Running · " + span(now - task.started)
-                            task.stopped -> "Stopped"
-                            task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
-                            else -> "Failed with code ${task.exitCode}"
-                        },
-                        style = Type.caption.copy(color = if (task.running) Palette.amber else Palette.faint),
-                    )
+                    Text(task.title, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TaskState(task, now)
                 }
-                if (task.running) Pill("Stop") { onStop(task.id) }
+                if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
             }
         }
         // The chat's subchats: their state, a tap opens one, Stop ends its turn.
@@ -356,6 +380,59 @@ private fun TasksView(
                 if (sub.active) Pill("Stop") { onStopSubchat(sub.id) }
             }
         }
+    }
+}
+
+@Composable
+private fun TaskState(task: BackgroundTask, now: Long) = Text(
+    when {
+        task.running -> "Running · " + span(now - task.started)
+        task.stopped -> "Stopped"
+        task.ended <= 0 -> "Ended" // it left the list before its end was read
+        task.exitCode == 0 -> "Done in " + span(task.ended - task.started)
+        else -> "Failed with code ${task.exitCode}"
+    },
+    style = Type.caption.copy(color = if (task.running) Palette.amber else Palette.faint),
+)
+
+// A background task's own tab: its title and state, its whole command, and
+// the end of its output, read again while it runs, and a few times more when
+// the last reading fails.
+@Composable
+private fun BackgroundTaskView(task: BackgroundTask, output: String?, onOutput: (String) -> Unit, onStop: (String) -> Unit, read: suspend (String) -> String?) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+    var failed by remember(task.id) { mutableStateOf(false) }
+    LaunchedEffect(task.id, task.running) {
+        var tries = 0
+        while (true) {
+            val text = read(task.id)
+            text?.let { onOutput(it.trimEnd()) }
+            failed = text == null
+            if ((!task.running || task.silent) && (text != null || ++tries >= 5)) break
+            delay(2000)
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(task.title, style = Type.body.copy(fontWeight = FontWeight.Medium))
+                TaskState(task, now)
+            }
+            if (task.running && !task.silent) Pill("Stop") { onStop(task.id) }
+        }
+        if (!task.described && task.command.isNotBlank()) CodeWell(task.command, "Command", wrap = true)
+        if (!output.isNullOrEmpty()) CodeWell(output, "Output", wrap = true)
+        else Text(
+            when {
+                task.running && task.silent -> "Its output comes when it ends."
+                output == null && failed -> "Its output could not be read."
+                output == null -> "Loading its output…"
+                task.running -> "No output yet."
+                else -> "No output."
+            },
+            style = Type.small.copy(color = Palette.faint),
+        )
     }
 }
 

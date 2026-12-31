@@ -52,10 +52,14 @@ type claudeEvent struct {
 	APIKeySource string   `json:"apiKeySource"`
 	Status       string   `json:"status"`
 	Tools        []string `json:"tools"` // init: the tools of the session, Claude Code's and the MCP ones
-	Tasks        []struct {
-		Description string `json:"description"`
-	} `json:"tasks"` // background_tasks_changed: what still runs in the background
-	Event *struct {
+	// background_tasks_changed: what still runs in the background; then a
+	// task's own events (claude_tasks.go).
+	Tasks      []claudeTask `json:"tasks"`
+	TaskID     string       `json:"task_id"`
+	ToolUseID  string       `json:"tool_use_id"`
+	OutputFile string       `json:"output_file"`
+	Summary    string       `json:"summary"`
+	Event      *struct {
 		Type         string `json:"type"`
 		Index        int    `json:"index"`
 		ContentBlock struct {
@@ -375,6 +379,8 @@ func claudeTool(root, name string, input json.RawMessage) (tool, args string) {
 	}
 	var in struct {
 		Command  string `json:"command"`
+		About    string `json:"description"` // Bash: what the command does, in a few words
+		Detach   bool   `json:"run_in_background"`
 		FilePath string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
 		Old      string `json:"old_string"`
@@ -394,7 +400,7 @@ func claudeTool(root, name string, input json.RawMessage) (tool, args string) {
 	encode := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	switch name {
 	case "Bash":
-		return "shell", encode(map[string]string{"command": in.Command})
+		return "shell", shellArgs(in.Command, in.About, in.Detach)
 	case "Read":
 		return "read_file", encode(map[string]string{"path": path})
 	case "Edit", "MultiEdit":
@@ -1004,6 +1010,10 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	var contextAsked time.Time
 	var claudeTools []string // Claude Code's own tools, from its init (claudeOwnTools)
 	var background []string  // what Claude Code runs in the background
+	// The same, for the panels' list; one still running when the run ends
+	// went with Claude Code.
+	tracked := &claudeTasks{tasks: cfg.Tasks, starts: map[string]string{}, files: map[string]string{}, stops: make(chan string, maxRunningTasks)}
+	defer cfg.Tasks.EndEveryAdopted()
 	waitBackground := func() {
 		switch len(background) {
 		case 0:
@@ -1053,6 +1063,10 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	for failure == nil && !parked {
 		var line []byte
 		select {
+		case id := <-tracked.stops: // Stop on one task, in the panels
+			request, _ := json.Marshal(map[string]any{"type": "control_request", "request_id": core.Identifier(), "request": map[string]string{"subtype": "stop_task", "task_id": id}})
+			send(string(request))
+			continue
 		case <-githubChanges:
 			githubChanges = githubconnector.Default.Changes()
 			request, _ := json.Marshal(map[string]any{"type": "control_request", "request_id": core.Identifier(), "request": map[string]string{"subtype": "mcp_reconnect", "serverName": "1loop_todo"}})
@@ -1145,12 +1159,21 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			case "background_tasks_changed":
 				background = background[:0]
 				for _, task := range claudeEventValue.Tasks {
-					background = append(background, task.Description)
+					background = append(background, TaskTitle(task.Description, tracked.starts[task.ID]))
 				}
+				tracked.changed(claudeEventValue.Tasks)
 				if idle {
 					idleSince = time.Now() // a finished task reports: its turn comes next
 					waitBackground()
 				}
+			case "task_started":
+				command := ""
+				if call := calls[claudeEventValue.ToolUseID]; call != nil {
+					_, command, _ = ToolArgs(call.outcome.Args)
+				}
+				tracked.started(claudeEventValue.TaskID, command)
+			case "task_notification":
+				tracked.ended(claudeEventValue)
 			case "init":
 				claudeTools = claudeOwnTools(claudeEventValue.Tools)
 				if claudeEventValue.APIKeySource != "" && claudeEventValue.APIKeySource != "none" {
@@ -1342,6 +1365,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				delete(calls, b.ToolUseID)
 				queue = slices.DeleteFunc(queue, func(q *pending) bool { return q == p })
 				p.outcome.Output, p.outcome.Images = claudeResult(b.Content)
+				tracked.result(claudeEventValue.ToolUseResult)
 				p.outcome.Elapsed = time.Since(p.started)
 				if b.IsError {
 					p.outcome.Err = errors.New(FirstLine(p.outcome.Output))

@@ -56,10 +56,10 @@ func TestBackgroundTasks(t *testing.T) {
 	}
 	select {
 	case wake := <-woken:
-		if !wake.Internal || wake.Role != "user" || !strings.Contains(wake.Content, "Background task 1 exited with code 0") || !strings.Contains(wake.Content, "built") {
+		if !wake.Internal || wake.Role != "user" || !strings.Contains(wake.Content, "Background task 1 “sleep 0.3; echo built” exited with code 0") || !strings.Contains(wake.Content, "built") {
 			t.Fatalf("wake message: %+v", wake)
 		}
-		if WakeSummary(wake) != "Background task 1 exited with code 0 after 0s" {
+		if WakeSummary(wake) != "Background task 1 “sleep 0.3; echo built” exited with code 0 after 0s" {
 			t.Fatalf("summary: %q", WakeSummary(wake))
 		}
 	case <-time.After(5 * time.Second):
@@ -78,7 +78,7 @@ func TestBackgroundTasks(t *testing.T) {
 	}
 	select {
 	case wake := <-woken:
-		if !strings.Contains(wake.Content, "Background task 2 was stopped by the user") {
+		if !strings.Contains(wake.Content, "Background task 2 “sleep 60” was stopped by the user") {
 			t.Fatalf("stopped wake: %q", wake.Content)
 		}
 	case <-time.After(5 * time.Second):
@@ -186,7 +186,7 @@ func TestBackgroundOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		command = `1..300 | ForEach-Object { "line-$_" }`
 	}
-	result, err := startBackground(context.Background(), tasks, dir, dir, command, false)
+	result, err := startBackground(context.Background(), tasks, dir, dir, "", command, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -50,12 +50,6 @@ type toolPanel struct {
 	header *fyne.Container // the tabs and buttons on top: the panel toggle lies over its end
 
 	resizePending bool
-	openCommands  map[string]bool // the background commands shown in full in the Tasks tab, by task
-
-	// The Background tab (background_tab.go, #597): the command to bring
-	// into view, and whose output is open, by task.
-	backgroundFocus string
-	backgroundOpen  map[string]bool
 
 	// The strip's arrows and list (panel_strip.go, #596), and each tab's
 	// view in it, by tab.
@@ -67,7 +61,7 @@ type toolPanel struct {
 }
 
 type panelTab struct {
-	kind            string // "tool", "todo", "changes", "files", "terminal", "browser" or "github": what to open again with the chat
+	kind            string // "tool", "todo", "task", "changes", "files", "terminal", "browser" or "github": what to open again with the chat
 	chat            *conversation
 	index           int
 	title           string
@@ -86,18 +80,16 @@ type panelTab struct {
 	goalClock       *canvas.Text // the goal card's time spent, ticking while the agent works (goal.go)
 	workspace       string       // manual tabs belong to a workspace, not a transcript item
 	files           *fileBrowser
-	review          *reviewView // an edit waiting for approval (review.go)
-	ref             string      // github: the issue or pull request shown, owner/name#N
-
-	backgroundChat   *conversation // commands: the chat whose background commands it shows
-	backgroundView   *fyne.Container
-	backgroundScroll *kineticScroll
+	review          *reviewView     // an edit waiting for approval (review.go)
+	ref             string          // github: the issue or pull request shown, owner/name#N; task: its id
+	background      *backgroundList // the background tasks as drawn in the Tasks tab
+	task            *backgroundPage // one of them, in its own tab
 }
 
 const panelWidth = 840
 
 func newToolPanel(ui *desktopUI) *toolPanel {
-	panel := &toolPanel{ui: ui, active: -1, openCommands: map[string]bool{}, backgroundOpen: map[string]bool{}, stop: make(chan struct{})}
+	panel := &toolPanel{ui: ui, active: -1, stop: make(chan struct{})}
 	go func() {
 		timer := time.NewTicker(time.Second)
 		defer timer.Stop()
@@ -126,7 +118,6 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 			return
 		}
 		showMenu(ui.window, add, []menuAction{
-			{label: "Background", icon: toolGlyph("shell"), run: func() { panel.openBackground(ui.current, "") }},
 			{label: "Browser", icon: iconBrowser, run: panel.openBrowser},
 			{label: "Terminal", icon: toolGlyph("shell"), run: panel.openTerminal},
 			{label: "Git changes", icon: toolGlyph("edit_file"), run: panel.openChanges},
@@ -685,11 +676,11 @@ func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
 // what it returned.
 func toolDetailHeading(item agent.ChatItem, state string) fyne.CanvasObject {
 	running := state == "pending" || state == "running"
-	verb, target, _ := agent.DescribeTool(item, running)
+	verb, target, command := agent.DescribeTool(item, running)
 	icon := canvas.NewImageFromResource(tinted(itemGlyph(item), colText))
 	icon.SetMinSize(fyne.NewSquareSize(20))
 	heading := verb + " " + target
-	if item.Tool == "shell" {
+	if item.Tool == "shell" && command { // one in the background has a title
 		heading = verb + " a command"
 	}
 	title := plainFlow(heading, theme.TextSize(), colText)
@@ -821,25 +812,37 @@ func outputPlaceholder(running bool, empty string) string {
 
 // section is a captioned code well with its own copy button.
 func (panel *toolPanel) section(name, text, empty string) fyne.CanvasObject {
+	if text == "" {
+		return emptySection(name, empty)
+	}
+	section, well, _ := panel.ui.codeSection(name, func() string { return text }, longCode(text))
+	panel.texts = append(panel.texts, well)
+	return section
+}
+
+func sectionCaption(name string) fyne.CanvasObject {
 	caption := textLine(strings.ToUpper(name), 11.5, colFaint)
 	caption.TextStyle = fyne.TextStyle{Bold: true}
-	if text == "" {
-		return container.NewVBox(padded(0, 4, 2, 0, caption), padded(0, 0, 2, 0, textLine(empty, 13, colFaint)))
+	return caption
+}
+
+// emptySection says what a section would hold.
+func emptySection(name, empty string) fyne.CanvasObject {
+	return container.NewVBox(padded(0, 4, 2, 0, sectionCaption(name)), padded(0, 0, 2, 0, textLine(empty, 13, colFaint)))
+}
+
+// codeSection is a captioned code well; its buttons take the text of the
+// moment they are clicked. The well shows only the rows it is told are in
+// view (outputView.show).
+func (ui *desktopUI) codeSection(name string, text func() string, expand bool) (fyne.CanvasObject, *outputView, *selectLayer) {
+	actions := container.NewHBox(copyChip(text))
+	if expand { // a few lines read well enough where they are
+		actions.Objects = []fyne.CanvasObject{newRow("Expand", iconMaximize, styleChip, func() { ui.showOutput(name, text()) }), actions.Objects[0]}
 	}
-	var copyButton *tapRow
-	copyButton = newRow("Copy", iconCopy, styleChip, func() {
-		fyne.CurrentApp().Clipboard().SetContent(text)
-		copyButton.SetText("Copied")
-		time.AfterFunc(1400*time.Millisecond, func() { fyne.Do(func() { copyButton.SetText("Copy") }) })
-	})
-	actions := container.NewHBox(copyButton)
-	if strings.Count(text, "\n") >= 8 || len(text) > 600 { // a few lines read well enough where they are
-		actions.Objects = []fyne.CanvasObject{newRow("Expand", iconMaximize, styleChip, func() { panel.ui.showOutput(name, text) }), copyButton}
-	}
-	header := container.NewBorder(nil, nil, container.NewCenter(caption), actions)
-	well := newOutputView(strings.TrimRight(text, "\n"))
-	panel.texts = append(panel.texts, well)
-	return container.NewVBox(padded(0, 2, 2, 0, header), surface(panel.ui.selectable(well), colCode, colBorderSoft, 10, 12))
+	header := container.NewBorder(nil, nil, container.NewCenter(sectionCaption(name)), actions)
+	well := newOutputView(strings.TrimRight(text(), "\n"))
+	selection := newSelectLayer(ui, well)
+	return container.NewVBox(padded(0, 2, 2, 0, header), surface(container.NewStack(well, selection), colCode, colBorderSoft, 10, 12)), well, selection
 }
 
 // showOutput shows a call's command or output as large as the window
@@ -889,12 +892,21 @@ const outputTextSize = 12.5
 var ansiCodes = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 func newOutputView(text string) *outputView {
-	text = ansiCodes.ReplaceAllString(strings.ReplaceAll(text, "\r", ""), "")
-	view := &outputView{lines: strings.Split(text, "\n"), bottom: 2000,
-		diff: strings.HasPrefix(text, "--- ") || strings.HasPrefix(text, "diff --git ")}
-	view.wrap(52) // about the panel's width, until the first layout says
+	view := &outputView{bottom: 2000, cols: 52} // about the panel's width, until the first layout says
+	view.setText(text)
 	view.ExtendBaseWidget(view)
 	return view
+}
+
+// setText shows another text, at the same width.
+func (view *outputView) setText(text string) {
+	text = ansiCodes.ReplaceAllString(strings.ReplaceAll(text, "\r", ""), "")
+	view.lines, view.diff = strings.Split(text, "\n"), strings.HasPrefix(text, "--- ") || strings.HasPrefix(text, "diff --git ")
+	view.wrap(view.cols)
+	if view.render != nil {
+		view.render.clear()
+		view.Refresh()
+	}
 }
 
 func outputCell() fyne.Size {

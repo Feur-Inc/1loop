@@ -350,6 +350,9 @@ func otherAction(tool, raw string) (action, bool) {
 	}
 	_ = json.Unmarshal([]byte(raw), &args)
 	switch tool {
+	case "shell": // in the background, by its title: the rest is DescribeTool's
+		title, ok := BackgroundTitle(raw)
+		return action{"Ran in the background:", "Running in the background:", title, false}, ok
 	case "background_task":
 		id := "a background task"
 		if args.ID != nil && *args.ID != "" {

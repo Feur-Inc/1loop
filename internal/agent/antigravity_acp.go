@@ -20,6 +20,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -893,6 +895,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	usage := 0
 	todoSent := todoSnapshot(cfg)
 	var todo todoWatch
+	warning := "" // agy's words for a usage limit, held until the turn ends on them
 
 	flushText := func() {
 		if s := text.String(); strings.TrimSpace(s) != "" {
@@ -969,10 +972,24 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		u := envelope.Update
 		switch u.SessionUpdate {
+		case "agent_message_chunk", "tool_call":
+			// The model goes on after the warning, by itself. The end of a
+			// call it left running says nothing of the kind.
+			if warning != "" {
+				text.WriteString(warning)
+				emit("delta", warning)
+				warning = ""
+			}
+		}
+		switch u.SessionUpdate {
 		case "agent_thought_chunk":
 			status.set(Activity{State: "think"})
 		case "agent_message_chunk":
 			if delta := acpTextContent(u.Content); delta != "" {
+				if _, limited := agyLimitWarning(delta); limited {
+					warning = delta
+					return
+				}
 				text.WriteString(delta)
 				status.last = Activity{State: "write"}
 				emit("delta", delta)
@@ -1237,6 +1254,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				recordUsage(cfg, spentTokens{tokens: tokens})
 			}
 			flushText()
+			if message, limited := agyLimitWarning(warning); limited && inFlight == 0 {
+				reset, _ := agyRateLimit(message)
+				return &RateLimitError{Cause: errors.New(message), Reset: reset}
+			}
 			if pr.StopReason == "cancelled" {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -1295,19 +1316,55 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	return ctx.Err()
 }
 
-// agyRateLimit detects Google / Antigravity quota and rate-limit errors in ACP
-// error text, falling back to claudeLimit's reset-time parser when present.
+// agyRateLimit detects Google / Antigravity quota and rate-limit errors in
+// their text, and when the limit resets if it says so.
 func agyRateLimit(text string) (time.Time, bool) {
-	if reset, ok := claudeLimit(0, text); ok {
-		return reset, true
-	}
+	reset, limited := claudeLimit(0, text)
 	lower := strings.ToLower(text)
-	for _, needle := range []string{"resource_exhausted", "quota exceeded", "quota_exceeded", "rate limit", "rate_limit", "too many requests", "status 429", "code 429", "http 429"} {
-		if strings.Contains(lower, needle) {
-			return time.Time{}, true
+	for _, needle := range []string{"resource_exhausted", "quota exceeded", "quota_exceeded", "quota reached", "exhausted your quota", "rate limit", "rate_limit", "too many requests", "status 429", "code 429", "http 429"} {
+		limited = limited || strings.Contains(lower, needle)
+	}
+	if limited && reset.IsZero() {
+		reset = agyReset(lower)
+	}
+	return reset, limited
+}
+
+var agyResetsIn = regexp.MustCompile(`resets? in (?:(\d+)d\s*)?((?:\d+(?:\.\d+)?[hms]\s*)*)`)
+
+// agyReset reads "Resets in 2h36m46s" or "try again in a minute", zero when
+// the text says neither.
+func agyReset(lower string) time.Time {
+	if match := agyResetsIn.FindStringSubmatch(lower); match != nil {
+		days, _ := strconv.Atoi(match[1])
+		wait, _ := time.ParseDuration(strings.Join(strings.Fields(match[2]), ""))
+		if wait += time.Duration(days) * 24 * time.Hour; wait > 0 {
+			return time.Now().Add(wait + time.Second) // its fraction of a second is cut
 		}
 	}
-	return time.Time{}, false
+	if strings.Contains(lower, "try again in a minute") {
+		return time.Now().Add(time.Minute)
+	}
+	return tryAgainIn(lower)
+}
+
+// agyWarning reads a refusal of the model's provider. agy sends it as the
+// model's own text, "\n⚠ message\n" in one piece, then ends the turn as if
+// all went well.
+func agyWarning(delta string) (message string, ok bool) {
+	message, ok = strings.CutPrefix(delta, "\n⚠ ")
+	if !ok || !strings.HasSuffix(message, "\n") {
+		return "", false
+	}
+	return strings.TrimSpace(message), true
+}
+
+// agyLimitWarning is agyWarning for a usage limit only.
+func agyLimitWarning(delta string) (message string, ok bool) {
+	if message, ok = agyWarning(delta); ok {
+		_, ok = agyRateLimit(message)
+	}
+	return message, ok
 }
 
 // agyHandoffNote asks agy for a handoff summary or chat name over ACP, in its
@@ -1394,6 +1451,7 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 	}()
 
 	var out strings.Builder
+	refusal := "" // what agy ends on when the provider refuses the request
 	collect := func(raw json.RawMessage) {
 		var envelope struct {
 			Update acpSessionUpdate `json:"update"`
@@ -1402,7 +1460,11 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 			return
 		}
 		if envelope.Update.SessionUpdate == "agent_message_chunk" {
-			out.WriteString(acpTextContent(envelope.Update.Content))
+			delta := acpTextContent(envelope.Update.Content)
+			out.WriteString(delta)
+			if delta != "" {
+				refusal, _ = agyWarning(delta)
+			}
 		}
 	}
 
@@ -1428,6 +1490,9 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 			}
 			if perr != nil {
 				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(perr.Error(), 300))
+			}
+			if refusal != "" {
+				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(refusal, 300))
 			}
 			if strings.TrimSpace(out.String()) == "" {
 				return "", fmt.Errorf("Antigravity ended without an answer")

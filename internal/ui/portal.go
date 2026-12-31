@@ -8,14 +8,17 @@ package ui
 // browser client has none (portal_js.go).
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver"
+	"github.com/godbus/dbus/v5"
 	"github.com/rymdport/portal"
-	"github.com/rymdport/portal/filechooser"
+
+	"1loop/internal/platform"
 )
 
 // portalHandle names the parent window so the portal can keep its dialog
@@ -36,51 +39,25 @@ func portalHandle(window fyne.Window) string {
 	return handle
 }
 
-// portalPick asks the portal's file chooser; false when there is no portal.
+// portalFilter is a file filter as the portal takes it: its name, then rules
+// of kind 0, a pattern whose case counts.
+type portalFilter struct {
+	Name  string
+	Rules []portalRule
+}
+
+type portalRule struct {
+	Kind    uint32
+	Pattern string
+}
+
+// portalPick asks the portal's file chooser, to open or to save; false when
+// there is no portal.
 func portalPick(handle string, pickRequestValue pickRequest) ([]string, bool) {
-	if pickRequestValue.save {
-		return portalSave(handle, pickRequestValue)
-	}
-	options := &filechooser.OpenFileOptions{Directory: pickRequestValue.folder, Multiple: pickRequestValue.multiple, CurrentFolder: pickRequestValue.start}
-	if pickRequestValue.folder {
-		options.AcceptLabel = "Open"
-	}
-	if filter := portalFilter(pickRequestValue); filter != nil {
-		options.Filters, options.CurrentFilter = []*filechooser.Filter{filter}, filter
-	}
-	uris, err := filechooser.OpenFile(handle, pickRequestValue.title, options)
+	call, options := portalRequest(pickRequestValue)
+	uris, err := portalChoose(call, handle, pickRequestValue.title, options)
 	if err != nil {
-		return nil, false
-	}
-	paths := make([]string, 0, len(uris))
-	for _, uri := range uris {
-		paths = append(paths, strings.TrimPrefix(uri, "file://"))
-	}
-	return paths, true
-}
-
-// portalFilter is the request's file filter; nil without one.
-func portalFilter(pickRequestValue pickRequest) *filechooser.Filter {
-	if len(pickRequestValue.extensions) == 0 {
-		return nil
-	}
-	var rules []filechooser.Rule
-	for _, ext := range pickRequestValue.extensions {
-		rules = append(rules,
-			filechooser.Rule{Type: filechooser.GlobPattern, Pattern: "*" + strings.ToLower(ext)},
-			filechooser.Rule{Type: filechooser.GlobPattern, Pattern: "*" + strings.ToUpper(ext)})
-	}
-	return &filechooser.Filter{Name: pickRequestValue.filterName, Rules: rules}
-}
-
-// portalSave asks the portal where to save a new file.
-func portalSave(handle string, pickRequestValue pickRequest) ([]string, bool) {
-	options := &filechooser.SaveFileOptions{CurrentFolder: pickRequestValue.start, CurrentName: pickRequestValue.name, AcceptLabel: "Save"}
-	if filter := portalFilter(pickRequestValue); filter != nil {
-		options.Filters, options.CurrentFilter = []*filechooser.Filter{filter}, filter
-	}
-	uris, err := filechooser.SaveFile(handle, pickRequestValue.title, options)
-	if err != nil {
+		platform.Devf("app", "file chooser portal: %v", err)
 		return nil, false
 	}
 	paths := make([]string, 0, len(uris))
@@ -88,6 +65,83 @@ func portalSave(handle string, pickRequestValue pickRequest) ([]string, bool) {
 		paths = append(paths, fileURIPath(uri))
 	}
 	return paths, true
+}
+
+// portalRequest is the portal's method for a request, and its options.
+func portalRequest(pickRequestValue pickRequest) (string, map[string]dbus.Variant) {
+	call := "OpenFile"
+	options := map[string]dbus.Variant{"modal": dbus.MakeVariant(true)}
+	if pickRequestValue.save {
+		call = "SaveFile"
+		options["accept_label"] = dbus.MakeVariant("Save")
+		options["current_name"] = dbus.MakeVariant(pickRequestValue.name)
+	} else {
+		options["multiple"] = dbus.MakeVariant(pickRequestValue.multiple)
+		options["directory"] = dbus.MakeVariant(pickRequestValue.folder)
+		if pickRequestValue.folder {
+			options["accept_label"] = dbus.MakeVariant("Open")
+		}
+	}
+	if pickRequestValue.start != "" { // a file name's bytes, ended by a zero
+		options["current_folder"] = dbus.MakeVariant(append([]byte(pickRequestValue.start), 0))
+	}
+	if len(pickRequestValue.extensions) > 0 {
+		filter := portalFilter{Name: pickRequestValue.filterName}
+		for _, ext := range pickRequestValue.extensions {
+			filter.Rules = append(filter.Rules, portalRule{Pattern: "*" + strings.ToLower(ext)}, portalRule{Pattern: "*" + strings.ToUpper(ext)})
+		}
+		options["filters"] = dbus.MakeVariant([]portalFilter{filter})
+		options["current_filter"] = dbus.MakeVariant(filter)
+	}
+	return call, options
+}
+
+// portalChoose calls the portal and waits for the user: the URIs chosen,
+// none when they closed the dialog. 1loop calls it itself rather than
+// through rymdport/portal, which decodes the URIs as a web form ("a+b"
+// became "a b"), takes the answer to any open dialog for its own, and
+// assumes that every answer but Cancel holds URIs.
+func portalChoose(call, handle, title string, options map[string]dbus.Variant) ([]string, error) {
+	conn, err := dbus.ConnectSessionBus() // its own: closing it ends the wait and the match
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	const request = "org.freedesktop.portal.Request"
+	if err := conn.AddMatchSignal(dbus.WithMatchInterface(request), dbus.WithMatchMember("Response")); err != nil {
+		return nil, err
+	}
+	answers := make(chan *dbus.Signal, 8)
+	conn.Signal(answers)
+	var path dbus.ObjectPath
+	desktop := conn.Object("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
+	if err := desktop.Call("org.freedesktop.portal.FileChooser."+call, 0, handle, title, options).Store(&path); err != nil {
+		return nil, err
+	}
+	for answer := range answers {
+		if answer.Path == path && answer.Name == request+".Response" {
+			return portalAnswer(answer.Body)
+		}
+	}
+	return nil, errors.New("the session bus closed")
+}
+
+// portalAnswer reads a Response: 0 comes with what was chosen, 1 is
+// cancelled, 2 "ended in some other way": nothing was chosen either.
+func portalAnswer(body []any) ([]string, error) {
+	if len(body) != 2 {
+		return nil, errors.New("unexpected answer")
+	}
+	status, _ := body[0].(uint32)
+	results, _ := body[1].(map[string]dbus.Variant)
+	if status != 0 {
+		return nil, nil
+	}
+	uris, ok := results["uris"].Value().([]string)
+	if !ok {
+		return nil, errors.New("unexpected answer")
+	}
+	return uris, nil
 }
 
 // portalNotification numbers the portal's notifications: one id each, so a

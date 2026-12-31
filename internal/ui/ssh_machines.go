@@ -355,11 +355,7 @@ func (lazy *lazyTerminal) Wait() int {
 // machineFiles is the Files tab's source for a machine's project.
 func (ui *desktopUI) machineFiles(machine *sshmachine.Machine, root string) fileSource {
 	resolve := func(ctx context.Context, relative string) (string, error) {
-		relative = strings.TrimPrefix(path.Clean("/"+relative), "/")
-		if relative == "" {
-			return root, nil
-		}
-		return agent.MachinePath(ctx, machine, root, relative)
+		return machineFile(ctx, machine, root, relative)
 	}
 	return fileSource{
 		name: path.Base(root),
@@ -464,30 +460,19 @@ func (panel *toolPanel) machineFilesTab(machine *sshmachine.Machine, root string
 	ctx, cancel := context.WithCancel(ui.ctx)
 	actions := []fileAction{
 		{label: "Download", icon: iconDocument, run: func(file remoteapi.FileEntry) {
-			go func() {
-				home, _ := os.UserHomeDir()
-				dir := filepath.Join(home, "Downloads")
-				data, err := machine.ReadFile(ctx, path.Join(root, file.Path))
-				var saved string
-				if err == nil {
-					if err = os.MkdirAll(dir, 0755); err == nil {
-						saved, err = remoteapi.SaveFile(dir, "", file.Name, bytes.NewReader(data))
-					}
+			ui.saveCopy(ui.ctx, savedCopy{title: "Download " + file.Name, name: file.Name, open: func(ctx context.Context) (io.ReadCloser, error) {
+				target, err := machineFile(ctx, machine, root, file.Path)
+				if err != nil {
+					return nil, err
 				}
-				fyne.Do(func() {
-					if err != nil {
-						ui.notice("Download", err.Error())
-					} else {
-						ui.notice("Download", "Saved a copy in "+filepath.Join(dir, saved))
-					}
-				})
-			}()
+				return machine.Open(ctx, target)
+			}}, ui.downloaded)
 		}},
 		{label: "Attach", icon: iconPlus, run: func(file remoteapi.FileEntry) {
-			ui.fileAttachments = append(ui.fileAttachments, fileAttachment{Name: file.Name, Path: path.Join(root, file.Path), Workspace: root})
+			ui.fileAttachments = append(ui.fileAttachments, fileAttachment{Name: file.Name, Path: fullPath(root, file.Path), Workspace: root})
 			ui.renderAttachments()
 		}},
-		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) { fyne.CurrentApp().Clipboard().SetContent(file.Path) }},
+		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) { fyne.CurrentApp().Clipboard().SetContent(fullPath(root, file.Path)) }},
 	}
 	pick := func(done func([]string)) {
 		home, _ := os.UserHomeDir()

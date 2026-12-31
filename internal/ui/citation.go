@@ -16,9 +16,6 @@ import (
 	"strings"
 
 	"fyne.io/fyne/v2"
-
-	"1loop/internal/agent"
-	"1loop/internal/remoteapi"
 )
 
 // citeScheme starts a citation chip's link: citeScheme + lines + ":" + path.
@@ -71,8 +68,9 @@ func (ui *desktopUI) openCitation(link string) {
 		return
 	}
 	root := ui.cfg.Workspace
-	if preview, err := remoteapi.ReadPreview(root, file); from == 0 && err == nil && (preview.Binary || preview.Image) {
-		if target, err := agent.WorkspacePath(root, file); err == nil {
+	file = ui.citedFile(root, file)
+	if preview, err := localPreview(root, file); from == 0 && err == nil && (preview.Binary || preview.Image) {
+		if target, err := localFile(root, file); err == nil {
 			if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: target}); err != nil {
 				ui.notice("Open file", err.Error())
 			}

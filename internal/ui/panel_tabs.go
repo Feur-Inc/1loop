@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -202,7 +203,7 @@ func (panel *toolPanel) openFileAt(file string, from, to int) {
 	panel.openFiles()
 	for _, tab := range panel.tabs {
 		if tab.kind == "files" && tab.files != nil {
-			tab.files.showLines(file, from, to)
+			tab.files.showLines(panel.ui.citedFile(tab.workspace, file), from, to)
 			return
 		}
 	}
@@ -235,10 +236,10 @@ func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 			return entries, err
 		},
 		preview: func(_ context.Context, file string) (remoteapi.FilePreview, error) {
-			return remoteapi.ReadPreview(root, file)
+			return localPreview(root, file)
 		},
 		picture: func(_ context.Context, file string) (image.Image, error) {
-			path, err := agent.WorkspacePath(root, file)
+			path, err := localFile(root, file)
 			if err != nil {
 				return nil, err
 			}
@@ -267,38 +268,25 @@ func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 	}
 	actions := []fileAction{
 		{label: "Download", icon: iconDocument, run: func(file remoteapi.FileEntry) {
-			home, _ := os.UserHomeDir()
-			ui.pick(pickRequest{title: "Save a copy in this folder", start: filepath.Join(home, "Downloads"), folder: true}, func(paths []string) {
-				if len(paths) == 0 {
-					return
+			ui.saveCopy(ui.ctx, savedCopy{title: "Download " + file.Name, name: file.Name, open: func(context.Context) (io.ReadCloser, error) {
+				path, err := localFile(root, file.Path)
+				if err != nil {
+					return nil, err
 				}
-				go func() {
-					input, err := os.Open(filepath.Join(root, filepath.FromSlash(file.Path)))
-					if err == nil {
-						defer input.Close()
-						_, err = remoteapi.SaveFile(paths[0], "", file.Name, input)
-					}
-					fyne.Do(func() {
-						if err != nil {
-							ui.notice("Download", err.Error())
-						} else {
-							ui.notice("Download", "Saved a copy in "+paths[0])
-						}
-					})
-				}()
-			})
+				return os.Open(path)
+			}}, ui.downloaded)
 		}},
 		{label: "Send to…", run: func(file remoteapi.FileEntry) { ui.sendProjectFile(root, file) }},
 		{label: "Attach", icon: iconPlus, run: func(file remoteapi.FileEntry) {
-			ui.fileAttachments = append(ui.fileAttachments, fileAttachment{Name: file.Name, Path: filepath.Join(root, filepath.FromSlash(file.Path)), Workspace: root})
+			ui.fileAttachments = append(ui.fileAttachments, fileAttachment{Name: file.Name, Path: fullPath(root, file.Path), Workspace: root})
 			ui.renderAttachments()
 		}},
 		{label: "Open", icon: iconDocument, run: func(file remoteapi.FileEntry) {
-			if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: filepath.Join(root, filepath.FromSlash(file.Path))}); err != nil {
+			if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: fullPath(root, file.Path)}); err != nil {
 				ui.notice("Open file", err.Error())
 			}
 		}},
-		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) { fyne.CurrentApp().Clipboard().SetContent(file.Path) }},
+		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) { fyne.CurrentApp().Clipboard().SetContent(fullPath(root, file.Path)) }},
 	}
 	pick := func(done func([]string)) {
 		home, _ := os.UserHomeDir()

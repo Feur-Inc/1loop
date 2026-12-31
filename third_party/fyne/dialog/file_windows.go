@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
+	"golang.org/x/sys/windows"
 )
 
 func driveMask() uint32 {
@@ -98,5 +99,18 @@ func fileSaveOSOverride(*FileDialog) bool {
 }
 
 func getFavoriteLocation(homeURI fyne.URI, name string) (fyne.URI, error) {
+	folder := map[string]*windows.KNOWNFOLDERID{
+		"Desktop":   windows.FOLDERID_Desktop,
+		"Documents": windows.FOLDERID_Documents,
+		"Downloads": windows.FOLDERID_Downloads,
+		"Music":     windows.FOLDERID_Music,
+		"Pictures":  windows.FOLDERID_Pictures,
+		"Videos":    windows.FOLDERID_Videos,
+	}[name]
+	if folder != nil { // the user can move them to another drive
+		if path, err := windows.KnownFolderPath(folder, 0); err == nil {
+			return storage.NewFileURI(path), nil
+		}
+	}
 	return storage.Child(homeURI, name)
 }

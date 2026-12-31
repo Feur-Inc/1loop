@@ -198,3 +198,9 @@ shows every change.
   rasterizer cut its buffer at width × height: "slice bounds out of range
   [:-3102]" when a test captured a window then (1loop's tests, the CPU
   painter only; the GL painter draws them with shaders).
+- `dialog/file.go`, `file_xdg.go`, `file_windows.go`: the file dialog's
+  places are the system's own folders. XDG calls the downloads folder
+  `DOWNLOAD`, so `xdg-user-dir DOWNLOADS` found none and the dialog showed
+  `~/Downloads` where the folder has another name; Windows is asked where
+  each folder is, as they can be moved. A folder the system does not define
+  is left out (the check read the wrong error).

@@ -76,6 +76,11 @@ limit defaults to a value based on the machine's total memory (1 under 2.5 GiB,
 2 under 5.5 GiB, 3 under 9.5 GiB, 4 above) and can be changed in the server's
 Settings → Agent.
 
+*Convert to normal chat*, in a subchat's menu, takes it out of its parent's
+hands, even while it works: its turn goes on, a queued one starts right away,
+and it no longer counts in that limit. The parent's agent is told not to wait
+for its report.
+
 When the server restarts all the same (a crash, a reboot, an update), a turn
 it cut off says *Interrupted: the server restarted*. A subchat working in
 Claude Code or Antigravity resumes in its session, once; the chats it was to

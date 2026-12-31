@@ -59,6 +59,7 @@ var PhoneRoutes = []string{
 	"POST /api/auto-resume",
 	"POST /api/browser/clear",
 	"POST /api/chats/{id}/delete",
+	"POST /api/chats/{id}/detach",
 	"POST /api/chats/{id}/message",
 	"POST /api/chats/{id}/moved",
 	"POST /api/chats/{id}/panel",

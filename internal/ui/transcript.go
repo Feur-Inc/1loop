@@ -430,7 +430,7 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		if strings.HasPrefix(item.Text, "Background task ") { // agent.WakeSummary
 			glyph = iconTaskEnded
 		}
-		if item.From != nil || strings.HasPrefix(item.Text, "Subchat ") || strings.HasPrefix(item.Text, "Forked from ") {
+		if item.From != nil || strings.HasPrefix(item.Text, "Subchat ") || strings.HasPrefix(item.Text, "Forked from ") || agent.IsDetachedNote(item.Text) {
 			glyph = iconSubchat
 		}
 		icon := canvas.NewImageFromResource(tinted(glyph, colFaint))

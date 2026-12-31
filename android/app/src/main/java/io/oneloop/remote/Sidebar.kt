@@ -84,6 +84,7 @@ private fun markIcon(kind: TargetKind?) = when (kind) {
 @Composable
 internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) {
     var deleting by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
+    var detaching by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var renaming by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var moving by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var chatMenu by remember(app.server) { mutableStateOf<TargetChat?>(null) }
@@ -207,6 +208,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                 listOfNotNull(
                     if (chat.parent.isNotEmpty() && chat.running) SideAction("Stop", Icons.close) { app.stop(chat.id) } else null,
                     if (parent != null) SideAction("Open parent", Icons.subchat) { app.open(parent.id); onPicked() } else null,
+                    if (chat.parent.isNotEmpty()) SideAction("Convert to normal chat", Icons.detach) { detaching = chat } else null,
                     SideAction("Rename", Icons.pencil) { renaming = chat },
                     // Its place in the drawer, as the desktop's menu (#699): among its project's chats.
                     *orderActions(app, SidebarOrder.chatKey(chat.id),
@@ -223,6 +225,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     moving?.let { chat -> MoveChatSheet(app, chat) { moving = null } }
     renaming?.let { chat -> RenameChatSheet(app, chat) { renaming = null } }
     deleting?.let { chat -> DeleteChatSheet(app, chat) { deleting = null } }
+    detaching?.let { chat -> DetachChatSheet(app, chat) { detaching = null } }
 }
 
 /** A group's chats: the first few unless it was unfolded in full or the open chat is further down. */
@@ -424,6 +427,49 @@ private fun DeleteChatSheet(app: RemoteApp, chat: ChatSummary, onDone: () -> Uni
                 Pill("Delete", primary = true) {
                     app.deleteChat(chat.id)
                     onDone()
+                }
+            }
+        }
+    }
+}
+
+/** Asks before a subchat becomes a normal chat, saying what changes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DetachChatSheet(app: RemoteApp, asked: ChatSummary, onDone: () -> Unit) {
+    // As it is now: it may end its turn, or start it, while the sheet is open.
+    val chat = app.chats.firstOrNull { it.id == asked.id } ?: asked
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    GlassBackdrop()
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDone() }, containerColor = Palette.surface, scrimColor = GlassScrim,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("Convert to normal chat?", style = Type.title)
+            val parent = app.chats.firstOrNull { it.id == asked.parent }?.title.orEmpty()
+            Text(detachWarning(chat.title, parent, chat.running, chat.queued, chatSubtree(app.chats, chat.id).size), style = Type.body)
+            problem?.let { Text(it, style = Type.small.copy(color = Palette.danger)) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Pill("Cancel", enabled = !busy, onClick = onDone)
+                Spacer(Modifier.width(10.dp))
+                Pill(if (busy) "Converting…" else "Convert", primary = true, enabled = !busy) {
+                    busy = true
+                    problem = null
+                    scope.launch {
+                        try {
+                            app.detachChat(chat.id)
+                            onDone()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            problem = failure.message ?: "Could not convert the chat."
+                        } finally {
+                            busy = false
+                        }
+                    }
                 }
             }
         }

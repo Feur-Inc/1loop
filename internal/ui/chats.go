@@ -56,7 +56,7 @@ func (ui *desktopUI) findChat(chat *conversation, id string) (*conversation, err
 		if chat.Subchat != nil {
 			return nil, fmt.Errorf("This chat's parent conversation was deleted")
 		}
-		return nil, fmt.Errorf("This chat has no parent conversation")
+		return nil, agent.ErrNoParent
 	}
 	if ui.chatByID(chat.ID) != chat {
 		return nil, fmt.Errorf("This conversation was deleted")

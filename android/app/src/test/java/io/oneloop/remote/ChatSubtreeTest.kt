@@ -32,4 +32,16 @@ class ChatSubtreeTest {
         assertEquals(" Its subchat will be deleted with it.", subtreeNote(1))
         assertEquals(" Its 4 subchats, at every level, will be deleted with it.", subtreeNote(4))
     }
+
+    @Test
+    fun convertingASubchatSaysWhatChanges() {
+        val asked = detachWarning("Fix parser", "Main", running = true, queued = false, subchats = 2)
+        assertEquals(
+            "“Fix parser” becomes a chat of its own. The agent of “Main” can no longer follow it or stop it, and will not get its report." +
+                "\n\nIts work goes on without a break. Its own 2 subchats stay under it.\n\nIt cannot be made a subchat again.",
+            asked,
+        )
+        assertEquals(true, detachWarning("Fix parser", "Main", running = false, queued = true, subchats = 0).contains("it will start right away"))
+        assertEquals(false, detachWarning("Fix parser", "", running = true, queued = false, subchats = 0).contains("agent"))
+    }
 }

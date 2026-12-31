@@ -268,6 +268,7 @@ type desktopUI struct {
 	header        *fitLabel
 	headerBar     *fyne.Container
 	parentLink    *tapRow // a subchat's way back to its parent, beside the title
+	detachButton  *tapRow // converts it to a normal chat, beside that (subchat_detach.go)
 	expand        *tapRow
 	newChat       *tapRow
 	connections   *tapRow
@@ -1041,8 +1042,9 @@ func (ui *desktopUI) buildTitleBar(sidebar fyne.CanvasObject) {
 	}
 	ui.parentLink = newRow("", iconSubchat, styleChip, ui.openParent)
 	ui.parentLink.Hide()
+	ui.detachButton = ui.newDetachButton()
 	ui.headerBar = container.NewBorder(nil, nil, padded(0, 0, 0, 8, container.NewCenter(ui.expand)), right,
-		container.NewBorder(nil, nil, nil, container.NewCenter(ui.parentLink), ui.header))
+		container.NewBorder(nil, nil, nil, container.NewCenter(container.New(layout.NewCustomPaddedHBoxLayout(2), ui.parentLink, ui.detachButton)), ui.header))
 	var header fyne.CanvasObject = padded(14, 8, 24, 24, ui.headerBar)
 	if ui.chrome {
 		header = container.NewStack(newDragArea(ui.window), padded(8, 4, 20, 8, ui.headerBar))

@@ -52,7 +52,7 @@ func (server *headlessServer) findLocked(chat *serverChat, id string) (*serverCh
 		if chat.Subchat != nil {
 			return nil, fmt.Errorf("This chat's parent conversation was deleted")
 		}
-		return nil, fmt.Errorf("This chat has no parent conversation")
+		return nil, agent.ErrNoParent
 	}
 	if server.chatLocked(chat.ID) != chat {
 		return nil, fmt.Errorf("This conversation was deleted")

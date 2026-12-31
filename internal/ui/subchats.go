@@ -525,6 +525,7 @@ func (ui *desktopUI) showParentLink() {
 	}
 	if title == "" {
 		ui.parentLink.Hide()
+		ui.detachButton.Hide()
 		return
 	}
 	if runes := []rune(title); len(runes) > 28 {
@@ -532,6 +533,7 @@ func (ui *desktopUI) showParentLink() {
 	}
 	ui.parentLink.SetText("Subchat of " + title)
 	ui.parentLink.Show()
+	ui.detachButton.Show()
 }
 
 // parentOf is a server chat's parent, by its ID there.

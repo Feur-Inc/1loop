@@ -162,7 +162,7 @@ func (panel *toolPanel) revealActive() {
 // syncStripArrows shows the arrows while the tabs outgrow the strip, each
 // dimmed at its end.
 func (panel *toolPanel) syncStripArrows() {
-	if panel.stripLeft == nil || panel.strips == nil {
+	if panel.stripLeft == nil || panel.strips == nil || panel.stripLaying {
 		return
 	}
 	scroll := panel.strips
@@ -172,15 +172,7 @@ func (panel *toolPanel) syncStripArrows() {
 	}
 	content := scroll.Content.MinSize().Width
 	over := content > room+1
-	for _, arrow := range []*tapRow{panel.stripLeft, panel.stripRight} {
-		if over != arrow.Visible() {
-			if over {
-				arrow.Show()
-			} else {
-				arrow.Hide()
-			}
-		}
-	}
+	panel.showStripButtons(over, panel.stripLeft, panel.stripRight)
 	if !over {
 		if scroll.Offset.X != 0 {
 			scroll.Offset.X = 0
@@ -196,6 +188,33 @@ func (panel *toolPanel) syncStripArrows() {
 	if atEnd != panel.stripRight.disabled {
 		panel.stripRight.disabled = atEnd
 		panel.stripRight.Refresh()
+	}
+}
+
+// showStripButtons shows or hides some of the strip's small buttons, and
+// lays the header out again at once. A frame does it by itself only where a
+// minimum size is no longer the one it last drew. The buttons also change
+// while the panel is folded and not drawn: when it opened with as many of
+// them as the last time, nothing was laid out, and the list button stayed
+// where the right arrow had pushed it, over the button after it.
+func (panel *toolPanel) showStripButtons(show bool, buttons ...*tapRow) {
+	changed := false
+	for _, button := range buttons {
+		if show == button.Visible() {
+			continue
+		}
+		changed = true
+		if show {
+			button.Show()
+		} else {
+			button.Hide()
+		}
+	}
+	if !changed {
+		return
+	}
+	for _, box := range panel.stripBoxes {
+		relayout(box)
 	}
 }
 
@@ -232,7 +251,11 @@ type stripFrame struct{ panel *toolPanel }
 func (frame stripFrame) MinSize(objects []fyne.CanvasObject) fyne.Size { return objects[0].MinSize() }
 
 func (frame stripFrame) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	// Resizing the scroll may move it, which syncs the arrows: not during
+	// this layout, as showing one lays the header out again. Once it is over.
+	frame.panel.stripLaying = true
 	objects[0].Move(fyne.Position{})
 	objects[0].Resize(size)
-	fyne.Do(frame.panel.syncStripArrows) // after this layout: showing an arrow lays the header out again
+	frame.panel.stripLaying = false
+	fyne.Do(frame.panel.syncStripArrows)
 }

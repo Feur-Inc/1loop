@@ -60,6 +60,8 @@ type toolPanel struct {
 	// The strip's arrows and list (panel_strip.go, #596), and each tab's
 	// view in it, by tab.
 	stripLeft, stripRight, stripList *tapRow
+	stripBoxes                       []*fyne.Container // the header and the boxes in it that hold these buttons, outermost first
+	stripLaying                      bool              // the strip is being laid out (stripFrame)
 	stripViews                       map[int]fyne.CanvasObject
 	stripMotion                      *fyne.Animation
 	stop                             chan struct{}
@@ -155,8 +157,10 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 	strips = container.New(stripFrame{panel}, strips)
 	// The right arrow and the list button sit together, no gap between them.
 	ends := container.New(layout.NewCustomPaddedHBoxLayout(0), panel.stripRight, panel.stripList)
-	header := container.NewBorder(nil, nil, panel.stripLeft, container.NewHBox(ends, todo, add, fold), strips)
+	buttons := container.NewHBox(ends, todo, add, fold)
+	header := container.NewBorder(nil, nil, panel.stripLeft, buttons, strips)
 	panel.header = header
+	panel.stripBoxes = []*fyne.Container{header, buttons, ends}
 	rule := canvas.NewRectangle(colBorderSoft)
 	rule.SetMinSize(fyne.NewSize(0, 1))
 	panel.body = newKineticVScroll(spacer(0, 0))
@@ -499,11 +503,8 @@ func (panel *toolPanel) renderStrip() {
 	// left the old width, and empty space past the last tab, until the
 	// next layout.
 	panel.strips.Refresh()
-	if len(panel.tabs) == 0 { // nothing to list
-		panel.stripList.Hide()
-	} else {
-		panel.stripList.Show()
-	}
+	panel.showStripButtons(len(panel.tabs) > 0, panel.stripList) // without tabs, nothing to list
+
 	fyne.Do(panel.revealActive) // once laid out: the tab shown in view, the arrows in step
 }
 

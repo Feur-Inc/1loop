@@ -284,7 +284,7 @@ func (renderer *toolRowRenderer) Refresh() {
 }
 
 // stoppedCall marks a call the user stopped before it returned.
-const stoppedCall = "Stopped"
+const stoppedCall = agent.StoppedCall
 
 // shortError keeps the transcript row readable; the panel shows it all.
 func shortError(text string) string {
@@ -1426,11 +1426,11 @@ type turn struct {
 	parseDue  bool
 	calls     map[string]int // tool call id -> item index
 	states    map[int]string // tool row state while the call runs
-	lastCall  string         // the call an approval request is about
-	waiting   int            // bumped to cancel the wait counter of a long command
-	usage     int            // context tokens last reported during this run
-	label     string         // what the activity line says
-	mark      string         // what the ring shows
+	asked     agent.AskedRows
+	waiting   int    // bumped to cancel the wait counter of a long command
+	usage     int    // context tokens last reported during this run
+	label     string // what the activity line says
+	mark      string // what the ring shows
 }
 
 // view is the window showing the turn's chat, else the one it started in:
@@ -1471,7 +1471,8 @@ func (currentTurn *turn) render(force bool) {
 	}
 }
 
-// setRow changes a tool row's state, on screen too when it is shown.
+// setRow changes a tool row's state, on screen too when it is shown, in the
+// conversation and in the side panel.
 func (currentTurn *turn) setRow(index int, state string) {
 	currentTurn.states[index] = state
 	currentTurn.view().remote.itemChanged(currentTurn.chat, index)
@@ -1482,6 +1483,7 @@ func (currentTurn *turn) setRow(index int, state string) {
 			currentTurn.view().relayoutColumn()
 		}
 	}
+	currentTurn.view().panel.changed(currentTurn.chat, index)
 }
 
 func (currentTurn *turn) handle(uiEventValue uiEvent) {
@@ -1507,17 +1509,26 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		currentTurn.show(uiEventValue.data.(agent.Activity))
 	case "tool":
 		outcome := uiEventValue.data.(agent.ToolOutcome)
-		index := ui.addItem(currentTurn.chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args})
-		currentTurn.calls[outcome.ID], currentTurn.lastCall = index, outcome.ID
+		index := ui.addItem(currentTurn.chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args, Open: true})
+		currentTurn.calls[outcome.ID] = index
 		currentTurn.setRow(index, "running")
 	case "approval":
 		p := uiEventValue.data.(map[string]any)
-		if index, ok := currentTurn.calls[currentTurn.lastCall]; ok {
+		index := agent.AskingCall(currentTurn.chat.Items, currentTurn.calls, currentTurn.states, p)
+		currentTurn.asked.Ask(p, index)
+		if index >= 0 {
+			currentTurn.chat.Items[index].AskCall(time.Now())
 			currentTurn.setRow(index, "pending")
 		}
 		ui.showApproval(currentTurn.chat, p)
 		currentTurn.show(agent.Activity{State: "approval", Detail: approvalSubject(p)})
 		ui.loopyStep(currentTurn.chat, "Waiting for your approval", true)
+	case "approval_end": // answered: the call goes on, or its refusal is on its way
+		end := uiEventValue.data.(agent.ApprovalEnd)
+		if index := currentTurn.asked.End(end, currentTurn.states); index >= 0 {
+			currentTurn.chat.Items[index].ResumeCall(end.At)
+			currentTurn.setRow(index, "running")
+		}
 	case "question":
 		request := uiEventValue.data.(agent.QuestionRequest)
 		ui.showQuestions(currentTurn.chat, request)
@@ -1525,6 +1536,7 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 	case "tool_exec":
 		toolOutcomeValue := uiEventValue.data.(agent.ToolOutcome)
 		if index, ok := currentTurn.calls[toolOutcomeValue.ID]; ok {
+			currentTurn.chat.Items[index].BeginCall(toolOutcomeValue.Started)
 			currentTurn.setRow(index, "running")
 		}
 		currentTurn.showRun(toolOutcomeValue)
@@ -1543,14 +1555,9 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		if !ok {
 			return
 		}
-		item := &currentTurn.chat.Items[index]
-		item.Text, item.Diff, item.Millis, item.Images = o.Output, o.Diff, o.Elapsed.Milliseconds(), o.Images
-		if o.Err != nil {
-			item.Failed = o.Err.Error()
-		}
+		currentTurn.chat.Items[index].EndCall(o, time.Now())
 		currentTurn.setRow(index, "done")
 		delete(currentTurn.states, index)
-		ui.panel.changed(currentTurn.chat, index)
 		// Another call still running keeps its words: the model only
 		// takes over once every call it sent has its result.
 		for _, state := range currentTurn.states {
@@ -1627,9 +1634,8 @@ func (currentTurn *turn) finish() {
 	currentTurn.index = -1
 	for index, state := range currentTurn.states {
 		if state != "done" {
-			currentTurn.chat.Items[index].Failed = stoppedCall
+			currentTurn.chat.Items[index].StopCall(time.Now())
 			currentTurn.setRow(index, "done")
-			currentTurn.view().panel.changed(currentTurn.chat, index)
 		}
 	}
 	currentTurn.states = map[int]string{}

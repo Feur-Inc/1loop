@@ -87,7 +87,10 @@ type Item struct {
 	Args     string    `json:"args,omitempty"`
 	Diff     string    `json:"diff,omitempty"`
 	Millis   int64     `json:"millis,omitempty"`
-	Failed   string    `json:"failed,omitempty"`
+	// Ran: a call still running, how long it had been when this was sent, in
+	// ms. Not the time it began: a client's clock may not be the host's.
+	Ran    int64  `json:"ran,omitempty"`
+	Failed string `json:"failed,omitempty"`
 	// Questions: a question call's questions and answers, read for the
 	// phone (agent.AskedQuestions), which shows them instead of the JSON.
 	Questions []agent.AskedQuestion `json:"questions,omitempty"`

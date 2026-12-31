@@ -628,6 +628,9 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 	out.Tool, out.Verb, out.Target, out.Mono, out.State = item.Tool, verb, target, mono, state
 	out.Args, out.Diff, out.Millis, out.Failed = item.Args, item.Diff, item.Millis, item.Failed
 	out.Questions, _ = agent.AskedQuestions(item)
+	if state == "running" {
+		out.Ran = item.RunningFor(time.Now())
+	}
 	switch {
 	case state == "pending":
 		out.Meta, out.Tone = "Awaiting approval", "amber"

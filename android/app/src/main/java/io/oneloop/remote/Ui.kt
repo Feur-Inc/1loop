@@ -156,7 +156,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.util.Locale
 
 // ---------------------------------------------------------------------------
 // Shared controls, shaped like the desktop's (ui.go tapRow styles).
@@ -1409,19 +1408,7 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Text(if (item.tool == "shell") "${item.verb} a command" else "${item.verb} ${item.target}", style = Type.title)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val (status, color) = when {
-                    item.state == "pending" -> "Awaiting your approval" to Palette.amber
-                    item.state == "running" -> "Running…" to Palette.amber
-                    item.failed == "Stopped" -> "Stopped before it finished" to Palette.muted
-                    item.failed.isNotEmpty() -> item.meta.ifEmpty { "Failed" } to Palette.danger
-                    item.tool == "shell" -> "Exit 0" to Palette.added
-                    else -> "Done" to Palette.added
-                }
-                Text(status, style = Type.small.copy(color = color))
-                if (item.diff.isNotEmpty() && item.failed.isEmpty() && item.meta.isNotEmpty()) Text(item.meta, style = Type.small.copy(color = Palette.added))
-                if (item.millis > 0) Text(elapsed(item.millis), style = Type.small)
-            }
+            CallStatus(item)
             if (item.questions.isNotEmpty()) QuestionsPreview(item.questions, item.state != "done")
             else if (item.tool != "shell" && item.args.isNotBlank()) CodeWell(toolPreviewText(item.args), "Arguments", wrap = true)
             val at = app.items.indexOf(item)
@@ -1452,12 +1439,6 @@ private fun ToolSheet(app: RemoteApp, item: Item, onDone: () -> Unit) {
 @Composable
 private fun Section(name: String, text: String, empty: String) {
     if (text.isEmpty()) Text(empty, style = Type.small.copy(color = Palette.faint)) else CodeWell(toolPreviewText(text.trimEnd()), name, wrap = true)
-}
-
-private fun elapsed(ms: Long) = when {
-    ms < 1000 -> "$ms ms"
-    ms < 60000 -> String.format(Locale.ROOT, "%.1f s", ms / 1000.0).replace(".0 s", " s")
-    else -> "${ms / 60000}m ${(ms / 1000 % 60).toString().padStart(2, '0')}s"
 }
 
 // The model's questions, one at a time: each option a choice card, then the

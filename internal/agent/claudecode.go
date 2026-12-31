@@ -75,9 +75,10 @@ type claudeEvent struct {
 	ToolUseResult json.RawMessage `json:"tool_use_result"`
 	RequestID     string          `json:"request_id"`
 	Request       *struct {
-		Subtype  string          `json:"subtype"`
-		ToolName string          `json:"tool_name"`
-		Input    json.RawMessage `json:"input"`
+		Subtype   string          `json:"subtype"`
+		ToolName  string          `json:"tool_name"`
+		Input     json.RawMessage `json:"input"`
+		ToolUseID string          `json:"tool_use_id"` // the call it is about, a subagent's too
 	} `json:"request"`
 	Response *struct {
 		Response claudeAnswer `json:"response"`
@@ -961,6 +962,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		started time.Time
 		name    string // Claude Code's name for the tool
 		running bool   // false while Claude Code holds it back (claudeRunning)
+		denied  bool   // the user refused it: it never ran
 	}
 	var editNotes []string         // files whose edits the user changed, to tell Claude Code
 	calls := map[string]*pending{} // tool calls without a result yet
@@ -976,6 +978,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		for _, p := range queue[:claudeRunning(names)] {
 			if !p.running {
 				p.running, p.started = true, time.Now()
+				p.outcome.Started = p.started
 				emit("tool_exec", p.outcome)
 			}
 		}
@@ -1295,7 +1298,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				if review != nil {
 					files = []ReviewFile{*review}
 				}
-				answer := backend.confirmEdits(ctx, emit, title, preview, files)
+				answer := backend.confirmEdits(ctx, askingFor(emit, claudeEventValue.Request.ToolUseID), title, preview, files)
 				if note := strings.TrimSpace(answer.Note); note != "" && !answer.Allow {
 					response["message"] = "The user denied this action: " + note
 				}
@@ -1319,11 +1322,14 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					editNotes = append(editNotes, review.Path)
 				}
 				for _, p := range calls { // the approved call starts now
-					if p.running {
+					if p.running && (claudeEventValue.Request.ToolUseID == "" || p.outcome.ID == claudeEventValue.Request.ToolUseID) {
 						p.started = time.Now()
+						p.outcome.Started = p.started
 						emit("tool_exec", p.outcome)
 					}
 				}
+			} else if p := calls[claudeEventValue.Request.ToolUseID]; p != nil {
+				p.denied = true
 			}
 			line, _ := json.Marshal(map[string]any{"type": "control_response", "response": map[string]any{
 				"subtype": "success", "request_id": claudeEventValue.RequestID, "response": response}})
@@ -1342,7 +1348,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 				delete(calls, b.ToolUseID)
 				queue = slices.DeleteFunc(queue, func(q *pending) bool { return q == p })
 				p.outcome.Output, p.outcome.Images = claudeResult(b.Content)
-				p.outcome.Elapsed = time.Since(p.started)
+				if !p.denied {
+					p.outcome.Elapsed = time.Since(p.started)
+				}
 				if b.IsError {
 					p.outcome.Err = errors.New(FirstLine(p.outcome.Output))
 				} else if p.outcome.Name == "edit_file" {

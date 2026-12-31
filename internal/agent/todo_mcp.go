@@ -183,11 +183,16 @@ func (backend *App) startTodoMCPServer(binding *todoMCPBinding) (endpoint, token
 			var call struct {
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
+				Meta      struct {
+					ID any `json:"claudecode/toolUseId"` // the call's, from Claude Code
+				} `json:"_meta"`
 			}
 			if err := json.Unmarshal(request.Params, &call); err != nil {
 				response["error"] = map[string]any{"code": -32602, "message": "Invalid tool arguments"}
 				break
 			}
+			callID, _ := call.Meta.ID.(string)
+			emit = askingForTool(emit, callID, call.Name, call.Arguments)
 			if ctx.Err() != nil {
 				response["error"] = map[string]any{"code": -32603, "message": "This run has ended"}
 				break

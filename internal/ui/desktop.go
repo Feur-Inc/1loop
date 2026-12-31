@@ -2841,6 +2841,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 		}
 		chat.Config.APIKey = ""
 		chat.Items = upgradeItems(chat.Items)
+		agent.StopOpenCalls(chat.Items)
 		chat.Versions = agent.ExpandVersions(chat.Versions, chat.History, chat.Items)
 		chat.todoCount = len(chat.Todo.Snapshot())
 		if len(chat.ReportTo) > 0 { // its turn was to report when 1loop closed: cut off (#584)

@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 
+	"1loop/internal/browser"
 	"1loop/internal/remoteapi"
 )
 
@@ -33,6 +34,52 @@ func TestPreviewScope(t *testing.T) {
 		if got := previewScope(test.root, test.home, test.file); got != test.want {
 			t.Errorf("%s in %s: %q, not %q", test.file, test.root, got, test.want)
 		}
+	}
+}
+
+// A server that does not say its home folder may be giving it.
+func TestServerPreviewScope(t *testing.T) {
+	for _, test := range []struct{ root, home, file, want string }{
+		{"/srv/shop", "/home/ana", "site/index.html", ""},
+		{"/home/ana", "/home/ana", "shop/index.html", "shop"},
+		{"/", "/root", "etc/index.html", "etc"},
+		{"", "", "site/index.html", "site"},
+		{"", "", "index.html", "index.html"},
+	} {
+		if got := serverPreviewScope(test.root, test.home, test.file); got != test.want {
+			t.Errorf("%s in %q: %q, not %q", test.file, test.root, got, test.want)
+		}
+	}
+}
+
+// Closed while its browser is being tried again, a preview opens no page:
+// nothing would close it.
+func TestPreviewClosedDuringARetry(t *testing.T) {
+	test.NewApp()
+	window := test.NewWindow(nil)
+	defer window.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	t.Setenv("ONELOOP_BROWSER", "none")
+	ui := &desktopUI{desktopApp: &desktopApp{ctx: ctx}, window: window}
+	preview, err := newHTMLPreview(ui, fileSource{list: func(context.Context, string) ([]remoteapi.FileEntry, error) { return nil, nil }}, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page *browser.Page
+	fyne.DoAndWait(func() {
+		preview.show(true)
+		page = preview.page
+		preview.retry()
+		preview.close()
+		preview.close()
+	})
+	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		fyne.DoAndWait(func() {
+			if preview.page != page {
+				t.Fatal("a page opened after the end")
+			}
+		})
 	}
 }
 

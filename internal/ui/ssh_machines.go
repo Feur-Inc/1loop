@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -355,12 +356,29 @@ func (lazy *lazyTerminal) Wait() int {
 
 // machineFiles is the Files tab's source for a machine's project.
 func (ui *desktopUI) machineFiles(machine *sshmachine.Machine, root string) fileSource {
+	// The project's folder with its links followed, as the paths resolved in
+	// it are.
+	var known atomic.Pointer[string]
+	base := func(ctx context.Context) string {
+		if real := known.Load(); real != nil {
+			return *real
+		}
+		real, err := machine.RealPath(ctx, root)
+		if err != nil {
+			return root
+		}
+		known.Store(&real)
+		return real
+	}
+	inside := func(ctx context.Context, full string) string {
+		return strings.TrimPrefix(strings.TrimPrefix(full, base(ctx)), "/")
+	}
 	resolve := func(ctx context.Context, relative string) (string, error) {
 		relative = strings.TrimPrefix(path.Clean("/"+relative), "/")
 		if relative == "" {
-			return root, nil
+			return base(ctx), nil
 		}
-		return agent.MachinePath(ctx, machine, root, relative)
+		return agent.MachinePath(ctx, machine, base(ctx), relative)
 	}
 	return fileSource{
 		name: path.Base(root),
@@ -381,7 +399,7 @@ func (ui *desktopUI) machineFiles(machine *sshmachine.Machine, root string) file
 				full := path.Join(dir, info.Name())
 				isDir := info.IsDir()
 				if info.Mode()&fs.ModeSymlink != 0 { // listed as what it points to, inside the project only
-					target, err := agent.MachinePath(ctx, machine, root, full)
+					target, err := agent.MachinePath(ctx, machine, base(ctx), full)
 					if err != nil {
 						continue
 					}
@@ -389,7 +407,7 @@ func (ui *desktopUI) machineFiles(machine *sshmachine.Machine, root string) file
 						isDir, info = stat.IsDir(), stat
 					}
 				}
-				entries = append(entries, remoteapi.FileEntry{Name: info.Name(), Path: strings.TrimPrefix(strings.TrimPrefix(full, root), "/"), Dir: isDir, Size: info.Size(), Modified: info.ModTime()})
+				entries = append(entries, remoteapi.FileEntry{Name: info.Name(), Path: inside(ctx, full), Dir: isDir, Size: info.Size(), Modified: info.ModTime()})
 			}
 			sort.SliceStable(entries, func(i, j int) bool {
 				if entries[i].Dir != entries[j].Dir {
@@ -450,9 +468,15 @@ func (ui *desktopUI) machineFiles(machine *sshmachine.Machine, root string) file
 				return htmlpreview.Content{}, fmt.Errorf("This file cannot be shown")
 			}
 			data, err := machine.ReadFile(ctx, target)
-			return htmlpreview.Bytes(data, strings.TrimPrefix(strings.TrimPrefix(target, root), "/")), err
+			return htmlpreview.Bytes(data, inside(ctx, target)), err
 		},
-		scope: func(file string) string { return previewScope(root, machine.Path("~"), file) },
+		scope: func(file string) string {
+			at := root
+			if real := known.Load(); real != nil {
+				at = *real
+			}
+			return previewScope(at, machine.Path("~"), file)
+		},
 		add: func(ctx context.Context, folder string, paths []string) error {
 			dir, err := resolve(ctx, folder)
 			if err != nil {

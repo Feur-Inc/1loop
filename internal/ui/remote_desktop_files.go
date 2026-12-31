@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -56,12 +57,25 @@ func (remote *remoteDesktop) openFiles() {
 	if workspace == "" {
 		name = "Project"
 	}
+	var folders atomic.Pointer[[2]string] // the project's folder and the user's, as the server says them
 	source := fileSource{
 		name: name,
 		list: func(ctx context.Context, folder string) ([]remoteapi.FileEntry, error) {
-			var reply struct{ Entries []remoteapi.FileEntry }
+			var reply struct {
+				Entries    []remoteapi.FileEntry
+				Root, Home string
+			}
 			err := remote.client.json(ctx, "GET", "/api/files?"+query(folder), nil, &reply)
+			if err == nil {
+				folders.Store(&[2]string{reply.Root, reply.Home})
+			}
 			return reply.Entries, err
+		},
+		scope: func(file string) string {
+			if known := folders.Load(); known != nil {
+				return serverPreviewScope(known[0], known[1], file)
+			}
+			return serverPreviewScope("", "", file)
 		},
 		preview: func(ctx context.Context, file string) (remoteapi.FilePreview, error) {
 			var preview remoteapi.FilePreview

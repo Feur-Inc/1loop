@@ -93,6 +93,17 @@ func previewScope(root, home, file string) string {
 	return file
 }
 
+// serverPreviewScope is previewScope for a server's project: root and home as
+// the server says them. One that does not say its home folder (an older
+// version, or not answered yet) may be giving it: the page gets its own
+// folder only.
+func serverPreviewScope(root, home, file string) string {
+	if home == "" {
+		root, home = "/", "/"
+	}
+	return previewScope(root, home, file)
+}
+
 // previewEntries are a folder's files, as the preview reads them.
 func previewEntries(list func(context.Context, string) ([]remoteapi.FileEntry, error)) func(context.Context, string) ([]htmlpreview.Entry, error) {
 	return func(ctx context.Context, folder string) ([]htmlpreview.Entry, error) {
@@ -355,8 +366,12 @@ func (preview *htmlPreview) show(visible bool) {
 }
 
 func (preview *htmlPreview) close() {
+	if preview.site == nil {
+		return
+	}
 	preview.show(false)
 	preview.site.Close()
+	preview.site = nil // a retry under way opens nothing any more
 	preview.page.Close()
 }
 

@@ -126,11 +126,12 @@ var secrets = map[string]bool{".pem": true, ".key": true, ".p12": true, ".pfx": 
 // neither hidden (.env, .git, .ssh…) nor a key. A page that is itself in a
 // hidden folder has the files beside it.
 func (site *Site) serves(file string) bool {
-	if site.scope != "" && file != site.scope && !within(site.scope, file) {
+	file = site.key(file)
+	if scope := site.key(site.scope); scope != "" && file != scope && !within(scope, file) {
 		return false
 	}
 	rest := file
-	if home := path.Dir(site.page); home != "." && within(home, file) {
+	if home := site.key(path.Dir(site.page)); home != "." && within(home, file) {
 		rest = strings.TrimPrefix(file, home+"/")
 	}
 	for _, part := range strings.Split(rest, "/") {
@@ -228,7 +229,7 @@ func (site *Site) find(ctx context.Context, file string) (Entry, bool) {
 func (site *Site) locate(ctx context.Context, asked string) (Entry, bool) {
 	name := strings.TrimPrefix(path.Clean("/"+asked), "/")
 	names := []string{name}
-	if home := path.Dir(site.page); home != "." && !within(home, name) {
+	if home := path.Dir(site.page); home != "." && !within(site.key(home), site.key(name)) {
 		names = append(names, path.Join(home, name))
 	}
 	for _, name := range names {

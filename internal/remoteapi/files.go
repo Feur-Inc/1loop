@@ -41,6 +41,14 @@ type FileEntry struct {
 	Modified time.Time `json:"modified"`
 }
 
+// followed is a folder's path with its links followed, when it can be.
+func followed(folder string) string {
+	if real, err := filepath.EvalSymlinks(folder); err == nil && folder != "" {
+		return real
+	}
+	return folder
+}
+
 // projectPath resolves a path the client sent, relative to the project.
 func projectPath(root, relative string) (string, error) {
 	relative = filepath.FromSlash(strings.TrimPrefix(relative, "/"))
@@ -62,14 +70,17 @@ func relativePath(root, path string) string {
 }
 
 // ListFiles is GET /api/files?workspace=&path=: a folder's entries, folders
-// first. Git's own folder is left out, as editors do.
+// first. Git's own folder is left out, as editors do. root and home are the
+// project's folder and the user's, links followed: a client shows a page of a
+// project that holds the home folder with the page's own folder only.
 func ListFiles(w http.ResponseWriter, r *http.Request, root string) {
 	path, entries, err := ListDir(root, r.URL.Query().Get("path"))
 	if err != nil {
 		core.Fail(w, http.StatusNotFound, err.Error())
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, map[string]any{"path": path, "entries": entries})
+	home, _ := os.UserHomeDir()
+	core.WriteJSON(w, http.StatusOK, map[string]any{"path": path, "entries": entries, "root": followed(root), "home": followed(home)})
 }
 
 // ListDir lists a folder of the project, relative to it.

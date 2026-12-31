@@ -190,6 +190,36 @@ func TestSiteScope(t *testing.T) {
 }
 
 // A page in a hidden folder has what is beside it, and no other hidden file.
+// Where Style.css and style.css are one file, a page asks for its files in
+// any case, those of its scope and of its hidden folder too.
+func TestSiteFoldsCase(t *testing.T) {
+	proxy, client := started(t)
+	root := folderOf(t)
+	write(t, root, map[string]string{"Shop/index.html": "page", "Shop/Style.css": "style", ".Out/index.html": "page", ".Out/App.js": "script", "Private/a.txt": "private"})
+	source := project(root)
+	source.List = func(list func(context.Context, string) ([]Entry, error)) func(context.Context, string) ([]Entry, error) {
+		return func(ctx context.Context, folder string) ([]Entry, error) {
+			for _, name := range []string{"Shop", ".Out", "Private"} {
+				if strings.EqualFold(folder, name) { // as the system finds it
+					folder = name
+				}
+			}
+			return list(ctx, folder)
+		}
+	}(source.List)
+	source.FoldCase = true
+	scoped, hidden := proxy.Add(source, "Shop/index.html", "Shop"), proxy.Add(source, ".Out/index.html", "")
+	for _, c := range []struct {
+		site *Site
+		file string
+		want int
+	}{{scoped, "/shop/style.css", 200}, {scoped, "/private/a.txt", 404}, {hidden, "/.out/app.js", 200}, {hidden, "/.git/config", 404}} {
+		if status, _, _ := get(t, client, "http://"+c.site.host+c.file); status != c.want {
+			t.Errorf("%s: %d, want %d", c.file, status, c.want)
+		}
+	}
+}
+
 func TestSiteInHiddenFolder(t *testing.T) {
 	root := folderOf(t)
 	write(t, root, map[string]string{".out/index.html": "x", ".out/a.css": "x", ".out/.env": "x", ".env": "x"})

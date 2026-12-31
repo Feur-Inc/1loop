@@ -54,7 +54,7 @@ func TestPanelCountsARunningCall(t *testing.T) {
 	call.Started = time.Now().Add(-64 * time.Second)
 	current.handle(uiEvent{"tool_exec", call})
 	wantFacts(t, ui, "running", `Running… \| 1m 04s`)
-	time.Sleep(2200 * time.Millisecond) // the panel's own tick
+	time.Sleep(2200 * time.Millisecond) // nothing else happens: the clock alone
 	wantFacts(t, ui, "two seconds later", `Running… \| 1m 0[67]s`)
 
 	// Another call at the same time has its own clock.

@@ -113,7 +113,6 @@ func newToolPanel(ui *desktopUI) *toolPanel {
 					if ui.ctx.Err() == nil {
 						panel.tickTodoClocks()
 						panel.tickBackground()
-						panel.tickCall()
 					}
 				})
 			}
@@ -538,21 +537,31 @@ func (panel *toolPanel) render() {
 	panel.syncRows()
 }
 
-// tickCall is the once-a-second tick of the call on display: only its time
-// moves.
-func (panel *toolPanel) tickCall() {
-	if panel.clock == nil || panel.target == 0 || panel.active < 0 || panel.active >= len(panel.tabs) {
+// followCall moves the clock of the call on display each time one more
+// second of it has passed, until the panel is drawn again.
+func (panel *toolPanel) followCall(clock *canvas.Text, item agent.ChatItem) {
+	ran := item.RunningFor(time.Now())
+	if ran == 0 { // not begun: drawn again when it does
 		return
 	}
-	tab := panel.tabs[panel.active]
-	if tab.chat == nil || tab.index >= len(tab.chat.Items) {
-		return
-	}
-	if text := runningTime(tab.chat.Items[tab.index], time.Now()); text != panel.clock.Text {
-		panel.clock.Text = text
-		panel.clock.Resize(panel.clock.MinSize())
-		panel.clock.Refresh()
-	}
+	time.AfterFunc(time.Duration(1000-ran%1000)*time.Millisecond, func() {
+		fyne.Do(func() {
+			select {
+			case <-panel.stop: // its window closed (panes.go)
+				return
+			default:
+			}
+			if panel.clock != clock || panel.ui.ctx.Err() != nil {
+				return
+			}
+			if text := runningTime(item, time.Now()); text != clock.Text {
+				clock.Text = text
+				clock.Resize(clock.MinSize())
+				clock.Refresh()
+			}
+			panel.followCall(clock, item)
+		})
+	})
 }
 
 // runningTime is how long a call has been running, in whole seconds; empty
@@ -710,15 +719,17 @@ func (tab *panelTabFrame) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(tab.back)
 }
 
-// heading is the call's heading, its time followed by tickCall.
+// heading is the call's heading, its time counting while it runs.
 func (panel *toolPanel) heading(item agent.ChatItem, state string) fyne.CanvasObject {
 	heading, clock := toolDetailHeading(item, state)
-	panel.clock = clock
+	if panel.clock = clock; clock != nil {
+		panel.followCall(clock, item)
+	}
 	return panel.ui.selectable(heading)
 }
 
-// details lays out one call: a heading with its outcome, then the call and
-// what it returned. clock is the time of a call still running, nil once over.
+// toolDetailHeading is a call's name, its outcome and its time. clock is the
+// time of a call still running, nil once over.
 func toolDetailHeading(item agent.ChatItem, state string) (heading fyne.CanvasObject, clock *canvas.Text) {
 	running := state == "pending" || state == "running"
 	verb, target, _ := agent.DescribeTool(item, running)
@@ -764,6 +775,8 @@ func toolDetailHeading(item agent.ChatItem, state string) (heading fyne.CanvasOb
 		container.NewVBox(padded(8, 8, 8, 8, title), padded(0, 0, 8, 0, line))), clock
 }
 
+// details lays out one call: a heading with its outcome, then the call and
+// what it returned.
 func (panel *toolPanel) details(item agent.ChatItem, state string) fyne.CanvasObject {
 	running := state == "pending" || state == "running"
 	_, command, _ := agent.ToolArgs(item.Args)

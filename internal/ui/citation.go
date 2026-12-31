@@ -9,13 +9,9 @@ package ui
 
 import (
 	"fmt"
-	"net/url"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"fyne.io/fyne/v2"
 )
 
 // citeScheme starts a citation chip's link: citeScheme + lines + ":" + path.
@@ -38,7 +34,7 @@ func citeAt(s string) (span, int, bool) {
 			to, _ = strconv.Atoi(s[match[6]:match[7]])
 		}
 	}
-	label := path.Base(file)
+	label := fileName(file)
 	switch { // no-break spaces: a chip does not wrap
 	case from > 0 && to > from:
 		label += fmt.Sprintf("\u00a0·\u00a0%d–%d", from, to)
@@ -71,7 +67,7 @@ func (ui *desktopUI) openCitation(link string) {
 	file = ui.citedFile(root, file)
 	if preview, err := localPreview(root, file); from == 0 && err == nil && (preview.Binary || preview.Image) {
 		if target, err := localFile(root, file); err == nil {
-			if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: target}); err != nil {
+			if err := openLocal(target); err != nil {
 				ui.notice("Open file", err.Error())
 			}
 		}

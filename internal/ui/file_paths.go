@@ -4,12 +4,17 @@ package ui
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"fyne.io/fyne/v2"
+
 	"1loop/internal/agent"
+	"1loop/internal/platform"
 	"1loop/internal/remoteapi"
 	"1loop/internal/sshmachine"
 )
@@ -57,6 +62,14 @@ func fullPath(root, file string) string {
 	return full
 }
 
+// fileName is the last element of file, as its own system splits it.
+func fileName(file string) string {
+	if windowsPath(file) {
+		file = strings.ReplaceAll(file, `\`, "/")
+	}
+	return path.Base(file)
+}
+
 // projectFile is file relative to root when it is inside, as the project's
 // file routes take it; another path is kept as it is.
 func projectFile(root, file string) string {
@@ -97,6 +110,16 @@ func localFile(root, file string) (string, error) {
 		return filepath.Clean(file), nil
 	}
 	return agent.WorkspacePath(root, filepath.FromSlash(file))
+}
+
+// openLocal opens a file of this computer with its system's program for it.
+// Windows takes the path: in a file: address made of one, the drive reads as
+// a server's name and nothing opens.
+func openLocal(file string) error {
+	if runtime.GOOS == "windows" {
+		return platform.OpenExternal(file)
+	}
+	return fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: file})
 }
 
 // localPreview is remoteapi.ReadPreview for localFile's files.

@@ -9,7 +9,6 @@ package ui
 import (
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -243,7 +242,7 @@ func (ui *desktopUI) packTheme(theme palette.ThemeFile) {
 }
 
 func (ui *desktopUI) openThemePath(path string) {
-	if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: path}); err != nil {
+	if err := openLocal(path); err != nil {
 		ui.showError(err)
 	}
 }

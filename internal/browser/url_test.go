@@ -49,3 +49,15 @@ func TestNavigateEmpty(t *testing.T) {
 		t.Fatal("empty address accepted")
 	}
 }
+
+func TestFileURL(t *testing.T) {
+	for file, want := range map[string]string{
+		"/tmp/a b/é.html":     "file:///tmp/a%20b/%C3%A9.html",
+		"C:/Temp/page 1.html": "file:///C:/Temp/page%201.html",
+		"//nas/share/a.html":  "file://nas/share/a.html",
+	} {
+		if got := fileURL(file); got != want {
+			t.Errorf("fileURL(%q) = %q, want %q", file, got, want)
+		}
+	}
+}

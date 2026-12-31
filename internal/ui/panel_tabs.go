@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"image"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,7 +281,7 @@ func (panel *toolPanel) filesTab(root, machineID string) panelTab {
 			ui.renderAttachments()
 		}},
 		{label: "Open", icon: iconDocument, run: func(file remoteapi.FileEntry) {
-			if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: fullPath(root, file.Path)}); err != nil {
+			if err := openLocal(fullPath(root, file.Path)); err != nil {
 				ui.notice("Open file", err.Error())
 			}
 		}},

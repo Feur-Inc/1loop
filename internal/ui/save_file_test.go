@@ -44,6 +44,17 @@ func TestFullPath(t *testing.T) {
 	}
 }
 
+func TestFileName(t *testing.T) {
+	for file, want := range map[string]string{
+		"src/main.go": "main.go", "/tmp/a b.png": "a b.png", `/tmp/odd\name`: `odd\name`,
+		`C:\Temp\résumé 1.txt`: "résumé 1.txt", "C:/Temp/a.txt": "a.txt", `\\nas\share\a.txt`: "a.txt",
+	} {
+		if got := fileName(file); got != want {
+			t.Errorf("fileName(%q) = %q, want %q", file, got, want)
+		}
+	}
+}
+
 func TestProjectFile(t *testing.T) {
 	for _, c := range [][3]string{
 		{"/srv/app", "/srv/app/src/a.go", "src/a.go"},

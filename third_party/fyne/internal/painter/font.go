@@ -57,6 +57,51 @@ func init() {
 			loadMap()
 		}
 	}
+	driver.TextMeasurer = textMeasurer
+}
+
+// ownFace is a Fontmap of one face: the one a dynamicFontMap answers with
+// for every rune its first font has.
+type ownFace struct{ face *font.Face }
+
+func (own ownFace) ResolveFace(rune) *font.Face { return own.face }
+
+// covers says whether the text is drawn with this face alone. Which font
+// draws another rune depends on the runes met before (dynamicFontMap): only
+// the interface's goroutine can tell.
+func (own ownFace) covers(text string) bool {
+	if _, ok := own.face.NominalGlyph(' '); !ok {
+		return false
+	}
+	for _, r := range text {
+		if _, ok := own.face.NominalGlyph(r); !ok || picture(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// textMeasurer is driver.TextMeasurer (1loop).
+func textMeasurer(fonts map[fyne.TextStyle]fyne.Resource) driver.TextMeasure {
+	faces := make(map[fyne.TextStyle]ownFace, len(fonts))
+	for style, source := range fonts {
+		if source == nil { // a theme without that one
+			continue
+		}
+		if face := loadMeasureFont(source); face != nil {
+			faces[style] = ownFace{face}
+		}
+	}
+	shaper, width := &shaping.HarfbuzzShaper{}, float32(0)
+	return func(text string, size float32, style fyne.TextStyle) (fyne.Size, float32, bool) {
+		own, ok := faces[style]
+		if !ok || !own.covers(text) {
+			return fyne.Size{}, 0, false
+		}
+		// Its own shaper: one keeps the faces it met, which are not shared.
+		rendered, baseline := walkString(shaper, own, text, float32ToFixed266(size), style, &width, 1, func(shaping.Output, float32) {})
+		return rendered, baseline, true
+	}
 }
 
 func lookupLangFont(family string, aspect font.Aspect) *font.Face {
@@ -122,6 +167,13 @@ func lookupFaces(theme, fallback, emoji fyne.Resource, family string, style fyne
 
 // CachedFontFace returns a Font face held in memory. These are loaded from the current theme.
 func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObject) *FontCacheItem {
+	// 1loop: an overridden theme with the app's own font shares it, whatever
+	// kind of resource that is: the built-in fonts are not static ones.
+	if o != nil && source == nil {
+		if app := fyne.CurrentApp(); app != nil && app.Settings().Theme() != nil && theme.CurrentForWidget(o).Font(style) == app.Settings().Theme().Font(style) {
+			o = nil
+		}
+	}
 	if source != nil {
 		val, ok := fontCustomCache.Load(source)
 		if !ok {
@@ -137,17 +189,20 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		return val
 	}
 
-	scope := ""
-	if o != nil { // for overridden themes get the cache key right
-		scope = cache.WidgetScopeID(o)
+	// 1loop: by the theme's font, not by the ThemeOverride the object is
+	// under: each refresh of one is another scope, which parsed the same
+	// fonts again and kept them.
+	font1 := theme.CurrentForWidget(o).Font(style)
+	id := cacheID{style: style}
+	if static, ok := font1.(*fyne.StaticResource); ok {
+		id.font = static
+	} else if o != nil { // for overridden themes get the cache key right
+		id.scope = cache.WidgetScopeID(o)
 	}
 
-	val, ok := fontCache.Load(cacheID{style: style, scope: scope})
+	val, ok := fontCache.Load(id)
 	if !ok {
 		var faces *dynamicFontMap
-
-		th := theme.CurrentForWidget(o)
-		font1 := th.Font(style)
 
 		emoji := theme.DefaultEmojiFont() // TODO only one emoji - maybe others too
 		switch {
@@ -177,7 +232,7 @@ func CachedFontFace(style fyne.TextStyle, source fyne.Resource, o fyne.CanvasObj
 		}
 
 		val = &FontCacheItem{Fonts: faces}
-		fontCache.Store(cacheID{style: style, scope: scope}, val)
+		fontCache.Store(id, val)
 	}
 
 	return val
@@ -199,7 +254,9 @@ func DrawString(dst draw.Image, s string, color color.Color, f shaping.Fontmap, 
 
 	advance := float32(0)
 	y := math.MinInt
-	walkString(f, s, float32ToFixed266(fontSize), style, &advance, scale, func(run shaping.Output, x float32) {
+	shaper := shapers.Get().(*shaping.HarfbuzzShaper)
+	defer shapers.Put(shaper)
+	walkString(shaper, f, s, float32ToFixed266(fontSize), style, &advance, scale, func(run shaping.Output, x float32) {
 		if y == math.MinInt {
 			y = int(math.Ceil(float64(fixed266ToFloat32(run.LineBounds.Ascent) * r.PixScale)))
 		}
@@ -336,8 +393,15 @@ func isEmoji(r rune) bool {
 // MeasureString returns how far dot would advance by drawing s with f.
 // Tabs are translated into a dot location change.
 func MeasureString(f shaping.Fontmap, s string, textSize float32, style fyne.TextStyle) (size fyne.Size, advance float32) {
-	return walkString(f, s, float32ToFixed266(textSize), style, &advance, 1, func(shaping.Output, float32) {})
+	shaper := shapers.Get().(*shaping.HarfbuzzShaper)
+	defer shapers.Put(shaper)
+	return walkString(shaper, f, s, float32ToFixed266(textSize), style, &advance, 1, func(shaping.Output, float32) {})
 }
+
+// shapers are kept from one text to the next (1loop): a new one reads the
+// font's tables again, which took two thirds of the time to measure a word.
+// Those at rest, with the fonts they hold, go with a garbage collection.
+var shapers = sync.Pool{New: func() any { return &shaping.HarfbuzzShaper{} }}
 
 // RenderedTextSize looks up how big a string would be if drawn on screen.
 // It also returns the distance from top to the text baseline.
@@ -375,7 +439,7 @@ func tabStop(spacew, x float32, tabWidth int) float32 {
 	return tabw * float32(tabs)
 }
 
-func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style fyne.TextStyle, advance *float32, scale float32,
+func walkString(shaper *shaping.HarfbuzzShaper, faces shaping.Fontmap, s string, textSize fixed.Int26_6, style fyne.TextStyle, advance *float32, scale float32,
 	cb func(run shaping.Output, x float32),
 ) (size fyne.Size, base float32) {
 	s = strings.ReplaceAll(s, "\r", "")
@@ -389,7 +453,6 @@ func walkString(faces shaping.Fontmap, s string, textSize fixed.Int26_6, style f
 		Face:      faces.ResolveFace(' '),
 		Size:      textSize,
 	}
-	shaper := &shaping.HarfbuzzShaper{}
 	segmenter := &shaping.Segmenter{}
 	out := shaper.Shape(in)
 
@@ -490,6 +553,7 @@ type FontCacheItem struct {
 
 type cacheID struct {
 	style fyne.TextStyle
+	font  *fyne.StaticResource // 1loop: the font itself, when it can tell
 	scope string
 }
 

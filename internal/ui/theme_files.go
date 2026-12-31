@@ -329,6 +329,7 @@ func refreshRadii() {
 	}
 	scale := roundness / paintedRoundness
 	paintedRoundness = roundness
+	paintRevision++
 	app := fyne.CurrentApp()
 	if app == nil {
 		return

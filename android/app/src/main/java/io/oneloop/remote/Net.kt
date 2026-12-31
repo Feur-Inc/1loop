@@ -147,6 +147,9 @@ fun presentedFingerprint(host: String, port: Int): String {
 
 private val pinnedFactories = ConcurrentHashMap<String, SSLSocketFactory>()
 
+/** The one verifier the reads of a server share: see pin. */
+private val readVerifiers = ConcurrentHashMap<String, HostnameVerifier>()
+
 internal fun fingerprintOf(certificate: X509Certificate): String =
     MessageDigest.getInstance("SHA-256").digest(certificate.encoded).joinToString("") { "%02x".format(it.toInt() and 255) }
 
@@ -169,25 +172,40 @@ private fun pinnedSocketFactory(expected: String): SSLSocketFactory = pinnedFact
     SSLContext.getInstance("TLS").apply { init(null, arrayOf(pinnedTrust(expected)), null) }.socketFactory
 }
 
-private fun pin(connection: HttpsURLConnection, fingerprint: String) {
+private fun pinnedVerifier(expected: String) = HostnameVerifier { _, session ->
+    (session.peerCertificates.firstOrNull() as? X509Certificate)?.let(::fingerprintOf) == expected
+}
+
+internal fun readVerifier(expected: String): HostnameVerifier = readVerifiers.computeIfAbsent(expected, ::pinnedVerifier)
+
+/** The next reads connect again: the connections open may be dead (another network, a computer that slept). */
+internal fun forgetConnections(fingerprint: String) {
+    readVerifiers.remove(fingerprint.replace(":", "").lowercase())
+}
+
+/**
+ * Android uses an open connection again only for a call with the same factory
+ * and the same verifier: the reads share theirs, and need not connect each
+ * time. It also sends a request again when that connection turns out dead: a
+ * message must not leave twice, so everything else connects on its own.
+ */
+private fun pin(connection: HttpsURLConnection, fingerprint: String, read: Boolean) {
     val expected = fingerprint.replace(":", "").lowercase()
     require(expected.matches(Regex("[0-9a-f]{64}"))) { "Enter the SHA-256 fingerprint from the server console." }
     connection.sslSocketFactory = pinnedSocketFactory(expected)
-    connection.hostnameVerifier = HostnameVerifier { _, session ->
-        (session.peerCertificates.firstOrNull() as? X509Certificate)?.let(::fingerprintOf) == expected
-    }
+    connection.hostnameVerifier = if (read) readVerifier(expected) else pinnedVerifier(expected)
 }
 
 /** One computer's API. Every call is blocking: run it on Dispatchers.IO. */
 class Api(val server: Server) {
     private val base = server.baseURL
 
-    private fun connection(path: String): HttpURLConnection {
+    private fun connection(path: String, read: Boolean = false): HttpURLConnection {
         // The token never travels in clear text: plain HTTP only to this phone itself.
         if (server.scheme != "https" && server.host !in listOf("127.0.0.1", "localhost", "::1")) throw ApiError("${server.name} needs a secure connection. Pair it again.")
         val connection = URL(base + path).openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
-        if (connection is HttpsURLConnection && server.fingerprint.isNotEmpty()) pin(connection, server.fingerprint)
+        if (connection is HttpsURLConnection && server.fingerprint.isNotEmpty()) pin(connection, server.fingerprint, read)
         if (server.token.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer ${server.token}")
         return connection
     }
@@ -198,7 +216,7 @@ class Api(val server: Server) {
 
     /** Raw bytes, as a browser tab's picture. */
     fun bytes(path: String): ByteArray {
-        val connection = connection(path).apply {
+        val connection = connection(path, read = true).apply {
             connectTimeout = 4000
             readTimeout = 20000
         }
@@ -263,7 +281,7 @@ class Api(val server: Server) {
     }
 
     private fun callText(method: String, path: String, body: JSONObject?, timeout: Int = 20000): String {
-        val connection = connection(path).apply {
+        val connection = connection(path, read = method == "GET").apply {
             requestMethod = method
             connectTimeout = 4000
             readTimeout = timeout
@@ -333,6 +351,7 @@ class Api(val server: Server) {
      * event reaches onEvent with its name and JSON data.
      */
     suspend fun events(onOpen: () -> Unit, onEvent: (String, JSONObject) -> Unit) = withContext(Dispatchers.IO) {
+        forgetConnections(server.fingerprint) // each time the app connects, or connects again
         val connection = connection("/api/events").apply {
             connectTimeout = 4000
             readTimeout = 45000 // the computer pings every 20 s

@@ -16,5 +16,11 @@ const MaxImagePixels = 50_000_000
 // registered format within MaxImagePixels.
 func ImageDecodable(raw []byte) bool {
 	config, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	return err == nil && config.Width > 0 && config.Height > 0 && config.Width*config.Height <= MaxImagePixels
+	return err == nil && ImageSizeAllowed(config)
+}
+
+// ImageSizeAllowed tells whether an image with this header is within
+// MaxImagePixels.
+func ImageSizeAllowed(config image.Config) bool {
+	return config.Width > 0 && config.Height > 0 && config.Width*config.Height <= MaxImagePixels
 }

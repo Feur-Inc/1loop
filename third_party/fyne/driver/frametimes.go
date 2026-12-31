@@ -3,6 +3,8 @@ package driver
 import (
 	"sync/atomic"
 	"time"
+
+	"fyne.io/fyne/v2"
 )
 
 // FrameTimes, when set, receives how long each part of a window's redraw
@@ -37,3 +39,15 @@ var KeepFonts bool
 // any goroutine, once or more. (1loop: read beside the window's creation,
 // not on the interface's thread before the first frame.)
 var PreloadFonts func()
+
+// TextMeasure is a text's rendered size and its baseline, as the driver's
+// RenderedTextSize gives them. ok is false for a text it leaves to the
+// driver: one the style's own font does not cover.
+type TextMeasure func(text string, size float32, style fyne.TextStyle) (rendered fyne.Size, baseline float32, ok bool)
+
+// TextMeasurer, when set (by the painter), makes a TextMeasure for one
+// goroutine to use beside the interface's: a font's face keeps caches that
+// two goroutines may not share, so each has its own. fonts are the styles'
+// font files, read from the theme on the interface's goroutine. (1loop: a
+// long chat's words are measured on the other cores while it opens.)
+var TextMeasurer func(fonts map[fyne.TextStyle]fyne.Resource) TextMeasure

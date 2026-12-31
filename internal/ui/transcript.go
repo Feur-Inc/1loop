@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -375,26 +376,26 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 	}
 	switch item.Kind {
 	case "assistant":
-		view := newMarkdownView(item.Text)
+		view := newReadMarkdownView(item.Text, ui.loadingChat.read(index))
 		copyRow := ui.responseControls(chat, index)
 		copyRow.Hide() // see syncCopies
 		ui.views[index] = view
 		ui.copyRows[index] = copyRow
 		view.layer = newSelectLayer(ui, view.box)
-		row := container.NewVBox(container.NewStack(view.box, view.layer), copyRow)
+		row := unplaced(layout.NewVBoxLayout(), unplaced(layout.NewStackLayout(), view.box, view.layer), copyRow)
 		ui.items.own(view.box, row)
 		ui.items.own(copyRow, row)
 		ui.place(row)
 	case "user":
 		if item.From != nil { // another chat's message, not the user's
-			ui.appendChatMessage(chat, item)
+			ui.appendChatMessage(chat, index)
 			return
 		}
 		view := &userImageView{pictures: newPictureStrip(4)} // 4 inside the bubble's round corners
-		ui.setUserImages(view, item.Images)
-		content := container.NewVBox(view.pictures)
+		ui.setUserImages(view, item.Images, ui.ahead.of(chat, index))
+		content := unplaced(layout.NewVBoxLayout(), view.pictures)
 		if chips := fileChips(item.Files); chips != nil {
-			content.Add(chips)
+			content.Objects = append(content.Objects, chips)
 		}
 		var text *flowText
 		if item.Text != "" {
@@ -402,16 +403,17 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 			// break it tried: a chat full of messages took seconds to open.
 			text = newFlowText(plainSpans(item.Text), theme.TextSize(), colText)
 			text.tail, text.tight = "", true
-			content.Add(padded(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
-				container.NewStack(text, newSelectLayer(ui, text))))
+			text.sizes = ui.loadingChat.sizes(index, item.Text)
+			content.Objects = append(content.Objects, unplacedPad(theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(), theme.InnerPadding(),
+				unplaced(layout.NewStackLayout(), text, newSelectLayer(ui, text))))
 		}
-		bubble := container.New(&bubbleLayout{text: text, pictures: view.pictures, picChrom: 2 * 2, chrom: 2*theme.InnerPadding() + 4},
-			surface(content, colRaised, nil, 14, 2))
-		copyRow := container.NewHBox(layout.NewSpacer(), copyChip(func() string { return item.Text }),
+		bubble := unplaced(&bubbleLayout{text: text, pictures: view.pictures, picChrom: 2 * 2, chrom: 2*theme.InnerPadding() + 4},
+			unplacedSurface(content, colRaised, nil, 14, 2))
+		copyRow := unplaced(layout.NewHBoxLayout(), layout.NewSpacer(), copyChip(func() string { return item.Text }),
 			newRow("Edit", iconPencil, styleChip, func() { ui.editMessage(chat, index) }), ui.versionControls(chat, item.ID))
-		view.box = container.New(layout.NewCustomPaddedVBoxLayout(2), bubble, copyRow)
+		view.box = unplaced(layout.NewCustomPaddedVBoxLayout(2), bubble, copyRow)
 		if wrap, ok := answeredWrapUp(chat.Items, index); ok { // the question this message answers
-			view.box = container.NewVBox(padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, nil, item.Text)), view.box)
+			view.box = unplaced(layout.NewVBoxLayout(), padded(0, transcriptGap-4, 0, 0, nextStepCard(wrap, nil, nil, item.Text)), view.box)
 		}
 		ui.views[index] = view
 		ui.items.alone(view.box)
@@ -667,6 +669,31 @@ func (layoutSpec *transcriptLayout) restore(state transcriptState) {
 	}
 }
 
+// putAbove takes the rows of another layout, prepared, above its own. A few
+// rows are on screen and thousands may come: theirs are left as they are.
+func (layoutSpec *transcriptLayout) putAbove(above *transcriptLayout) {
+	count := len(above.rows)
+	for object, i := range layoutSpec.index {
+		above.index[object] = i + count
+	}
+	maps.Copy(above.owner, layoutSpec.owner)
+	maps.Copy(above.early, layoutSpec.early)
+	maps.Copy(above.apart, layoutSpec.apart)
+	layoutSpec.index, layoutSpec.owner, layoutSpec.early, layoutSpec.apart = above.index, above.owner, above.early, above.apart
+	for _, i := range layoutSpec.todo {
+		above.todo = append(above.todo, i+count)
+	}
+	layoutSpec.todo, layoutSpec.pending = above.todo, layoutSpec.pending || above.pending
+	layoutSpec.rows = append(above.rows, layoutSpec.rows...)
+	layoutSpec.lo, layoutSpec.hi, layoutSpec.added = layoutSpec.lo+count, layoutSpec.hi+count, layoutSpec.added+count
+	layoutSpec.dirty = 0
+	for i, row := range above.rows {
+		if row.known {
+			layoutSpec.store(i, row.size, row.width) // they count in the column's size
+		}
+	}
+}
+
 // alone keeps a row out of the agent's cards: a message of the user's.
 func (layoutSpec *transcriptLayout) alone(row fyne.CanvasObject) {
 	if layoutSpec.apart == nil {
@@ -758,6 +785,14 @@ func (layoutSpec *transcriptLayout) changed(part fyne.CanvasObject) {
 		if _, isRow := layoutSpec.index[part]; isRow {
 			row, ok = part, true
 		}
+	}
+	if !ok && layoutSpec.ui.building {
+		// A row just made, or one measured but not laid out yet. Looking for
+		// it in the chat, at each row, took a long one's opening its square.
+		if _, measured := layoutSpec.early[part]; measured {
+			layoutSpec.forget(part)
+		}
+		return
 	}
 	if !ok { // not told: look from the end, where the parts that change are
 		items := layoutSpec.ui.transcript.Objects
@@ -884,8 +919,8 @@ func settleBox(box *fyne.Container) {
 	}
 }
 
-// measureTranscriptText marks the paragraphs of an item as measured only
-// (no drawing objects), and when that ends for an item out of sight, lets
+// measureTranscriptText marks the paragraphs and pictures of an item as
+// measured only (no drawing objects), and when that ends for an item out of sight, lets
 // them drop their words and lines: only its height is kept.
 func measureTranscriptText(object fyne.CanvasObject, measuring bool) {
 	switch object := object.(type) {
@@ -905,6 +940,9 @@ func measureTranscriptText(object fyne.CanvasObject, measuring bool) {
 			}
 		}
 	case *fyne.Container:
+		if strip, ok := object.Layout.(*pictureStrip); ok {
+			strip.measuring = measuring
+		}
 		for _, child := range object.Objects {
 			measureTranscriptText(child, measuring)
 		}
@@ -1230,6 +1268,20 @@ func (ui *desktopUI) syncCopies() {
 	}
 }
 
+// endsAnswer tells whether the row of chat.Items[index], an answer's text,
+// shows the turn's Copy button, as syncCopies has it.
+func endsAnswer(chat *conversation, index int) bool {
+	for _, item := range chat.Items[index+1:] {
+		switch item.Kind {
+		case "user":
+			return true
+		case "assistant":
+			return false
+		}
+	}
+	return chat.run == nil
+}
+
 // answerText is the whole answer of the turn ending at index: every text
 // the model wrote since the user's message.
 func answerText(chat *conversation, index int) string {
@@ -1280,6 +1332,10 @@ func (ui *desktopUI) liveView(chat *conversation, index int) any {
 	if load := ui.loadingChat; load != nil {
 		load.checked = min(load.checked, index)
 		return nil // changing messages are reconciled before the chat is shown
+	}
+	if load := ui.earlier; load != nil && index < load.until {
+		load.checked = min(load.checked, index)
+		return nil
 	}
 	return ui.views[index]
 }

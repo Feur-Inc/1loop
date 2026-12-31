@@ -187,6 +187,34 @@ shows every change.
   (#475): the system's font index can be read on any goroutine ahead of
   the first text measured, which waited for it on the UI thread
   (~100 ms on the test VM).
+- `driver/frametimes.go` (`TextMeasurer`), `internal/painter/font.go`:
+  measures texts on another goroutine than the interface's, with faces of
+  its own, for the texts the style's own font covers. Which fallback font
+  draws another rune depends on the texts met before, so those are left to
+  the interface. 1loop measures a long chat's messages on the other cores
+  while it opens. `internal/painter/font_measurer_test.go` checks it.
+- `internal/painter/font.go` (`shapers`): the shaper is kept from one text to
+  the next, as its documentation asks. A new one for each word read the
+  font's tables again, two thirds of the time a word took to measure.
+  `internal/painter/font_measurer_test.go` compares both.
+- `container/theme.go` (`NewUndrawnThemeOverride`), `internal/cache/theme.go`
+  (`OverrideUndrawnTheme`): a theme override for content just made, whose
+  renderers are made under the theme: it is neither refreshed once more
+  (which laid it out) nor a reason to drop the themed icons of the whole
+  window. Each code block of a chat did both.
+  `container/theme_1loop_test.go` checks it.
+- `internal/cache/theme_weak.go` (`overrideMap`), `container/theme.go`
+  (`featureTheme`): the objects under a theme override are held by weak
+  pointers, and the theme no longer holds the container. Only widgets were
+  forgotten, so what each code block of a chat drew stayed for good, with the
+  block: some 10 MB each time a long chat was made.
+  `internal/cache/theme_weak_test.go` checks it.
+- `internal/cache/base.go` (`destroyBudget`): the renderers that expire
+  together are destroyed over several frames, 4 ms in each, not in one.
+- `internal/painter/font.go` (`CachedFontFace`): the fonts are kept by the
+  theme's font, not by the override a text is under: each code block drawn
+  read them again, and kept its own.
+  `internal/painter/font_measurer_test.go` checks it.
 - `internal/driver/glfw/driver_desktop.go` (runSystray, #475): a tray set
   once the app runs is started at once; before, only `runGL` started it,
   so 1loop had to make the tray (its hidden window and GL context,

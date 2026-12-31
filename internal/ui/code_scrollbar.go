@@ -40,6 +40,29 @@ func (frame *codeFrame) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 }
 
+// codeInside places a code block's text and its bars. Each bar takes room
+// that the other may need for the text, and each needs it only for the view
+// the last layout left: again, until they agree. Placed once, a text that
+// just fits kept bars it does not need, and its message a height too tall.
+type codeInside struct {
+	border       fyne.Layout
+	bar, upright *codeBar
+}
+
+func (inside *codeInside) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	return inside.border.MinSize(objects)
+}
+
+func (inside *codeInside) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	for i := 0; i < 4; i++ {
+		under, beside := inside.bar.MinSize(), inside.upright.MinSize()
+		inside.border.Layout(objects, size)
+		if inside.bar.MinSize() == under && inside.upright.MinSize() == beside {
+			return
+		}
+	}
+}
+
 // codeBar is one of a code block's bars: sideways (under the text) or upright
 // (at its right).
 type codeBar struct {

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"fyne.io/fyne/v2"
@@ -64,6 +65,39 @@ type flowText struct {
 	cut           []atom     // the spans as measured words, kept from one width to the next
 	marks         []lineMark // where each line laid out starts (grow)
 	drawn         bool       // objects are those of the lines in marks
+
+	sizes []flowSize // what it measures at some widths, found beside the interface (chat_warm.go)
+	sizer textSizer  // measures its words, beside the interface; nil: measureText
+}
+
+// textSizer gives a text's size and its baseline, as measureText.
+type textSizer func(text string, size float32, style fyne.TextStyle) (width, height, base float32)
+
+// flowSize is what laying a block out at a width measures, with a margin
+// (hang) and in the fonts of that moment (measuresFonts).
+type flowSize struct {
+	width, height, natural, widest float32
+	hang                           float32
+	fonts                          uint64
+}
+
+// sizeAt is the block's size at a width, if it was found ahead and still
+// holds: neither the fonts nor its margin are others. Code does not wrap:
+// its size is the same at any width.
+func (flow *flowText) sizeAt(width float32) (flowSize, bool) {
+	for _, size := range flow.sizes {
+		if (size.width == width || flow.mono) && size.hang == flow.hang && size.fonts == measuresFonts.Load() {
+			return size, true
+		}
+	}
+	return flowSize{}, false
+}
+
+func (flow *flowText) measureText(text string, size float32, style fyne.TextStyle) (width, height, base float32) {
+	if flow.sizer != nil {
+		return flow.sizer(text, size, style)
+	}
+	return measureText(text, size, style)
 }
 
 type flowLink struct {
@@ -101,9 +135,18 @@ func (flow *flowText) look(spanValue span) (fyne.TextStyle, float32, color.Color
 	switch {
 	case spanValue.code:
 		style.Monospace = true
-		size, ink = flow.size*flowCodeScale, colCodeInk
+		size = flow.size * flowCodeScale
 	case spanValue.cite:
-		size, ink = flow.size*0.85, colMuted
+		size = flow.size * 0.85
+	}
+	if flow.sizer != nil {
+		return style, size, nil // only measured: the colours belong to the interface
+	}
+	switch {
+	case spanValue.code:
+		ink = colCodeInk
+	case spanValue.cite:
+		ink = colMuted
 	case spanValue.target() != "":
 		ink = colLink
 	}
@@ -121,9 +164,20 @@ type measured struct{ width, height, base float32 }
 // measures keeps the size of every word drawn: shaping one is the costly
 // part of opening a chat, and the same words come back all the time.
 var (
-	measuresMu sync.Mutex
+	measuresMu sync.RWMutex
 	measures   = map[measureKey]measured{}
+	// measuresFonts changes with the fonts: what was measured beside the
+	// interface (chat_warm.go) in those before is worth nothing any more.
+	measuresFonts atomic.Uint64
 )
+
+// forgetMeasures is called when the fonts change.
+func forgetMeasures() {
+	measuresMu.Lock()
+	measuresFonts.Add(1)
+	clear(measures)
+	measuresMu.Unlock()
+}
 
 // textSize is fyne.MeasureText through the same cache. Fyne's own cache
 // reads the clock at every lookup, which costs microseconds on machines
@@ -135,20 +189,28 @@ func textSize(text string, size float32, style fyne.TextStyle) fyne.Size {
 
 func measureText(text string, size float32, style fyne.TextStyle) (width, height, base float32) {
 	key := measureKey{text, size, style}
-	measuresMu.Lock()
+	measuresMu.RLock()
 	measuredValue, ok := measures[key]
-	measuresMu.Unlock()
+	measuresMu.RUnlock()
 	if !ok {
 		bounds, baseline := fyne.CurrentApp().Driver().RenderedTextSize(text, size, style, nil)
 		measuredValue = measured{bounds.Width, bounds.Height, baseline}
 		measuresMu.Lock()
-		if len(measures) > 200000 {
-			clear(measures)
-		}
-		measures[key] = measuredValue
+		keepMeasure(key, measuredValue)
 		measuresMu.Unlock()
 	}
 	return measuredValue.width, measuredValue.height, measuredValue.base
+}
+
+// keepMeasure adds a size to measures, whose lock is held.
+func keepMeasure(key measureKey, value measured) {
+	if len(measures) > 200000 {
+		clear(measures)
+	}
+	// A word is a piece of its message: as a key it held it all, and an
+	// answer being written is another text at each delta.
+	key.text = strings.Clone(key.text)
+	measures[key] = value
 }
 
 // atoms cuts the spans into words and spaces, measured.
@@ -166,7 +228,7 @@ func (flow *flowText) cutAtoms(out []atom, from, at int) []atom {
 	add := func(text string, i int, space bool) *atom {
 		style, size, ink := flow.look(flow.spans[i])
 		atomValue := atom{text: text, span: i, style: style, size: size, ink: ink, space: space}
-		atomValue.width, atomValue.height, atomValue.base = measureText(text, size, style)
+		atomValue.width, atomValue.height, atomValue.base = flow.measureText(text, size, style)
 		out = append(out, atomValue)
 		return &out[len(out)-1]
 	}
@@ -296,7 +358,7 @@ func (flow *flowText) lines(atoms []atom, width float32, buf []atom) ([]flowLine
 			runes := []rune(atomValue.text)
 			advance := make([]float32, len(runes)+1) // advance[i]: the width of runes[i:]
 			for i := len(runes) - 1; i >= 0; i-- {
-				w, _, _ := measureText(string(runes[i]), atomValue.size, atomValue.style)
+				w, _, _ := flow.measureText(string(runes[i]), atomValue.size, atomValue.style)
 				advance[i] = advance[i+1] + w
 			}
 			start := 0
@@ -307,7 +369,7 @@ func (flow *flowText) lines(atoms []atom, width float32, buf []atom) ([]flowLine
 				}
 				head := atomValue
 				head.text = string(runes[start : start+fit])
-				head.width, _, _ = measureText(head.text, atomValue.size, atomValue.style)
+				head.width, _, _ = flow.measureText(head.text, atomValue.size, atomValue.style)
 				head.width += atomValue.lead
 				head.trail = 0
 				buf = append(buf, head)
@@ -317,7 +379,7 @@ func (flow *flowText) lines(atoms []atom, width float32, buf []atom) ([]flowLine
 				atomValue.lead = 0
 			}
 			atomValue.text = string(runes[start:])
-			atomValue.width, _, _ = measureText(atomValue.text, atomValue.size, atomValue.style)
+			atomValue.width, _, _ = flow.measureText(atomValue.text, atomValue.size, atomValue.style)
 			atomValue.width += atomValue.trail
 		}
 		buf = append(buf, atomValue)
@@ -342,7 +404,7 @@ type lineMark struct {
 // laid out at once at the width it has (measuring for MinSize does not
 // draw, and a Resize to the same size lays nothing out).
 func (flow *flowText) setSpans(spans []span) {
-	flow.spans, flow.cut, flow.width, flow.paintedWidth = spans, nil, flow.Size().Width, 0
+	flow.spans, flow.sizes, flow.cut, flow.width, flow.paintedWidth = spans, nil, nil, flow.Size().Width, 0
 	flow.Refresh()
 }
 
@@ -357,6 +419,11 @@ func (flow *flowText) flowFrom(width float32, from int) {
 		from = 0
 	}
 	flow.width = width
+	if known, ok := flow.sizeAt(width); ok && flow.measuring {
+		flow.height, flow.natural, flow.widest = known.height, known.natural, known.widest
+		flow.marks, flow.drawn, flow.waiting = flow.marks[:0], false, false
+		return
+	}
 	if flow.cut == nil { // measuring every word is the costly part: once is enough
 		flow.cut = flow.atoms()
 	}
@@ -383,7 +450,7 @@ func (flow *flowText) flowFrom(width float32, from int) {
 			flow.widest = fyne.Max(flow.widest, atom.width)
 		}
 	}
-	_, plainHeight, plainBase := measureText("Ag", flow.size, fyne.TextStyle{Bold: flow.bold, Monospace: flow.mono})
+	_, plainHeight, plainBase := flow.measureText("Ag", flow.size, fyne.TextStyle{Bold: flow.bold, Monospace: flow.mono})
 	leading := float32(int(flow.size*flowLeading + 0.5))
 	if flow.mono {
 		leading = 3
@@ -566,7 +633,7 @@ func (flow *flowText) release() {
 // delta costs what it adds, not the length of the paragraph.
 func (flow *flowText) grow(spans []span) {
 	keep, from, at := flow.kept(spans)
-	flow.spans = spans
+	flow.spans, flow.sizes = spans, nil
 	if keep < 0 {
 		flow.cut = nil
 	} else {
@@ -718,7 +785,12 @@ func (renderer *flowRenderer) MinSize() fyne.Size {
 		// so it only measures: what it would draw is thrown away at once.
 		measuring := text.measuring
 		text.measuring = true
-		text.flow(600)
+		// Measured ahead for the width it will have: that one at once.
+		width := float32(600)
+		if n := len(text.sizes); n > 0 {
+			width = text.sizes[n-1].width
+		}
+		text.flow(width)
 		text.measuring = measuring
 	}
 	if text.mono {
@@ -727,12 +799,15 @@ func (renderer *flowRenderer) MinSize() fyne.Size {
 	return fyne.NewSize(40, text.height)
 }
 
+// extentWidth is a width nothing reaches.
+const extentWidth = 100000
+
 // extent measures the block when nothing limits its width: how wide it
 // then is, and its widest word. Tables size their columns with it.
 func (flow *flowText) extent() (natural, widest float32) {
 	measuring := flow.measuring
 	flow.measuring = true
-	flow.flow(100000)
+	flow.flow(extentWidth)
 	natural, widest = flow.natural, flow.widest
 	flow.width = 0
 	flow.measuring = measuring

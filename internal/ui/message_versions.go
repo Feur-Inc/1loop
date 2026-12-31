@@ -156,15 +156,16 @@ func (ui *desktopUI) versionControls(chat *conversation, anchor string) fyne.Can
 }
 
 func (ui *desktopUI) responseControls(chat *conversation, index int) *fyne.Container {
-	controls := container.NewHBox(copyChip(func() string {
+	controls := unplaced(layout.NewHBoxLayout(), copyChip(func() string {
 		if chat.Items[index].Kind == "error" {
 			return chat.Items[index].Text
 		}
 		return answerText(chat, index)
 	}))
 	if at := userItemBefore(chat, index); at >= 0 {
-		controls.Add(newRow("Retry", iconArrowTurn, styleChip, func() { ui.retryMessage(chat, index) }))
-		controls.Add(ui.versionControls(chat, chat.Items[at].ID+":reply"))
+		controls.Objects = append(controls.Objects,
+			newRow("Retry", iconArrowTurn, styleChip, func() { ui.retryMessage(chat, index) }),
+			ui.versionControls(chat, chat.Items[at].ID+":reply"))
 	}
 	return controls
 }

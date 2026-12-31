@@ -3,6 +3,8 @@
 package io.oneloop.remote
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.security.cert.CertificateException
@@ -46,5 +48,16 @@ class PinnedCertificateTest {
     fun refusesAnyOtherCertificate() {
         assertThrows(CertificateException::class.java) { pinnedTrust("cd".repeat(32)).checkServerTrusted(arrayOf(expired), "ECDHE_ECDSA") }
         assertThrows(CertificateException::class.java) { pinnedTrust(fingerprintOf(expired)).checkServerTrusted(emptyArray(), "ECDHE_ECDSA") }
+    }
+
+    // Android keeps a connection for the next read only when the verifier is the same object.
+    @Test
+    fun readsShareTheirConnectionsUntilTheAppConnectsAgain() {
+        val one = "ab".repeat(32)
+        val verifier = readVerifier(one)
+        assertSame(verifier, readVerifier(one))
+        assertNotSame(verifier, readVerifier("cd".repeat(32)))
+        forgetConnections("AB:".repeat(32).trimEnd(':'))
+        assertNotSame(verifier, readVerifier(one))
     }
 }

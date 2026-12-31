@@ -352,6 +352,9 @@ func (panel *toolPanel) slide(to float32) {
 	panel.syncRows()
 	if to > 0 { // the context changed while the panel was folded: it was not redrawn
 		panel.refreshTodoStatus()
+		if panel.clock != nil { // nor did the running call's time move
+			panel.render()
+		}
 	}
 	panel.ui.save() // open or folded is part of what the chat remembers
 }
@@ -538,10 +541,10 @@ func (panel *toolPanel) render() {
 }
 
 // followCall moves the clock of the call on display each time one more
-// second of it has passed, until the panel is drawn again.
+// second of it has passed, until the panel is drawn again or folded.
 func (panel *toolPanel) followCall(clock *canvas.Text, item agent.ChatItem) {
 	ran := item.RunningFor(time.Now())
-	if ran == 0 { // not begun: drawn again when it does
+	if ran == 0 || panel.target == 0 { // not begun, or folded: drawn again when it does, or opens
 		return
 	}
 	time.AfterFunc(time.Duration(1000-ran%1000)*time.Millisecond, func() {
@@ -551,7 +554,7 @@ func (panel *toolPanel) followCall(clock *canvas.Text, item agent.ChatItem) {
 				return
 			default:
 			}
-			if panel.clock != clock || panel.ui.ctx.Err() != nil {
+			if panel.clock != clock || panel.target == 0 || panel.ui.ctx.Err() != nil {
 				return
 			}
 			if text := runningTime(item, time.Now()); text != clock.Text {

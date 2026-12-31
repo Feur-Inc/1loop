@@ -27,6 +27,7 @@ type ChatItem struct {
 	Diff      string           `json:"diff,omitempty"`      // edit_file rows: the diff, once shown for approval
 	Millis    int64            `json:"millis,omitempty"`    // tool rows: execution time
 	Started   int64            `json:"started,omitempty"`   // tool rows, until their result: when the call began to run, in Unix ms (call_time.go)
+	Open      bool             `json:"open,omitempty"`      // tool rows, until their result: begun or not
 	Failed    string           `json:"failed,omitempty"`    // tool rows: the error, when the call failed
 	From      *ChatSender      `json:"from,omitempty"`      // user and note rows: the chat that sent it (chats.go)
 	Until     int64            `json:"until,omitempty"`     // note rows: when the wait they tell of ends, in Unix ms (LiveNoteText)

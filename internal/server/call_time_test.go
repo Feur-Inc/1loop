@@ -41,12 +41,16 @@ func TestCallTimesOnTheServer(t *testing.T) {
 	check("not begun", "running", "", false, false)
 	server.emit(chat, run, "approval", map[string]any{"id": "a", "title": "Run", "preview": ""})
 	check("asked", "pending", "Awaiting approval", false, false)
-	server.emit(chat, run, "approval_end", agent.ApprovalEnd{At: time.Now()})
+	server.emit(chat, run, "approval_end", agent.ApprovalEnd{ID: "a", At: time.Now()})
 	call.Started = time.Now().Add(-5 * time.Second)
 	server.emit(chat, run, "tool_exec", call)
 	check("running", "running", "", true, false)
 
-	// Saved as it runs, read again by the next start.
+	// Another one waits behind it.
+	held := agent.ToolOutcome{ID: "2", Name: "shell", Args: `{"command":"make install"}`}
+	server.emit(chat, run, "tool", held)
+
+	// Saved as they run, read again by the next start.
 	server.mu.Lock()
 	err = server.saveLocked()
 	server.mu.Unlock()
@@ -58,11 +62,14 @@ func TestCallTimesOnTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	again.mu.Lock()
-	cut := again.itemLocked(again.chatLocked("c"), 0)
+	cut, behind := again.itemLocked(again.chatLocked("c"), 0), again.itemLocked(again.chatLocked("c"), 1)
 	again.mu.Unlock()
 	again.close()
 	if cut.State != "done" || cut.Failed != agent.StoppedCall || cut.Tone != "muted" || cut.Millis != 0 || cut.Ran != 0 {
 		t.Fatalf("after a restart: %+v", cut)
+	}
+	if behind.State != "done" || behind.Failed != agent.StoppedCall {
+		t.Fatalf("the call that had not begun, after a restart: %+v", behind)
 	}
 
 	call.Elapsed = 5 * time.Second

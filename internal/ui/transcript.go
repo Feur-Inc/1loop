@@ -1426,10 +1426,11 @@ type turn struct {
 	parseDue  bool
 	calls     map[string]int // tool call id -> item index
 	states    map[int]string // tool row state while the call runs
-	waiting   int            // bumped to cancel the wait counter of a long command
-	usage     int            // context tokens last reported during this run
-	label     string         // what the activity line says
-	mark      string         // what the ring shows
+	asked     agent.AskedRows
+	waiting   int    // bumped to cancel the wait counter of a long command
+	usage     int    // context tokens last reported during this run
+	label     string // what the activity line says
+	mark      string // what the ring shows
 }
 
 // view is the window showing the turn's chat, else the one it started in:
@@ -1508,12 +1509,14 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		currentTurn.show(uiEventValue.data.(agent.Activity))
 	case "tool":
 		outcome := uiEventValue.data.(agent.ToolOutcome)
-		index := ui.addItem(currentTurn.chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args})
+		index := ui.addItem(currentTurn.chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args, Open: true})
 		currentTurn.calls[outcome.ID] = index
 		currentTurn.setRow(index, "running")
 	case "approval":
 		p := uiEventValue.data.(map[string]any)
-		if index := agent.AskingCall(currentTurn.chat.Items, currentTurn.calls, currentTurn.states, p); index >= 0 {
+		index := agent.AskingCall(currentTurn.chat.Items, currentTurn.calls, currentTurn.states, p)
+		currentTurn.asked.Ask(p, index)
+		if index >= 0 {
 			currentTurn.chat.Items[index].AskCall(time.Now())
 			currentTurn.setRow(index, "pending")
 		}
@@ -1521,11 +1524,10 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		currentTurn.show(agent.Activity{State: "approval", Detail: approvalSubject(p)})
 		ui.loopyStep(currentTurn.chat, "Waiting for your approval", true)
 	case "approval_end": // answered: the call goes on, or its refusal is on its way
-		for index, state := range currentTurn.states {
-			if state == "pending" {
-				currentTurn.chat.Items[index].ResumeCall(uiEventValue.data.(agent.ApprovalEnd).At)
-				currentTurn.setRow(index, "running")
-			}
+		end := uiEventValue.data.(agent.ApprovalEnd)
+		if index := currentTurn.asked.End(end, currentTurn.states); index >= 0 {
+			currentTurn.chat.Items[index].ResumeCall(end.At)
+			currentTurn.setRow(index, "running")
 		}
 	case "question":
 		request := uiEventValue.data.(agent.QuestionRequest)

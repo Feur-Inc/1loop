@@ -13,7 +13,39 @@ const StoppedCall = "Stopped"
 
 // ApprovalEnd follows an "approval" event once the user answered, whatever
 // the answer: the call it was about goes on from there.
-type ApprovalEnd struct{ At time.Time }
+type ApprovalEnd struct {
+	ID string // the approval's
+	At time.Time
+}
+
+// AskedRows are the rows waiting for an approval, by the approval's id:
+// several can wait at once, each answered on its own.
+type AskedRows struct{ rows map[string]int }
+
+// Ask notes the row an approval is about, -1 for none.
+func (asked *AskedRows) Ask(approval map[string]any, index int) {
+	if asked.rows == nil {
+		asked.rows = map[string]int{}
+	}
+	id, _ := approval["id"].(string)
+	asked.rows[id] = index
+}
+
+// End is the row that goes on once an approval is answered, -1 when there is
+// none, or when it waits for another one too.
+func (asked *AskedRows) End(end ApprovalEnd, states map[int]string) int {
+	index, ok := asked.rows[end.ID]
+	delete(asked.rows, end.ID)
+	if !ok || states[index] != "pending" {
+		return -1
+	}
+	for _, other := range asked.rows {
+		if other == index {
+			return -1
+		}
+	}
+	return index
+}
 
 // BeginCall notes when a call began to run ("tool_exec").
 func (item *ChatItem) BeginCall(at time.Time) {
@@ -52,6 +84,7 @@ func (item *ChatItem) EndCall(outcome ToolOutcome, now time.Time) {
 	if outcome.Err != nil {
 		item.Failed = outcome.Err.Error()
 	}
+	item.Open = false
 	if outcome.Elapsed > 0 {
 		item.Millis = max(1, outcome.Elapsed.Milliseconds())
 		// An approval asked while the call ran is in what the engine
@@ -65,23 +98,24 @@ func (item *ChatItem) EndCall(outcome ToolOutcome, now time.Time) {
 
 // StopCall closes a call that will have no result.
 func (item *ChatItem) StopCall(now time.Time) {
-	item.Failed, item.Millis = StoppedCall, item.RunningFor(now)
+	item.Failed, item.Millis, item.Open = StoppedCall, item.RunningFor(now), false
 	item.Started, item.ranBefore, item.asking = 0, 0, false
 }
 
-// StopOpenCalls closes, in a chat read from the disk, the calls that were
-// running when 1loop closed. How long they ran is not known.
+// StopOpenCalls closes, in a chat read from the disk, the calls that had no
+// result when 1loop closed, those that waited behind another one too. How
+// long they ran is not known.
 func StopOpenCalls(items []ChatItem) {
 	for i := range items {
-		if items[i].Started != 0 {
-			items[i].Failed, items[i].Started = StoppedCall, 0
+		if items[i].Open || items[i].Started != 0 {
+			items[i].Failed, items[i].Started, items[i].Open = StoppedCall, 0, false
 		}
 	}
 }
 
 // AskingCall is the row of the call an approval is about, -1 for none: the
 // one the engine names, else the last one running, else the last one that
-// has no result yet. calls gives the rows by call ID, states their state.
+// waits for an answer already, else the last one that has no result yet. calls gives the rows by call ID, states their state.
 func AskingCall(items []ChatItem, calls map[string]int, states map[int]string, approval map[string]any) int {
 	id, _ := approval["call"].(string)
 	if index, ok := calls[id]; ok && states[index] != "" {
@@ -93,9 +127,11 @@ func AskingCall(items []ChatItem, calls map[string]int, states map[int]string, a
 	}
 	slices.Sort(open)
 	slices.Reverse(open)
-	for _, index := range open {
-		if items[index].Started != 0 {
-			return index
+	for _, asking := range []bool{false, true} {
+		for _, index := range open {
+			if items[index].Started != 0 && items[index].asking == asking {
+				return index
+			}
 		}
 	}
 	if len(open) > 0 {

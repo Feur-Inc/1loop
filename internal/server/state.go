@@ -78,6 +78,7 @@ type serverRun struct {
 	cancel       context.CancelFunc
 	calls        map[string]int
 	states       map[int]string
+	asked        agent.AskedRows
 	index        int
 	used         int
 	pause        *agent.PauseSignal
@@ -1228,7 +1229,7 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		}
 	case "tool":
 		outcome := value.(agent.ToolOutcome)
-		index = server.addLocked(chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args})
+		index = server.addLocked(chat, agent.ChatItem{ID: outcome.RecallID, Kind: "tool", Tool: outcome.Name, Args: outcome.Args, Open: true})
 		run.calls[outcome.ID] = index
 		run.states[index] = "running"
 	case "tool_exec":
@@ -1274,19 +1275,19 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		run.mark, run.label = "approval", "Waiting for your answer"
 	case "approval":
 		data := value.(map[string]any)
-		if index = agent.AskingCall(chat.Items, run.calls, run.states, data); index >= 0 {
+		index = agent.AskingCall(chat.Items, run.calls, run.states, data)
+		run.asked.Ask(data, index)
+		if index >= 0 {
 			run.states[index] = "pending"
 			chat.Items[index].AskCall(time.Now())
 		}
 		run.approval = &remoteapi.Approval{Chat: chat.ID, ID: fmt.Sprint(data["id"]), Title: fmt.Sprint(data["title"]), Preview: fmt.Sprint(data["preview"]), Review: data["review"] == true}
 		run.mark, run.label = "approval", "Waiting for your approval"
 	case "approval_end": // answered: the call goes on, or its refusal is on its way
-		for at, state := range run.states {
-			if state == "pending" {
-				run.states[at] = "running"
-				chat.Items[at].ResumeCall(value.(agent.ApprovalEnd).At)
-				server.changedLocked(chat, at)
-			}
+		end := value.(agent.ApprovalEnd)
+		if index = run.asked.End(end, run.states); index >= 0 {
+			run.states[index] = "running"
+			chat.Items[index].ResumeCall(end.At)
 		}
 	case "context_note", "note":
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})

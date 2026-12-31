@@ -121,6 +121,7 @@ type callRows struct {
 	calls  map[string]int
 	states map[int]string
 	asked  []int
+	waits  AskedRows
 }
 
 func (rows *callRows) follow(backend *App, allow bool, wait time.Duration) emitter {
@@ -137,16 +138,15 @@ func (rows *callRows) follow(backend *App, allow bool, wait time.Duration) emitt
 		case "approval":
 			index := AskingCall(rows.items, rows.calls, rows.states, value.(map[string]any))
 			rows.asked = append(rows.asked, index)
+			rows.waits.Ask(value.(map[string]any), index)
 			rows.items[index].AskCall(time.Now())
 			rows.states[index] = "pending"
 			id := value.(map[string]any)["id"].(string)
 			time.AfterFunc(wait, func() { backend.Approve(id, allow) })
 		case "approval_end":
-			for index, state := range rows.states {
-				if state == "pending" {
-					rows.states[index] = "running"
-					rows.items[index].ResumeCall(value.(ApprovalEnd).At)
-				}
+			if index := rows.waits.End(value.(ApprovalEnd), rows.states); index >= 0 {
+				rows.states[index] = "running"
+				rows.items[index].ResumeCall(value.(ApprovalEnd).At)
 			}
 		case "tool_exec":
 			outcome := value.(ToolOutcome)

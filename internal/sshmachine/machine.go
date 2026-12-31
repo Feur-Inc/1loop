@@ -241,6 +241,15 @@ func (machine *Machine) ReadFile(ctx context.Context, name string) ([]byte, erro
 	return io.ReadAll(io.LimitReader(file, 64<<20))
 }
 
+// Open reads a file of any size as it comes; the caller closes it.
+func (machine *Machine) Open(ctx context.Context, name string) (io.ReadCloser, error) {
+	files, err := machine.files(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return files.Open(name)
+}
+
 // ReadPrefix is the start of a file, at most limit bytes.
 func (machine *Machine) ReadPrefix(ctx context.Context, name string, limit int64) ([]byte, error) {
 	files, err := machine.files(ctx)

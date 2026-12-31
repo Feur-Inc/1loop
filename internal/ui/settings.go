@@ -980,7 +980,7 @@ func (ui *desktopUI) hooksRow() fyne.CanvasObject {
 			_ = os.MkdirAll(filepath.Dir(path), 0700)
 			_ = os.WriteFile(path, []byte("{\n  \"hooks\": {\n    \"PreToolUse\": [],\n    \"PostToolUse\": [],\n    \"UserPromptSubmit\": [],\n    \"Stop\": []\n  }\n}\n"), 0600)
 		}
-		if err := fyne.CurrentApp().OpenURL(&url.URL{Scheme: "file", Path: path}); err != nil {
+		if err := openLocal(path); err != nil {
 			ui.notice("Hooks", "The file could not be opened: "+err.Error()+"\n\n"+path)
 		}
 	})))

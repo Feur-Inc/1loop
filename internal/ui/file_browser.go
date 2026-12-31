@@ -104,7 +104,7 @@ func buildFileBrowser(ctx context.Context, window fyne.Window, source fileSource
 // and in view: a citation's.
 func (browser *fileBrowser) showLines(file string, from, to int) {
 	browser.from, browser.to = from, to
-	browser.show(remoteapi.FileEntry{Name: path.Base(file), Path: file})
+	browser.show(remoteapi.FileEntry{Name: fileName(file), Path: file})
 }
 
 // open lists a folder of the project ("" is its root).

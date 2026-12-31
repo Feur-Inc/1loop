@@ -2,7 +2,11 @@
 
 package io.oneloop.remote
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,8 +59,9 @@ import org.json.JSONObject
 
 // The Files tab (the desktop's file_browser.go): the project's folders and
 // files where the agent works, a preview of each file, and actions —
-// download to the phone, attach to the next message, add files from the
-// phone. Files shared to 1loop from another app land here too.
+// download to the phone, where the user says, attach to the next message,
+// add files from the phone. Files shared to 1loop from another app land
+// here too.
 
 data class ProjectFile(val name: String, val path: String, val dir: Boolean, val size: Long)
 
@@ -142,6 +147,13 @@ fun FilesView(app: RemoteApp, workspace: String) {
     }
 }
 
+/** Android's own Save screen, opened on the phone's Downloads: the user chooses the folder and the name. */
+private class SaveInDownloads : ActivityResultContracts.CreateDocument("*/*") {
+    override fun createIntent(context: Context, input: String): Intent = super.createIntent(context, input).putExtra(
+        DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri("com.android.providers.downloads.documents", "downloads"),
+    )
+}
+
 @Composable
 private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, cited: IntRange?, onBack: () -> Unit, onStatus: (String?) -> Unit) {
     val back = predictiveBack(onBack = onBack)
@@ -152,6 +164,13 @@ private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, ci
     var note by remember(file) { mutableStateOf<String?>(null) }
     var sending by remember(file) { mutableStateOf(false) }
     if (sending) SendFileDialog(app, workspace, file) { sending = false }
+    val save = rememberLauncherForActivityResult(SaveInDownloads()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult // closed: nothing is saved
+        note = "Downloading…"
+        scope.launch {
+            note = try { app.saveFile(workspace, file, uri); "Saved." } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { failure.message }
+        }
+    }
     LaunchedEffect(file) {
         try {
             val loaded = app.filePreview(workspace, file.path)
@@ -169,9 +188,11 @@ private fun FilePreview(app: RemoteApp, workspace: String, file: ProjectFile, ci
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Download") {
-                note = "Downloading…"
-                scope.launch {
-                    note = try { "Saved in " + app.downloadFile(workspace, file) } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { failure.message }
+                try { save.launch(file.name) } catch (_: ActivityNotFoundException) { // no Save screen on this phone
+                    note = "Downloading…"
+                    scope.launch {
+                        note = try { "Saved in " + app.downloadFile(workspace, file) } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { failure.message }
+                    }
                 }
             }
             Pill("Send to…") { sending = true }

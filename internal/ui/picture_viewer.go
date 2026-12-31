@@ -8,13 +8,13 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -501,21 +501,13 @@ func (viewer *pictureViewer) savePicture() {
 	if title := strings.ToLower(strings.TrimSpace(viewer.title)); title != "" && title != "image" {
 		name = strings.ReplaceAll(title, " ", "-") + ".png"
 	}
-	viewer.ui.pick(pickRequest{title: "Save picture", start: viewer.ui.pickStart(), save: true, name: name,
-		filterName: "PNG images", extensions: []string{".png"}}, func(paths []string) {
-		path := paths[0]
-		if filepath.Ext(path) == "" {
-			path += ".png"
+	viewer.ui.saveCopy(viewer.ui.ctx, savedCopy{title: "Save picture", start: viewer.ui.pickStart(), name: name,
+		filterName: "PNG images", extensions: []string{".png"},
+		open: func(context.Context) (io.ReadCloser, error) { return bytesReader(viewer.pictureBytes()) },
+	}, func(_ string, err error) {
+		if err != nil {
+			viewer.ui.notice("Save picture", err.Error())
 		}
-		go func() {
-			data, err := viewer.pictureBytes()
-			if err == nil {
-				err = os.WriteFile(path, data, 0o644)
-			}
-			if err != nil {
-				fyne.Do(func() { viewer.ui.notice("Save picture", err.Error()) })
-			}
-		}()
 	})
 }
 

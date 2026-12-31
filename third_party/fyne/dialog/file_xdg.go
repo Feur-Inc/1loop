@@ -18,6 +18,9 @@ func getFavoriteLocation(homeURI fyne.URI, name string) (fyne.URI, error) {
 	}
 
 	lookupName := strings.ToUpper(name)
+	if lookupName == "DOWNLOADS" { // the one whose XDG name has no S
+		lookupName = "DOWNLOAD"
+	}
 	cmd := exec.Command(cmdName, lookupName)
 	loc, err := cmd.Output()
 	if err != nil {

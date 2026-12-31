@@ -3,7 +3,7 @@
 package ui
 
 // The Files tab of a server chat: the server project's files, through its
-// /api/files routes. Download saves into the computer's Downloads.
+// /api/files routes. Download saves on this computer, where the user says.
 
 import (
 	"bytes"
@@ -12,7 +12,6 @@ import (
 	"image"
 	"io"
 	"maps"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -98,7 +97,9 @@ func (remote *remoteDesktop) openFiles() {
 			remote.parent.renderAttachments()
 		}},
 		{label: "Download", icon: iconDocument, run: func(file remoteapi.FileEntry) { remote.download(query(file.Path), file.Name) }},
-		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) { fyne.CurrentApp().Clipboard().SetContent(file.Path) }},
+		{label: "Copy path", icon: iconCopy, run: func(file remoteapi.FileEntry) {
+			fyne.CurrentApp().Clipboard().SetContent(fullPath(workspace, file.Path))
+		}},
 	}
 	pick := func(done func([]string)) {
 		home, _ := os.UserHomeDir()
@@ -120,38 +121,21 @@ func (remote *remoteDesktop) openFileAt(file string, from, to int) {
 	remote.openFiles()
 	for _, tab := range remote.parent.panel.tabs {
 		if tab.kind == "server:files" && tab.files != nil {
-			tab.files.showLines(file, from, to)
+			tab.files.showLines(projectFile(remote.workspace(), file), from, to)
 			return
 		}
 	}
 }
 
-// download saves a server file into ~/Downloads, never over another file.
+// download saves a server file where the user says.
 func (remote *remoteDesktop) download(query, name string) {
-	go func() {
-		ctx, cancel := context.WithCancel(remote.ctx)
-		defer cancel()
-		home, _ := os.UserHomeDir()
-		dir := filepath.Join(home, "Downloads")
-		err := os.MkdirAll(dir, 0755)
-		var saved string
-		if err == nil {
-			var response *http.Response
-			response, err = remote.client.request(ctx, "GET", "/api/files/download?"+query, nil)
-			if err == nil {
-				defer response.Body.Close()
-				saved, err = remoteapi.SaveFile(dir, "", name, response.Body)
-				saved = filepath.Join(dir, saved)
-			}
+	remote.parent.saveCopy(remote.ctx, savedCopy{title: "Download " + name, name: name, open: func(ctx context.Context) (io.ReadCloser, error) {
+		response, err := remote.client.request(ctx, "GET", "/api/files/download?"+query, nil)
+		if err != nil {
+			return nil, err
 		}
-		fyne.Do(func() {
-			if err != nil {
-				remote.status.SetText("Download: " + err.Error())
-			} else {
-				remote.status.SetText("Downloaded to " + saved)
-			}
-		})
-	}()
+		return response.Body, nil
+	}}, remote.parent.downloaded)
 }
 
 // sendProjectFile uses the last paired engine; it never creates a new trust relationship.
@@ -175,7 +159,7 @@ func (ui *desktopUI) sendProjectFile(root string, file remoteapi.FileEntry) {
 		workspace := folder.Text
 		send.Disable()
 		go func() {
-			input, err := os.Open(filepath.Join(root, filepath.FromSlash(file.Path)))
+			input, err := os.Open(fullPath(root, file.Path))
 			if err == nil {
 				defer input.Close()
 				err = client.json(ui.ctx, "POST", "/api/files/upload?workspace="+url.QueryEscape(workspace)+"&name="+url.QueryEscape(file.Name), input, nil)

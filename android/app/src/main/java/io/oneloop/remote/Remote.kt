@@ -1945,7 +1945,33 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
-    /** Saves a project file in the phone's Downloads; returns where. */
+    /** Saves a project file where the user chose on Android's own Save screen, once it arrived whole. */
+    suspend fun saveFile(workspace: String, file: ProjectFile, to: android.net.Uri) {
+        val target = server ?: throw ApiError("Connect first.")
+        val resolver = context.contentResolver
+        val copy = java.io.File.createTempFile("download", null, context.cacheDir)
+        var writing = false
+        try {
+            onConnection(target, connectionGeneration) { api ->
+                copy.outputStream().use { api.download("/api/files/download?" + fileQuery(workspace, file.path), it) }
+                // "wt": the file it replaces may be longer.
+                resolver.openOutputStream(to, "wt")?.use { out ->
+                    writing = true
+                    copy.inputStream().use { it.copyTo(out) }
+                } ?: throw ApiError("Cannot write in this folder.")
+            }
+        } catch (e: Exception) {
+            runCatching { // the Save screen made an empty file; one the user meant to replace stays
+                val empty = resolver.openFileDescriptor(to, "r")?.use { it.statSize == 0L } ?: false
+                if (writing || empty) android.provider.DocumentsContract.deleteDocument(resolver, to)
+            }
+            throw e
+        } finally {
+            copy.delete()
+        }
+    }
+
+    /** Saves a project file in the phone's Downloads, for a phone without Android's Save screen; returns where. */
     suspend fun downloadFile(workspace: String, file: ProjectFile): String {
         val target = server ?: throw ApiError("Connect first.")
         val path = "/api/files/download?" + fileQuery(workspace, file.path)

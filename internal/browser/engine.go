@@ -898,6 +898,21 @@ func (browser *Page) refreshTitle() {
 	}
 }
 
+// fileURL is the address of a local file, its path written with slashes:
+// file:///C:/a on Windows, where C: would else read as a server's name, and
+// file://nas/share/a for a shared folder's.
+func fileURL(file string) string {
+	address := url.URL{Scheme: "file", Path: file}
+	if share, ok := strings.CutPrefix(file, "//"); ok {
+		address.Host, address.Path, _ = strings.Cut(share, "/")
+		file = address.Path
+	}
+	if !strings.HasPrefix(file, "/") {
+		address.Path = "/" + file
+	}
+	return address.String()
+}
+
 // URL is the address to open for what was typed or given: a full URL, an
 // absolute path (a local file) or a host with no scheme, which gets https,
 // or plain http when it is this machine. A relative path or a file name is
@@ -909,7 +924,7 @@ func URL(raw string) (string, error) {
 		return "about:blank", nil
 	}
 	if filepath.IsAbs(raw) {
-		return (&url.URL{Scheme: "file", Path: raw}).String(), nil
+		return fileURL(filepath.ToSlash(raw)), nil
 	}
 	if !hasScheme(raw) {
 		if strings.HasPrefix(raw, ".") || strings.HasPrefix(raw, "~") || strings.Contains(raw, `\`) {

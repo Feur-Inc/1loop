@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -102,8 +103,8 @@ func zenityArgs(pickRequestValue pickRequest) []string {
 
 func kdialogArgs(pickRequestValue pickRequest) []string {
 	start := pickRequestValue.start
-	if start == "" {
-		start = "."
+	if start == "" { // not ".", the folder 1loop happened to be started in
+		start, _ = os.UserHomeDir()
 	}
 	if pickRequestValue.folder {
 		return []string{"kdialog", "--title", pickRequestValue.title, "--getexistingdirectory", start}
@@ -151,7 +152,7 @@ func runChooser(args []string) ([]string, error) {
 		return nil, fmt.Errorf("%s: %w", args[0], err)
 	}
 	var paths []string
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(string(out), "\n") {
 		if line != "" {
 			paths = append(paths, line)
 		}
@@ -166,14 +167,10 @@ func (ui *desktopUI) fynePick(pickRequestValue pickRequest, done func([]string))
 		start, _ = storage.ListerForURI(storage.NewFileURI(pickRequestValue.start))
 	}
 	if pickRequestValue.save {
-		d := dialog.NewFileSave(func(file fyne.URIWriteCloser, err error) {
-			if err != nil {
-				ui.notice(pickRequestValue.title, err.Error())
-				return
-			}
-			if file != nil {
-				file.Close()
-				done([]string{file.URI().Path()})
+		// The place only: the file there stays until the copy replaces it.
+		d := dialog.NewFileSaveLocation(func(place fyne.URI) {
+			if place != nil {
+				done([]string{place.Path()})
 			}
 		}, ui.window)
 		d.SetLocation(start)

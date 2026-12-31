@@ -8,6 +8,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"strings"
@@ -327,17 +328,19 @@ func sizedBox(width, height float32, object fyne.CanvasObject) fyne.CanvasObject
 }
 
 func (mode *loopyMode) saveFile(file loopy.File) {
-	mode.ui.pick(pickRequest{title: "Save a copy", save: true, name: path.Base(file.Path)}, func(paths []string) {
-		if len(paths) == 0 {
-			return
+	at := mode.ui.loopyServer()
+	mode.ui.saveCopy(mode.ui.ctx, savedCopy{title: "Save a copy", name: path.Base(file.Path), open: func(ctx context.Context) (io.ReadCloser, error) {
+		ctx, cancel := context.WithTimeout(ctx, 80*time.Second)
+		defer cancel()
+		client, err := mode.ui.loopyClient(at)
+		if err != nil {
+			return nil, err
 		}
-		mode.do(func(ctx context.Context, client loopy.Client) error {
-			data, err := client.Read(ctx, file.Path)
-			if err == nil {
-				err = os.WriteFile(paths[0], data, 0600)
-			}
-			return err
-		}, nil)
+		return bytesReader(client.Read(ctx, file.Path))
+	}}, func(_ string, err error) {
+		if err != nil {
+			mode.say(err.Error())
+		}
 	})
 }
 

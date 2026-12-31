@@ -19,6 +19,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,12 +53,14 @@ internal data class ResumeDraft(
     val back: Boolean = true,
     val waits: Boolean = true,
     val maxWait: Int = 0,
+    val waitFirst: Boolean = false, // an older server follows the steps in their order
 ) {
     /** What the server is sent; an older one reads only the steps. */
     fun policy(): JSONObject {
         val steps = JSONArray()
+        if (waits && waitFirst) steps.put(JSONObject().put("action", "wait"))
         models.forEach { steps.put(it) }
-        if (waits) steps.put(JSONObject().put("action", "wait"))
+        if (waits && !waitFirst) steps.put(JSONObject().put("action", "wait"))
         val plan = JSONObject()
         if (accounts != ResumeAccounts.Off) plan.put("accounts", JSONArray(used))
         if (accounts == ResumeAccounts.Share) plan.put("share", true)
@@ -67,6 +70,9 @@ internal data class ResumeDraft(
         if (!back) plan.put("stay", true)
         return JSONObject().put("enabled", enabled).put("steps", steps).put("plan", plan)
     }
+
+    /** Without the accounts that are gone, which this screen cannot show. */
+    fun among(offered: List<String>) = if (offered.size < 2 || offered.containsAll(used)) this else copy(used = used.filter { it in offered })
 
     fun problem(): String? = when {
         accounts != ResumeAccounts.Off && used.size < 2 -> "Turn on at least two accounts, or choose Off."
@@ -92,6 +98,7 @@ internal data class ResumeDraft(
                 back = !plan.optBoolean("stay"),
                 waits = all.any { it.optString("action") == "wait" },
                 maxWait = plan.optInt("maxWait"),
+                waitFirst = !policy.has("plan") && all.firstOrNull()?.optString("action") == "wait",
             )
         }
     }
@@ -135,6 +142,7 @@ internal fun AutoResumeSection(app: RemoteApp) {
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val offered = interchangeable(app.accounts, app.models.map { it.account to it.id })
+    LaunchedEffect(offered.map { it.id }, draft.used) { draft = draft.among(offered.map { it.id }) }
     val heading = Type.body.copy(fontWeight = FontWeight.Medium)
     val block = Modifier.fillMaxWidth().background(Palette.surface, RoundedCornerShape(10.dp)).padding(12.dp)
 
@@ -182,7 +190,7 @@ internal fun AutoResumeSection(app: RemoteApp) {
                     }
                 }
                 Text("Change account, between two messages", style = Type.small)
-                NumberPills(listOf(0, 5, 10, 20), draft.early, { if (it == 0) "When it is empty" else "At $it % left" }) { draft = draft.copy(early = it) }
+                NumberPills(listOf(0, 5, 10, 20, 30), draft.early, { if (it == 0) "When it is empty" else "At $it % left" }) { draft = draft.copy(early = it) }
             }
         }
     }
@@ -235,7 +243,7 @@ internal fun AutoResumeSection(app: RemoteApp) {
     }
     if (draft.models.isNotEmpty() && app.resumePlan) {
         Text("Change model", style = Type.small)
-        NumberPills(listOf(0, 15, 60, 300), draft.patience, { if (it == 0) "At once" else "Over ${spanText(it)} to wait" }) { draft = draft.copy(patience = it) }
+        NumberPills(listOf(0, 15, 60, 180, 300, 1440), draft.patience, { if (it == 0) "At once" else "Over ${spanText(it)} to wait" }) { draft = draft.copy(patience = it) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Go back to my model as soon as it has usage again", style = Type.body, modifier = Modifier.weight(1f))
             Toggle(draft.back, enabled = true) { draft = draft.copy(back = it) }
@@ -245,8 +253,8 @@ internal fun AutoResumeSection(app: RemoteApp) {
     Text("3. Wait for the reset", style = heading)
     Text("Every time, even the hundredth: the first account back goes on.", style = Type.small)
     if (app.resumePlan) {
-        NumberPills(listOf(0, 60, 300, 1440), if (draft.waits) draft.maxWait else -1, { if (it < 0) "Never" else if (it == 0) "Always" else "Up to ${spanText(it)}" },
-            extra = { if (draft.waits) Pill("Never") { draft = draft.copy(waits = false) } }) { if (it >= 0) draft = draft.copy(waits = true, maxWait = it) }
+        NumberPills(listOf(0, 60, 300, 1440), if (draft.waits) draft.maxWait else Int.MAX_VALUE, { if (it == Int.MAX_VALUE) "Never" else if (it == 0) "Always" else "Up to ${spanText(it)}" },
+            extra = { if (draft.waits) Pill("Never") { draft = draft.copy(waits = false) } }) { if (it != Int.MAX_VALUE) draft = draft.copy(waits = true, maxWait = it) }
     } else {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Wait", primary = draft.waits) { draft = draft.copy(waits = true) }

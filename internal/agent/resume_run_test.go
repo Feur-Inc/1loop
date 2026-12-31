@@ -210,6 +210,15 @@ func TestResumeWaitsEveryTime(t *testing.T) {
 	if refusals != 101 {
 		t.Fatalf("%d requests, want 100 refused and one answered", refusals)
 	}
+	asked := 0
+	for _, message := range plan.history {
+		if message.Internal && strings.HasPrefix(message.Content, resumeText) {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Errorf("the model is asked %d times to go on, want once", asked)
+	}
 	plan.wantServed("a/m/high")
 }
 
@@ -821,5 +830,78 @@ func TestResumeWayHomeFails(t *testing.T) {
 		if failed != 1 || errors.As(err, &limit) != limited || !limited && (err != nil || steps != 4) {
 			t.Errorf("limited %v: ended with %v after %d steps, %d tries to go back", limited, err, steps, failed)
 		}
+	}
+}
+
+// A stop during a wait ends its note, which would count down to a run that
+// no longer comes.
+func TestResumeStopEndsTheWaitNote(t *testing.T) {
+	plan := newFakePlan(t, waitPolicy(ResumePlan{}), map[string]*fakeAccount{"a": {silent: true}})
+	plan.limit("a", 2*time.Hour)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var items []ChatItem
+	inbox := Inbox{Steer: func() []Message { return nil }, Next: func() (Message, bool) { return Message{}, false }}
+	err := plan.backend.Run(ctx, plan.config("a", "m", ""), []Message{{Role: "user", Content: "go"}}, inbox, func(kind string, value any) {
+		switch kind {
+		case "wait_note":
+			items = append(items, value.(ChatItem))
+			stop()
+		case "wait_over":
+			EndLimitWait(items, time.Now(), value == true)
+		}
+	})
+	if !errors.Is(err, context.Canceled) || len(items) != 1 {
+		t.Fatalf("%v, %+v", err, items)
+	}
+	if got := LiveNoteText(items[0], time.Now()); got != "Rate limit reached on m. This wait has ended." {
+		t.Errorf("after a stop the note says %q", got)
+	}
+}
+
+// A signed-out account of the plan does not hide that the chat's own has
+// usage again before its time.
+func TestResumeGoesHomeEarlyDespiteASignedOutAccount(t *testing.T) {
+	other := ResumeStep{Action: "switch", ConnectionID: "z", Model: "other", Handoff: "as_is"}
+	plan := newFakePlan(t, waitPolicy(ResumePlan{Accounts: []string{"a", "b"}}, other),
+		map[string]*fakeAccount{"a": {left: 80}, "b": {left: 80, out: true}, "z": {left: 80}})
+	plan.chat = Config{ConnectionID: "a", Model: "m"}
+	plan.limit("a", time.Hour)
+	resumeRecheck = 50 * time.Millisecond
+	steps := 0
+	plan.answer = func(w http.ResponseWriter, account string) {
+		if steps++; account != "z" || steps > 40 {
+			streamAnswer(w, "done")
+			return
+		}
+		if steps == 1 {
+			plan.limit("a", 0) // lifted while z works
+		}
+		time.Sleep(20 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c%d\",\"function\":{\"name\":\"list_directory\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]}}]}\n\n", steps)
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+	}
+	if err := plan.say("go"); err != nil {
+		t.Fatal(err)
+	}
+	if plan.chat.ConnectionID != "a" {
+		t.Errorf("the chat stayed on %q: %q", plan.chat.ConnectionID, plan.notes)
+	}
+}
+
+// Another model that meets its own limit while it writes the summary is
+// waited for like any other, not given up.
+func TestResumeWaitsForTheSummarysModel(t *testing.T) {
+	other := ResumeStep{Action: "switch", ConnectionID: "z", Model: "other", Handoff: "summary", Level: LevelEverything}
+	plan := newFakePlan(t, waitPolicy(ResumePlan{}, other), map[string]*fakeAccount{"a": {silent: true}, "z": {silent: true}})
+	plan.chat = Config{ConnectionID: "a", Model: "m"}
+	plan.limit("a", 5*time.Second)
+	plan.limit("z", 200*time.Millisecond)
+	if err := plan.say("go"); err != nil {
+		t.Fatal(err)
+	}
+	if plan.chat.ConnectionID != "z" {
+		t.Errorf("answered by %q: %q", plan.served, plan.notes)
 	}
 }

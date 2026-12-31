@@ -139,7 +139,11 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 				mu.Unlock()
 				break
 			}
-			run.blocked[target.key()] = true
+			if full := (*RateLimitError)(nil); errors.As(moveErr, &full) { // its summary met a limit, which ends
+				run.backend.holds.refuse(target.key(), full.Reset, time.Now())
+			} else {
+				run.blocked[target.key()] = true
+			}
 			forward("context_note", "Could not transfer context: "+moveErr.Error())
 			if errors.Is(err, ErrPaused) { // it was at work, and still can be
 				target = run.wayHome(ctx, cfg)
@@ -150,7 +154,10 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 				return stop
 			}
 		}
-		current = append(current, ask)
+		// One limit after another: the first request to go on stands for all.
+		if last := len(current) - 1; last < 0 || !current[last].Internal || !strings.HasPrefix(current[last].Content, ask.Content) {
+			current = append(current, ask)
+		}
 		forward("history", current)
 		retry = true
 	}
@@ -199,7 +206,7 @@ func (run *resumeRun) next(ctx context.Context, cfg Config, cause error) (*resum
 		}
 		if target != nil {
 			if told.After(time.Now()) {
-				run.emit("wait_over", nil) // sooner than its note says
+				run.emit("wait_over", false) // sooner than its note says
 			}
 			return target, nil
 		}
@@ -215,6 +222,9 @@ func (run *resumeRun) next(ctx context.Context, cfg Config, cause error) (*resum
 		// client counts it down (LiveNoteText), and the line under the chat
 		// says what it waits for (#758).
 		if change := back.Sub(told); change < -time.Minute || change > time.Minute {
+			if told.After(time.Now()) {
+				run.emit("wait_over", true) // one note counts down at a time
+			}
 			told = back
 			run.emit("wait_note", ChatItem{Kind: "note", Text: limitNote(waitedFor(cfg, own, all), wait), Until: back.UnixMilli()})
 			run.emit("activity", Activity{State: "limit", Detail: cfg.Model, Until: back})
@@ -224,6 +234,7 @@ func (run *resumeRun) next(ctx context.Context, cfg Config, cause error) (*resum
 			until = check
 		}
 		if err := waitUntil(ctx, until); err != nil {
+			run.emit("wait_over", true) // its note counts down no more
 			return nil, err
 		}
 		fresh = !until.Equal(back)
@@ -449,15 +460,16 @@ func (run *resumeRun) watchHome(ctx context.Context, cfg Config, signal *PauseSi
 	}
 	go func() {
 		defer close(done)
+		looked := time.Now().Round(0) // at the usage of those at their limit too
 		for {
 			own := watch.ownAccounts(ctx, cfg)
 			now := time.Now().Round(0)
-			back, early := now.Add(resumeRecheck), true // it may come back before its time
+			back := looked.Add(resumeRecheck) // it may come back before its time
 			for _, candidate := range own {
 				// Zero, a limit that is over or was never met: worth a look
 				// as soon as one is allowed.
 				if until := run.backend.holds.until(candidate.key(), now); until.Before(back) {
-					back, early = until, false
+					back = until
 				}
 			}
 			if least := now.Add(homeCheckEvery); back.Before(least) {
@@ -465,6 +477,10 @@ func (run *resumeRun) watchHome(ctx context.Context, cfg Config, signal *PauseSi
 			}
 			if waitUntil(ctx, back) != nil {
 				return
+			}
+			early := time.Since(looked) >= resumeRecheck
+			if early {
+				looked = time.Now().Round(0)
 			}
 			watch.measure(ctx, own, early)
 			if ctx.Err() == nil && watch.pickAccount(own, 1) != nil {

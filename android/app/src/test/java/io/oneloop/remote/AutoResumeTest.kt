@@ -33,6 +33,20 @@ class AutoResumeTest {
     }
 
     @Test
+    fun aWaitThatCameFirstStaysFirst() { // an older server follows the steps in their order
+        val draft = ResumeDraft.of(JSONObject("""{"enabled":true,"steps":[{"action":"wait"},{"action":"switch","connectionId":"c","model":"other","handoff":"as_is"}]}"""))
+        assertEquals("wait", draft.policy().getJSONArray("steps").getJSONObject(0).getString("action"))
+    }
+
+    @Test
+    fun anAccountThatIsGoneLeavesTheList() {
+        val draft = ResumeDraft(accounts = ResumeAccounts.Order, used = listOf("gone", "a"))
+        assertEquals(listOf("a"), draft.among(listOf("a", "b")).used)
+        assertNotNull(draft.among(listOf("a", "b")).problem())
+        assertEquals(draft, draft.among(listOf("a"))) // the choice is not shown: as it was
+    }
+
+    @Test
     fun aSettingWithNothingToDoIsRefused() {
         assertNotNull(ResumeDraft(waits = false).problem())
         assertNotNull(ResumeDraft(accounts = ResumeAccounts.Order, used = listOf("a")).problem())

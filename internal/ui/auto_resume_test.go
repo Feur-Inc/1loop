@@ -227,3 +227,32 @@ func TestSameModelKeepsTheWayHome(t *testing.T) {
 		}
 	})
 }
+
+// An older server follows the steps in their order: a wait that came first
+// stays first. And a setting left with nothing to do is not saved.
+func TestResumeDialogKeepsWhatItCannotShow(t *testing.T) {
+	ui := settingsUI(t)
+	save := func(source resumeSource) {
+		fyne.DoAndWait(func() {
+			ui.configureAutoResume(source, func() {})
+			walkObjects(ui.window.Canvas().Overlays().Top(), func(object fyne.CanvasObject) {
+				if row, ok := object.(*tapRow); ok && row.text == "Save" && row.Visible() {
+					row.Tapped(nil)
+				}
+			})
+		})
+	}
+	other := agent.ResumeStep{Action: "switch", ConnectionID: "gpt", Model: "gpt", Handoff: "as_is"}
+	source, saved := resumeTestSource(&agent.AutoResume{Enabled: true, Steps: []agent.ResumeStep{{Action: "wait"}, other}})
+	source.old = func() bool { return true }
+	save(source)
+	if len(saved.Steps) != 2 || saved.Steps[0].Action != "wait" {
+		t.Errorf("saved for an older server: %+v", saved.Steps)
+	}
+	source, saved = resumeTestSource(&agent.AutoResume{Enabled: true, Plan: &agent.ResumePlan{Accounts: []string{"work", "gone"}}})
+	source.accounts = func() []resumeAccount { return []resumeAccount{{id: "work", name: "Work", provider: "claudecode"}} }
+	save(source)
+	if saved.Enabled {
+		t.Errorf("saved with nothing to do: %+v", saved)
+	}
+}

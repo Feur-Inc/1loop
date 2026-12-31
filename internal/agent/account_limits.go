@@ -146,7 +146,7 @@ func (backend *App) connectionLimits(ctx context.Context, conn Connection, key s
 				if windowValue.ResetAt > 0 {
 					reset = time.Unix(windowValue.ResetAt, 0)
 				}
-				limits.Windows = append(limits.Windows, AccountLimitWindow{Label: label, used: *windowValue.Used, ResetAt: reset})
+				limits.Windows = append(limits.Windows, AccountLimitWindow{Label: label, used: *windowValue.Used, ResetAt: reset, Group: name, Scoped: name != ""})
 			}
 		}
 		appendWindows("", data.RateLimit)
@@ -193,11 +193,11 @@ func (backend *App) connectionLimits(ctx context.Context, conn Connection, key s
 			break
 		}
 		for _, item := range []struct {
-			label       string
-			windowValue *window
-		}{{"5h", usage.FiveHour}, {"7d", usage.Week}, {"Sonnet · 7d", usage.Sonnet}, {"Opus · 7d", usage.Opus}} {
+			label, model string
+			windowValue  *window
+		}{{"5h", "", usage.FiveHour}, {"7d", "", usage.Week}, {"Sonnet · 7d", "Sonnet", usage.Sonnet}, {"Opus · 7d", "Opus", usage.Opus}} {
 			if item.windowValue != nil && item.windowValue.Used != nil {
-				limits.Windows = append(limits.Windows, AccountLimitWindow{Label: item.label, used: *item.windowValue.Used, ResetAt: item.windowValue.ResetAt})
+				limits.Windows = append(limits.Windows, AccountLimitWindow{Label: item.label, used: *item.windowValue.Used, ResetAt: item.windowValue.ResetAt, Group: item.model, Scoped: item.model != ""})
 			}
 		}
 	case "antigravity":
@@ -221,7 +221,7 @@ func (backend *App) connectionLimits(ctx context.Context, conn Connection, key s
 			return limits, err
 		}
 		if d := data.Data.Daily; d != nil && d.Limit > 0 && d.Remaining != nil {
-			limits.Windows = append(limits.Windows, AccountLimitWindow{Label: "Free/day", used: 100 * (1 - *d.Remaining/d.Limit)})
+			limits.Windows = append(limits.Windows, AccountLimitWindow{Label: "Free/day", used: 100 * (1 - *d.Remaining/d.Limit), Group: "Free", Scoped: true}) // the ":free" models
 		}
 	}
 	if len(limits.Windows) > 0 {

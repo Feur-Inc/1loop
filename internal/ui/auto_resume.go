@@ -245,7 +245,9 @@ func spanText(minutes int) string {
 // saved runs once it is saved.
 func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
 	policy := agent.DefaultAutoResume()
+	waitFirst := false // an older server follows the steps in their order
 	if current := source.policy(); current != nil {
+		waitFirst = current.Plan == nil && len(current.Steps) > 0 && current.Steps[0].Action == "wait"
 		policy = current.Upgrade(nil)
 	}
 	plan, models, waits := *policy.Plan, policy.Models(), policy.Waits()
@@ -274,7 +276,9 @@ func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
 
 	result := func() agent.AutoResume {
 		next := agent.AutoResume{Enabled: policy.Enabled, Steps: append([]agent.ResumeStep{}, models...)}
-		if waits {
+		if waits && waitFirst {
+			next.Steps = slices.Insert(next.Steps, 0, agent.ResumeStep{Action: "wait"})
+		} else if waits {
 			next.Steps = append(next.Steps, agent.ResumeStep{Action: "wait"})
 		}
 		kept := plan
@@ -451,7 +455,11 @@ func (ui *desktopUI) configureAutoResume(source resumeSource, saved func()) {
 			say("Turn on at least two accounts, or choose Off.")
 			return
 		}
-		if err := next.Validate(); err != nil {
+		err := next.Validate()
+		if err == nil && next.Enabled && source.summary(next) == nothingChosen { // its other account is gone
+			err = errors.New(nothingChosen)
+		}
+		if err != nil {
 			say(err.Error())
 			return
 		}
@@ -522,6 +530,8 @@ func accountLeft(account resumeAccount, now time.Time) string {
 	return text
 }
 
+const nothingChosen = "Choose at least one thing to do below."
+
 // summary says what a setting does, in a sentence or two.
 func (source resumeSource) summary(policy agent.AutoResume) string {
 	if !policy.Enabled {
@@ -564,7 +574,7 @@ func (source resumeSource) summary(policy agent.AutoResume) string {
 		steps = append(steps, "waits for the reset, however long and as often as it takes")
 	}
 	if len(steps) == 0 {
-		return "Choose at least one thing to do below."
+		return nothingChosen
 	}
 	return "At a usage limit, 1loop " + strings.Join(steps, ", then ") + "."
 }

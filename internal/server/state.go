@@ -618,6 +618,9 @@ func (server *headlessServer) configFor(choice agent.ModelChoice, previous agent
 		identity := agent.IdentityOf(previous)
 		cfg.RanWith = &identity
 	}
+	if cfg.ConnectionID == previous.ConnectionID && cfg.Model == previous.Model {
+		cfg.Home = previous.Home // not another choice: the chat still goes back to its own
+	}
 
 	if !agent.Contains(choice.Efforts, cfg.Effort) {
 		cfg.Effort = choice.DefaultEffort
@@ -1273,8 +1276,8 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		index = server.addLocked(chat, agent.ChatItem{Kind: "note", Text: value.(string)})
 	case "wait_note": // a usage limit wait: each client counts it down (agent.LiveNoteText)
 		index = server.addLocked(chat, value.(agent.ChatItem))
-	case "wait_over": // usage came back before the time its note counts down to
-		if at := agent.EndLimitWait(chat.Items, time.Now()); at >= 0 {
+	case "wait_over": // before the time its note counts down to: usage came back, or true when it did not
+		if at := agent.EndLimitWait(chat.Items, time.Now(), value == true); at >= 0 {
 			index = at
 		}
 	case "usage":

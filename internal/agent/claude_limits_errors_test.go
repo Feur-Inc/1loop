@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -254,3 +255,38 @@ func TestClaudeLimitsSharedRead(t *testing.T) {
 		t.Errorf("Claude was asked %d times for one login, want 1", usage.Load())
 	}
 }
+
+// A limit of some models only (Claude's older Opus week, OpenRouter's free
+// requests) leaves the account's other models their usage.
+func TestLimitsOfSomeModelsOnly(t *testing.T) {
+	conn := systemClaudeLogin(t, "a", "r", time.Now().Add(time.Hour))
+	claudeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"five_hour":{"utilization":20},"seven_day_opus":{"utilization":100}}`))
+	})
+	direct := http.DefaultTransport
+	http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "openrouter.ai" {
+			return direct.RoundTrip(r)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":{"free_model_daily_requests":{"limit":50,"remaining":0}}}`))}, nil
+	})
+	defer func() { http.DefaultTransport = direct }()
+	router := Connection{Provider: "openrouter"}
+	for _, check := range []struct {
+		conn  Connection
+		model string
+		want  float64
+	}{
+		{conn, "claude-opus-4-6", 0}, {conn, "claude-sonnet-4-6", 80},
+		{router, "x/model:free", 0}, {router, "x/model", unknownLeft},
+	} {
+		limits, err := (&App{}).ConnectionLimits(context.Background(), check.conn, "key")
+		if left, _ := limits.ModelLeft(check.model, time.Now()); err != nil || left != check.want {
+			t.Errorf("%s: %.0f %% left, want %.0f (%v)", check.model, left, check.want, err)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (trip roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return trip(r) }

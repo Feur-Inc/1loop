@@ -559,7 +559,7 @@ func (mode *loopyMode) buildMain() {
 	_, tray := stripScroll(mode.fileRow)
 	mode.fileTray = padded(2, 4, 2, 0, tray)
 	mode.fileTray.Hide()
-	line := container.NewBorder(nil, nil, container.NewCenter(attach), container.NewHBox(container.NewCenter(mode.stopBtn), container.NewCenter(mode.dictation.object), container.NewCenter(mode.sendBtn)), input)
+	line := container.NewBorder(nil, nil, container.NewCenter(attach), container.NewHBox(container.NewCenter(mode.dictation.object), container.NewCenter(mode.stopBtn), container.NewCenter(mode.sendBtn)), input)
 	card := canvas.NewRectangle(colSurface)
 	card.CornerRadius = rounded(18)
 	card.StrokeColor = colBorder

@@ -464,7 +464,7 @@ func (d *dictation) finish(then func()) {
 				if errors.Is(err, agent.ErrNothingHeard) {
 					d.drop()
 				} else {
-					problem += "\n\nYour recording is kept: the arrow beside the send button tries again."
+					problem += "\n\nYour recording is kept: the arrow in the message box tries again."
 					d.set(dictationFailed)
 				}
 				d.ui.notice("Dictation", problem)

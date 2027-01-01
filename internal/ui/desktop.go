@@ -1195,10 +1195,10 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 
 	// The settings sit on the left and the run controls on the right, send
 	// last: Steer and Stop come and go in the free space between the two,
-	// so nothing else moves when a task starts or ends.
+	// so only the microphone, left of Stop, moves when a task starts or ends.
 	ui.model.row.truncate = true // a long model name is cut short rather than pushed out of the card
 	settings := container.New(composerSettingsLayout{model: ui.model.row}, container.NewCenter(ui.approvalControl), ui.model.row)
-	actions := container.New(composerActionsLayout{}, ui.steer, ui.stop, ui.dictation.object, ui.send)
+	actions := container.New(composerActionsLayout{}, ui.steer, ui.dictation.object, ui.stop, ui.send)
 	ui.controls = container.New(&composerControlsLayout{}, settings, actions)
 	ui.model.relayout = ui.controls.Refresh
 

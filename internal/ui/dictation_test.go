@@ -249,6 +249,29 @@ func TestOneAccountDictates(t *testing.T) {
 }
 
 // A new pane has the microphone at once.
+// While a task runs, the microphone is left of Stop, in 1loop as in Loopy.
+func TestDictationLeftOfStop(t *testing.T) {
+	ui, _, _ := dictationUI(t)
+	check := func(where string, mic, stop, send fyne.CanvasObject) {
+		t.Helper()
+		x := func(o fyne.CanvasObject) float32 { return fyne.CurrentApp().Driver().AbsolutePositionForObject(o).X }
+		if !(x(mic) < x(stop) && x(stop) < x(send)) {
+			t.Errorf("%s: microphone at %v, Stop at %v, send at %v", where, x(mic), x(stop), x(send))
+		}
+	}
+	ui.steer.Show()
+	ui.stop.Show()
+	ui.controls.Refresh()
+	check("1loop", ui.dictation.object, ui.stop, ui.send)
+
+	loopy := newLoopyMode(ui)
+	loopy.stopBtn.Show()
+	window := test.NewWindow(loopy.main)
+	defer window.Close()
+	window.Resize(fyne.NewSize(900, 600))
+	check("Loopy", loopy.dictation.object, loopy.stopBtn, loopy.sendBtn)
+}
+
 func TestDictationInANewPane(t *testing.T) {
 	ui, _, _ := dictationUI(t)
 	pane := ui.splitPane(nil, false)

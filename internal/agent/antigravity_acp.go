@@ -814,7 +814,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		} else if resumed && cfg.HandoffSummary != "" {
 			preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
 		} else if resumed {
-			preface = meanwhile(ctx, cfg, cfg.SessionMark)
+			preface = meanwhile(ctx, cfg, HarnessMark(cfg))
 		}
 		if !supportsSystemAppend && systemAppend != "" {
 			preface = "[The user's preferences: they supplement your instructions]\n" + systemAppend + "\n[End of the user's preferences]\n\n" + preface
@@ -858,9 +858,6 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	seen := &sessionSeen{emit: emit, wait: seenByAnswer}
 	defer func() {
 		emit("history", append([]Message(nil), messages...))
-		if answered && ctx.Err() == nil {
-			seen.wait = seenAll
-		}
 		seen.sync()
 	}()
 
@@ -1118,7 +1115,6 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 					p.outcome.Err = errors.New(FirstLine(errText))
 				}
 				recordTool(p)
-				seen.step()
 				pollSteer()
 			}
 		}
@@ -1235,7 +1231,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				recordUsage(cfg, spentTokens{tokens: tokens})
 			}
 			flushText()
-			seen.step()
+			if inFlight <= 1 { // the last message sent is the one answered next
+				seen.step()
+			}
 			if pr.StopReason == "cancelled" {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -1279,6 +1277,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	if !answered && ctx.Err() == nil {
 		return fmt.Errorf("Antigravity stopped without answering")
+	}
+	if ctx.Err() == nil {
+		seen.wait = seenAll
 	}
 	if ctx.Err() == nil && answered && keep && session != "" {
 		parked = &agyParkedProcess{

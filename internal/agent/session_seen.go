@@ -34,8 +34,8 @@ func (s *sessionSeen) sent(busy bool) {
 	}
 }
 
-// step is a tool's result or the end of a turn: the model then reads what
-// was sent meanwhile.
+// step is the moment the model reads what was sent meanwhile: a tool's result
+// in Claude Code, or the end of the turn before the last message's own.
 func (s *sessionSeen) step() {
 	s.wait = min(s.wait, seenByAnswer)
 }
@@ -52,6 +52,19 @@ func (s *sessionSeen) sync() {
 	if s.wait == seenAll {
 		s.emit("session_synced", nil)
 	}
+}
+
+// beforeUnread is how many of the chat's items come before the last n
+// messages of the user, which the session has not read.
+func beforeUnread(items []ChatItem, n int) int {
+	end := len(items)
+	for i := len(items) - 1; i >= 0 && n > 0; i-- {
+		if items[i].Kind == "user" {
+			end = i
+			n--
+		}
+	}
+	return end
 }
 
 // meanwhile is what a resumed session has not seen of the chat, "" when it

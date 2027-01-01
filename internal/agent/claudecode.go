@@ -943,9 +943,6 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		if command {
 			return
 		}
-		if failure == nil && ctx.Err() == nil {
-			seen.wait = seenAll
-		}
 		seen.sync()
 	}()
 	if !command {
@@ -1411,7 +1408,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			}
 		case "result":
 			answered = true
-			seen.step()
+			if claudeEventValue.QueuedTurns <= 1 { // the last message sent is the one answered next
+				seen.step()
+			}
 			tally.flush()
 			// Claude Code says how large the model's window really is.
 			for model, u := range claudeEventValue.ModelUsage {
@@ -1476,6 +1475,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		}
 		return fmt.Errorf("Claude Code stopped without answering")
 	}
+	seen.wait = seenAll
 	return nil
 }
 

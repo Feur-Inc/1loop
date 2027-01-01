@@ -99,7 +99,7 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 	latest := append([]Message(nil), history...)
 	var historyMu sync.Mutex
 	session := cfg.Session
-	seen := false // the session has read everything the chat shows (sessionSeen)
+	synced, unread := false, 0 // whether the session read the chat in this run, and the messages sent since
 	forward := func(kind string, value any) {
 		if kind == "history" {
 			historyMu.Lock()
@@ -115,7 +115,11 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 		}
 		if kind == "session_synced" || kind == "injected" {
 			historyMu.Lock()
-			seen = kind == "session_synced"
+			if kind == "session_synced" {
+				synced, unread = true, 0
+			} else if sent, ok := value.(Message); ok && !sent.Internal {
+				unread++
+			}
 			historyMu.Unlock()
 		}
 		emit(kind, value)
@@ -125,12 +129,13 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 		historyMu.Lock()
 		input := append([]Message(nil), latest...)
 		cfg.SetClaudeSession(session)
+		synced, unread = false, 0
 		historyMu.Unlock()
 		err := backend.runOnce(ctx, cfg, input, inbox, forward)
 		historyMu.Lock()
 		current := append([]Message(nil), latest...)
 		cfg.SetClaudeSession(session)
-		read := seen
+		read, waiting := synced, unread
 		historyMu.Unlock()
 		var limit *RateLimitError
 		if err == nil || ctx.Err() != nil || cfg.AutoResume == nil || !cfg.AutoResume.Enabled || !errors.As(err, &limit) {
@@ -140,7 +145,7 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 			cfg.HandoffSummary = ""
 			if cfg.Recall != nil {
 				if items, recallErr := cfg.Recall(ctx); recallErr == nil {
-					cfg.SyncClaudeSession(len(items))
+					cfg.SyncClaudeSession(beforeUnread(items, waiting))
 				}
 			}
 		}

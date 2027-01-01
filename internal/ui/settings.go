@@ -1720,7 +1720,11 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 			var err error
 			compact, err = strconv.Atoi(value)
 			if err != nil || !agent.CompactLimitFits(conn.Provider, compact) {
-				say("Enter 1 to 1,000,000 tokens (at least 100,000 for Claude Code and Antigravity), or empty.")
+				least := "1"
+				if agent.CLIHarness(conn.Provider) {
+					least = "100,000"
+				}
+				say("Enter " + least + " to 1,000,000 tokens, or empty.")
 				return
 			}
 		}

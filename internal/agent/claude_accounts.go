@@ -256,13 +256,17 @@ func (cfg *Config) SetClaudeSession(ref string) {
 	cfg.Session, cfg.SessionMark = ref, mark
 }
 
-// SyncClaudeSession records that the configuration's login session has seen
-// the first n items of the chat.
-func (cfg *Config) SyncClaudeSession(n int) {
-	login := cfg.claudeLogin()
-	if cfg.Session != "" && sessionLogin(cfg.Session) == login {
+// SyncClaudeSession records that the session ref has seen the first n items
+// of the chat. The turn names its session: the chat's configuration may be
+// on another model or account by the time it ends.
+func (cfg *Config) SyncClaudeSession(ref string, n int) {
+	if ref == "" {
+		return
+	}
+	login := sessionLogin(ref)
+	if cfg.Session == ref {
 		cfg.SessionMark = n
-	} else if kept, ok := cfg.OtherSessions[login]; ok {
+	} else if kept, ok := cfg.OtherSessions[login]; ok && kept.Session == ref {
 		cfg.OtherSessions = cloneSessions(cfg.OtherSessions) // the map may be shared with another copy of the config
 		kept.Mark = n
 		cfg.OtherSessions[login] = kept

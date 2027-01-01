@@ -947,7 +947,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	// The host then records how many of the chat's items the session has seen.
 	defer func() {
 		if failure == nil && ctx.Err() == nil && !command {
-			emit("session_synced", nil)
+			emit("session_synced", claudeSessionRef(cfg.ClaudeHome, process.session))
 		}
 	}()
 	if !command {

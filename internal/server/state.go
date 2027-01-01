@@ -1281,8 +1281,8 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		chat.ContextUsage = &usage
 	case "session":
 		chat.Config.SetClaudeSession(value.(string))
-	case "session_synced": // the session has seen everything shown so far
-		chat.Config.SyncClaudeSession(len(chat.Items))
+	case "session_synced": // this session has seen everything shown so far
+		chat.Config.SyncClaudeSession(value.(string), len(chat.Items))
 	case "notice":
 		run.label = value.(string)
 	case "goal": // its state, time or tokens changed: the meta goes out with the change

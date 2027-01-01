@@ -84,7 +84,8 @@ type serverRun struct {
 	ended        chan struct{} // closed once the run is over
 	paused       bool          // it ended between two steps, to move
 	label, mark  string
-	tool         string // executing now, from tool_exec to its tool_result
+	tool         string              // executing now, from tool_exec to its tool_result
+	running      []agent.ToolOutcome // the calls at work now, the latest last
 	approval     *remoteapi.Approval
 	question     *remoteapi.Question
 	limit        agent.Activity // a usage limit wait, counted down in label (countLimitDown)
@@ -1227,9 +1228,8 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		}
 		run.approval = nil
 		run.tool = outcome.Name
-		// The row's own words, as the desktop says them (agent.DescribeTool).
-		verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: outcome.Name, Args: outcome.Args}, true)
-		run.mark, run.label = agent.CallMark(outcome.Name), strings.TrimSpace(verb+" "+target)+"…"
+		run.running = append(run.running, outcome)
+		run.mark, run.label = callLine(outcome)
 	case "tool_output": // a running command's output so far
 		outcome := value.(agent.ToolOutcome)
 		if at, ok := run.calls[outcome.ID]; ok {
@@ -1250,6 +1250,15 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 			}
 			delete(run.states, index)
 		}
+		onLine := false // the line under the chat is about the call that ended
+		run.running = slices.DeleteFunc(run.running, func(call agent.ToolOutcome) bool {
+			if call.ID != outcome.ID {
+				return false
+			}
+			_, label := callLine(call)
+			onLine = label == run.label
+			return true
+		})
 		run.approval, run.question = nil, nil
 		// The model takes over once every call it sent has its result.
 		running := false
@@ -1258,6 +1267,8 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 		}
 		if !running {
 			run.mark, run.label = "wait", agent.ActivityLabel(agent.Activity{State: "wait"}, time.Now())+"…"
+		} else if onLine && len(run.running) > 0 {
+			run.mark, run.label = callLine(run.running[len(run.running)-1]) // one still at work
 		}
 	case "question":
 		request := value.(agent.QuestionRequest)
@@ -1289,6 +1300,13 @@ func (server *headlessServer) emit(chat *serverChat, run *serverRun, kind string
 	}
 	server.loopyFollow(chat, run, kind)
 	server.changedLocked(chat, index)
+}
+
+// callLine is a running call on the line under the chat: its ring glyph, and
+// its row's own words, as the desktop says them (agent.DescribeTool).
+func callLine(outcome agent.ToolOutcome) (mark, label string) {
+	verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: outcome.Name, Args: outcome.Args}, true)
+	return agent.CallMark(outcome.Name), strings.TrimSpace(verb+" "+target) + "…"
 }
 
 // countLimitDown rewrites the line of a chat waiting for usage to come back

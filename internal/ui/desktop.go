@@ -238,7 +238,7 @@ type desktopUI struct {
 	building      bool              // openChat is adding a whole chat's items (see place)
 	welcome       fyne.CanvasObject
 	thinking      *fyne.Container
-	thinkLabel    *fitLabel
+	thinkLabel    *workLine
 	transcriptBox *fyne.Container   // the transcript with its arrivals' veils over it
 	inlineRow     fyne.CanvasObject // the activity line's place under the last message
 	inlineSlot    *fyne.Container
@@ -734,6 +734,7 @@ func (ui *desktopUI) release() {
 	extensions.Servers.CloseAll() // the MCP servers 1loop started
 	ui.mark.stop()
 	ui.workMark.stop()
+	ui.thinkLabel.dim()
 	ui.presence.Close()
 	ui.persist(true)
 	ui.browser.WaitClosed() // Chrome writes its profile as it closes
@@ -747,16 +748,10 @@ type fitLabel struct {
 	size  float32
 	color color.Color
 	label *canvas.Text
-	// roll: a new text rises in as the last one rises out (the run's
-	// status line), instead of replacing it in place.
-	roll     bool
-	leaving  *canvas.Text
-	progress float32 // of the roll, 1 when still
-	anim     *fyne.Animation
 }
 
 func newFitLabel(text string, size float32, c color.Color) *fitLabel {
-	label := &fitLabel{text: text, size: size, color: c, label: textLine(text, size, c), progress: 1}
+	label := &fitLabel{text: text, size: size, color: c, label: textLine(text, size, c)}
 	label.ExtendBaseWidget(label)
 	return label
 }
@@ -764,17 +759,6 @@ func newFitLabel(text string, size float32, c color.Color) *fitLabel {
 func (label *fitLabel) SetText(text string) {
 	if text == label.text {
 		return
-	}
-	if label.roll && label.text != "" && text != "" && label.Visible() && motionOn() {
-		if label.leaving == nil {
-			label.leaving = textLine("", label.size, label.color)
-		}
-		label.leaving.Text = label.label.Text
-		stopMotion(&label.anim)
-		label.anim = motion(180*time.Millisecond, fyne.AnimationEaseOut, func(p float32) {
-			label.progress = p
-			label.Refresh()
-		})
 	}
 	label.text = text
 	label.Refresh()
@@ -784,44 +768,25 @@ func (label *fitLabel) CreateRenderer() fyne.WidgetRenderer { return &fitLabelRe
 
 type fitLabelRenderer struct{ fitLabel *fitLabel }
 
-const fitLabelRoll = 7 // how far a rolled text travels, in points
-
 func (renderer *fitLabelRenderer) Layout(size fyne.Size) {
 	label := renderer.fitLabel
 	label.label.Text = fitText(label.text, label.size, fyne.TextStyle{}, size.Width)
-	y := (size.Height - label.label.MinSize().Height) / 2
-	label.label.Move(fyne.NewPos(0, y+(1-label.progress)*fitLabelRoll))
-	if label.leaving != nil {
-		label.leaving.Move(fyne.NewPos(0, y-label.progress*fitLabelRoll))
-	}
+	label.label.Move(fyne.NewPos(0, (size.Height-label.label.MinSize().Height)/2))
 }
 
 func (renderer *fitLabelRenderer) MinSize() fyne.Size {
 	return fyne.NewSize(24, textSize("Ag", renderer.fitLabel.size, fyne.TextStyle{}).Height)
 }
 
-// Refresh fades the rolling texts in a few steps of opacity: each colour
-// of a text is a texture of its own.
 func (renderer *fitLabelRenderer) Refresh() {
 	label := renderer.fitLabel
-	ink := color.NRGBAModel.Convert(label.color).(color.NRGBA)
-	label.label.Color = withAlpha(ink, quantize(label.progress, 4))
-	if label.leaving != nil {
-		label.leaving.Color = withAlpha(ink, quantize(1-label.progress, 4))
-		if label.progress >= 1 {
-			label.leaving.Text = ""
-		}
-		label.leaving.Refresh()
-	}
+	label.label.Color = label.color
 	renderer.Layout(label.Size())
 	label.label.Refresh()
 }
 
 func (renderer *fitLabelRenderer) Objects() []fyne.CanvasObject {
-	if renderer.fitLabel.leaving == nil {
-		return []fyne.CanvasObject{renderer.fitLabel.label}
-	}
-	return []fyne.CanvasObject{renderer.fitLabel.leaving, renderer.fitLabel.label}
+	return []fyne.CanvasObject{renderer.fitLabel.label}
 }
 
 func (renderer *fitLabelRenderer) Destroy() {}
@@ -930,8 +895,7 @@ func (ui *desktopUI) buildChat() {
 	ui.transcriptBox = container.NewStack(ui.items.cards, ui.transcript, ui.items.veils)
 	ui.views, ui.copyRows = map[int]any{}, map[int]*fyne.Container{}
 	ui.workMark = newLoopMark(inlineMarkSize)
-	ui.thinkLabel = newFitLabel("", 14, colMuted)
-	ui.thinkLabel.roll = true
+	ui.thinkLabel = newWorkLine()
 	// A tap on the line brings back questions closed without an answer.
 	ui.thinking = container.NewStack(
 		container.NewBorder(nil, nil, container.NewCenter(ui.workMark.image), nil, padded(0, 0, 12, 0, ui.thinkLabel)),
@@ -2942,6 +2906,7 @@ func (ui *desktopUI) setDocked(docked bool) {
 // showActivityLine shows or hides the activity line wherever it is.
 func (ui *desktopUI) showActivityLine(show bool) {
 	ui.lineShown = show
+	ui.thinkLabel.setShown(show)
 	if show && ui.docked {
 		ui.dockRow.Show()
 	} else {

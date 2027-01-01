@@ -307,6 +307,7 @@ func (ui *desktopUI) releaseWindow() {
 	}
 	ui.mark.stop()
 	ui.workMark.stop()
+	ui.thinkLabel.dim()
 	ui.chatWait.stop()
 }
 

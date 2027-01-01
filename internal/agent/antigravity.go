@@ -6,8 +6,9 @@ package agent
 //
 //	agy acp
 //
-// and only displays and drives it. agy keeps its own Google sign-in, tools,
-// settings and MCP servers. 1loop never reads or reuses its credentials,
+// and only displays and drives it. agy keeps its own Google sign-ins (one
+// per connection, agy_accounts.go), tools, settings and MCP servers. 1loop
+// never reads or reuses its credentials,
 // never calls Antigravity's backend itself, and runs it only for the person
 // at this computer.
 
@@ -44,14 +45,8 @@ func HarnessSession(cfg Config) string {
 	case "claudecode":
 		return cfg.ClaudeSession()
 	case "antigravity":
-		if id, found := strings.CutPrefix(cfg.Session, agySessionPrefix); found {
-			return id
-		}
-		if kept, ok := cfg.OtherSessions["agy"]; ok {
-			if id, found := strings.CutPrefix(kept.Session, agySessionPrefix); found {
-				return id
-			}
-		}
+		id, _, _ := strings.Cut(strings.TrimPrefix(cfg.agySession().Session, agySessionPrefix), "@")
+		return id
 	}
 	return ""
 }
@@ -62,12 +57,7 @@ func HarnessMark(cfg Config) int {
 	case "claudecode":
 		return cfg.ClaudeMark()
 	case "antigravity":
-		if strings.HasPrefix(cfg.Session, agySessionPrefix) {
-			return cfg.SessionMark
-		}
-		if kept, ok := cfg.OtherSessions["agy"]; ok {
-			return kept.Mark
-		}
+		return cfg.agySession().Mark
 	}
 	return 0
 }
@@ -127,7 +117,7 @@ func AgyExecutable() (string, error) {
 
 // AgyTerms is what the connection's settings page and the docs say about
 // how 1loop uses agy.
-const AgyTerms = "1loop starts the Antigravity CLI installed on this computer, unmodified, in its documented ACP mode (agy acp), for you only. It never reads or reuses agy's sign-in, never contacts Antigravity's servers itself and never shares agy with other people."
+const AgyTerms = "1loop starts the Antigravity CLI installed on this computer, unmodified, in its documented ACP mode (agy acp), for you only. It never reads or reuses agy's sign-ins, never contacts Antigravity's servers itself and never shares agy with other people."
 
 // agyProcess prepares an agy process. The environment is the user's minus
 // API keys, so the run uses the account agy is signed in with. CLI auto-updates
@@ -163,13 +153,25 @@ func agyProcess(ctx context.Context, dir string, args ...string) (*exec.Cmd, err
 	return cmd, nil
 }
 
-var agyLimitsCache = struct {
-	sync.Mutex
+type agyLimitsEntry struct {
 	at       time.Time
 	limits   AccountLimits
-	err      error
 	inflight chan struct{}
-}{}
+}
+
+// agyLimitsCache keeps the limits read for each login, by its folder ("" for
+// the system login).
+var agyLimitsCache = struct {
+	sync.Mutex
+	byHome map[string]*agyLimitsEntry
+}{byHome: map[string]*agyLimitsEntry{}}
+
+// forgetAgyLimits drops what was read of a login that changes account.
+func forgetAgyLimits(home string) {
+	agyLimitsCache.Lock()
+	defer agyLimitsCache.Unlock()
+	delete(agyLimitsCache.byHome, home)
+}
 
 const (
 	// agyLimitsTTL is the anti-spam floor for explicit Antigravity quota reads
@@ -183,17 +185,26 @@ const (
 // agyLimits asks agy itself for its usage limits via `agy usage --json`
 // (falling back to `-p=/usage` on older CLI releases). Both are answered by
 // agy without a model turn (no tokens), and 1loop never reads agy's sign-in.
-// Concurrent callers share one probe and reuse a fresh result for agyLimitsTTL.
-func agyLimits(ctx context.Context) (AccountLimits, error) {
+// Concurrent callers for one login share one probe and reuse a fresh result
+// for agyLimitsTTL.
+func agyLimits(ctx context.Context, home string) (AccountLimits, error) {
+	if home != "" && len(agyTokens(home)) == 0 {
+		return AccountLimits{Note: NoLimitsNote}, errAgySignedOut
+	}
 	for {
 		agyLimitsCache.Lock()
-		if !agyLimitsCache.at.IsZero() && time.Since(agyLimitsCache.at) < agyLimitsTTL && agyLimitsCache.err == nil {
-			limits := agyLimitsCache.limits
-			limits.Checked = agyLimitsCache.at
+		entry := agyLimitsCache.byHome[home]
+		if entry == nil {
+			entry = &agyLimitsEntry{}
+			agyLimitsCache.byHome[home] = entry
+		}
+		if !entry.at.IsZero() && time.Since(entry.at) < agyLimitsTTL {
+			limits := entry.limits
+			limits.Checked = entry.at
 			agyLimitsCache.Unlock()
 			return limits, nil
 		}
-		if wait := agyLimitsCache.inflight; wait != nil {
+		if wait := entry.inflight; wait != nil {
 			agyLimitsCache.Unlock()
 			select {
 			case <-wait:
@@ -203,48 +214,46 @@ func agyLimits(ctx context.Context) (AccountLimits, error) {
 			}
 		}
 		done := make(chan struct{})
-		agyLimitsCache.inflight = done
+		entry.inflight = done
 		agyLimitsCache.Unlock()
 
-		limits, err := fetchAgyLimits(ctx)
+		limits, err := fetchAgyLimits(ctx, home)
 
 		agyLimitsCache.Lock()
 		if err == nil {
 			now := time.Now()
 			limits.Checked = now
-			agyLimitsCache.at = now
-			agyLimitsCache.limits = limits
-			agyLimitsCache.err = nil
+			entry.at, entry.limits = now, limits
 		}
-		agyLimitsCache.inflight = nil
+		entry.inflight = nil
 		close(done)
 		agyLimitsCache.Unlock()
 		return limits, err
 	}
 }
 
-func fetchAgyLimits(ctx context.Context) (AccountLimits, error) {
+func fetchAgyLimits(ctx context.Context, home string) (AccountLimits, error) {
 	limits := AccountLimits{Note: NoLimitsNote}
-	home, err := os.UserHomeDir()
+	dir, err := os.UserHomeDir()
 	if err != nil {
 		return limits, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	limits, stderr, err := runAgyLimits(ctx, home, "usage", "--json")
+	limits, stderr, err := runAgyLimits(ctx, home, dir, "usage", "--json")
 	if err == nil || ctx.Err() != nil {
 		return limits, err
 	}
 	if agyUsageUnsupported(err, stderr) {
-		if fallback, _, ferr := runAgyLimits(ctx, home, "--output-format", "json", "-p=/usage"); ferr == nil {
+		if fallback, _, ferr := runAgyLimits(ctx, home, dir, "--output-format", "json", "-p=/usage"); ferr == nil {
 			return fallback, nil
 		}
 	}
 	return limits, err
 }
 
-func runAgyLimits(ctx context.Context, home string, args ...string) (AccountLimits, string, error) {
-	cmd, err := agyProcess(ctx, home, args...)
+func runAgyLimits(ctx context.Context, home, dir string, args ...string) (AccountLimits, string, error) {
+	cmd, err := agyCommand(ctx, home, dir, args...)
 	if err != nil {
 		return AccountLimits{Note: NoLimitsNote}, "", err
 	}
@@ -332,6 +341,9 @@ func parseAgyUsage(out []byte) (AccountLimits, error) {
 		})
 		limits.Windows = append(limits.Windows, windows...)
 	}
+	if len(limits.Windows) > 0 {
+		limits.Note = "" // numbers to show, nothing to explain
+	}
 	return limits, nil
 }
 
@@ -380,11 +392,14 @@ func parseAgyModels(output string) []agyModel {
 	return models
 }
 
-// agyModels asks the installed agy which models the account can use.
-func agyModels(ctx context.Context) ([]agyModel, error) {
+// agyModels asks the installed agy which models the login's account can use.
+func agyModels(ctx context.Context, home string) ([]agyModel, error) {
+	if home != "" && len(agyTokens(home)) == 0 {
+		return nil, errAgySignedOut
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd, err := agyProcess(ctx, os.TempDir(), "models")
+	cmd, err := agyCommand(ctx, home, os.TempDir(), "models")
 	if err != nil {
 		return nil, err
 	}
@@ -397,6 +412,9 @@ func agyModels(ctx context.Context) ([]agyModel, error) {
 	}
 	if text := strings.TrimSpace(stderr.String() + "\n" + string(out)); text != "" && err != nil {
 		return nil, fmt.Errorf("Antigravity CLI: %s", FirstLine(text))
+	}
+	if home != "" {
+		return nil, fmt.Errorf("Antigravity CLI listed no model: sign in again in this connection's settings")
 	}
 	return nil, fmt.Errorf("Antigravity CLI listed no model: run agy once in a terminal to sign in")
 }
@@ -430,7 +448,8 @@ func agyProfile(cfg Config) string {
 }
 
 // agyGeminiDir is 1loop's persistent, host-visible --gemini-dir for isolated
-// Antigravity CLI sessions and agent profiles.
+// Antigravity CLI sessions and agent profiles, for the system agy login. A
+// connection with its own login has its own (Connection.AgyHome).
 func agyGeminiDir() (string, error) {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
@@ -440,10 +459,7 @@ func agyGeminiDir() (string, error) {
 }
 
 // ensureAgyProfiles writes 1loop's isolated agy agent profiles idempotently
-// and atomically inside geminiDir/config/agents, and links
-// geminiDir/antigravity-cli to ~/.gemini/antigravity-cli so agy acp keeps
-// access to its own sign-in token on headless systems without a keyring while
-// geminiDir/config stays isolated from ~/.gemini/config customizations.
+// and atomically inside geminiDir/config/agents.
 func ensureAgyProfiles(geminiDir string) error {
 	agyProfilesMu.Lock()
 	defer agyProfilesMu.Unlock()
@@ -488,7 +504,6 @@ func ensureAgyProfiles(geminiDir string) error {
 			}
 		}
 	}
-	ensureAgyAppData(geminiDir)
 	return nil
 }
 
@@ -499,12 +514,7 @@ func ensureAgyProfiles(geminiDir string) error {
 // Pre-creating geminiDir/config/.migrated prevents agy's startup migration
 // from copying legacy files out of antigravity-cli into the isolated config.
 func ensureAgyAppData(geminiDir string) {
-	migrated := filepath.Join(geminiDir, "config", ".migrated")
-	if _, err := os.Lstat(migrated); os.IsNotExist(err) {
-		if f, err := os.OpenFile(migrated, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
-			_ = f.Close()
-		}
-	}
+	markAgyMigrated(geminiDir)
 
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -540,6 +550,15 @@ func ensureAgyAppData(geminiDir string) {
 	}
 }
 
+func markAgyMigrated(geminiDir string) {
+	migrated := filepath.Join(geminiDir, "config", ".migrated")
+	if _, err := os.Lstat(migrated); os.IsNotExist(err) {
+		if f, err := os.OpenFile(migrated, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
+	}
+}
+
 func isEmptyAgyAppData(dir string) bool {
 	if _, err := os.Lstat(filepath.Join(dir, "antigravity-oauth-token")); !os.IsNotExist(err) {
 		return false
@@ -556,16 +575,29 @@ func isEmptyAgyAppData(dir string) bool {
 	return true
 }
 
-// agyIsolatedArgs prepares 1loop's isolated --gemini-dir and returns the ACP
-// CLI flags for profile. --dangerously-skip-permissions is never passed:
+// agyIsolatedArgs prepares the login's isolated --gemini-dir (home, or 1loop's
+// one for the system login) and returns the ACP CLI flags for profile. The
+// system login's is linked to ~/.gemini/antigravity-cli, so that agy acp keeps
+// access to its own sign-in token on systems without a keyring.
+// --dangerously-skip-permissions is never passed:
 // 1loop enforces per-profile tool whitelists and YOLO mode in handleRequest.
-func agyIsolatedArgs(profile string) ([]string, error) {
-	dir, err := agyGeminiDir()
-	if err != nil {
+func agyIsolatedArgs(home, profile string) ([]string, error) {
+	dir := home
+	if home == "" {
+		var err error
+		if dir, err = agyGeminiDir(); err != nil {
+			return nil, err
+		}
+	} else if len(agyTokens(home)) == 0 {
+		return nil, errAgySignedOut
+	} else if err := prepareAgyHome(home); err != nil {
 		return nil, err
 	}
 	if err := ensureAgyProfiles(dir); err != nil {
 		return nil, err
+	}
+	if home == "" {
+		ensureAgyAppData(dir)
 	}
 	return []string{
 		"--process-per-session",

@@ -19,11 +19,13 @@ import (
 )
 
 type mobileLogin struct {
-	State      string `json:"state"`
-	URL        string `json:"url,omitempty"`
-	Problem    string `json:"problem,omitempty"`
+	State      string   `json:"state"`
+	URL        string   `json:"url,omitempty"`
+	Plans      []string `json:"plans,omitempty"` // Antigravity: to choose from, once the code is accepted
+	Problem    string   `json:"problem,omitempty"`
 	cancel     context.CancelFunc
 	input      io.WriteCloser
+	agy        *agent.AgySignIn
 	connection string // Claude Code: the connection signing in, "" for one not saved yet
 }
 
@@ -71,13 +73,25 @@ func (server *headlessServer) localConnections(w http.ResponseWriter, r *http.Re
 				row["login"] = server.claudeLogin
 			}
 		}
+		if connection.Provider == "antigravity" {
+			own := connection.AgyHome() != ""
+			row["ownLogin"] = own // else agy's own sign-in there, which 1loop does not follow
+			if own {
+				signedIn := agent.AgySignedIn(connection)
+				row["signedIn"], row["email"] = signedIn, agent.AgyAccountOf(connection)
+				if !signedIn {
+					row["problem"] = "" // no models before the sign-in, which signedIn says
+				}
+			}
+		}
 		rows = append(rows, row)
 	}
 	_, installed := exec.LookPath("claude")
 	_, ready := os.Stat(filepath.Join(server.dir, "claude.ready"))
 	// chatGPTSignIn: a paired device can sign a ChatGPT account in
-	// (networkConnectionLogin); an older server refuses one.
-	core.WriteJSON(w, 200, map[string]any{"connections": rows, "claudeInstalled": installed == nil && ready == nil, "chatGPTSignIn": !server.local})
+	// (networkConnectionLogin); an older server refuses one. agySignIn: the
+	// same for an Antigravity connection with its own login.
+	core.WriteJSON(w, 200, map[string]any{"connections": rows, "claudeInstalled": installed == nil && ready == nil, "chatGPTSignIn": !server.local, "agySignIn": true})
 }
 
 func (server *headlessServer) saveLocalConnection(w http.ResponseWriter, r *http.Request) {
@@ -127,18 +141,12 @@ func (server *headlessServer) saveConnection(w http.ResponseWriter, r *http.Requ
 		if !found {
 			connection.ID = core.Identifier()
 			connection.AuthProfile = connection.ID
-			connection.ClaudeLogin = ""
-			if connection.Provider == "claudecode" {
-				connection.ClaudeLogin = agent.NewClaudeLogin(server.connections, connection.ID)
-			}
+			connection.SetNewLogin(server.connections)
 		} else {
 			connection.AuthProfile = existing.AuthProfile
-			connection.ClaudeLogin = existing.ClaudeLogin
+			connection.ClaudeLogin, connection.AgyLogin = existing.ClaudeLogin, existing.AgyLogin
 			if connection.Provider != existing.Provider {
-				connection.ClaudeLogin = ""
-				if connection.Provider == "claudecode" {
-					connection.ClaudeLogin = agent.NewClaudeLogin(server.connections, connection.ID)
-				}
+				connection.SetNewLogin(server.connections)
 			}
 		}
 	}
@@ -179,6 +187,13 @@ func (server *headlessServer) saveConnection(w http.ResponseWriter, r *http.Requ
 			ctx, cancel := context.WithTimeout(server.ctx, 25*time.Second)
 			defer cancel()
 			_ = agent.SignOutClaude(ctx, existing)
+		}()
+	}
+	if existing.AgyHome() != "" && connection.AgyHome() == "" || args.Remove && existing.AgyHome() != "" {
+		go func() { // as above; also when the connection becomes another service's
+			ctx, cancel := context.WithTimeout(server.ctx, 25*time.Second)
+			defer cancel()
+			_ = agent.SignOutAgy(ctx, existing)
 		}()
 	}
 	if args.Remove && existing.Provider == "openai" && existing.AuthProfile != "" && !server.profileUsedLocked(existing.AuthProfile) {
@@ -226,7 +241,9 @@ func (server *headlessServer) draftLocalConnectionModels(w http.ResponseWriter, 
 	key := ""
 	if found {
 		args.Connection.AuthProfile = existing.AuthProfile
+		args.Connection.SetNewLogin(server.connections)
 		if args.Connection.Provider == existing.Provider {
+			args.Connection.ClaudeLogin, args.Connection.AgyLogin = existing.ClaudeLogin, existing.AgyLogin
 			key = server.keys[existing.ID]
 		}
 	} else if args.Connection.Provider == "openai" {
@@ -235,8 +252,13 @@ func (server *headlessServer) draftLocalConnectionModels(w http.ResponseWriter, 
 		return
 	} else {
 		args.Connection.AuthProfile = ""
+		args.Connection.SetNewLogin(server.connections)
 	}
 	server.mu.Unlock()
+	if args.Connection.AgyLogin == agent.AgyOwnLogin && !agent.AgySignedIn(args.Connection) {
+		core.Fail(w, 409, "Save this connection and sign in to its Google account first")
+		return
+	}
 	if args.APIKey != nil {
 		key = *args.APIKey
 	}
@@ -263,6 +285,10 @@ func (server *headlessServer) localConnectionLogin(w http.ResponseWriter, r *htt
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	connection, found := server.connectionLocked(r.PathValue("id"))
+	if found && connection.Provider == "antigravity" {
+		server.agyLoginLocked(w, r, connection)
+		return
+	}
 	if !found || connection.Provider != "openai" {
 		core.Fail(w, 400, "Choose a ChatGPT connection")
 		return
@@ -303,13 +329,19 @@ func (server *headlessServer) localConnectionLogin(w http.ResponseWriter, r *htt
 	core.WriteJSON(w, 200, login)
 }
 
-// networkConnectionLogin starts a ChatGPT sign-in for a paired device:
+// networkConnectionLogin starts a sign-in for a paired device. Antigravity:
+// see agyLoginLocked. ChatGPT:
 // its browser runs there, and OpenAI sends it back to that device's
 // localhost:1455, which hands the code to networkConnectionLoginComplete.
 // The verifier and the tokens never leave the server.
 func (server *headlessServer) networkConnectionLogin(w http.ResponseWriter, r *http.Request) {
 	server.mu.Lock()
 	connection, found := server.connectionLocked(r.PathValue("id"))
+	if found && connection.Provider == "antigravity" {
+		defer server.mu.Unlock()
+		server.agyLoginLocked(w, r, connection)
+		return
+	}
 	server.mu.Unlock()
 	if !found || connection.Provider != "openai" {
 		core.Fail(w, 400, "Choose a ChatGPT connection")
@@ -365,6 +397,15 @@ func (server *headlessServer) localConnectionDisconnect(w http.ResponseWriter, r
 	delete(server.logins, connection.ID)
 	delete(server.limitsCache, connection.ID)
 	server.mu.Unlock()
+	if found && connection.AgyHome() != "" {
+		if err := agent.SignOutAgy(r.Context(), connection); err != nil {
+			core.Fail(w, 500, err.Error())
+			return
+		}
+		go server.loadModels()
+		core.WriteJSON(w, 200, map[string]string{"warning": ""})
+		return
+	}
 	if !found || connection.Provider != "openai" {
 		core.Fail(w, 400, "Choose a ChatGPT connection")
 		return

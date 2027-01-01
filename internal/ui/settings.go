@@ -1096,6 +1096,9 @@ func (ui *desktopUI) connectionRows() fyne.CanvasObject {
 		if connectionValue.Provider == "claudecode" {
 			detail += " · " + claudeAccountText(connectionValue)
 		}
+		if connectionValue.Provider == "antigravity" {
+			detail += " · " + agyAccountText(connectionValue)
+		}
 		if ui.keyMissing(connectionValue.ID) && !ui.keysLoading {
 			detail += " · " + keyNeeded
 		}
@@ -1121,6 +1124,11 @@ func (ui *desktopUI) removeConnection(conn agent.Connection, done func()) {
 			ui.setKey(conn.ID, "") // out of the secret store too
 			ui.save()
 			ui.refreshModels()
+			ui.dropAgyLogin(conn.ID, func(err error) {
+				if err != nil {
+					ui.notice("Google account not signed out", err.Error())
+				}
+			})
 			done()
 		}
 		if conn.Provider == "claudecode" && conn.ClaudeHome() != "" {
@@ -1326,16 +1334,84 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		container.NewVBox(claudeState, container.NewHBox(installClaude))),
 		settingRow("Login", "The system login, or this connection's own account.", sized(340, claudeLogin.row)),
 		settingStack("Account", "", container.NewVBox(claudeAccount, container.NewHBox(signInClaude))))
+	// Antigravity: the system agy login, or this connection's own, so that
+	// two connections can be two Google accounts (agy_accounts.go).
 	agyState := plainFlow("", 12.5, colMuted)
+	agyAccount := plainFlow("", 12.5, colMuted)
+	signInAgy := newRow("Sign in", nil, styleOutline, nil)
+	agyAsking := false // agy is asked about the system login
+	showAgyAccount := func() {
+		conn := draft
+		_, err := agent.AgyExecutable()
+		switch {
+		case err != nil:
+			signInAgy.Hide()
+			setFlow(agyAccount, "Install the Antigravity CLI first.")
+			return
+		case conn.AgyHome() != "":
+			signInAgy.Show()
+			signInAgy.SetText("Sign in")
+			if agent.AgySignedIn(conn) {
+				signInAgy.SetText("Change account")
+			}
+			setFlow(agyAccount, agyAccountText(conn))
+			return
+		}
+		signInAgy.Hide()
+		setFlow(agyAccount, "Asking agy who is signed in…")
+		if agyAsking {
+			return
+		}
+		agyAsking = true
+		go func() {
+			email, signedIn, err := agent.AgyStatus(ui.ctx, conn)
+			fyne.Do(func() {
+				agyAsking = false
+				switch {
+				case draft.AgyHome() != "": // the other login was chosen meanwhile
+				case err != nil:
+					setFlow(agyAccount, err.Error())
+				case !signedIn:
+					setFlow(agyAccount, "Not signed in. Run agy login in a terminal.")
+				case email == "":
+					setFlow(agyAccount, "Signed in · system agy login")
+				default:
+					setFlow(agyAccount, email+" · system agy login")
+				}
+			})
+		}()
+	}
+	signInAgy.onTap = func() {
+		ui.signInAgy(ui.ctx, localAgySignIn(draft), func() {
+			showAgyAccount()
+			loadModels()
+		})
+	}
+	const agySystemLabel, agyOwnLabel = "System agy login", "Own login for this connection"
+	agyLogin := newPicker(ui.window, "Login", styleField, func(label string) {
+		draft.AgyLogin = ""
+		if label == agyOwnLabel {
+			draft.AgyLogin = agent.AgyOwnLogin
+		}
+		showAgyAccount()
+	})
+	agyLogin.Options = []string{agySystemLabel, agyOwnLabel}
 	showAgy := func() {
 		if path, err := agent.AgyExecutable(); err == nil {
-			setFlow(agyState, "Installed: "+path+". Sign in by running agy once in a terminal.")
+			setFlow(agyState, "Installed: "+path)
 		} else {
-			setFlow(agyState, "Not installed. Install the Antigravity CLI, then run agy once.")
+			setFlow(agyState, "Not installed. Install the Antigravity CLI, then open this page again.")
 		}
+		label := agySystemLabel
+		if draft.AgyLogin == agent.AgyOwnLogin {
+			label = agyOwnLabel
+		}
+		agyLogin.SetSelected(label) // shows the account too
 	}
 	agyFields := card(settingStack("Antigravity CLI on this computer", "Runs the agy command here, with its own Google sign-in.",
-		container.NewVBox(agyState, plainFlow(agent.AgyTerms, 12, colMuted))))
+		container.NewVBox(agyState, plainFlow(agent.AgyTerms, 12, colMuted))),
+		settingRow("Login", "The system login, or this connection's own Google account.", sized(340, agyLogin.row)),
+		settingStack("Account", "", container.NewVBox(agyAccount, container.NewHBox(signInAgy))))
 	access := container.NewStack(apiFields, oauthFields, claudeFields, agyFields)
 
 	routing := jsonEntry(draft.Routing)
@@ -1479,6 +1555,9 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 				ui.installClaudeCode(showClaude)
 			}
 		case "antigravity":
+			if !existing && previous != draft.Provider {
+				draft.AgyLogin = agent.NewAgyLogin(ui.connectionsList, draft.ID)
+			}
 			agyFields.Show()
 			showAgy()
 		default:
@@ -1565,6 +1644,9 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		if draft.Provider != "claudecode" {
 			draft.ClaudeLogin = ""
 		}
+		if draft.Provider != "antigravity" {
+			draft.AgyLogin = ""
+		}
 		draft.Routing = route
 		draft.Parameters = params
 		if draft.Provider != "openai" && !agent.CLIHarness(draft.Provider) {
@@ -1591,6 +1673,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		}
 		platform.Devf("ui", "connection %q saved", draft.Name)
 		ui.save()
+		ui.dropAgyLogin(draft.ID, nil)
 		ui.refreshModels()
 		return true
 	}
@@ -1629,6 +1712,7 @@ func (ui *desktopUI) connectionEditor(original agent.Connection) {
 		if cancelLogin != nil {
 			cancelLogin()
 		}
+		ui.dropAgyLogin(draft.ID, nil) // signed in, then left unsaved
 	}})
 }
 

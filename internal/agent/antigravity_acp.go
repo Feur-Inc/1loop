@@ -30,8 +30,12 @@ import (
 )
 
 // agyACPCommand prepares an `agy acp` process.
-func agyACPCommand(ctx context.Context, dir string, extra ...string) (*exec.Cmd, error) {
-	return agyProcess(ctx, dir, append([]string{"acp"}, extra...)...)
+func agyACPCommand(ctx context.Context, home, dir string, extra ...string) (*exec.Cmd, error) {
+	cmd, err := agyProcess(ctx, dir, append([]string{"acp"}, extra...)...)
+	if err == nil {
+		useAgyHome(cmd, home)
+	}
+	return cmd, err
 }
 
 // acpMessage is any JSON-RPC 2.0 frame exchanged with `agy acp`.
@@ -681,13 +685,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		var processCtx context.Context
 		processCtx, stopProcess = context.WithCancel(context.Background())
 
-		args, err := agyIsolatedArgs(profile)
+		args, err := agyIsolatedArgs(cfg.AgyHome, profile)
 		if err != nil {
 			stopProcess()
 			stopMCP()
 			return err
 		}
-		cmd, err := agyACPCommand(processCtx, cwd, args...)
+		cmd, err := agyACPCommand(processCtx, cfg.AgyHome, cwd, args...)
 		if err != nil {
 			stopProcess()
 			stopMCP()
@@ -782,7 +786,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		if sessResp.SessionID != session {
 			session = sessResp.SessionID
-			emit("session", agySessionPrefix+session)
+			emit("session", agySessionRef(cfg.AgyHome, session))
 		}
 	} else {
 		emit("activity", Activity{State: "wait"})
@@ -813,14 +817,14 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			preface = "[Earlier conversation in this chat, for context]\n" + core.TruncateText(levelText(messages[:len(messages)-1], LevelEverything, ModelContextWindow(cfg)), budget) + "\n[End of the earlier conversation]\n\n"
 		} else if resumed && cfg.HandoffSummary != "" {
 			preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
-		} else if resumed && cfg.SessionMark > 0 && cfg.Recall != nil {
+		} else if mark := HarnessMark(cfg); resumed && mark > 0 && cfg.Recall != nil {
 			if items, err := cfg.Recall(ctx); err == nil {
 				end := len(items)
 				if end > 0 && items[end-1].Kind == "user" {
 					end--
 				}
-				if cfg.SessionMark < end {
-					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.SessionMark:end]) + "\n[End of what happened meanwhile]\n\n"
+				if mark < end {
+					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[mark:end]) + "\n[End of what happened meanwhile]\n\n"
 				}
 			}
 		}
@@ -866,7 +870,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	defer func() {
 		emit("history", append([]Message(nil), messages...))
 		if answered && ctx.Err() == nil {
-			emit("session_synced", nil)
+			emit("session_synced", agySessionRef(cfg.AgyHome, session))
 		}
 	}()
 
@@ -1322,11 +1326,11 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 	} else if dir == "" {
 		dir = os.TempDir()
 	}
-	args, err := agyIsolatedArgs(agyProfileRemote)
+	args, err := agyIsolatedArgs(cfg.AgyHome, agyProfileRemote)
 	if err != nil {
 		return "", err
 	}
-	cmd, err := agyACPCommand(ctx, dir, args...)
+	cmd, err := agyACPCommand(ctx, cfg.AgyHome, dir, args...)
 	if err != nil {
 		return "", err
 	}

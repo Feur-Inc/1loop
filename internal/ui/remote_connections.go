@@ -10,6 +10,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ type serverConnection struct {
 	Problem    string
 	SignedIn   bool
 	Email      string
+	OwnLogin   bool             // Antigravity: a Google account of its own (agent/agy_accounts.go)
+	Login      *connectionLogin // a sign-in going on there
 }
 
 // serverConnectionTypes are the types a connection can be added with from
@@ -58,10 +61,15 @@ func (remote *remoteDesktop) connectionSettings(head serverHead) fyne.CanvasObje
 		var list struct {
 			Connections   []serverConnection
 			ChatGPTSignIn bool
+			AgySignIn     bool
 		}
 		err := remote.client.json(ctx, "GET", "/api/connections", nil, &list)
 		fyne.Do(func() {
 			remote.chatGPTSignIn = list.ChatGPTSignIn
+			remote.agySignIn = list.AgySignIn
+			remote.serverAgySystem = slices.ContainsFunc(list.Connections, func(row serverConnection) bool {
+				return row.Connection.Provider == "antigravity" && !row.OwnLogin
+			})
 			switch {
 			case olderServer(err) || err != nil && strings.HasPrefix(err.Error(), "404"): // an older server: its Default presets only
 				content.Objects = []fyne.CanvasObject{remote.defaultPresetSettings()}
@@ -108,7 +116,7 @@ func connectionDetail(row serverConnection) string {
 	switch {
 	case row.Email != "":
 		parts = append(parts, row.Email)
-	case row.Connection.Provider == "openai" || row.Connection.Provider == "claudecode":
+	case row.Connection.Provider == "openai" || row.Connection.Provider == "claudecode" || row.OwnLogin:
 		if !row.SignedIn {
 			parts = append(parts, "not signed in on the server")
 		}
@@ -273,6 +281,7 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 	}
 
 	chatGPTFields, stopSignIn := remote.chatGPTSignInFields(&draft, row, name, say, load.onTap)
+	agyFields := remote.agySignInFields(&draft, row, name, say, load.onTap)
 	typePicker.onChanged = func(label string) {
 		previous := draft.Provider
 		for _, id := range []string{"compatible", "openrouter", "vllm", "claudecode", "antigravity", "openai", draft.Provider} {
@@ -284,13 +293,13 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 		apiFields.Hide()
 		harnessFields.Hide()
 		chatGPTFields.Hide()
+		agyFields.Hide()
 		switch draft.Provider {
 		case "claudecode":
 			harness.SetText("Uses the server's claude. Run claude there once to sign in.")
 			harnessFields.Show()
 		case "antigravity":
-			harness.SetText("Uses the server's agy. Run agy there once to sign in.")
-			harnessFields.Show()
+			agyFields.Show()
 		case "openai":
 			chatGPTFields.Show()
 		default:
@@ -328,7 +337,7 @@ func (remote *remoteDesktop) connectionEditor(row serverConnection) {
 			settingRow("Type", "", sized(340, typePicker.row)),
 			settingRow("Enabled", "Its models are offered in the composer.", enabled)),
 		sectionTitle("Access"),
-		container.NewStack(apiFields, harnessFields, chatGPTFields),
+		container.NewStack(apiFields, harnessFields, chatGPTFields, agyFields),
 		sectionTitle("Models"),
 		card(
 			settingRow("Show every model", "Turn off to choose them one by one below.", allModels),

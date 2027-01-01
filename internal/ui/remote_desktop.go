@@ -277,6 +277,8 @@ type remoteDesktop struct {
 	approvalMode     string
 	autoMode         bool
 	namingModel      *agent.NamingModel       // the server's chat naming model
+	agySignIn        bool                     // it signs an Antigravity connection of its own in for this computer (remote_agy.go)
+	serverAgySystem  bool                     // one of its connections uses the server's own agy sign-in
 	chatGPTSignIn    bool                     // it signs a ChatGPT account in with this computer's browser (remote_chatgpt.go)
 	convs            map[string]*conversation // the server's chats as this window shows them
 	fileAttachments  []agent.FileAttachment

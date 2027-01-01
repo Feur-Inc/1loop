@@ -49,6 +49,7 @@ type Connection struct {
 	BaseURL       string                      `json:"baseURL"`
 	AuthProfile   string                      `json:"authProfile,omitempty"`
 	ClaudeLogin   string                      `json:"claudeLogin,omitempty"` // Claude Code: "" the system login, ClaudeOwnLogin its own folder (claude_accounts.go)
+	AgyLogin      string                      `json:"agyLogin,omitempty"`    // Antigravity: "" the system login, AgyOwnLogin its own folder (agy_accounts.go)
 	Enabled       bool                        `json:"enabled"`
 	AllModels     bool                        `json:"allModels"`
 	Models        []string                    `json:"models,omitempty"`
@@ -64,7 +65,8 @@ type ModelChoice struct {
 	DefaultTargets []ModelChoice
 	// Resolved is the model an alias stands for (Claude Code's "opus").
 	Resolved string
-	// Account is the Claude Code account the connection is signed in to.
+	// Account is the Claude Code or Antigravity account the connection is
+	// signed in to.
 	Account                              string
 	Efforts                              []string
 	DefaultEffort, ReasoningMode, Source string
@@ -133,6 +135,7 @@ func (conn Connection) Config(workspace string) Config {
 		ConnectionID: conn.ID,
 		AuthProfile:  conn.AuthProfile,
 		ClaudeHome:   conn.ClaudeHome(),
+		AgyHome:      conn.AgyHome(),
 		Provider:     conn.Provider,
 		BaseURL:      conn.BaseURL,
 		Workspace:    workspace,

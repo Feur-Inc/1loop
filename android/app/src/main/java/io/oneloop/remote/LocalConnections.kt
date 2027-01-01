@@ -68,8 +68,9 @@ import org.json.JSONObject
 // key is sent once and never read back. A headless server's are managed
 // here too, as from the desktop's server window (#691): the same editor on
 // its /api/connections, where a ChatGPT account signs in with this phone's
-// browser (relayChatGPTSignIn), and Claude Code and the Antigravity CLI sign
-// in where the server runs.
+// browser (relayChatGPTSignIn), an Antigravity connection with a Google
+// account of its own with a code (AgyAccess), and Claude Code and the first
+// Antigravity connection where the server runs.
 
 /** Where the open target keeps its connections: this phone's engine, or a server's for its paired devices. */
 private class ConnectionPaths(val network: Boolean, val where: String) {
@@ -81,11 +82,13 @@ private fun RemoteApp.connectionPaths(): ConnectionPaths {
     return if (target != null && !target.localPhone && !target.desktop) ConnectionPaths(true, target.name) else ConnectionPaths(false, "this phone")
 }
 
-data class LocalLogin(val state: String, val url: String, val problem: String)
+data class LocalLogin(val state: String, val url: String, val problem: String, val plans: List<String> = emptyList())
 
 /** A connection as the engine stores it (json), with what can be shown of its access. */
 data class LocalConnection(
     val json: JSONObject, val hasKey: Boolean, val signedIn: Boolean, val email: String, val problem: String, val login: LocalLogin?,
+    /** Antigravity: a Google account of its own, rather than the sign-in of the server's agy. */
+    val ownLogin: Boolean = false,
 ) {
     val id: String get() = json.optString("id")
     val name: String get() = json.optString("name")
@@ -106,19 +109,36 @@ private suspend fun RemoteApp.localCall(path: String, body: JSONObject? = null):
     return withContext(Dispatchers.IO) { if (body == null) Api(target).get(path) else Api(target).post(path, body) }
 }
 
-private suspend fun RemoteApp.localConnections(paths: ConnectionPaths): Pair<List<LocalConnection>, Boolean> {
-    val reply = localCall(paths.base)
-    val rows = reply.optJSONArray("connections") ?: JSONArray()
-    val list = (0 until rows.length()).map { i ->
-        val row = rows.getJSONObject(i)
-        LocalConnection(
-            row.optJSONObject("connection") ?: JSONObject(), row.optBoolean("hasKey"), row.optBoolean("signedIn"),
-            row.optString("email"), row.optString("problem"),
-            row.optJSONObject("login")?.let { LocalLogin(it.optString("state"), it.optString("url"), it.optString("problem")) },
-        )
+/** The connections of a target, and what it can do for them. */
+internal class ConnectionsReply(reply: JSONObject) {
+    val list: List<LocalConnection> = (reply.optJSONArray("connections") ?: JSONArray()).let { rows ->
+        (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            LocalConnection(
+                row.optJSONObject("connection") ?: JSONObject(), row.optBoolean("hasKey"), row.optBoolean("signedIn"),
+                row.optString("email"), row.optString("problem"),
+                row.optJSONObject("login")?.let {
+                    val plans = it.optJSONArray("plans") ?: JSONArray()
+                    LocalLogin(it.optString("state"), it.optString("url"), it.optString("problem"), (0 until plans.length()).map(plans::optString))
+                },
+                row.optBoolean("ownLogin"),
+            )
+        }
     }
-    return list to reply.optBoolean("claudeInstalled")
+    val claudeInstalled = reply.optBoolean("claudeInstalled")
+
+    /** It signs an Antigravity connection in for this phone; an older server cannot. */
+    val agySignIn = reply.optBoolean("agySignIn")
+
+    /**
+     * Whether an Antigravity connection has a Google account of its own. The
+     * first one uses the sign-in of the server's agy, the next ones their own.
+     */
+    fun agyOwnLogin(current: LocalConnection?) = agySignIn &&
+        if (current?.provider == "antigravity") current.ownLogin else list.any { it.provider == "antigravity" && !it.ownLogin }
 }
+
+private suspend fun RemoteApp.localConnections(paths: ConnectionPaths) = ConnectionsReply(localCall(paths.base))
 
 /** A connection being edited: saved as a whole, by Save connection only. */
 private class ConnectionDraft(val original: LocalConnection?) {
@@ -168,15 +188,13 @@ private class ConnectionDraft(val original: LocalConnection?) {
 fun ConnectionsSheet(app: RemoteApp, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val paths = remember(app.server) { app.connectionPaths() }
-    var list by remember { mutableStateOf<List<LocalConnection>?>(null) }
-    var claudeInstalled by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf<ConnectionsReply?>(null) }
+    val list = loaded?.list
     var problem by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<ConnectionDraft?>(null) }
     suspend fun reload() {
         try {
-            val (rows, claude) = app.localConnections(paths)
-            list = rows
-            claudeInstalled = claude
+            loaded = app.localConnections(paths)
             problem = null
         } catch (e: CancellationException) {
             throw e
@@ -194,14 +212,14 @@ fun ConnectionsSheet(app: RemoteApp, onDone: () -> Unit) {
                 ConnectionList(paths, list, problem, onBack = onDone, onEdit = { editing = ConnectionDraft(it) }, onAdd = { editing = ConnectionDraft(null) })
             } else {
                 val current = list?.firstOrNull { it.id == draft.original?.id }
-                ConnectionEditor(app, paths, draft, current, claudeInstalled, reload = { reload() }, onClose = {
+                ConnectionEditor(app, paths, draft, current, loaded, reload = { reload() }, onClose = {
                     editing = null
                     scope.launch { reload() }
                 }, onSaved = { id ->
                     scope.launch {
                         reload()
                         // Stay on it, as saved, so a sign-in or the catalog can follow.
-                        list?.firstOrNull { it.id == id }?.let { editing = ConnectionDraft(it) }
+                        loaded?.list?.firstOrNull { it.id == id }?.let { editing = ConnectionDraft(it) }
                     }
                 })
             }
@@ -255,13 +273,13 @@ private fun ConnectionList(paths: ConnectionPaths, list: List<LocalConnection>?,
 private fun accessText(connection: LocalConnection) = when (connection.provider) {
     "openai" -> if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
     "claudecode" -> if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
-    "antigravity" -> ""
+    "antigravity" -> if (!connection.ownLogin) "" else if (connection.signedIn) connection.email.ifEmpty { "Signed in" } else "Not signed in"
     else -> if (connection.hasKey) "Key saved" else ""
 }
 
 @Composable
 private fun ConnectionEditor(
-    app: RemoteApp, paths: ConnectionPaths, draft: ConnectionDraft, current: LocalConnection?, claudeInstalled: Boolean,
+    app: RemoteApp, paths: ConnectionPaths, draft: ConnectionDraft, current: LocalConnection?, loaded: ConnectionsReply?,
     reload: suspend () -> Unit, onClose: () -> Unit, onSaved: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -397,8 +415,10 @@ private fun ConnectionEditor(
                 }
             }
             "claudecode" -> if (paths.network) Text("Uses the server's claude. Run claude there once to sign in.", style = Type.small)
-                else ClaudeAccess(app, claudeInstalled, current, reload) { claudePending = it }
-            "antigravity" -> if (paths.network) Text("Uses the server's agy. Run agy there once to sign in.", style = Type.small) else Text("Uses the Antigravity CLI (agy) installed where the 1loop agent runs, with its own Google sign-in: run agy once there in a terminal to sign in. 1loop never reads its sign-in and runs it for you only.", style = Type.small)
+                else ClaudeAccess(app, loaded?.claudeInstalled == true, current, reload) { claudePending = it }
+            "antigravity" -> if (loaded?.agyOwnLogin(current) == true) AgyAccess(draft, account, paths.where, busy) { body ->
+                withSaved { id, _ -> app.localCall("${paths.base}/$id/login", body) }
+            } else if (paths.network) Text("Uses the server's agy. Run agy there once to sign in.", style = Type.small) else Text("Uses the Antigravity CLI (agy) installed where the 1loop agent runs, with its own Google sign-in: run agy once there in a terminal to sign in. 1loop never reads its sign-in and runs it for you only.", style = Type.small)
             else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (draft.provider == "openrouter") {
                     Text("Address: $OPENROUTER", style = Type.small)
@@ -430,7 +450,7 @@ private fun ConnectionEditor(
         Spacer(Modifier.height(10.dp))
         // The draft's catalog, as on the desktop, before any Save; a ChatGPT
         // account's comes from its sign-in.
-        if (draft.provider == "openai" && account == null) {
+        if (draft.provider == "openai" && account == null || draft.provider == "antigravity" && loaded?.agyOwnLogin(current) == true && account?.signedIn != true) {
             Text("Sign in under Access to load its models.", style = Type.caption)
         } else {
             Pill("Load models", enabled = !busy) {
@@ -570,6 +590,61 @@ private fun ChatGPTAccess(draft: ConnectionDraft, current: LocalConnection?, bus
                 Pill("Continue with ChatGPT", primary = true, enabled = !busy) { act("login") }
             }
         }
+    }
+}
+
+/** An Antigravity connection's own Google account: agy signs in where it runs, this phone shows the page and sends the code back. */
+@Composable
+private fun AgyAccess(draft: ConnectionDraft, current: LocalConnection?, where: String, busy: Boolean, send: (JSONObject) -> Unit) {
+    val context = LocalContext.current
+    var code by remember { mutableStateOf("") } // in memory only, cleared once sent
+    val login = current?.login
+    LaunchedEffect(login?.state) { code = "" }
+    Card {
+        Text("This connection's own Google account, signed in to the agy of $where. Your other accounts stay signed in.", style = Type.small)
+        Spacer(Modifier.height(10.dp))
+        if (current == null || draft.accessChanged) {
+            Text("Continuing saves this connection, then prepares the Google sign-in.", style = Type.caption)
+            Spacer(Modifier.height(10.dp))
+            Pill("Sign in with Google", primary = true, enabled = !busy) { send(JSONObject()) }
+            return@Card
+        }
+        if (login?.state == "pending") {
+            when {
+                login.plans.isNotEmpty() -> {
+                    Text("This account has several plans. Choose the one to use.", style = Type.small.copy(color = Palette.amber))
+                    login.plans.forEachIndexed { i, plan ->
+                        Spacer(Modifier.height(8.dp))
+                        Pill(plan, enabled = !busy) { send(JSONObject().put("plan", i + 1)) }
+                    }
+                }
+                login.url.isNotEmpty() -> {
+                    Text("Sign in on Google's page, then paste the code it gives you here.", style = Type.small.copy(color = Palette.amber))
+                    Spacer(Modifier.height(10.dp))
+                    Pill("Open the sign-in page", primary = code.isBlank(), enabled = !busy) { openLink(context, login.url) }
+                    Spacer(Modifier.height(10.dp))
+                    Field(code, { code = it }, "The code from that page", KeyboardType.Text)
+                    Spacer(Modifier.height(10.dp))
+                    Pill("Submit code", primary = code.isNotBlank(), enabled = !busy && code.isNotBlank()) { send(JSONObject().put("code", code.trim())) }
+                }
+                else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    WorkRing("wait", 22.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Waiting for agy…", style = Type.small)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Pill("Cancel", enabled = !busy) { send(JSONObject().put("cancel", true)) }
+            return@Card
+        }
+        if (login?.state == "failed" && login.problem.isNotEmpty()) {
+            Text(login.problem, style = Type.small.copy(color = Palette.danger))
+            Spacer(Modifier.height(10.dp))
+        } else if (current.signedIn) {
+            Text("Signed in" + current.email.takeIf { it.isNotEmpty() }?.let { " as $it" }.orEmpty(), style = Type.small.copy(color = Palette.added))
+            Spacer(Modifier.height(10.dp))
+        }
+        Pill(if (current.signedIn) "Change account" else "Sign in with Google", primary = !current.signedIn, enabled = !busy) { send(JSONObject()) }
     }
 }
 

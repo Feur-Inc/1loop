@@ -99,6 +99,7 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 	latest := append([]Message(nil), history...)
 	var historyMu sync.Mutex
 	session := cfg.Session
+	seen := false // the session has read everything the chat shows (sessionSeen)
 	forward := func(kind string, value any) {
 		if kind == "history" {
 			historyMu.Lock()
@@ -112,6 +113,11 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 				historyMu.Unlock()
 			}
 		}
+		if kind == "session_synced" || kind == "injected" {
+			historyMu.Lock()
+			seen = kind == "session_synced"
+			historyMu.Unlock()
+		}
 		emit(kind, value)
 	}
 	stepIndex := 0
@@ -124,10 +130,19 @@ func (backend *App) runWithResume(ctx context.Context, cfg Config, history []Mes
 		historyMu.Lock()
 		current := append([]Message(nil), latest...)
 		cfg.SetClaudeSession(session)
+		read := seen
 		historyMu.Unlock()
 		var limit *RateLimitError
 		if err == nil || ctx.Err() != nil || cfg.AutoResume == nil || !cfg.AutoResume.Enabled || !errors.As(err, &limit) {
 			return err
+		}
+		if read { // the same session goes on: it is not told its own work again
+			cfg.HandoffSummary = ""
+			if cfg.Recall != nil {
+				if items, recallErr := cfg.Recall(ctx); recallErr == nil {
+					cfg.SyncClaudeSession(len(items))
+				}
+			}
 		}
 		resumed := false
 		for stepIndex < len(cfg.AutoResume.Steps) {

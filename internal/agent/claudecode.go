@@ -923,18 +923,10 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 	} else if session != "" && cfg.HandoffSummary != "" {
 		// Back after another model, the gap summarized as the user chose.
 		preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
-	} else if session != "" && cfg.ClaudeMark() > 0 && cfg.Recall != nil {
+	} else if session != "" {
 		// Back to Claude Code after another model: its session misses
 		// what happened meanwhile, which it now reads before the prompt.
-		if items, err := cfg.Recall(ctx); err == nil {
-			end := len(items)
-			if end > 0 && items[end-1].Kind == "user" {
-				end-- // the prompt itself
-			}
-			if cfg.ClaudeMark() < end {
-				preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.ClaudeMark():end]) + "\n[End of what happened meanwhile]\n\n"
-			}
-		}
+		preface = meanwhile(ctx, cfg, cfg.ClaudeMark())
 	}
 	// A slash command goes as it is: a preface would make it a prompt. It
 	// leaves the chat's session marks alone, so the next prompt still gets
@@ -944,11 +936,17 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		preface = ""
 	}
 	keepSession := !command || cfg.Session != ""
-	// The host then records how many of the chat's items the session has seen.
+	// The host then records how many of the chat's items the session has
+	// seen, all through the turn: one cut off midway keeps what it read.
+	seen := &sessionSeen{emit: emit, wait: seenByAnswer}
 	defer func() {
-		if failure == nil && ctx.Err() == nil && !command {
-			emit("session_synced", nil)
+		if command {
+			return
 		}
+		if failure == nil && ctx.Err() == nil {
+			seen.wait = seenAll
+		}
+		seen.sync()
 	}()
 	if !command {
 		preface += claudeTurnNote(cfg, prompt)
@@ -1035,6 +1033,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 		return todo.endReminder(cfg)
 	}
 	inject := func(messageValue Message) {
+		seen.sent(!idle)
 		idle = false
 		messages = append(messages, messageValue)
 		emit("injected", messageValue)
@@ -1287,6 +1286,9 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 					start()
 				}
 			}
+			if !command {
+				seen.answer()
+			}
 		case "control_request":
 			if claudeEventValue.Request == nil || claudeEventValue.Request.Subtype != "can_use_tool" {
 				break
@@ -1355,6 +1357,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			}
 			var blocks []claudeBlock
 			_ = json.Unmarshal(claudeEventValue.Message.Content, &blocks)
+			seen.step()
 			for _, b := range blocks {
 				p := calls[b.ToolUseID]
 				if b.Type != "tool_result" || p == nil {
@@ -1408,6 +1411,7 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			}
 		case "result":
 			answered = true
+			seen.step()
 			tally.flush()
 			// Claude Code says how large the model's window really is.
 			for model, u := range claudeEventValue.ModelUsage {

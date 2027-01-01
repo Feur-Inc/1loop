@@ -201,7 +201,7 @@ func (backend *App) connectionLimits(ctx context.Context, conn Connection, key s
 			}
 		}
 	case "antigravity":
-		return agyLimits(ctx)
+		return agyLimits(ctx, conn.AgyHome())
 	case "openrouter":
 		cfg := conn.Config("")
 		cfg.APIKey = key

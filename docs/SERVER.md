@@ -286,7 +286,8 @@ version: `docker build --build-arg CLAUDE_CODE_VERSION=2.1.311 -t 1loop-server .
 (a version from `https://downloads.claude.ai/claude-code-releases/stable`).
 A Claude Code connection with its own login (`"claudeLogin": "own"`) keeps its
 folder in the home folder instead, which an image update does not keep: use
-the shared login in a container.
+the shared login in a container. The same goes for an Antigravity connection
+with its own login (`"agyLogin": "own"`).
 
 ## How much of the host the agent reaches
 
@@ -529,7 +530,10 @@ Claude Code and Antigravity CLI use the CLI and sign-in installed on the
 server (`claude`, `agy`); a Claude Code connection with `"claudeLogin": "own"`
 uses its own Claude Code folder on the server instead
 (`<config>/1loop/claude-code/<id>`: sign it in there with
-`CLAUDE_CONFIG_DIR=<that folder> claude auth login`).
+`CLAUDE_CONFIG_DIR=<that folder> claude auth login`). An Antigravity
+connection with `"agyLogin": "own"` has its own Google account too; sign it in
+from a paired computer or phone, in the server's Connections page
+([several accounts](INSTALL.md#several-antigravity-accounts)).
 Restart the server after editing connection configuration. Clients can
 select its available models and reasoning levels per conversation.
 

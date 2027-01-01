@@ -30,8 +30,12 @@ import (
 )
 
 // agyACPCommand prepares an `agy acp` process.
-func agyACPCommand(ctx context.Context, dir string, extra ...string) (*exec.Cmd, error) {
-	return agyProcess(ctx, dir, append([]string{"acp"}, extra...)...)
+func agyACPCommand(ctx context.Context, home, dir string, extra ...string) (*exec.Cmd, error) {
+	cmd, err := agyProcess(ctx, dir, append([]string{"acp"}, extra...)...)
+	if err == nil {
+		useAgyHome(cmd, home)
+	}
+	return cmd, err
 }
 
 // acpMessage is any JSON-RPC 2.0 frame exchanged with `agy acp`.
@@ -681,13 +685,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		var processCtx context.Context
 		processCtx, stopProcess = context.WithCancel(context.Background())
 
-		args, err := agyIsolatedArgs(profile)
+		args, err := agyIsolatedArgs(cfg.AgyHome, profile)
 		if err != nil {
 			stopProcess()
 			stopMCP()
 			return err
 		}
-		cmd, err := agyACPCommand(processCtx, cwd, args...)
+		cmd, err := agyACPCommand(processCtx, cfg.AgyHome, cwd, args...)
 		if err != nil {
 			stopProcess()
 			stopMCP()
@@ -782,7 +786,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}
 		if sessResp.SessionID != session {
 			session = sessResp.SessionID
-			emit("session", agySessionPrefix+session)
+			emit("session", agySessionRef(cfg.AgyHome, session))
 		}
 	} else {
 		emit("activity", Activity{State: "wait"})
@@ -866,7 +870,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	defer func() {
 		emit("history", append([]Message(nil), messages...))
 		if answered && ctx.Err() == nil {
-			emit("session_synced", agySessionPrefix+session)
+			emit("session_synced", agySessionRef(cfg.AgyHome, session))
 		}
 	}()
 
@@ -1322,11 +1326,11 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 	} else if dir == "" {
 		dir = os.TempDir()
 	}
-	args, err := agyIsolatedArgs(agyProfileRemote)
+	args, err := agyIsolatedArgs(cfg.AgyHome, agyProfileRemote)
 	if err != nil {
 		return "", err
 	}
-	cmd, err := agyACPCommand(ctx, dir, args...)
+	cmd, err := agyACPCommand(ctx, cfg.AgyHome, dir, args...)
 	if err != nil {
 		return "", err
 	}

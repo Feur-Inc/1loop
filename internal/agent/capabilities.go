@@ -223,13 +223,14 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 		return DefaultModelChoices(conn, choices), nil
 	}
 	if conn.Provider == "antigravity" {
-		models, err := agyModels(ctx)
+		models, err := agyModels(ctx, conn.AgyHome())
 		if err != nil {
 			return nil, err
 		}
 		var choices []ModelChoice
+		account := AgyAccountOf(conn)
 		for _, model := range models {
-			choice := ModelChoice{Connection: conn, ID: model.ID, Name: model.Name, Source: "Antigravity CLI"}
+			choice := ModelChoice{Connection: conn, ID: model.ID, Name: model.Name, Source: "Antigravity CLI", Account: account}
 			if len(model.Efforts) > 1 {
 				choice.Efforts, choice.ReasoningMode = model.Efforts, "effort"
 				choice.DefaultEffort = model.Efforts[0]

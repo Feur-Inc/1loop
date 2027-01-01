@@ -575,8 +575,8 @@ OAuth renewal failure. See [Claude Code authentication](https://code.claude.com/
 The Antigravity CLI connection drives the `agy` command installed on this
 computer (in the Flatpak, the host's `agy`, through `flatpak-spawn --host`).
 Install it with Google's instructions, then run `agy` once in a terminal to
-sign in: 1loop has no sign-in of its own for it. Open Settings → Connections,
-add a connection of type **Antigravity CLI** and load its models. agy lists
+sign in. Open Settings → Connections, add a connection of type
+**Antigravity CLI** and load its models. agy lists
 each model once per effort (`gemini-3.8-flash-low`, `-medium`, `-high`);
 1loop shows one model with an effort setting and starts
 `agy --model gemini-3.8-flash --effort low`.
@@ -588,7 +588,7 @@ How 1loop uses it, and what it never does:
   `--model`, `--effort`, `--conversation`, `--settings`, and
   `--output-format json -p=/usage` for the usage limits), for the person at
   this computer only.
-- It never reads, copies or reuses agy's credentials, never calls
+- It never reads, copies or sends agy's credentials, never calls
   Antigravity's servers itself, never shares agy with other people and does
   not query it in the background: models are listed when you load them, and
   the usage limits are read when you open the model picker (at most once a
@@ -597,6 +597,44 @@ How 1loop uses it, and what it never does:
 - Google's forum answers describe this local, single-user headless use as
   supported; the Antigravity FAQ says wrapping `agy` is not supported on
   consumer plans. Check that your plan allows it before using this connection.
+
+### Several Antigravity accounts
+
+agy keeps one sign-in per computer, in the system's keyring: signing in to
+another Google account replaces the first. 1loop gives each Antigravity
+connection one of two logins, chosen under **Login** in its settings:
+
+- **System agy login**: the one `agy` uses in a terminal. The first Antigravity
+  connection, and every connection made before 1loop supported several
+  accounts, use it, so nobody is signed out.
+- **Own login for this connection**: a folder of its own,
+  `<config>/1loop/antigravity-accounts/<connection ID>`. Every agy process
+  1loop starts for the connection (sign-in, models, runs, usage limits) gets
+  it with `--gemini_dir` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, so the
+  connection keeps its own account, usage limits and conversations, and
+  signing it in leaves the others signed in.
+
+To add a second account: Settings → Connections → **Add connection**, type
+**Antigravity CLI**. A new one gets its own login when another already uses the
+system login. Choose **Sign in**, open the link, choose the other Google
+account, paste the code the page gives and, if the account has several, choose
+its plan. Each connection shows its account in the connection list, in its
+settings and in the model picker's details.
+
+What to know:
+
+- agy writes the sign-in of an own login in a file of that folder, readable by
+  your user only, rather than in the keyring, as Claude Code does on Linux.
+- The two options are in agy (seen in 1.6.7) but not in Google's
+  documentation, so an agy update may change them. If an agy does not know
+  them, 1loop says so and does not sign in, and the system login is untouched.
+- A chat that moves to a connection with another login starts a new agy
+  conversation there and hands over what was said, as with Claude Code.
+- Removing the connection signs it out; its folder and conversations stay.
+
+On a server, `agy` runs on the server: sign a further connection in from a
+paired computer or phone, in the server's Connections page. On the phone's own
+agent, Antigravity is not available.
 
 Behaviour to expect in 1loop:
 

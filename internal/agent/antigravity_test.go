@@ -104,7 +104,7 @@ func TestAgyIsolatedArgsAndProfiles(t *testing.T) {
 		t.Fatalf("shell-disabled profile = %q, want %q", got, agyProfileRemote)
 	}
 
-	args, err := agyIsolatedArgs(agyProfileLocal)
+	args, err := agyIsolatedArgs("", agyProfileLocal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestAgyIsolatedArgsAndProfiles(t *testing.T) {
 		}
 	}
 	// Second call must be idempotent.
-	if _, err := agyIsolatedArgs(agyProfileRemote); err != nil {
+	if _, err := agyIsolatedArgs("", agyProfileRemote); err != nil {
 		t.Fatalf("second agyIsolatedArgs failed: %v", err)
 	}
 }
@@ -145,11 +145,16 @@ func TestEnsureAgyAppDataLinksHostAuthDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	src := filepath.Join(home, ".gemini", "antigravity-cli")
+	linkAgy := func(dir string) error { // as agyIsolatedArgs does for the system login
+		err := ensureAgyProfiles(dir)
+		ensureAgyAppData(dir)
+		return err
+	}
 
-	// Without ~/.gemini/antigravity-cli, ensureAgyProfiles still succeeds,
+	// Without ~/.gemini/antigravity-cli, it still succeeds,
 	// writes .migrated, and creates no broken symlink.
 	geminiMissingSrc := filepath.Join(t.TempDir(), "antigravity")
-	if err := ensureAgyProfiles(geminiMissingSrc); err != nil {
+	if err := linkAgy(geminiMissingSrc); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(geminiMissingSrc, "config", ".migrated")); err != nil {
@@ -166,7 +171,7 @@ func TestEnsureAgyAppDataLinksHostAuthDir(t *testing.T) {
 
 	// Fresh isolated dir gets symlinked to ~/.gemini/antigravity-cli.
 	fresh := filepath.Join(t.TempDir(), "antigravity")
-	if err := ensureAgyProfiles(fresh); err != nil {
+	if err := linkAgy(fresh); err != nil {
 		t.Fatal(err)
 	}
 	gotTarget, err := os.Readlink(filepath.Join(fresh, "antigravity-cli"))
@@ -189,7 +194,7 @@ func TestEnsureAgyAppDataLinksHostAuthDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(staleApp, "installation_id"), []byte("abc"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureAgyProfiles(stale); err != nil {
+	if err := linkAgy(stale); err != nil {
 		t.Fatal(err)
 	}
 	gotTarget, err = os.Readlink(filepath.Join(stale, "antigravity-cli"))
@@ -206,7 +211,7 @@ func TestEnsureAgyAppDataLinksHostAuthDir(t *testing.T) {
 	if err := os.WriteFile(convFile, []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureAgyProfiles(withConv); err != nil {
+	if err := linkAgy(withConv); err != nil {
 		t.Fatal(err)
 	}
 	if linfo, err := os.Lstat(filepath.Join(withConv, "antigravity-cli")); err != nil || linfo.Mode()&os.ModeSymlink != 0 {
@@ -225,7 +230,7 @@ func TestEnsureAgyAppDataLinksHostAuthDir(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureAgyProfiles(withToken); err != nil {
+	if err := linkAgy(withToken); err != nil {
 		t.Fatal(err)
 	}
 	if linfo, err := os.Lstat(filepath.Join(withToken, "antigravity-cli")); err != nil || linfo.Mode()&os.ModeSymlink != 0 {
@@ -241,6 +246,9 @@ func TestParseAgyUsage(t *testing.T) {
 	limits, err := parseAgyUsage(out)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if limits.Note != "" {
+		t.Errorf("a note beside the numbers: %q", limits.Note)
 	}
 	var got []string
 	for _, window := range limits.Windows {
@@ -293,10 +301,7 @@ func resetAgyLimitsCache(t *testing.T) {
 	t.Helper()
 	clear := func() {
 		agyLimitsCache.Lock()
-		agyLimitsCache.at = time.Time{}
-		agyLimitsCache.limits = AccountLimits{}
-		agyLimitsCache.err = nil
-		agyLimitsCache.inflight = nil
+		agyLimitsCache.byHome = map[string]*agyLimitsEntry{}
 		agyLimitsCache.Unlock()
 	}
 	clear()
@@ -376,7 +381,7 @@ fi
 exit 1
 `, logPath, validJSON))
 
-		first, err := agyLimits(context.Background())
+		first, err := agyLimits(context.Background(), "")
 		if err != nil {
 			t.Fatalf("first agyLimits: %v", err)
 		}
@@ -384,7 +389,7 @@ exit 1
 			t.Fatalf("unexpected first limits: %+v", first)
 		}
 		// Second immediate call must hit the anti-spam cache without running agy again.
-		second, err := agyLimits(context.Background())
+		second, err := agyLimits(context.Background(), "")
 		if err != nil {
 			t.Fatalf("second agyLimits: %v", err)
 		}
@@ -418,7 +423,7 @@ fi
 exit 1
 `, logPath, validJSON))
 
-		limits, err := agyLimits(context.Background())
+		limits, err := agyLimits(context.Background(), "")
 		if err != nil {
 			t.Fatalf("fallback agyLimits: %v", err)
 		}
@@ -445,7 +450,7 @@ echo 'authentication required' >&2
 exit 1
 `, logPath))
 
-		if _, err := agyLimits(context.Background()); err == nil {
+		if _, err := agyLimits(context.Background(), ""); err == nil {
 			t.Fatal("expected error from failing agy usage")
 		}
 		raw, err := os.ReadFile(logPath)

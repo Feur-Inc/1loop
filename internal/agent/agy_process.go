@@ -71,6 +71,7 @@ var agyParked = struct {
 func agyProcessKey(cfg Config, profile, cwd, systemAppend string) string {
 	return strings.Join([]string{
 		profile,
+		cfg.AgyHome,
 		cwd,
 		cfg.Workspace,
 		cfg.MachineID,

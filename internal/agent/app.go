@@ -88,11 +88,14 @@ type Config struct {
 	// ClaudeHome is the Claude Code connection's CLAUDE_CONFIG_DIR, "" for
 	// the system Claude Code login (claude_accounts.go).
 	ClaudeHome string `json:"claudeHome,omitempty"`
+	// AgyHome is the folder of the Antigravity connection's own agy login,
+	// "" for the system one (agy_accounts.go).
+	AgyHome string `json:"agyHome,omitempty"`
 	// SessionMark is how many of the chat's items that session has seen:
 	// what other models did after it is sent when Claude Code resumes.
 	SessionMark int `json:"sessionMark,omitempty"`
-	// OtherSessions keeps the sessions of the chat's other Claude Code
-	// logins, so coming back to a login resumes its session (claude_accounts.go).
+	// OtherSessions keeps the sessions of the chat's other Claude Code and
+	// Antigravity logins, so coming back to a login resumes its session (claude_accounts.go).
 	OtherSessions map[string]LoginSession `json:"otherSessions,omitempty"`
 	// ForkSession is a forked subchat's parent Claude Code session, with
 	// the folder it ran in: the subchat's first turn resumes it with

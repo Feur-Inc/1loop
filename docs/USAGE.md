@@ -30,7 +30,9 @@ How to set up 1loop and what it can do. To install it first, see
    - **Antigravity CLI**: add it by hand once `agy` is installed and signed in
      (run `agy` once in a terminal). 1loop drives your own `agy` in its
      headless mode with your Google account; see
-     [Antigravity CLI](INSTALL.md#antigravity-cli) for what that means.
+     [Antigravity CLI](INSTALL.md#antigravity-cli) for what that means. Add
+     another Antigravity connection to use a second Google account
+     ([several accounts](INSTALL.md#several-antigravity-accounts)).
    - **OpenRouter**: paste a key, or start 1loop with `OPENROUTER_API_KEY`.
    - **vLLM** or any **OpenAI-compatible API**: enter its `/v1` address.
    *Load / refresh models* fetches the catalog; tick the models to show.

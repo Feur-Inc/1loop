@@ -2421,6 +2421,9 @@ func (ui *desktopUI) refreshModels() {
 					}
 					if choice.Connection.Provider == "antigravity" {
 						ui.model.Details[label] = "Runs in Antigravity's own harness · " + choice.ID
+						if choice.Account != "" {
+							ui.model.Details[label] = "Antigravity · " + choice.Account + " · " + choice.ID
+						}
 					}
 					if choice.Connection.ID == previous.ConnectionID && choice.ID == previous.Model {
 						selected = label

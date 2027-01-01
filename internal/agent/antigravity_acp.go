@@ -813,16 +813,8 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			preface = "[Earlier conversation in this chat, for context]\n" + core.TruncateText(levelText(messages[:len(messages)-1], LevelEverything, ModelContextWindow(cfg)), budget) + "\n[End of the earlier conversation]\n\n"
 		} else if resumed && cfg.HandoffSummary != "" {
 			preface = "[Since your last turn in this chat, the user continued with another model. Summary of what happened meanwhile]\n" + cfg.HandoffSummary + "\n[End of the summary]\n\n"
-		} else if resumed && cfg.SessionMark > 0 && cfg.Recall != nil {
-			if items, err := cfg.Recall(ctx); err == nil {
-				end := len(items)
-				if end > 0 && items[end-1].Kind == "user" {
-					end--
-				}
-				if cfg.SessionMark < end {
-					preface = "[Since your last turn in this chat, the user continued with another model. What happened meanwhile]\n" + itemsText(items[cfg.SessionMark:end]) + "\n[End of what happened meanwhile]\n\n"
-				}
-			}
+		} else if resumed {
+			preface = meanwhile(ctx, cfg, HarnessMark(cfg))
 		}
 		if !supportsSystemAppend && systemAppend != "" {
 			preface = "[The user's preferences: they supplement your instructions]\n" + systemAppend + "\n[End of the user's preferences]\n\n" + preface
@@ -863,11 +855,10 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	}
 
 	answered := false
+	seen := &sessionSeen{emit: emit, wait: seenByAnswer}
 	defer func() {
 		emit("history", append([]Message(nil), messages...))
-		if answered && ctx.Err() == nil {
-			emit("session_synced", nil)
-		}
+		seen.sync()
 	}()
 
 	// 4. Prompt turn loop with live updates, permissions, steering, and queue.
@@ -899,6 +890,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			answered = true
 			messages = append(messages, Message{Role: "assistant", Content: s, Usage: usage})
 			emit("message_end", nil)
+			seen.answer()
 		}
 		text.Reset()
 	}
@@ -941,6 +933,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		}()
 	}
 	injectUser := func(msg Message) {
+		seen.sent(inFlight > 0)
 		messages = append(messages, msg)
 		emit("injected", msg)
 		preface := ""
@@ -1036,6 +1029,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				} else {
 					status.set(Activity{State: "call", Tool: tool})
 				}
+				seen.answer()
 			} else if !p.emitted && isMCP {
 				// Late rawInput arrived for an unresolved call_mcp_tool.
 				tool, toolArgs := agyTool(cfg.Workspace, rawName, input)
@@ -1237,6 +1231,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				recordUsage(cfg, spentTokens{tokens: tokens})
 			}
 			flushText()
+			if inFlight <= 1 { // the last message sent is the one answered next
+				seen.step()
+			}
 			if pr.StopReason == "cancelled" {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -1280,6 +1277,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 
 	if !answered && ctx.Err() == nil {
 		return fmt.Errorf("Antigravity stopped without answering")
+	}
+	if ctx.Err() == nil {
+		seen.wait = seenAll
 	}
 	if ctx.Err() == nil && answered && keep && session != "" {
 		parked = &agyParkedProcess{

@@ -260,6 +260,9 @@ func (cfg *Config) SetClaudeSession(ref string) {
 // the first n items of the chat.
 func (cfg *Config) SyncClaudeSession(n int) {
 	login := cfg.claudeLogin()
+	if cfg.Provider == "antigravity" { // not the system login of Claude Code
+		login = "agy"
+	}
 	if cfg.Session != "" && sessionLogin(cfg.Session) == login {
 		cfg.SessionMark = n
 	} else if kept, ok := cfg.OtherSessions[login]; ok {

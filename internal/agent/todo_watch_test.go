@@ -40,7 +40,7 @@ func TestTodoWatchRemindsOnce(t *testing.T) {
 		t.Fatal("end check twice with nothing done since")
 	}
 	// Going on is the rule; no leave to end the turn.
-	if text := (&todoWatch{calls: 1, work: 1}).endReminder(cfg); !strings.Contains(text, "go on with the others now") || strings.Contains(text, "Then end the turn") {
+	if text := (&todoWatch{calls: 1, work: 1, listed: true}).endReminder(cfg); !strings.Contains(text, "go on with the others now") || strings.Contains(text, "Then end the turn") {
 		t.Fatalf("the check offers to stop: %q", text)
 	}
 	// The model worked again (a background task woke it): a new check.

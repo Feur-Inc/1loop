@@ -701,6 +701,14 @@ func ModelContextWindow(cfg Config) int {
 		return n
 	}
 	id := strings.ToLower(cfg.Model)
+	if cfg.Provider == "openai" && strings.HasPrefix(id, "gpt-") {
+		// ChatGPT's list was not read yet: the windows of Codex 0.180.
+		switch id {
+		case "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol":
+			return 500000
+		}
+		return 272000
+	}
 	known := []struct {
 		match  string
 		tokens int

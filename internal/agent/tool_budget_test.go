@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -244,6 +245,11 @@ func TestLongRunCompactionDefault(t *testing.T) {
 // window ChatGPT lists, or lower if it lists a limit, and as it changes.
 func TestChatGPTCompactsLikeCodex(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Cleanup(func() { // learned for the whole process
+		learnedMu.Lock()
+		defer learnedMu.Unlock()
+		maps.DeleteFunc(learnedWindows, func(key string, _ int) bool { return strings.HasPrefix(key, "codex-limits|") })
+	})
 	check := func(model string, want int) {
 		t.Helper()
 		cfg := Config{Provider: "openai", ConnectionID: "codex-limits", Model: model}
@@ -251,7 +257,10 @@ func TestChatGPTCompactsLikeCodex(t *testing.T) {
 			t.Errorf("%s: compacted at %d, want %d", model, got, want)
 		}
 	}
-	// Before the list is read: Codex's own.
+	// Before the list is read: Codex's own, for the window as for the limit.
+	if window := ModelContextWindow(Config{Provider: "openai", ConnectionID: "codex-limits", Model: "gpt-6.1-sol"}); window != 500000 {
+		t.Errorf("a window of %d before the list", window)
+	}
 	check("gpt-6.1-sol", 450000)
 	check("gpt-6.1-terra", 450000)
 	check("gpt-6-astra", 244800)

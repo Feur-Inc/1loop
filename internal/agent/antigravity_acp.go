@@ -1298,6 +1298,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			inFlight--
 			if res.err != nil {
 				if ctx.Err() != nil {
+					if inFlight > 0 { // stopped above, with the other prompt's count
+						continue
+					}
 					return ctx.Err()
 				}
 				failure := res.err
@@ -1312,6 +1315,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			flushText()
 			if pr.StopReason == "cancelled" {
 				if ctx.Err() != nil {
+					if inFlight > 0 {
+						continue
+					}
 					return ctx.Err()
 				}
 				if res.seq < latestPromptSeq {
@@ -1327,6 +1333,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 			}
 			if inFlight == 0 {
+				tally.flush() // ended without a count: the next prompt has its own
 				denialMu.Lock()
 				notes := denialNotes
 				denialNotes = nil

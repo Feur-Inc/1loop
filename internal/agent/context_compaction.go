@@ -105,18 +105,9 @@ var longContextModels = map[string]bool{
 // codexCompactDefault is where Codex, OpenAI's own agent, compacts a model by
 // default on a ChatGPT plan: 90% of the window ChatGPT lists for it, or the
 // lower limit listed with it (ModelInfo::auto_compact_token_limit in
-// openai/codex). Until the list was read, the windows are those of Codex 0.180.
+// openai/codex).
 func codexCompactDefault(cfg Config) int {
-	window := learnedWindow(cfg)
-	if window <= 0 {
-		switch strings.ToLower(cfg.Model) {
-		case "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol":
-			window = 500000
-		default:
-			window = 272000
-		}
-	}
-	limit := window * 9 / 10
+	limit := ModelContextWindow(cfg) * 9 / 10
 	if listed := learnedWindow(Config{ConnectionID: cfg.ConnectionID, Model: cfg.Model + listedCompactKey}); listed > 0 {
 		limit = min(limit, listed)
 	}

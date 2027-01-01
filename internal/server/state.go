@@ -1011,6 +1011,10 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 		}
 		for _, choice := range server.choices {
 			if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
+				// Its settings as they are now, not when its models were listed.
+				if connection, ok := server.connectionLocked(choice.Connection.ID); ok {
+					choice.Connection = connection
+				}
 				return agent.ResumeConfig(server.runConfigLocked(chat, capabilities), choice, server.keys[choice.Connection.ID], step.Effort), nil
 			}
 		}

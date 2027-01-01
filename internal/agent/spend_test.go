@@ -48,6 +48,8 @@ for line in sys.stdin:
         update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "answer"})
         if "please fail" in text:
             send(id=mid, error={"code": 1, "message": "it broke"})
+        elif "no count" in text:
+            send(id=mid, result={"stopReason": "end_turn"})
         elif "please stop" not in text:
             send(id=mid, result={"stopReason": "end_turn", "usage": spent(1000)})
     elif method == "session/cancel":
@@ -104,6 +106,32 @@ func TestAntigravityUsageHoweverTheTurnEnds(t *testing.T) {
 				t.Errorf("counted %+v", records)
 			}
 		})
+	}
+}
+
+// A prompt that ends without its count keeps the last one seen, and the next
+// prompt of the turn does not replace it.
+func TestAntigravityUsageOfAPromptWithoutACount(t *testing.T) {
+	spendingAgy(t)
+	ledger := usage.Open("")
+	cfg := Config{Provider: "antigravity", Model: "gemini-4-neon", Workspace: t.TempDir(), Usage: &UsageTag{Ledger: ledger, Chat: "c"}}
+	queued := []Message{{Role: "user", Content: "hello"}}
+	inbox := noInbox
+	inbox.Next = func() (next Message, ok bool) {
+		if len(queued) > 0 {
+			next, ok, queued = queued[0], true, nil
+		}
+		return
+	}
+	if err := (&App{}).runAntigravity(context.Background(), cfg, []Message{{Role: "user", Content: "no count"}}, inbox, func(string, any) {}); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, record := range ledger.Between(time.Time{}, time.Time{}) {
+		total += record.Input
+	}
+	if total != 1900 {
+		t.Errorf("counted %d input tokens, want 900 + 1000", total)
 	}
 }
 

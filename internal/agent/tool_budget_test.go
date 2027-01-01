@@ -228,7 +228,7 @@ func TestLongRunCompactionDefault(t *testing.T) {
 	if limit, _ := CompactDefault(Config{Provider: "openrouter", Model: "anthropic/claude-haiku-5.5"}); limit != 100000 {
 		t.Errorf("Haiku through OpenRouter: %d", limit)
 	}
-	if limit, _ := CompactDefault(Config{Provider: "claudecode", Model: "sonnet"}); limit != 0 {
+	if limit, _ := CompactDefault(Config{Provider: "claudecode", Model: "sonnet"}); limit != claudeCompactDefault {
 		t.Errorf("Claude Code: %d", limit)
 	}
 }

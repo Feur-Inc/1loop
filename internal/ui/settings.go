@@ -1723,8 +1723,8 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 		if value := strings.TrimSpace(compactAt.Text); value != "" {
 			var err error
 			compact, err = strconv.Atoi(value)
-			if err != nil || compact < 1 || compact > 1000000 || conn.Provider == "claudecode" && compact < 100000 {
-				say("Enter 1 to 1,000,000 tokens (100,000 for Claude Code), or empty.")
+			if err != nil || !agent.CompactLimitFits(conn.Provider, compact) {
+				say("Enter 1 to 1,000,000 tokens (at least 100,000 for Claude Code and Antigravity), or empty.")
 				return
 			}
 		}

@@ -23,15 +23,17 @@ type ModelPreferences struct {
 	CompactAt  int            `json:"compactAt,omitempty"`
 }
 
+// CompactLimitFits tells whether a provider takes this compaction limit.
+func CompactLimitFits(provider string, limit int) bool {
+	return limit >= 1 && limit <= 1000000 && (!CLIHarness(provider) || limit >= 100000)
+}
+
 func (conn *Connection) SetCompactLimit(model string, limit int) error {
 	if model == "default" && len(conn.DefaultModels) > 0 {
 		return fmt.Errorf("Configure context limits on the preset’s target models")
 	}
-	if conn.Provider == "antigravity" {
-		return fmt.Errorf("Antigravity manages its own context")
-	}
-	if limit < 0 || limit > 1000000 || conn.Provider == "claudecode" && limit > 0 && limit < 100000 {
-		return fmt.Errorf("Enter a token count from 1 to 1,000,000 (100,000 minimum for Claude Code), or use automatic")
+	if limit != 0 && !CompactLimitFits(conn.Provider, limit) {
+		return fmt.Errorf("Enter a token count from 1 to 1,000,000 (100,000 minimum for Claude Code and Antigravity), or use automatic")
 	}
 	if conn.ModelOptions == nil {
 		conn.ModelOptions = map[string]ModelPreferences{}

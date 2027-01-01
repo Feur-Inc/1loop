@@ -57,6 +57,7 @@ func (server *headlessServer) nameNewChatLocked(chat *serverChat, prompt agent.M
 		return
 	}
 	cfg := agent.ResumeConfig(chat.Config, choice, server.keys[choice.Connection.ID], "")
+	cfg.Usage = &agent.UsageTag{Ledger: server.usage, Chat: chat.ID}
 	placeholder := chat.Title
 	go func() {
 		title, err := server.backend.NameChat(server.ctx, cfg, prompt)

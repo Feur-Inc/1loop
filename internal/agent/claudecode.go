@@ -867,8 +867,8 @@ func (backend *App) runClaudeCode(ctx context.Context, cfg Config, history []Mes
 			}
 			return err
 		}
-		if cfg.CompactAt > 0 {
-			cmd.Env = append(cmd.Env, fmt.Sprintf("CLAUDE_CODE_AUTO_COMPACT_WINDOW=%d", cfg.CompactAt))
+		if limit := CompactLimit(cfg); limit > 0 {
+			cmd.Env = append(cmd.Env, fmt.Sprintf("CLAUDE_CODE_AUTO_COMPACT_WINDOW=%d", limit))
 		}
 		logged := append([]string(nil), cmd.Args...)
 		for i := 1; i < len(logged); i++ {

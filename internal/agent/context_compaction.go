@@ -123,6 +123,20 @@ const (
 	longRunReason  = "every request re-sends the whole context: a long task costs less compacted at 128K"
 )
 
+// The defaults of the agents that run their own loop. Left alone, Claude
+// Code can fill 967K of a 1M window and agy 512K, and every tool call reads
+// all of it again. Measured by replaying 22,000 real Opus calls at list
+// prices, with the sizes and regrowth seen after 156 real compactions:
+// compacting near 217K costs 43% less than chats that often went past 365K,
+// and 15% less than chats already compacted there (35% and 3% if a
+// compaction loses far more than seen). Near 100K it can cost 25% more.
+// Claude Code compacts 33K before the window it is given, agy right at it.
+const (
+	claudeCompactDefault = 250000
+	agyCompactDefault    = 200000
+	harnessCompactReason = "every tool call reads the whole context again: a long task uses less of your limits this way"
+)
+
 // CompactDefault is the target used without a setting for the model, and
 // why, as the settings show it. It follows what each account charges:
 //   - a ChatGPT plan (Codex's limits): GPT-6.1 Sol has a 500K window with no
@@ -131,10 +145,18 @@ const (
 //     pricing starts; Claude Haiku 5.5 through OpenRouter: 100K, where
 //     Anthropic's higher rate starts;
 //   - other models through OpenRouter or an OpenAI-compatible server: 128K;
-//   - elsewhere (Claude Code, vLLM…): none, the model's window.
+//   - Claude Code and Antigravity: about 200K, see claudeCompactDefault;
+//   - elsewhere (vLLM…): none, the model's window.
 func CompactDefault(cfg Config) (int, string) {
 	id := strings.ToLower(cfg.Model)
 	switch cfg.Provider {
+	case "claudecode":
+		if strings.Contains(id, "haiku") { // not measured: Claude Code's own default
+			return 0, ""
+		}
+		return claudeCompactDefault, harnessCompactReason
+	case "antigravity":
+		return agyCompactDefault, harnessCompactReason
 	case "openai":
 		if id == "gpt-6.1-sol" {
 			return 475000, "under the 500,000-token window Codex gives GPT-6.1 Sol, with no long-context charge on a ChatGPT plan"
@@ -166,11 +188,16 @@ func CompactHelp(cfg Config) string {
 	text := "Optional, for this model only. "
 	if limit, why := CompactDefault(cfg); limit > 0 {
 		text += fmt.Sprintf("Empty: %s tokens, %s. ", Thousands(limit), why)
+	} else if cfg.Provider == "claudecode" {
+		text += "Empty: Claude Code's own default. "
 	} else {
 		text += "Empty: compact when the context nearly fills the model's window. "
 	}
-	if cfg.Provider == "claudecode" {
-		text += "Claude Code takes 100,000 to 1,000,000; 1loop gives it to the sessions it starts, without changing your Claude Code settings. "
+	switch cfg.Provider {
+	case "claudecode":
+		text += "Claude Code takes 100,000 to 1,000,000 and compacts a little before it; 1loop gives it to the sessions it starts, without changing your Claude Code settings. "
+	case "antigravity":
+		text += "Antigravity takes 100,000 to 1,000,000; 1loop gives it to the sessions it starts. One message longer than that is refused. "
 	}
 	return text + "Compaction can happen earlier, and token counts are estimates: this is not a price guarantee."
 }

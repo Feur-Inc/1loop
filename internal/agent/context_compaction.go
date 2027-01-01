@@ -107,7 +107,7 @@ var longContextModels = map[string]bool{
 // provider token counts can differ from the estimate available before a call.
 // The model's own setting wins; otherwise CompactDefault.
 func CompactLimit(cfg Config) int {
-	if cfg.CompactAt > 0 {
+	if CompactLimitFits(cfg.Provider, cfg.CompactAt) { // not one saved for Antigravity while it was ignored
 		return cfg.CompactAt
 	}
 	limit, _ := CompactDefault(cfg)

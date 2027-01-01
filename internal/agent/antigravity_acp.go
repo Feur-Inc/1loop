@@ -183,6 +183,7 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		close(ch)
 		delete(c.resps, k)
 	}
+	c.resps = nil // nobody answers a call made from now on
 	c.respMu.Unlock()
 }
 
@@ -236,7 +237,11 @@ func (c *acpConn) call(ctx context.Context, method string, params any) (json.Raw
 	key := fmt.Sprint(id)
 	ch := make(chan acpMessage, 1)
 	c.respMu.Lock()
-	c.resps[key] = ch
+	if c.resps == nil {
+		close(ch)
+	} else {
+		c.resps[key] = ch
+	}
 	c.respMu.Unlock()
 
 	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
@@ -376,6 +381,16 @@ func (tally *agyTally) flush() {
 	tokens.CacheWrite, tokens.Reasoning = tally.spent.CachedWriteTokens, tally.spent.ThoughtTokens
 	recordUsage(tally.cfg, spentTokens{tokens: tokens})
 	tally.spent = nil
+}
+
+// end notes a prompt's result. One without a count leaves it open: a message
+// sent meanwhile took the turn over, and its result counts both.
+func (tally *agyTally) end(result json.RawMessage) {
+	var pr acpPromptResult
+	if json.Unmarshal(result, &pr) == nil && pr.Usage != nil {
+		tally.see(pr.Usage)
+		tally.flush()
+	}
 }
 
 // agyStopWait is how long a stopped turn waits for agy's last count: it
@@ -1239,19 +1254,23 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		select {
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
+			count := func(upd acpMessage) {
+				var envelope struct {
+					Update acpSessionUpdate `json:"update"`
+				}
+				_ = json.Unmarshal(upd.Params, &envelope)
+				tally.see(envelope.Update.Meta.Antigravity.TurnUsage)
+			}
 			for timeout := time.After(agyStopWait); inFlight > 0; {
 				select {
 				case upd := <-conn.updates:
-					var envelope struct {
-						Update acpSessionUpdate `json:"update"`
-					}
-					_ = json.Unmarshal(upd.Params, &envelope)
-					tally.see(envelope.Update.Meta.Antigravity.TurnUsage)
+					count(upd)
 				case res := <-promptCh:
+					for len(conn.updates) > 0 { // sent before this result
+						count(<-conn.updates)
+					}
 					inFlight--
-					var pr acpPromptResult
-					_ = json.Unmarshal(res.raw, &pr)
-					tally.see(pr.Usage)
+					tally.end(res.raw)
 				case <-timeout:
 					inFlight = 0
 				}
@@ -1287,10 +1306,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			}
 			var pr acpPromptResult
 			_ = json.Unmarshal(res.raw, &pr)
-			if pr.Usage != nil {
-				tally.see(pr.Usage)
-				tally.flush()
-			}
+			tally.end(res.raw)
 			flushText()
 			if pr.StopReason == "cancelled" {
 				if ctx.Err() != nil {
@@ -1441,13 +1457,17 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 
 	tally := &agyTally{cfg: cfg}
 	defer tally.flush()
-	done := make(chan error, 1)
+	type promptDone struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan promptDone, 1)
 	go func() {
-		_, perr := conn.call(ctx, "session/prompt", map[string]any{
+		raw, perr := conn.call(ctx, "session/prompt", map[string]any{
 			"sessionId": session,
 			"prompt":    acpPromptBlocks(Message{Role: "user", Content: prompt}, ""),
 		})
-		done <- perr
+		done <- promptDone{raw, perr}
 	}()
 
 	var out strings.Builder
@@ -1474,7 +1494,7 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 		case req := <-conn.requests:
 			// Plan mode should not ask to run tools; deny any unexpected request.
 			conn.reply(req.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
-		case perr := <-done:
+		case res := <-done:
 		drain:
 			for {
 				select {
@@ -1484,8 +1504,9 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 					break drain
 				}
 			}
-			if perr != nil {
-				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(perr.Error(), 300))
+			tally.end(res.raw)
+			if res.err != nil {
+				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(res.err.Error(), 300))
 			}
 			if strings.TrimSpace(out.String()) == "" {
 				return "", fmt.Errorf("Antigravity ended without an answer")

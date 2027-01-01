@@ -44,7 +44,7 @@ for line in sys.stdin:
         send(id=mid, result={"sessionId": "s"})
     elif method == "session/prompt":
         prompt, text = mid, msg["params"]["prompt"][0]["text"]
-        update(sessionUpdate="usage_update", used=1007, _meta={"antigravity": {"turnUsage": spent(1000)}})
+        update(sessionUpdate="usage_update", used=1007, _meta={"antigravity": {"turnUsage": spent(900)}})
         update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "answer"})
         if "please fail" in text:
             send(id=mid, error={"code": 1, "message": "it broke"})
@@ -77,9 +77,9 @@ func TestAntigravityUsageHoweverTheTurnEnds(t *testing.T) {
 		input  int
 	}{
 		{"hello", 1000},
-		{"please fail", 1000},
-		{"please stop", 1500},          // with the call the stop cut off
-		{"please stop silently", 1000}, // an agy that no longer answers
+		{"please fail", 900},
+		{"please stop", 1500},         // with the call the stop cut off
+		{"please stop silently", 900}, // an agy that no longer answers
 	} {
 		t.Run(test.prompt, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -125,7 +125,8 @@ func TestHarnessesGetTheCompactionLimit(t *testing.T) {
 		{"claudecode", "claude-haiku-5-5", 0, "none"},
 		{"antigravity", "gemini-4-neon", 0, "200000"},
 		{"antigravity", "gemini-4-neon", 500000, "500000"},
-		{"antigravity", "claude-opus-5-5", 0, "160000"}, // a 200K window: room is left in it
+		{"antigravity", "gemini-4-neon", 50000, "200000"}, // saved while the setting was ignored: too low for agy
+		{"antigravity", "claude-opus-5-5", 0, "160000"},   // a 200K window: room is left in it
 	} {
 		cfg := Config{Provider: test.provider, ConnectionID: "spend-" + test.provider, Model: test.model, CompactAt: test.setting, Workspace: t.TempDir()}
 		path, run := envPath, (&App{}).runAntigravity
@@ -160,6 +161,43 @@ func TestCompactLimitByProvider(t *testing.T) {
 		t.Error("agy keeps its old limit")
 	}
 }
+
+// A model that takes over after a usage limit has its own setting, not the
+// one of the model before it.
+func TestResumeTakesTheModelsOwnCompactLimit(t *testing.T) {
+	current := Config{Provider: "openrouter", Model: "m", CompactAt: 50000}
+	conn := Connection{ID: "c", Provider: "claudecode", ModelOptions: map[string]ModelPreferences{"set": {CompactAt: 400000}}}
+	for model, want := range map[string]int{"set": 400000, "unset": 0} {
+		if got := ResumeConfig(current, ModelChoice{Connection: conn, ID: model}, "", "").CompactAt; got != want {
+			t.Errorf("%s: compacted at %d, want %d", model, got, want)
+		}
+	}
+}
+
+// A prompt sent to an agy that has just left ends at once: nothing would
+// ever answer it, and a stop no longer cuts it off.
+func TestPromptToAnAgyThatLeft(t *testing.T) {
+	conn := &acpConn{stdin: discardCloser{}, resps: map[string]chan acpMessage{}, readDone: make(chan struct{})}
+	conn.readLoop(strings.NewReader(""))
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.call(context.WithoutCancel(context.Background()), "session/prompt", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("answered by nobody")
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the prompt waits forever")
+	}
+}
+
+type discardCloser struct{}
+
+func (discardCloser) Write(data []byte) (int, error) { return len(data), nil }
+func (discardCloser) Close() error                   { return nil }
 
 // Back to an agent with its session, what happened meanwhile goes as it is
 // only when it does not fill the context up to its compaction by itself.

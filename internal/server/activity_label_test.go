@@ -72,3 +72,36 @@ func TestServerLineSaysWhatIsAwaited(t *testing.T) {
 		t.Errorf("the line still says %q two seconds later", first)
 	}
 }
+
+// Of two calls side by side, the one still at work has the line.
+func TestServerLineFollowsTheCallStillRunning(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server, err := newHeadlessServer(ctx, t.TempDir(), t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.close()
+	run := &serverRun{calls: map[string]int{}, states: map[int]string{}, index: -1, ended: make(chan struct{})}
+	defer close(run.ended)
+	chat := &serverChat{ID: "c", Title: "t", run: run}
+	slow := agent.ToolOutcome{ID: "c1", Name: "shell", Args: `{"command":"make slow"}`}
+	quick := agent.ToolOutcome{ID: "c2", Name: "shell", Args: `{"command":"make quick"}`}
+	for _, call := range []agent.ToolOutcome{slow, quick} {
+		server.emit(chat, run, "tool", call)
+		server.emit(chat, run, "tool_exec", call)
+	}
+	for _, step := range []struct {
+		ended agent.ToolOutcome
+		label string
+	}{{quick, "Running make slow…"}, {slow, "Waiting for the model…"}} {
+		server.emit(chat, run, "tool_result", agent.ToolOutcome{ID: step.ended.ID, Name: step.ended.Name})
+		server.mu.Lock()
+		label := server.metaLocked(chat).Label
+		server.mu.Unlock()
+		if label != step.label {
+			t.Errorf("%s over: %q, want %q", step.ended.ID, label, step.label)
+		}
+	}
+}

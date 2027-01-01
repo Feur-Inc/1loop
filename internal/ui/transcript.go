@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1427,7 +1428,10 @@ type turn struct {
 	calls     map[string]int // tool call id -> item index
 	states    map[int]string // tool row state while the call runs
 	lastCall  string         // the call an approval request is about
+	running   []runningCall  // the calls at work now, the latest last
+	lineCall  string         // the one the activity line is about, if any
 	waiting   int            // bumped to cancel the wait counter of a long command
+	idleSince time.Time      // when it began to wait for its background tasks
 	usage     int            // context tokens last reported during this run
 	label     string         // what the activity line says
 	mark      string         // what the ring shows
@@ -1527,7 +1531,8 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		if index, ok := currentTurn.calls[toolOutcomeValue.ID]; ok {
 			currentTurn.setRow(index, "running")
 		}
-		currentTurn.showRun(toolOutcomeValue)
+		currentTurn.running = append(currentTurn.running, runningCall{toolOutcomeValue, time.Now()})
+		currentTurn.showRun(currentTurn.running[len(currentTurn.running)-1])
 		verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: toolOutcomeValue.Name, Args: toolOutcomeValue.Args}, true)
 		ui.loopyStep(currentTurn.chat, strings.TrimSpace(verb+" "+target), false)
 	case "tool_output": // a running command's output so far
@@ -1551,10 +1556,14 @@ func (currentTurn *turn) handle(uiEventValue uiEvent) {
 		currentTurn.setRow(index, "done")
 		delete(currentTurn.states, index)
 		ui.panel.changed(currentTurn.chat, index)
-		// Another call still running keeps its words: the model only
-		// takes over once every call it sent has its result.
+		currentTurn.running = slices.DeleteFunc(currentTurn.running, func(call runningCall) bool { return call.outcome.ID == o.ID })
+		// Another call still running has the line, with its own time: the
+		// model only takes over once every call it sent has its result.
 		for _, state := range currentTurn.states {
 			if state == "running" {
+				if last := len(currentTurn.running) - 1; last >= 0 && currentTurn.lineCall == o.ID {
+					currentTurn.showRun(currentTurn.running[last])
+				}
 				return
 			}
 		}
@@ -1652,12 +1661,20 @@ func approvalSubject(p map[string]any) string {
 // words the server and the phone use too (agent.ActivityLabel).
 func (currentTurn *turn) show(activityValue agent.Activity) {
 	currentTurn.waiting++ // the command is over: no more counting
+	currentTurn.lineCall = ""
+	if activityValue.State != "background" {
+		currentTurn.idleSince = time.Time{}
+	}
 	label := agent.ActivityLabel(activityValue, time.Now())
 	switch activityValue.State {
 	case "background":
 		// The answer is written; the agent now waits for a task it left
-		// running (Claude Code's background commands and monitors).
-		currentTurn.countWait(label, "wait", 0)
+		// running (Claude Code's background commands and monitors). One of
+		// them ending does not start its wait again.
+		if currentTurn.idleSince.IsZero() {
+			currentTurn.idleSince = time.Now()
+		}
+		currentTurn.countWait(label, "wait", 0, currentTurn.idleSince)
 		return
 	case "limit":
 		// A usage limit: the time left, counted down to the second.
@@ -1674,13 +1691,21 @@ func (currentTurn *turn) show(activityValue agent.Activity) {
 	currentTurn.view().applyActivity(currentTurn)
 }
 
-// showRun reports a tool that has started to run.
-func (currentTurn *turn) showRun(outcome agent.ToolOutcome) {
+// runningCall is a tool call at work, since started.
+type runningCall struct {
+	outcome agent.ToolOutcome
+	started time.Time
+}
+
+// showRun reports a tool that has started to run, then how long it takes if
+// it lasts.
+func (currentTurn *turn) showRun(call runningCall) {
+	outcome := call.outcome
+	currentTurn.lineCall, currentTurn.idleSince = outcome.ID, time.Time{}
 	path, command, _ := agent.ToolArgs(outcome.Args)
 	switch outcome.Name {
 	case "shell":
 		currentTurn.label, currentTurn.mark = "Running "+agent.FirstLine(command)+"…", "bash"
-		currentTurn.countWait("Running "+agent.FirstLine(command), "bash", longCommand)
 	case "read_file":
 		currentTurn.label, currentTurn.mark = "Reading "+path+"…", "read"
 	case "list_directory":
@@ -1693,6 +1718,7 @@ func (currentTurn *turn) showRun(outcome agent.ToolOutcome) {
 		verb, target, _ := agent.DescribeTool(agent.ChatItem{Tool: outcome.Name, Args: outcome.Args}, true)
 		currentTurn.label, currentTurn.mark = strings.TrimSpace(verb+" "+target)+"…", agent.CallMark(outcome.Name)
 	}
+	currentTurn.countWait(strings.TrimSuffix(currentTurn.label, "…"), currentTurn.mark, max(0, longCall-time.Since(call.started)), call.started)
 	currentTurn.view().applyActivity(currentTurn)
 }
 
@@ -1749,36 +1775,32 @@ func (ui *desktopUI) countNoteDown(text *flowText, item agent.ChatItem) {
 	time.AfterFunc(time.Second, tick)
 }
 
-// longCommand is how long a command runs before the line under the chat
-// adds the time it has taken so far.
-const longCommand = 2 * time.Second
+// longCall is how long a command, or any other call, runs before the line
+// under the chat adds the time it has taken so far.
+const longCall = 2 * time.Second
 
-// countWait counts, after label, the time spent on something that lasts (a
-// command, a background task) from the given delay on, until any new
-// activity.
-func (currentTurn *turn) countWait(label, mark string, after time.Duration) {
-	started := time.Now()
+// countWait counts, after label, the time spent since started on something
+// that lasts (a command, a background task) from the given delay on, until
+// any new activity.
+func (currentTurn *turn) countWait(label, mark string, after time.Duration, started time.Time) {
 	currentTurn.every(mark, after, func(now time.Time) string {
-		seconds := int(now.Sub(started).Seconds())
-		spent := fmt.Sprintf("%d s", seconds)
-		if seconds >= 60 {
-			spent = fmt.Sprintf("%d min %02d s", seconds/60, seconds%60)
+		if spent := now.Sub(started).Truncate(time.Second); spent > 0 {
+			return label + "… " + agent.Countdown(spent)
 		}
-		return label + "… " + spent
-	}, label+"…")
+		return label + "…"
+	})
 }
 
 // countDown shows a usage limit wait with the time left, to the second.
 func (currentTurn *turn) countDown(activityValue agent.Activity) {
 	currentTurn.every("wait", 0, func(now time.Time) string {
 		return agent.ActivityLabel(activityValue, now) + "…"
-	}, "")
+	})
 }
 
 // every rewrites the line under the chat each second, from the given delay
-// on (at once when it is 0, from first, or the first rewrite when first is
-// empty), until any new activity.
-func (currentTurn *turn) every(mark string, after time.Duration, text func(time.Time) string, first string) {
+// on, until any new activity.
+func (currentTurn *turn) every(mark string, after time.Duration, text func(time.Time) string) {
 	currentTurn.waiting++
 	turn := currentTurn.waiting
 	var tick func()
@@ -1793,10 +1815,7 @@ func (currentTurn *turn) every(mark string, after time.Duration, text func(time.
 		})
 	}
 	if after == 0 { // shown at once: the line must not keep saying "Writing"
-		if first == "" {
-			first = text(time.Now())
-		}
-		currentTurn.label, currentTurn.mark = first, mark
+		currentTurn.label, currentTurn.mark = text(time.Now()), mark
 		currentTurn.view().applyActivity(currentTurn)
 		after = time.Second
 	}

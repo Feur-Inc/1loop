@@ -19,8 +19,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleIn
@@ -956,16 +954,7 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
                 Row(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     WorkRing(app.meta?.mark?.ifEmpty { "wait" } ?: "wait", 38.dp)
                     Spacer(Modifier.width(12.dp))
-                    // Each new activity rises in as the last one rises out.
-                    AnimatedContent(
-                        app.meta?.label.orEmpty(), label = "status",
-                        transitionSpec = {
-                            (slideInVertically(motion(tween(180, easing = CssEase))) { it / 3 } + fadeIn(motion(tween(180)))) togetherWith
-                                (slideOutVertically(motion(tween(180, easing = CssEase))) { -it / 3 } + fadeOut(motion(tween(120))))
-                        },
-                    ) { label ->
-                        Text(label, style = Type.body.copy(color = Palette.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
+                    ActivityLine(app.meta?.label.orEmpty())
                 }
             }
         }

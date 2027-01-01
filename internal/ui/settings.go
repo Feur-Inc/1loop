@@ -1641,11 +1641,7 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 	compactAt := widget.NewEntry()
 	compactConfig := conn.Config("")
 	compactConfig.Model = model.ID
-	if target, _ := agent.CompactDefault(compactConfig); target > 0 {
-		compactAt.SetPlaceHolder("Default · " + agent.Thousands(target))
-	} else {
-		compactAt.SetPlaceHolder("Default · the model's window")
-	}
+	compactAt.SetPlaceHolder("Default")
 	if preferences.CompactAt > 0 {
 		compactAt.SetText(strconv.Itoa(preferences.CompactAt))
 	}

@@ -107,8 +107,8 @@ func TestAntigravityUsageHoweverTheTurnEnds(t *testing.T) {
 	}
 }
 
-// Both agents that run their own loop are given the compaction limit: the
-// model's setting, or the default.
+// Both agents that run their own loop are given the compaction limit the user
+// wrote, and nothing otherwise: their own default applies, and its updates.
 func TestHarnessesGetTheCompactionLimit(t *testing.T) {
 	envPath := spendingAgy(t)
 	dir := fakeClaude(t, `    printf '%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-none}" >> "$(dirname "$0")/env"
@@ -120,13 +120,13 @@ func TestHarnessesGetTheCompactionLimit(t *testing.T) {
 		setting         int
 		want            string
 	}{
-		{"claudecode", "claude-opus-5-6", 0, "250000"},
+		{"claudecode", "claude-opus-5-6", 0, "none"},
 		{"claudecode", "claude-opus-5-6", 400000, "400000"},
 		{"claudecode", "claude-haiku-5-5", 0, "none"},
-		{"antigravity", "gemini-4-neon", 0, "200000"},
+		{"antigravity", "gemini-4-neon", 0, "none"},
 		{"antigravity", "gemini-4-neon", 500000, "500000"},
-		{"antigravity", "gemini-4-neon", 50000, "200000"}, // saved while the setting was ignored: too low for agy
-		{"antigravity", "claude-opus-5-5", 0, "160000"},   // a 200K window: room is left in it
+		{"antigravity", "gemini-4-neon", 50000, "none"},      // saved while the setting was ignored: too low for agy
+		{"antigravity", "claude-opus-5-5", 500000, "160000"}, // a 200K window: room is left in it
 	} {
 		cfg := Config{Provider: test.provider, ConnectionID: "spend-" + test.provider, Model: test.model, CompactAt: test.setting, Workspace: t.TempDir()}
 		path, run := envPath, (&App{}).runAntigravity
@@ -203,7 +203,7 @@ func (discardCloser) Close() error                   { return nil }
 // only when it does not fill the context up to its compaction by itself.
 func TestHandoffLeavesRoomBeforeCompaction(t *testing.T) {
 	for _, provider := range []string{"claudecode", "antigravity"} {
-		next := Config{Provider: provider, ConnectionID: "room", Model: "gemini-4-neon"} // a 1M window
+		next := Config{Provider: provider, ConnectionID: "room", Model: "gemini-4-neon", CompactAt: 250000} // a 1M window
 		next.Session, next.SessionMark = "s", 1
 		if provider == "antigravity" {
 			next.Session = agySessionPrefix + "s"

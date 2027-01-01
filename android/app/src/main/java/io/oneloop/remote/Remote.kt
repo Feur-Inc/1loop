@@ -249,7 +249,7 @@ data class ModelOption(
     val label: String, val name: String, val detail: String, val account: String, val efforts: List<Effort>,
     val tiers: List<ServiceTier> = emptyList(), val defaultTier: String = "", val family: String = "",
     val id: String = "",
-    val compactAt: Int = 0, val compactDefault: Int = 0, val compactSupported: Boolean = false, val compactHelp: String = "",
+    val compactAt: Int = 0, val compactSupported: Boolean = false, val compactHelp: String = "",
     val defaultEffort: String = "",
 )
 
@@ -1286,7 +1286,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
                     tiers!!.getJSONObject(it).let { tier -> ServiceTier(tier.optString("id"), tier.optString("name"), tier.optString("description")) }
                 },
                 model.optString("defaultServiceTier"), model.optString("family"), model.optString("id"),
-                model.optInt("compactAt"), model.optInt("compactDefault"), model.optBoolean("compactSupported"), model.optString("compactHelp"), model.optString("defaultEffort"),
+                model.optInt("compactAt"), model.optBoolean("compactSupported"), model.optString("compactHelp"), model.optString("defaultEffort"),
             ))
         }
         val accountArray = settings.optJSONArray("accounts")

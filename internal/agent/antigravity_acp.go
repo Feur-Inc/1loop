@@ -742,7 +742,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			stopMCP()
 			return err
 		}
-		cmd.Env = append(cmd.Env, fmt.Sprintf("AGY_CLI_AUTO_COMPACT_OVERRIDE=%d", agyCompactLimit(cfg)))
+		if limit := agyCompactLimit(cfg); limit > 0 {
+			cmd.Env = append(cmd.Env, fmt.Sprintf("AGY_CLI_AUTO_COMPACT_OVERRIDE=%d", limit))
+		}
 		platform.Devf("agy", "start acp (%s) in %s: %s", profile, cwd, strings.Join(cmd.Args, " "))
 		conn, err = startACPConn(processCtx, cmd)
 		if err != nil {

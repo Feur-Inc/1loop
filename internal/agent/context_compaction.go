@@ -95,12 +95,32 @@ func contextAtNatural(cfg Config, tokens int, fraction float64) bool {
 }
 
 // longContextModels are OpenAI's models whose API price doubles above
-// 272K input tokens ("long context" on its pricing page), which is also
-// Codex's default window for them with a ChatGPT plan.
+// 272K input tokens ("long context" on its pricing page).
 var longContextModels = map[string]bool{
 	"gpt-6-astra": true, "gpt-6-sol": true, "gpt-6.1-sol": true, "gpt-6.1-terra": true, "gpt-6-luna": true,
 	"gpt-5.6-sol": true, "gpt-5.6-terra": true, "gpt-5.6-luna": true,
 	"gpt-5.5": true, "gpt-5.5-pro": true, "gpt-5.4": true, "gpt-5.4-pro": true,
+}
+
+// codexCompactDefault is where Codex, OpenAI's own agent, compacts a model by
+// default on a ChatGPT plan: 90% of the window ChatGPT lists for it, or the
+// lower limit listed with it (ModelInfo::auto_compact_token_limit in
+// openai/codex). Until the list was read, the windows are those of Codex 0.180.
+func codexCompactDefault(cfg Config) int {
+	window := learnedWindow(cfg)
+	if window <= 0 {
+		switch strings.ToLower(cfg.Model) {
+		case "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol":
+			window = 500000
+		default:
+			window = 272000
+		}
+	}
+	limit := window * 9 / 10
+	if listed := learnedWindow(Config{ConnectionID: cfg.ConnectionID, Model: cfg.Model + listedCompactKey}); listed > 0 {
+		limit = min(limit, listed)
+	}
+	return limit
 }
 
 // CompactLimit is a target for automatic compaction, not a billing guarantee:
@@ -123,47 +143,24 @@ const (
 	longRunReason  = "every request re-sends the whole context: a long task costs less compacted at 128K"
 )
 
-// The defaults of the agents that run their own loop. Left alone, Claude
-// Code can fill 967K of a 1M window and agy 512K, and every tool call reads
-// all of it again. Measured by replaying 22,000 real Opus calls at list
-// prices, with the sizes and regrowth seen after 156 real compactions:
-// compacting near 217K costs 43% less than chats that often went past 365K,
-// and 15% less than chats already compacted there (35% and 3% if a
-// compaction loses far more than seen). Near 100K it can cost 25% more.
-// Claude Code compacts 33K before the window it is given, agy right at it.
-const (
-	claudeCompactDefault = 250000
-	agyCompactDefault    = 200000
-	harnessCompactReason = "every tool call reads the whole context again: a long task uses less of your limits this way"
-)
-
 // CompactDefault is the target used without a setting for the model, and
-// why, as the settings show it. It follows what each account charges:
-//   - a ChatGPT plan (Codex's limits): GPT-6.1 Sol has a 500K window with no
-//     long-context charge, compacted at 475K; other OpenAI models at 272K;
+// why, as the settings show it:
+//   - Claude Code and Antigravity: none. They compact by themselves, and their
+//     makers tune when: 1loop must not replace it, nor guess it;
+//   - a ChatGPT plan, where 1loop runs the loop: where Codex compacts;
 //   - OpenAI's API, directly or through OpenRouter: 272K, where long-context
 //     pricing starts; Claude Haiku 5.5 through OpenRouter: 100K, where
 //     Anthropic's higher rate starts;
 //   - other models through OpenRouter or an OpenAI-compatible server: 128K;
-//   - Claude Code and Antigravity: about 200K, see claudeCompactDefault;
 //   - elsewhere (vLLM…): none, the model's window.
 func CompactDefault(cfg Config) (int, string) {
 	id := strings.ToLower(cfg.Model)
 	switch cfg.Provider {
-	case "claudecode":
-		if strings.Contains(id, "haiku") { // not measured: Claude Code's own default
+	case "openai":
+		if id == "" || id == "default" { // a preset: its model has its own
 			return 0, ""
 		}
-		return claudeCompactDefault, harnessCompactReason
-	case "antigravity":
-		return agyCompactDefault, harnessCompactReason
-	case "openai":
-		if id == "gpt-6.1-sol" {
-			return 475000, "under the 500,000-token window Codex gives GPT-6.1 Sol, with no long-context charge on a ChatGPT plan"
-		}
-		if longContextModels[id] {
-			return 272000, "Codex's window for this model with a ChatGPT plan"
-		}
+		return codexCompactDefault(cfg), ""
 	case "openrouter":
 		if strings.HasPrefix(id, "openai/") && longContextModels[strings.TrimPrefix(id, "openai/")] {
 			return 272000, "OpenAI charges long-context rates above it"
@@ -186,11 +183,17 @@ func CompactDefault(cfg Config) (int, string) {
 // Claude Code, how the value reaches it.
 func CompactHelp(cfg Config) string {
 	text := "Optional, for this model only. "
-	if limit, why := CompactDefault(cfg); limit > 0 {
-		text += fmt.Sprintf("Empty: %s tokens, %s. ", Thousands(limit), why)
-	} else if cfg.Provider == "claudecode" {
+	limit, why := CompactDefault(cfg)
+	switch {
+	case cfg.Provider == "claudecode":
 		text += "Empty: Claude Code's own default. "
-	} else {
+	case cfg.Provider == "antigravity":
+		text += "Empty: Antigravity's own default. "
+	case cfg.Provider == "openai":
+		text += "Empty: OpenAI's own default, as in Codex. "
+	case limit > 0:
+		text += fmt.Sprintf("Empty: %s tokens, %s. ", Thousands(limit), why)
+	default:
 		text += "Empty: compact when the context nearly fills the model's window. "
 	}
 	switch cfg.Provider {

@@ -83,9 +83,9 @@ func agyProcessKey(cfg Config, profile, cwd, systemAppend string) string {
 	}, "\x00")
 }
 
-// agyCompactLimit is the context size at which agy compacts. Unlike Claude
-// Code, which keeps to the model's window by itself, it is given one that
-// leaves room in it.
+// agyCompactLimit is the context size at which the user wants agy to compact,
+// 0 for agy's own default. Unlike Claude Code, which keeps to the model's
+// window by itself, it is given one that leaves room in it.
 func agyCompactLimit(cfg Config) int {
 	return min(CompactLimit(cfg), ModelContextWindow(cfg)*8/10)
 }

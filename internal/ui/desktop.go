@@ -2101,6 +2101,12 @@ func (ui *desktopUI) runConfig(chat *conversation) agent.Config {
 			err = fmt.Errorf("the selected model is no longer available")
 			for _, choice := range ui.choices {
 				if choice.Connection.ID == step.ConnectionID && choice.ID == step.Model && choice.Connection.Enabled {
+					// Its settings as they are now, not when its models were listed.
+					for _, connection := range ui.connectionsList {
+						if connection.ID == choice.Connection.ID {
+							choice.Connection = connection
+						}
+					}
 					next = agent.ResumeConfig(ui.runConfig(chat), choice, ui.keys[choice.Connection.ID], step.Effort)
 					err = nil
 					return

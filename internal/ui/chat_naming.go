@@ -40,6 +40,7 @@ func (ui *desktopUI) nameNewChat(chat *conversation, prompt agent.Message) {
 		return
 	}
 	cfg := agent.ResumeConfig(chat.Config, choice, ui.keys[choice.Connection.ID], "")
+	cfg.Usage = &agent.UsageTag{Ledger: ui.usage, Chat: chat.ID}
 	placeholder := chat.Title
 	ctx := ui.ctx
 	go func() {

@@ -183,6 +183,7 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		close(ch)
 		delete(c.resps, k)
 	}
+	c.resps = nil // nobody answers a call made from now on
 	c.respMu.Unlock()
 }
 
@@ -236,7 +237,11 @@ func (c *acpConn) call(ctx context.Context, method string, params any) (json.Raw
 	key := fmt.Sprint(id)
 	ch := make(chan acpMessage, 1)
 	c.respMu.Lock()
-	c.resps[key] = ch
+	if c.resps == nil {
+		close(ch)
+	} else {
+		c.resps[key] = ch
+	}
 	c.respMu.Unlock()
 
 	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
@@ -318,6 +323,11 @@ type acpSessionUpdate struct {
 	} `json:"locations,omitempty"`
 	Used int `json:"used,omitempty"`
 	Size int `json:"size,omitempty"`
+	Meta struct {
+		Antigravity struct {
+			TurnUsage *acpUsage `json:"turnUsage"` // the prompt's tokens so far
+		} `json:"antigravity"`
+	} `json:"_meta"`
 }
 
 type acpPermissionParams struct {
@@ -338,15 +348,54 @@ type acpPermissionParams struct {
 }
 
 type acpPromptResult struct {
-	StopReason string `json:"stopReason"`
-	Usage      *struct {
-		InputTokens       int `json:"inputTokens"`
-		OutputTokens      int `json:"outputTokens"`
-		CachedReadTokens  int `json:"cachedReadTokens"`
-		CachedWriteTokens int `json:"cachedWriteTokens"`
-		ThoughtTokens     int `json:"thoughtTokens"`
-	} `json:"usage,omitempty"`
+	StopReason string    `json:"stopReason"`
+	Usage      *acpUsage `json:"usage,omitempty"`
 }
+
+type acpUsage struct {
+	InputTokens       int `json:"inputTokens"`
+	OutputTokens      int `json:"outputTokens"`
+	CachedReadTokens  int `json:"cachedReadTokens"`
+	CachedWriteTokens int `json:"cachedWriteTokens"`
+	ThoughtTokens     int `json:"thoughtTokens"`
+}
+
+// agyTally keeps what a prompt has used so far, which agy repeats after each
+// model call: a prompt stopped or cut off before its result counts too.
+type agyTally struct {
+	cfg   Config
+	spent *acpUsage
+}
+
+func (tally *agyTally) see(spent *acpUsage) {
+	if spent != nil {
+		tally.spent = spent
+	}
+}
+
+func (tally *agyTally) flush() {
+	if tally.spent == nil {
+		return
+	}
+	tokens := usageTokens(tally.spent.InputTokens, tally.spent.OutputTokens, tally.spent.CachedReadTokens)
+	tokens.CacheWrite, tokens.Reasoning = tally.spent.CachedWriteTokens, tally.spent.ThoughtTokens
+	recordUsage(tally.cfg, spentTokens{tokens: tokens})
+	tally.spent = nil
+}
+
+// end notes a prompt's result. One without a count leaves it open: a message
+// sent meanwhile took the turn over, and its result counts both.
+func (tally *agyTally) end(result json.RawMessage) {
+	var pr acpPromptResult
+	if json.Unmarshal(result, &pr) == nil && pr.Usage != nil {
+		tally.see(pr.Usage)
+		tally.flush()
+	}
+}
+
+// agyStopWait is how long a stopped turn waits for agy's last count: it
+// answers the cancellation at once, with the tokens of the call it cut off.
+const agyStopWait = time.Second
 
 func acpTextContent(raw json.RawMessage) string {
 	if len(raw) == 0 {
@@ -693,6 +742,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			stopMCP()
 			return err
 		}
+		if limit := agyCompactLimit(cfg); limit > 0 {
+			cmd.Env = append(cmd.Env, fmt.Sprintf("AGY_CLI_AUTO_COMPACT_OVERRIDE=%d", limit))
+		}
 		platform.Devf("agy", "start acp (%s) in %s: %s", profile, cwd, strings.Join(cmd.Args, " "))
 		conn, err = startACPConn(processCtx, cmd)
 		if err != nil {
@@ -891,6 +943,8 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 	status := &announcer{emit: emit}
 	var text strings.Builder
 	usage := 0
+	tally := &agyTally{cfg: cfg}
+	defer tally.flush()
 	todoSent := todoSnapshot(cfg)
 	var todo todoWatch
 
@@ -933,7 +987,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		seq := latestPromptSeq
 		blocks := acpPromptBlocks(msg, preface)
 		go func() {
-			raw, perr := conn.call(ctx, "session/prompt", map[string]any{
+			// Stopped, it is canceled (session/cancel), then answers with
+			// what it used: the call itself outlives ctx.
+			raw, perr := conn.call(context.WithoutCancel(ctx), "session/prompt", map[string]any{
 				"sessionId": session,
 				"prompt":    blocks,
 			})
@@ -978,6 +1034,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				emit("delta", delta)
 			}
 		case "usage_update":
+			tally.see(u.Meta.Antigravity.TurnUsage)
 			if u.Size > 0 {
 				learnWindow(cfg.ConnectionID, cfg.Model, u.Size)
 			}
@@ -1199,6 +1256,27 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 		select {
 		case <-ctx.Done():
 			conn.notify("session/cancel", map[string]any{"sessionId": session})
+			count := func(upd acpMessage) {
+				var envelope struct {
+					Update acpSessionUpdate `json:"update"`
+				}
+				_ = json.Unmarshal(upd.Params, &envelope)
+				tally.see(envelope.Update.Meta.Antigravity.TurnUsage)
+			}
+			for timeout := time.After(agyStopWait); inFlight > 0; {
+				select {
+				case upd := <-conn.updates:
+					count(upd)
+				case res := <-promptCh:
+					for len(conn.updates) > 0 { // sent before this result
+						count(<-conn.updates)
+					}
+					inFlight--
+					tally.end(res.raw)
+				case <-timeout:
+					inFlight = 0
+				}
+			}
 			return ctx.Err()
 		case <-steerTick.C:
 			pollSteer()
@@ -1220,6 +1298,9 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			inFlight--
 			if res.err != nil {
 				if ctx.Err() != nil {
+					if inFlight > 0 { // stopped above, with the other prompt's count
+						continue
+					}
 					return ctx.Err()
 				}
 				failure := res.err
@@ -1230,15 +1311,13 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 			}
 			var pr acpPromptResult
 			_ = json.Unmarshal(res.raw, &pr)
-			if pr.Usage != nil {
-				tokens := usageTokens(pr.Usage.InputTokens, pr.Usage.OutputTokens, pr.Usage.CachedReadTokens)
-				tokens.CacheWrite = pr.Usage.CachedWriteTokens
-				tokens.Reasoning = pr.Usage.ThoughtTokens
-				recordUsage(cfg, spentTokens{tokens: tokens})
-			}
+			tally.end(res.raw)
 			flushText()
 			if pr.StopReason == "cancelled" {
 				if ctx.Err() != nil {
+					if inFlight > 0 {
+						continue
+					}
 					return ctx.Err()
 				}
 				if res.seq < latestPromptSeq {
@@ -1254,6 +1333,7 @@ func (backend *App) runAntigravityACP(ctx context.Context, cfg Config, history [
 				}
 			}
 			if inFlight == 0 {
+				tally.flush() // ended without a count: the next prompt has its own
 				denialMu.Lock()
 				notes := denialNotes
 				denialNotes = nil
@@ -1384,13 +1464,19 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 		}
 	}
 
-	done := make(chan error, 1)
+	tally := &agyTally{cfg: cfg}
+	defer tally.flush()
+	type promptDone struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan promptDone, 1)
 	go func() {
-		_, perr := conn.call(ctx, "session/prompt", map[string]any{
+		raw, perr := conn.call(ctx, "session/prompt", map[string]any{
 			"sessionId": session,
 			"prompt":    acpPromptBlocks(Message{Role: "user", Content: prompt}, ""),
 		})
-		done <- perr
+		done <- promptDone{raw, perr}
 	}()
 
 	var out strings.Builder
@@ -1401,6 +1487,7 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 		if json.Unmarshal(raw, &envelope) != nil {
 			return
 		}
+		tally.see(envelope.Update.Meta.Antigravity.TurnUsage)
 		if envelope.Update.SessionUpdate == "agent_message_chunk" {
 			out.WriteString(acpTextContent(envelope.Update.Content))
 		}
@@ -1416,7 +1503,7 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 		case req := <-conn.requests:
 			// Plan mode should not ask to run tools; deny any unexpected request.
 			conn.reply(req.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
-		case perr := <-done:
+		case res := <-done:
 		drain:
 			for {
 				select {
@@ -1426,8 +1513,9 @@ func agyHandoffNote(ctx context.Context, cfg Config, prompt string) (string, err
 					break drain
 				}
 			}
-			if perr != nil {
-				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(perr.Error(), 300))
+			tally.end(res.raw)
+			if res.err != nil {
+				return "", fmt.Errorf("Antigravity did not write the summary: %s", core.TruncateText(res.err.Error(), 300))
 			}
 			if strings.TrimSpace(out.String()) == "" {
 				return "", fmt.Errorf("Antigravity ended without an answer")

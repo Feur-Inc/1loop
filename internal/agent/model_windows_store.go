@@ -26,6 +26,10 @@ func windowsPath() string {
 	return filepath.Join(dir, "1loop", "context-windows.json")
 }
 
+// listedCompactKey, after a model's ID, keeps the context size at which its
+// catalog says to compact it, next to its window.
+const listedCompactKey = "|compact"
+
 // learnWindow records a model's window and saves the list when it changed.
 func learnWindow(connection, model string, tokens int) {
 	if tokens <= 0 {
@@ -99,4 +103,13 @@ func catalogWindow(row map[string]any) int {
 		}
 	}
 	return 0
+}
+
+// catalogCompact is where ChatGPT's list says to compact a model, its whole
+// window if it does not: a limit that is no longer listed must not stay.
+func catalogCompact(row map[string]any, window int) int {
+	if n, ok := row["auto_compact_token_limit"].(float64); ok && n > 0 {
+		return int(n)
+	}
+	return window
 }

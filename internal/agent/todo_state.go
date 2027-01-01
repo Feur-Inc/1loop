@@ -301,8 +301,9 @@ type todoWatch struct {
 	started, stale     bool
 	work               int // calls that do the work, not the list's own (update_todo, wrap_up, the goal's)
 	ended              bool
-	endedAt            int // work when the end check was sent
-	checks             int // end checks sent in this run
+	endedAt            int  // work when the end check was sent
+	checks             int  // end checks sent in this run
+	listed             bool // the list was changed in this run: its steps are this run's work
 }
 
 // todoWatchStale: tool calls in a row without a list update.
@@ -319,6 +320,7 @@ func (watch *todoWatch) observe(tool string) {
 	if tool == "update_todo" || tool == "wrap_up" {
 		watch.sinceUpdate = 0
 	}
+	watch.listed = watch.listed || tool == "update_todo"
 	// A model truly blocked answers the check with its wrap_up or a list
 	// update: that is no new work, and must not bring the check back.
 	if tool != "update_todo" && tool != "wrap_up" && !isGoalTool(tool) {
@@ -372,10 +374,17 @@ func (watch *todoWatch) endReminder(cfg Config) string {
 	}
 	watch.ended, watch.endedAt = true, watch.work
 	watch.checks++
+	left := strings.Join(open, "; ")
+	if !watch.listed {
+		// The user may only have asked something while an older list stood
+		// open. Told to go on, a model answered, then redid 101 steps.
+		return "[1loop TODO check before the turn ends] The TODO list still has steps not completed: " + left + ". If the user's last message was only a question or a remark, your answer is enough: end the turn now, without calling a tool or starting these steps. " +
+			"If it asked for this work, mark the steps you did completed with " + todoReminderTool(cfg) + ", then go on with the others now, in this turn."
+	}
 	// Going on is the rule: the user asked for all of it. Stopping is for a
 	// real block only; "say what is left, then end the turn" read as leave
 	// to stop, and the model took it with work to do.
-	return "[1loop TODO check before the turn ends] These steps are not completed: " + strings.Join(open, "; ") + ". Mark the ones you did completed with " + todoReminderTool(cfg) + ", then go on with the others now, in this turn: the user asked for all of it. " +
+	return "[1loop TODO check before the turn ends] These steps are not completed: " + left + ". Mark the ones you did completed with " + todoReminderTool(cfg) + ", then go on with the others now, in this turn: the user asked for all of it. " +
 		"Stop only if you are truly blocked: a decision only the user can make, or something outside your reach to wait for. Then say what is left and what blocks it. Waiting for a background task you started is not a block: it wakes you when it ends."
 }
 

@@ -669,8 +669,7 @@ private fun ModelCompactionSection(app: RemoteApp) {
     }
     if (model != null && model.compactSupported) {
         var value by remember(model.label, model.compactAt) { mutableStateOf(model.compactAt.takeIf { it > 0 }?.toString().orEmpty()) }
-        val placeholder = if (model.compactDefault > 0) "Default · " + "%,d".format(java.util.Locale.US, model.compactDefault) else "Default · the model's window"
-        Field(value, { value = it; notice = null }, placeholder, KeyboardType.Number)
+        Field(value, { value = it; notice = null }, "Default", KeyboardType.Number)
         Text(model.compactHelp.ifEmpty { "Optional, for this model only. Leave it empty for the default." }, style = Type.small)
         Pill(if (saving) "Saving…" else "Save context target", enabled = app.connected && !saving) {
             val limit = value.trim().toIntOrNull()

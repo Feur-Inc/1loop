@@ -10,6 +10,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,8 +78,16 @@ func agyProcessKey(cfg Config, profile, cwd, systemAppend string) string {
 		cfg.ApprovalMode,
 		systemAppend,
 		fmt.Sprintf("%v", cfg.Todo != nil),
+		strconv.Itoa(agyCompactLimit(cfg)),
 		strings.Join(platform.EnvPairs(cfg.Env), "\x01"),
 	}, "\x00")
+}
+
+// agyCompactLimit is the context size at which the user wants agy to compact,
+// 0 for agy's own default. Unlike Claude Code, which keeps to the model's
+// window by itself, it is given one that leaves room in it.
+func agyCompactLimit(cfg Config) int {
+	return min(CompactLimit(cfg), ModelContextWindow(cfg)*8/10)
 }
 
 // takeAgyProcess retrieves a parked process for chat if its key, liveness, and

@@ -72,6 +72,7 @@ func ResumeConfig(current Config, choice ModelChoice, key, effort string) Config
 	options := choice.Connection.ModelOptions[choice.ID]
 	next.Routing = MergeOptions(base.Routing, options.Provider)
 	next.Parameters = MergeOptions(base.Parameters, options.Parameters)
+	next.CompactAt = options.CompactAt
 	next.ApprovalMode = ApprovalFor(current.ApprovalMode, next)
 	return ResolveDefault(next, choice.Connection, map[string]ModelChoice{"selected": choice})
 }

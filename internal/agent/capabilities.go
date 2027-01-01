@@ -280,6 +280,9 @@ func (backend *App) ConnectionModels(ctx context.Context, conn Connection, key s
 		choice := ModelChoice{Connection: conn, ID: id, Name: name, Efforts: efforts, DefaultEffort: def, ReasoningMode: mode, Source: source, Price: catalogPrice(row)}
 		if w := catalogWindow(row); w > 0 {
 			batchWindows[id] = w
+			if conn.Provider == "openai" {
+				batchWindows[id+listedCompactKey] = catalogCompact(row, w)
+			}
 		}
 		if conn.Provider == "openai" {
 			// Only the speeds the account's plan offers are listed.

@@ -688,15 +688,27 @@ func contextOverflow(err error) (bool, int) {
 	return false, 0
 }
 
-func ModelContextWindow(cfg Config) int {
+// learnedWindow is the window the provider gave for the model, 0 if none yet.
+func learnedWindow(cfg Config) int {
 	loadWindows.Do(readWindows)
 	learnedMu.Lock()
-	n := learnedWindows[cfg.ConnectionID+"|"+cfg.Model]
-	learnedMu.Unlock()
-	if n > 0 {
+	defer learnedMu.Unlock()
+	return learnedWindows[cfg.ConnectionID+"|"+cfg.Model]
+}
+
+func ModelContextWindow(cfg Config) int {
+	if n := learnedWindow(cfg); n > 0 {
 		return n
 	}
 	id := strings.ToLower(cfg.Model)
+	if cfg.Provider == "openai" && strings.HasPrefix(id, "gpt-") {
+		// ChatGPT's list was not read yet: the windows of Codex 0.180.
+		switch id {
+		case "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol":
+			return 500000
+		}
+		return 272000
+	}
 	known := []struct {
 		match  string
 		tokens int

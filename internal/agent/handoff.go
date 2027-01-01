@@ -198,7 +198,12 @@ func PlanHandoff(previous *Config, next Config, history []Message, items []ChatI
 			plan.AsIsTokens = len(itemsText(items[HarnessMark(next):end]))/4 + 1
 		}
 		plan.AsIsNote = fmt.Sprintf("%s resumes its own session and reads only what happened meanwhile (~%s tokens).", to, core.CompactCount(plan.AsIsTokens))
-		if plan.AsIsTokens > window*4/10 {
+		most := window * 4 / 10
+		if limit := CompactLimit(next); limit > 0 {
+			// More would be compacted on arrival, or refused (Antigravity).
+			most = min(most, limit/2)
+		}
+		if plan.AsIsTokens > most {
 			plan.AsIsProblem = "The exchanges since this session last ran are too large: choose a summary."
 		}
 	} else {
@@ -424,6 +429,9 @@ func (backend *App) ApplyHandoff(ctx context.Context, previous *Config, next Con
 	if summarizer.selectionError != nil {
 		return HandoffResult{}, summarizer.selectionError
 	}
+	if summarizer.Usage == nil { // the chat's turn pays for it
+		summarizer.Usage = next.Usage
+	}
 	if summarizer.Provider == "openai" {
 		var authErr error
 		summarizer, authErr = backend.openAIConfig(ctx, summarizer)
@@ -617,6 +625,8 @@ func claudeHandoffNote(ctx context.Context, cfg Config, prompt string) (string, 
 		return "", err
 	}
 	defer cmd.Wait()
+	tally := &callTally{cfg: cfg}
+	defer tally.flush()
 	fmt.Fprintln(stdin, claudePrompt(Message{Role: "user", Content: prompt}, ""))
 	stdin.Close()
 	scanner := bufio.NewScanner(stdout)
@@ -627,6 +637,8 @@ func claudeHandoffNote(ctx context.Context, cfg Config, prompt string) (string, 
 			continue
 		}
 		switch event.Type {
+		case "assistant":
+			tally.seeClaude(event.Message)
 		case "system":
 			if event.Subtype == "init" && event.APIKeySource != "" && event.APIKeySource != "none" {
 				stop()

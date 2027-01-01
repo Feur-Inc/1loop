@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -228,8 +229,63 @@ func TestLongRunCompactionDefault(t *testing.T) {
 	if limit, _ := CompactDefault(Config{Provider: "openrouter", Model: "anthropic/claude-haiku-5.5"}); limit != 100000 {
 		t.Errorf("Haiku through OpenRouter: %d", limit)
 	}
-	if limit, _ := CompactDefault(Config{Provider: "claudecode", Model: "sonnet"}); limit != 0 {
-		t.Errorf("Claude Code: %d", limit)
+	// Those compact by themselves: 1loop neither sets nor shows a number.
+	for _, provider := range []string{"claudecode", "antigravity"} {
+		cfg := Config{Provider: provider, Model: "sonnet"}
+		if limit := CompactLimit(cfg); limit != 0 {
+			t.Errorf("%s: %d", provider, limit)
+		}
+		if help := CompactHelp(cfg); !strings.Contains(help, "'s own default. ") {
+			t.Errorf("%s: the setting says %q", provider, help)
+		}
+	}
+}
+
+// On a ChatGPT plan, a model is compacted where Codex does it: at 90% of the
+// window ChatGPT lists, or lower if it lists a limit, and as it changes.
+func TestChatGPTCompactsLikeCodex(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Cleanup(func() { // learned for the whole process
+		learnedMu.Lock()
+		defer learnedMu.Unlock()
+		maps.DeleteFunc(learnedWindows, func(key string, _ int) bool { return strings.HasPrefix(key, "codex-limits|") })
+	})
+	check := func(model string, want int) {
+		t.Helper()
+		cfg := Config{Provider: "openai", ConnectionID: "codex-limits", Model: model}
+		if got := CompactLimit(cfg); got != want {
+			t.Errorf("%s: compacted at %d, want %d", model, got, want)
+		}
+	}
+	// Before the list is read: Codex's own, for the window as for the limit.
+	if window := ModelContextWindow(Config{Provider: "openai", ConnectionID: "codex-limits", Model: "gpt-6.1-sol"}); window != 500000 {
+		t.Errorf("a window of %d before the list", window)
+	}
+	check("gpt-6.1-sol", 450000)
+	check("gpt-6.1-terra", 450000)
+	check("gpt-6-astra", 244800)
+	check("default", 0)
+	list := func(model, entry string) {
+		t.Helper()
+		var row map[string]any
+		if err := json.Unmarshal([]byte(entry), &row); err != nil {
+			t.Fatal(err)
+		}
+		window := catalogWindow(row)
+		learnWindows("codex-limits", map[string]int{model: window, model + listedCompactKey: catalogCompact(row, window)})
+	}
+	list("gpt-6.1-sol", `{"context_window":272000,"auto_compact_token_limit":null}`)
+	check("gpt-6.1-sol", 244800) // a plan with a smaller window
+	list("gpt-7", `{"context_window":1000000,"auto_compact_token_limit":400000}`)
+	check("gpt-7", 400000)
+	list("gpt-7", `{"context_window":1000000}`)
+	check("gpt-7", 900000)
+	if help := CompactHelp(Config{Provider: "openai", Model: "gpt-7"}); !strings.Contains(help, "Empty: OpenAI's own default, as in Codex. ") {
+		t.Errorf("the setting says %q", help)
+	}
+	// By API, nothing changes: OpenAI has no default there, only a higher price.
+	if got := CompactLimit(Config{Provider: "compatible", BaseURL: "https://api.openai.com/v1", Model: "gpt-6.1-sol"}); got != 272000 {
+		t.Errorf("OpenAI's API: %d", got)
 	}
 }
 

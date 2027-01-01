@@ -1641,11 +1641,7 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 	compactAt := widget.NewEntry()
 	compactConfig := conn.Config("")
 	compactConfig.Model = model.ID
-	if target, _ := agent.CompactDefault(compactConfig); target > 0 {
-		compactAt.SetPlaceHolder("Default · " + agent.Thousands(target))
-	} else {
-		compactAt.SetPlaceHolder("Default · the model's window")
-	}
+	compactAt.SetPlaceHolder("Default")
 	if preferences.CompactAt > 0 {
 		compactAt.SetText(strconv.Itoa(preferences.CompactAt))
 	}
@@ -1723,8 +1719,12 @@ func (ui *desktopUI) modelPreferencesEditor(conn *agent.Connection, model agent.
 		if value := strings.TrimSpace(compactAt.Text); value != "" {
 			var err error
 			compact, err = strconv.Atoi(value)
-			if err != nil || compact < 1 || compact > 1000000 || conn.Provider == "claudecode" && compact < 100000 {
-				say("Enter 1 to 1,000,000 tokens (100,000 for Claude Code), or empty.")
+			if err != nil || !agent.CompactLimitFits(conn.Provider, compact) {
+				least := "1"
+				if agent.CLIHarness(conn.Provider) {
+					least = "100,000"
+				}
+				say("Enter " + least + " to 1,000,000 tokens, or empty.")
 				return
 			}
 		}

@@ -95,19 +95,30 @@ func contextAtNatural(cfg Config, tokens int, fraction float64) bool {
 }
 
 // longContextModels are OpenAI's models whose API price doubles above
-// 272K input tokens ("long context" on its pricing page), which is also
-// Codex's default window for them with a ChatGPT plan.
+// 272K input tokens ("long context" on its pricing page).
 var longContextModels = map[string]bool{
 	"gpt-6-astra": true, "gpt-6-sol": true, "gpt-6.1-sol": true, "gpt-6.1-terra": true, "gpt-6-luna": true,
 	"gpt-5.6-sol": true, "gpt-5.6-terra": true, "gpt-5.6-luna": true,
 	"gpt-5.5": true, "gpt-5.5-pro": true, "gpt-5.4": true, "gpt-5.4-pro": true,
 }
 
+// codexCompactDefault is where Codex, OpenAI's own agent, compacts a model by
+// default on a ChatGPT plan: 90% of the window ChatGPT lists for it, or the
+// lower limit listed with it (ModelInfo::auto_compact_token_limit in
+// openai/codex).
+func codexCompactDefault(cfg Config) int {
+	limit := ModelContextWindow(cfg) * 9 / 10
+	if listed := learnedWindow(Config{ConnectionID: cfg.ConnectionID, Model: cfg.Model + listedCompactKey}); listed > 0 {
+		limit = min(limit, listed)
+	}
+	return limit
+}
+
 // CompactLimit is a target for automatic compaction, not a billing guarantee:
 // provider token counts can differ from the estimate available before a call.
 // The model's own setting wins; otherwise CompactDefault.
 func CompactLimit(cfg Config) int {
-	if cfg.CompactAt > 0 {
+	if CompactLimitFits(cfg.Provider, cfg.CompactAt) { // not one saved for Antigravity while it was ignored
 		return cfg.CompactAt
 	}
 	limit, _ := CompactDefault(cfg)
@@ -124,24 +135,23 @@ const (
 )
 
 // CompactDefault is the target used without a setting for the model, and
-// why, as the settings show it. It follows what each account charges:
-//   - a ChatGPT plan (Codex's limits): GPT-6.1 Sol has a 500K window with no
-//     long-context charge, compacted at 475K; other OpenAI models at 272K;
+// why, as the settings show it:
+//   - Claude Code and Antigravity: none. They compact by themselves, and their
+//     makers tune when: 1loop must not replace it, nor guess it;
+//   - a ChatGPT plan, where 1loop runs the loop: where Codex compacts;
 //   - OpenAI's API, directly or through OpenRouter: 272K, where long-context
 //     pricing starts; Claude Haiku 5.5 through OpenRouter: 100K, where
 //     Anthropic's higher rate starts;
 //   - other models through OpenRouter or an OpenAI-compatible server: 128K;
-//   - elsewhere (Claude Code, vLLM…): none, the model's window.
+//   - elsewhere (vLLM…): none, the model's window.
 func CompactDefault(cfg Config) (int, string) {
 	id := strings.ToLower(cfg.Model)
 	switch cfg.Provider {
 	case "openai":
-		if id == "gpt-6.1-sol" {
-			return 475000, "under the 500,000-token window Codex gives GPT-6.1 Sol, with no long-context charge on a ChatGPT plan"
+		if id == "" || id == "default" { // a preset: its model has its own
+			return 0, ""
 		}
-		if longContextModels[id] {
-			return 272000, "Codex's window for this model with a ChatGPT plan"
-		}
+		return codexCompactDefault(cfg), ""
 	case "openrouter":
 		if strings.HasPrefix(id, "openai/") && longContextModels[strings.TrimPrefix(id, "openai/")] {
 			return 272000, "OpenAI charges long-context rates above it"
@@ -164,13 +174,24 @@ func CompactDefault(cfg Config) (int, string) {
 // Claude Code, how the value reaches it.
 func CompactHelp(cfg Config) string {
 	text := "Optional, for this model only. "
-	if limit, why := CompactDefault(cfg); limit > 0 {
+	limit, why := CompactDefault(cfg)
+	switch {
+	case cfg.Provider == "claudecode":
+		text += "Empty: Claude Code's own default. "
+	case cfg.Provider == "antigravity":
+		text += "Empty: Antigravity's own default. "
+	case cfg.Provider == "openai":
+		text += "Empty: OpenAI's own default, as in Codex. "
+	case limit > 0:
 		text += fmt.Sprintf("Empty: %s tokens, %s. ", Thousands(limit), why)
-	} else {
+	default:
 		text += "Empty: compact when the context nearly fills the model's window. "
 	}
-	if cfg.Provider == "claudecode" {
-		text += "Claude Code takes 100,000 to 1,000,000; 1loop gives it to the sessions it starts, without changing your Claude Code settings. "
+	switch cfg.Provider {
+	case "claudecode":
+		text += "Claude Code takes 100,000 to 1,000,000 and compacts a little before it; 1loop gives it to the sessions it starts, without changing your Claude Code settings. "
+	case "antigravity":
+		text += "Antigravity takes 100,000 to 1,000,000; 1loop gives it to the sessions it starts. One message longer than that is refused. "
 	}
 	return text + "Compaction can happen earlier, and token counts are estimates: this is not a price guarantee."
 }

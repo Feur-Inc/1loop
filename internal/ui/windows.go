@@ -274,6 +274,10 @@ func (ui *desktopUI) closeAlone() {
 // chat's side panel goes back to the chat, its start screen's tabs end.
 func (ui *desktopUI) releaseWindow() {
 	ui.cancelChatLoad()
+	ui.dictation.drop()
+	if ui.loopy != nil {
+		ui.loopy.dictation.drop()
+	}
 	if ui.owner != nil { // a pane: the panel is its window's, for the other panes
 		if ui.panel != nil && ui.current != nil && ui.panel.owner == ui.current {
 			ui.panel.stash() // its tabs stay with its chat; the next pane's come in their place (followPanel)

@@ -8,6 +8,7 @@ package ui
 // paired, in the order they were.
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 )
@@ -40,13 +41,22 @@ func (saved pairings) all() []serverAddress {
 }
 
 // add makes a server the last paired, in its place in the list when it
-// was already paired, else after the others.
+// was already paired, else after the others. It keeps the names it has when
+// the address brings none.
 func (saved *pairings) add(address serverAddress) {
 	if len(saved.Servers) == 0 && saved.URL != "" && saved.URL != address.URL {
 		saved.Servers = []serverAddress{saved.serverAddress} // written before #383: its server stays paired
 	}
+	if saved.URL == address.URL {
+		address.Name, address.OwnName = cmp.Or(address.Name, saved.Name), cmp.Or(address.OwnName, saved.OwnName)
+	}
+	i := slices.IndexFunc(saved.Servers, func(server serverAddress) bool { return server.URL == address.URL })
+	if i >= 0 {
+		known := saved.Servers[i]
+		address.Name, address.OwnName = cmp.Or(address.Name, known.Name), cmp.Or(address.OwnName, known.OwnName)
+	}
 	saved.serverAddress = address
-	if i := slices.IndexFunc(saved.Servers, func(server serverAddress) bool { return server.URL == address.URL }); i >= 0 {
+	if i >= 0 {
 		saved.Servers[i] = address
 		return
 	}
@@ -66,17 +76,18 @@ func (saved *pairings) remove(address string) {
 	}
 }
 
-// setLendBrowser turns lending this computer's browser to the server at
-// an address on or off, wherever the record holds it. It says whether the
-// server is paired.
-func (saved *pairings) setLendBrowser(address string, on bool) bool {
+// change edits the server at an address, wherever the record holds it. It
+// says whether the server is paired.
+func (saved *pairings) change(address string, edit func(server *serverAddress)) bool {
 	found := false
 	if saved.URL == address {
-		saved.LendBrowser, found = on, true
+		edit(&saved.serverAddress)
+		found = true
 	}
 	for i := range saved.Servers {
 		if saved.Servers[i].URL == address {
-			saved.Servers[i].LendBrowser, found = on, true
+			edit(&saved.Servers[i])
+			found = true
 		}
 	}
 	return found

@@ -169,7 +169,7 @@ func (page *usagePage) pick() {
 	page.source = ui.usageSource()
 	page.where.Objects, page.body.Objects = nil, nil
 	if ui.server != nil {
-		name := cmp.Or(ui.server.name, serverName(ui.server.client.address.URL))
+		name := cmp.Or(namedServer(ui.server.client.address.URL).Name, ui.server.name, serverName(ui.server.client.address.URL))
 		server := newRow(name, iconBrowser, styleChip, func() { ui.usageHere = false; page.pick() })
 		here := newRow("This computer", theme.ComputerIcon(), styleChip, func() { ui.usageHere = true; page.pick() })
 		server.SetSelected(!ui.usageHere)

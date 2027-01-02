@@ -20,7 +20,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"path"
 	"path/filepath"
 	"slices"
@@ -49,15 +48,17 @@ func (ui *desktopUI) connectServer() {
 // connectServerAddress connects a running server by its address.
 func (ui *desktopUI) connectServerAddress() {
 	saved := loadServerAddress()
-	address, pin := widget.NewEntry(), widget.NewEntry()
+	address, pin, name := widget.NewEntry(), widget.NewEntry(), widget.NewEntry()
 	address.SetText(saved.URL)
 	address.SetPlaceHolder("https://192.168.1.20:47101")
 	pin.SetText(saved.Fingerprint)
 	pin.SetPlaceHolder("SHA-256 fingerprint from the server console")
+	name.SetText(saved.Name)
+	name.SetPlaceHolder("Living room, work…")
 	var sheet *sheet
 	connect := newRow("Connect", nil, stylePrimary, nil)
 	connect.onTap = func() {
-		target := serverAddress{URL: address.Text, Fingerprint: pin.Text}
+		target := serverAddress{URL: address.Text, Fingerprint: pin.Text, Name: cleanServerName(address.Text, name.Text)}
 		if known, ok := pairedServer(target.URL); ok && known.Fingerprint == target.Fingerprint { // any server paired, not only the last
 			target.Token = known.Token
 		}
@@ -74,7 +75,13 @@ func (ui *desktopUI) connectServerAddress() {
 				var state map[string]any
 				err = client.json(ctx, "GET", "/api/state", nil, &state)
 				if err == nil {
-					fyne.Do(func() { sheet.dismiss(); ui.useServer(client) })
+					fyne.Do(func() {
+						sheet.dismiss()
+						if target.Name != "" {
+							saveServerName(target.URL, target.Name)
+						}
+						ui.useServer(client)
+					})
 					return
 				}
 			}
@@ -102,7 +109,8 @@ func (ui *desktopUI) connectServerAddress() {
 		note("Runs the agent and files on its own machine. Approve it next."),
 		widget.NewLabel("HTTPS address"), address,
 		widget.NewLabel("Certificate fingerprint (only for a self-signed certificate)"), pin,
-		note("The server's console prints this SHA-256 fingerprint when it starts.")), 620, nil, connect)
+		note("The server's console prints this SHA-256 fingerprint when it starts."),
+		widget.NewLabel("Name (optional)"), name), 620, nil, connect)
 }
 
 // confirmServerPair waits for the pairing's approval, and connects as soon
@@ -384,14 +392,6 @@ func (ui *desktopUI) useComputer() {
 	ui.updateApprovalControl()
 }
 
-// serverName is how the target menu names a server: its host.
-func serverName(address string) string {
-	if parsed, err := url.Parse(address); err == nil && parsed.Hostname() != "" {
-		return parsed.Hostname()
-	}
-	return address
-}
-
 func (remote *remoteDesktop) close() {
 	remote.closeTabs()
 	remote.cancel()
@@ -441,6 +441,7 @@ func (ui *desktopUI) targetMenu() {
 	actions = append(actions, menuAction{label: "Connect a server…", icon: iconPlus, run: ui.connectServer})
 	if remote := ui.server; remote != nil {
 		actions = append(actions,
+			menuAction{label: "Rename " + serverName(remote.client.address.URL) + "…", icon: iconRename, run: func() { ui.renameServer(remote.client.address.URL) }},
 			menuAction{label: "Server hooks…", icon: iconTerminal, run: remote.editHooks},
 			menuAction{label: "Copy a project to the server…", icon: iconFolder, run: remote.copyProject})
 		if offer := remote.update; offer != nil && offer.Available {
@@ -714,6 +715,7 @@ func (remote *remoteDesktop) show(name, workspace string, chats []remoteapi.Chat
 	remote.shown = true
 	projects := serverProjectList(workspace, listed, chats, remote.worktrees)
 	ui.rememberServerProjects(remote.client.address.URL, projects)
+	ui.learnServerName(remote.client.address.URL, name)
 	if ui.cfg.Workspace == "" {
 		ui.cfg.Workspace = workspace
 		ui.updateHeader()

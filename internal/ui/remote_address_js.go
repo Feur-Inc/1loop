@@ -17,25 +17,29 @@ func loadPairings() pairings {
 	if item := js.Global().Get("localStorage").Call("getItem", remoteAddressKey); item.Type() == js.TypeString {
 		data = []byte(item.String())
 	}
-	return decodePairings(data)
+	return keepServerNames(decodePairings(data))
 }
 
 func loadServerAddress() serverAddress { return loadPairings().serverAddress }
 
 func loadServerAddresses() []serverAddress { return loadPairings().all() }
 
+func writePairings(saved pairings) error {
+	js.Global().Get("localStorage").Call("setItem", remoteAddressKey, string(saved.encode()))
+	keepServerNames(saved)
+	return nil
+}
+
 func saveServerAddress(address serverAddress) error {
 	saved := loadPairings()
 	saved.add(address)
-	js.Global().Get("localStorage").Call("setItem", remoteAddressKey, string(saved.encode()))
-	return nil
+	return writePairings(saved)
 }
 
 func forgetServerAddress(address string) error {
 	saved := loadPairings()
 	saved.remove(address)
-	js.Global().Get("localStorage").Call("setItem", remoteAddressKey, string(saved.encode()))
-	return nil
+	return writePairings(saved)
 }
 
 // Each of the browser client's servers' projects as last listed, for a

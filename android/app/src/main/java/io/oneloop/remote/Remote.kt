@@ -680,22 +680,31 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     private fun saved(): List<Server> = runCatching {
         val array = JSONArray(prefs.getString("servers", "[]"))
         (0 until array.length()).map { i ->
-            array.getJSONObject(i).let { Server(it.getString("name"), it.getString("host"), it.getInt("port"), it.optString("token"), it.optString("scheme", "http"), it.optString("fingerprint"), desktop = it.optBoolean("desktop")) }
+            array.getJSONObject(i).let { Server(it.getString("name"), it.getString("host"), it.getInt("port"), it.optString("token"), it.optString("scheme", "http"), it.optString("fingerprint"), desktop = it.optBoolean("desktop"), ownName = it.optString("ownName")) }
         }.filter { it.scheme == "https" }
     }.getOrDefault(emptyList())
 
     private fun store() {
         val array = JSONArray()
         servers.filter { it.paired }.forEach {
-            array.put(JSONObject().put("name", it.name).put("host", it.host).put("port", it.port).put("token", it.token).put("scheme", it.scheme).put("fingerprint", it.fingerprint).put("desktop", it.desktop))
+            array.put(JSONObject().put("name", it.name).put("host", it.host).put("port", it.port).put("token", it.token).put("scheme", it.scheme).put("fingerprint", it.fingerprint).put("desktop", it.desktop).put("ownName", it.ownName))
         }
         prefs.edit { putString("servers", array.toString()) }
     }
 
     private fun upsert(server: Server) {
         val serverIndex = servers.indexOfFirst { it.key == server.key }
-        if (serverIndex >= 0) servers[serverIndex] = server.copy(token = server.token.ifEmpty { if (server.fingerprint == servers[serverIndex].fingerprint) servers[serverIndex].token else "" }) else servers.add(server)
+        if (serverIndex >= 0) servers[serverIndex] = server.keepingName(servers[serverIndex]).copy(token = server.token.ifEmpty { if (server.fingerprint == servers[serverIndex].fingerprint) servers[serverIndex].token else "" }) else servers.add(server)
         store()
+    }
+
+    /** Names a computer or server on this phone; an empty name is its own again. */
+    fun rename(target: Server, name: String) {
+        val index = servers.indexOfFirst { it.key == target.key }
+        if (index < 0) return
+        servers[index] = servers[index].named(name)
+        store()
+        server?.let { if (it.key == target.key) server = it.copy(name = servers[index].name, ownName = servers[index].ownName) }
     }
 
     fun forget(server: Server) {
@@ -818,7 +827,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
                 // A known computer keeps its token when its address changed, by its certificate only.
                 val known = carriedToken(servers, s)
                 if (known != null && known.key != s.key) servers.removeAll { it.key == known.key }
-                upsert(s.copy(token = known?.token.orEmpty()))
+                upsert(s.copy(token = known?.token.orEmpty()).keepingName(known))
                 online.add(s.key)
             }
             scanning = false
@@ -888,7 +897,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
                 }
                 val server = pair.server.copy(token = reply.getString("token"))
                 upsert(server)
-                connect(server)
+                connect(servers.first { it.key == server.key })
             } catch (e: Exception) {
                 actionFailed(generation, e)
             } finally {
@@ -910,7 +919,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         }
         val server = pair.server.copy(token = reply.getString("token"))
         upsert(server)
-        connect(server)
+        connect(servers.first { it.key == server.key })
         return true
     }
 
@@ -932,7 +941,8 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
                 val reply = onConnection(found, generation) {
                     it.post("/api/pair/confirm", JSONObject().put("pairing", link.pairing).put("code", link.secret).put("device", deviceName()))
                 }
-                val paired = found.copy(token = reply.getString("token"))
+                val known = servers.firstOrNull { it.desktop && it.fingerprint == found.fingerprint }
+                val paired = found.copy(token = reply.getString("token")).keepingName(known)
                 servers.removeAll { it.desktop && it.fingerprint == paired.fingerprint }
                 upsert(paired)
                 connect(paired)

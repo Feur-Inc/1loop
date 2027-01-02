@@ -92,14 +92,15 @@ func (ui *desktopUI) sshRows() []fyne.CanvasObject {
 }
 
 // serverRows are the headless 1loop servers paired, each with its settings
-// (under Servers, in the sidebar) and Forget, and how to connect one.
+// (under Servers, in the sidebar), Rename and Forget, and how to connect one.
 func (ui *desktopUI) serverRows() []fyne.CanvasObject {
 	var rows []fyne.CanvasObject
 	for _, saved := range loadServerAddresses() {
 		open := newRow("Settings", iconChevronRight, styleChip, ui.prefs.link(serverPageID(saved.URL, "Connections")))
 		open.iconAfter = true
 		forget := newRow("Forget", iconTrash, styleChip, func() { ui.forgetServer(saved) })
-		rows = append(rows, settingRow(ui.serverLabel(saved.URL), saved.URL, container.New(layout.NewCustomPaddedHBoxLayout(10), open, forget)))
+		rename := newRow("Rename", iconRename, styleChip, func() { ui.renameServer(saved.URL) })
+		rows = append(rows, settingRow(ui.serverLabel(saved.URL), saved.URL, container.New(layout.NewCustomPaddedHBoxLayout(10), open, rename, forget)))
 	}
 	// One line and its button: the steps are in the guide it opens (#443).
 	rows = append(rows, settingRow("Connect a server", "Runs the agent, files and terminals on another machine.",

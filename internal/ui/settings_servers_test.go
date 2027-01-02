@@ -172,7 +172,7 @@ func TestServerPagesFromTheServersGroup(t *testing.T) {
 	_, alpha := settingsServerAPI(t, "alpha")
 	saveServerAddress(alpha)
 	ui.linkServers()
-	label := serverName(alpha.URL)
+	label := "alpha" // what it calls itself, once it answered
 	fyne.DoAndWait(func() { ui.settings() })
 	until(t, "the server's row", func() bool { return contains(serverNavTexts(ui.prefs), label) })
 

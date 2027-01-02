@@ -22,7 +22,7 @@ func remoteAddressPath() string {
 
 func loadPairings() pairings {
 	data, _ := os.ReadFile(remoteAddressPath())
-	return decodePairings(data)
+	return keepServerNames(decodePairings(data))
 }
 
 // loadServerAddress is the server last paired.
@@ -31,30 +31,38 @@ func loadServerAddress() serverAddress { return loadPairings().serverAddress }
 // loadServerAddresses are every server paired.
 func loadServerAddresses() []serverAddress { return loadPairings().all() }
 
+func writePairings(saved pairings) error {
+	// Every paired server's token is in it: never half written (#523).
+	err := core.WriteFileSafely(remoteAddressPath(), 0600, false, saved.encode())
+	if err == nil {
+		keepServerNames(saved)
+	}
+	return err
+}
+
 // saveServerAddress pairs a server: it becomes the last paired, and the
 // others stay paired.
 func saveServerAddress(address serverAddress) error {
 	saved := loadPairings()
 	saved.add(address)
-	// Every paired server's token is in it: never half written (#523).
-	return core.WriteFileSafely(remoteAddressPath(), 0600, false, saved.encode())
+	return writePairings(saved)
 }
 
 // saveLendBrowser turns lending this computer's browser to a server on or
 // off.
 func saveLendBrowser(address string, on bool) error {
 	saved := loadPairings()
-	if !saved.setLendBrowser(address, on) {
+	if !saved.change(address, func(server *serverAddress) { server.LendBrowser = on }) {
 		return fmt.Errorf("This server is not paired")
 	}
-	return core.WriteFileSafely(remoteAddressPath(), 0600, false, saved.encode())
+	return writePairings(saved)
 }
 
 // forgetServerAddress unpairs a server; the others stay paired.
 func forgetServerAddress(address string) error {
 	saved := loadPairings()
 	saved.remove(address)
-	return core.WriteFileSafely(remoteAddressPath(), 0600, false, saved.encode())
+	return writePairings(saved)
 }
 
 // The browser client's servers' projects are kept in the page's storage

@@ -26,6 +26,8 @@ import (
 
 type serverAddress struct {
 	URL         string `json:"url"`
+	Name        string `json:"name,omitempty"`    // the user's name for it (server_names.go)
+	OwnName     string `json:"ownName,omitempty"` // what the server calls itself
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Token       string `json:"token,omitempty"`
 	// LendBrowser lets the server use this computer's browser where it

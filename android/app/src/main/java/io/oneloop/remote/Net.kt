@@ -33,11 +33,24 @@ import javax.net.ssl.X509TrustManager
 const val DISCOVERY_PORT = 47100
 const val DEFAULT_PORT = 47101
 
-/** desktop: a 1loop window found on the network or by its QR code (else a headless server). */
-data class Server(val name: String, val host: String, val port: Int, val token: String = "", val scheme: String = "https", val fingerprint: String = "", val localPhone: Boolean = false, val desktop: Boolean = false) {
+/**
+ * desktop: a 1loop window found on the network or by its QR code (else a headless server).
+ * ownName: what it calls itself, when the user gave it another [name].
+ */
+data class Server(val name: String, val host: String, val port: Int, val token: String = "", val scheme: String = "https", val fingerprint: String = "", val localPhone: Boolean = false, val desktop: Boolean = false, val ownName: String = "") {
     val key get() = if (localPhone) "local-phone" else if (scheme == "http") "$host:$port" else "$scheme://$host:$port"
     val baseURL get() = "$scheme://${if (host.contains(':')) "[${host.trim('[', ']')}]" else host}:$port"
     val paired get() = token.isNotEmpty()
+
+    /** This computer or server named by the user; an empty name is its own again. */
+    fun named(given: String): Server {
+        val own = ownName.ifEmpty { name }
+        val wanted = given.trim().replace(Regex("\\s+"), " ").take(80)
+        return if (wanted.isEmpty() || wanted == own) copy(name = own, ownName = "") else copy(name = wanted, ownName = own)
+    }
+
+    /** Found or paired again: the name the user gave to [known], the same one, stays. */
+    fun keepingName(known: Server?): Server = if (known == null || known.ownName.isEmpty()) this else named(known.name)
 }
 
 class ApiError(message: String, val status: Int = 0, val body: JSONObject? = null) : Exception(message)

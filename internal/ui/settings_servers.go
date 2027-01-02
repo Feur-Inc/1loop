@@ -156,9 +156,9 @@ func (remote *remoteDesktop) label() string {
 	return remote.parent.serverLabel(remote.client.address.URL)
 }
 
-// serverLabel is how the settings name a paired server: its host, as the
-// target menu and the sidebar do, or its host and port when another paired
-// server has the same host (two servers on one machine).
+// serverLabel is how the settings name a paired server: the name the user
+// gave it or its host, as the target menu and the sidebar do, or its host and
+// port when another paired server has the same (two servers on one machine).
 func (ui *desktopUI) serverLabel(address string) string {
 	name := serverName(address)
 	for _, other := range ui.serverAddresses() {
@@ -643,7 +643,13 @@ func (view *settingsView) serverHeading(address string, page serverPage, state r
 	if state == reachOffline {
 		end = newRow("Reconnect", iconArrowTurn, styleOutline, func() { view.reconnect(address) })
 	}
-	title := container.NewBorder(nil, nil, nil, end, container.NewVBox(textLine(page.name+" · on "+label, 26, colText), line))
+	rename := newRow("Rename", iconRename, styleChip, func() { view.ui.renameServer(address) })
+	if end == nil {
+		end = rename
+	} else {
+		end = container.New(layout.NewCustomPaddedHBoxLayout(10), rename, end)
+	}
+	title := container.NewBorder(nil, nil, nil, container.NewCenter(end), container.NewVBox(textLine(page.name+" · on "+label, 26, colText), line))
 	return padded(8, 14, 0, 0, title)
 }
 

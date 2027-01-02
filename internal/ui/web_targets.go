@@ -75,7 +75,7 @@ func (ui *desktopUI) rememberWebProjects(address string, projects []string) {
 // browserTargetMenu is the target chip's menu in the browser client: its
 // servers, the one the window works on checked, and linking another.
 func (ui *desktopUI) browserTargetMenu() {
-	var actions, unlink []menuAction
+	var actions, rename, unlink []menuAction
 	for _, address := range ui.browserServers() {
 		url := address.URL
 		inUse := ui.server != nil && ui.server.client.address.URL == url
@@ -91,11 +91,15 @@ func (ui *desktopUI) browserTargetMenu() {
 				ui.reachServer(serverTarget(url), func(*remoteDesktop) {})
 			}
 		}})
+		if _, paired := pairedServer(url); paired {
+			rename = append(rename, menuAction{label: "Rename " + serverName(url) + "…", icon: iconRename, run: func() { ui.renameServer(url) }})
+		}
 		if url != ui.home {
 			unlink = append(unlink, menuAction{label: "Unlink " + serverName(url), icon: iconTrash, danger: true, run: func() { ui.askUnlink(url) }})
 		}
 	}
 	actions = append(actions, menuAction{label: "Link a server…", icon: iconPlus, run: ui.linkAnotherServer})
+	actions = append(actions, rename...)
 	actions = append(actions, unlink...)
 	if remote := ui.server; remote != nil {
 		actions = append(actions, menuAction{label: "Server hooks…", icon: iconTerminal, run: remote.editHooks})

@@ -384,7 +384,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 					say(total.Lines(to, keeps)...)
 					transfers, found = ready, total
 					verb := "Transfer"
-					if total.Again {
+					if total.Again && keeps { // else this device is emptied: no copy to keep alike
 						verb = "Synchronize"
 					}
 					if start.text != verb {
@@ -497,7 +497,7 @@ func (ui *desktopUI) askOverwrite(text string, run func()) {
 	var dialog *sheet
 	over := newRow("Overwrite everything", nil, stylePrimary, func() { dialog.dismiss(); run() })
 	over.danger = true
-	dialog = ui.modal("Both were used", body, 540, nil, newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() }), over)
+	dialog = ui.modal("Overwrite what is there?", body, 540, nil, newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() }), over)
 }
 
 // askLarge asks how much of the large chats goes: nothing yet, their recent

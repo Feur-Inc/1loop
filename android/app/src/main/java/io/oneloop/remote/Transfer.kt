@@ -230,7 +230,7 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
                 return@Column
             }
             preview?.takeIf { conflict }?.let { about ->
-                Text("Both were used", style = Type.title)
+                Text("Overwrite what is there?", style = Type.title)
                 for (part in about.conflict.split("\n\n")) Text(part, style = Type.small)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill("Cancel", enabled = !busy) { conflict = false }
@@ -273,7 +273,7 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Pill("Cancel", enabled = !busy, onClick = onDone)
                 Spacer(Modifier.width(10.dp))
-                val verb = if (preview?.again == true) "Synchronize" else "Transfer"
+                val verb = if (preview?.again == true && keep) "Synchronize" else "Transfer"
                 Pill(if (busy) "Starting…" else verb, primary = true, enabled = !busy && preview?.problem?.isEmpty() == true) {
                     if (preview?.conflict.isNullOrEmpty()) next() else conflict = true
                 }

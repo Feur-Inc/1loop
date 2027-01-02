@@ -156,6 +156,39 @@ func TestTransferAgainSendsTheDifference(t *testing.T) {
 	}
 }
 
+// How much of a large chat goes is asked once: when it is there already, only
+// what is new travels.
+func TestTransferAgainDoesNotAskAboutLargeChats(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"f": "1"})
+	chat := a.chat("large", "large", root, false)
+	for i := range 3 {
+		chat.Chat.Items = append(chat.Chat.Items, agent.ChatItem{Kind: "user", Text: noise(uint64(i), int(LargeChat/2))})
+	}
+	asked := func() int {
+		t.Helper()
+		preview, err := send(a, b, root, nil, true).Preview(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(preview.Large)
+	}
+	if asked() != 1 {
+		t.Error("the first time it does not ask")
+	}
+	part := send(a, b, root, nil, true)
+	part.Recent = true
+	run(t, part)
+	if asked() != 1 {
+		t.Error("with its recent part there it does not ask")
+	}
+	run(t, send(a, b, root, nil, true))
+	chat.Chat.Items = append(chat.Chat.Items, agent.ChatItem{Kind: "user", Text: "one more"})
+	if asked() != 0 {
+		t.Error("it asks again")
+	}
+}
+
 // A chat said to be the same is looked at again before nothing of it comes.
 func TestTransferLooksAgainAtTheSameChats(t *testing.T) {
 	a, b := newDevice(t, "A"), newDevice(t, "B")

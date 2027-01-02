@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -479,6 +478,8 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		title = "Transfer running work"
 	case !push:
 		title = "Transfer to this computer"
+	case offer.to != nil:
+		title = "Synchronize " + serverName(offer.to.URL)
 	}
 	dialog = ui.modal(title, body, 540, forget, cancel, start)
 	mode.Selected = mode.Options[0]
@@ -572,8 +573,11 @@ func transferTexts(states []projectsync.Progress) (title, text string, part floa
 		}
 	}
 	last := states[len(states)-1]
-	if host, _ := os.Hostname(); host == last.To {
-		last.To, current.To = "this computer", "this computer"
+	if last.Here {
+		last.To = "this computer"
+	}
+	if current.Here {
+		current.To = "this computer"
 	}
 	doing, did := "Transferring to ", "Transferred to "
 	if cmp.Or(current.ID, last.ID) == last.ID && last.Again || current.Again {

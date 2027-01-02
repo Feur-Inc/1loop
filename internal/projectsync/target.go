@@ -89,7 +89,7 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 			stay.Away = nil // stopped for this one (halt)
 		}
 		known[chat.ID] = stay
-		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: chat.revisionSince(result.Base), Running: chat.Running, Folder: seatFolder(root, trees, chat.Config.Workspace)}
+		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: chat.revisionSince(result.Base), Size: chat.weight(), Running: chat.Running, Folder: seatFolder(root, trees, chat.Config.Workspace)}
 	}
 	if err := local.seed(ctx, kept, here, opening.Pieces); err != nil {
 		return Opened{}, err

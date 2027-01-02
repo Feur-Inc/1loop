@@ -830,6 +830,10 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
     LaunchedEffect(tail, running, app.meta?.label, pending.size, follow) {
         if (follow && items.isNotEmpty()) list.scrollToItem(items.size + 1 + pending.size, 0)
     }
+    // What comes above the composer (the warning of a copy) takes height from the list: its end stays shown.
+    LaunchedEffect(list) {
+        snapshotFlow { list.layoutInfo.viewportSize.height }.drop(1).collect { if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1) }
+    }
     // Items from fresh on arrived after the chat opened; older ones loaded above reset it.
     var fresh by remember(app.current) { mutableIntStateOf(items.size) }
     val appeared = remember(app.current) { mutableSetOf<Int>() }

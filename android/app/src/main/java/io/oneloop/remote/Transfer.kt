@@ -54,9 +54,9 @@ data class Away(val device: String, val state: String, val folder: String = "", 
 data class TransferOffer(val title: String, val project: String, val chat: String? = null, val from: Server? = null, val working: Boolean = false) {
     val whole get() = chat == null && !working
 
-    fun body(peer: Server, keep: Boolean, all: Boolean): JSONObject = JSONObject()
+    fun body(peer: Server, keep: Boolean, all: Boolean, recent: Boolean = false): JSONObject = JSONObject()
         .put("peer", JSONObject().put("url", peer.baseURL).put("token", peer.token).put("fingerprint", peer.fingerprint))
-        .put("peerName", peer.name).put("direction", if (from == null) "push" else "pull").put("keep", keep).put("all", all).put("working", working)
+        .put("peerName", peer.name).put("direction", if (from == null) "push" else "pull").put("keep", keep).put("all", all).put("recent", recent).put("working", working)
         .put("items", JSONArray().apply {
             if (!working) put(JSONObject().put("project", project).put("title", title).put("chats", chat?.let { JSONArray().put(it) } ?: JSONObject.NULL))
         })
@@ -92,7 +92,15 @@ data class Transfers(val list: List<TransferProgress> = emptyList(), val part: F
     }
 }
 
-class TransferPreview(val id: String, val lines: List<String>, val problem: String)
+/** What a transfer would do; [large] asks how much of a large chat goes, empty when none is. */
+class TransferPreview(val id: String, val lines: List<String>, val problem: String, val large: String) {
+    companion object {
+        fun from(o: JSONObject): TransferPreview {
+            val lines = o.optJSONArray("lines") ?: JSONArray()
+            return TransferPreview(o.optString("id"), (0 until lines.length()).map { lines.getString(it) }, o.optJSONObject("preview")?.optString("problem").orEmpty(), o.optString("large"))
+        }
+    }
+}
 
 class TransferStore(private val app: RemoteApp, private val scope: CoroutineScope) {
     var offer by mutableStateOf<TransferOffer?>(null)
@@ -107,14 +115,11 @@ class TransferStore(private val app: RemoteApp, private val scope: CoroutineScop
         ask(Api(app.local.activeServer.value ?: throw ApiError("Start the agent on this phone first (Local phone).")))
     }
 
-    suspend fun preview(offer: TransferOffer, peer: Server, keep: Boolean, all: Boolean): TransferPreview {
-        val reply = engine { it.post("/api/local/transfers", offer.body(peer, keep, all).put("preview", true), readTimeout = 600_000) }
-        val lines = reply.optJSONArray("lines") ?: JSONArray()
-        return TransferPreview(reply.optString("id"), (0 until lines.length()).map { lines.getString(it) }, reply.optJSONObject("preview")?.optString("problem").orEmpty())
-    }
+    suspend fun preview(offer: TransferOffer, peer: Server, keep: Boolean, all: Boolean): TransferPreview =
+        TransferPreview.from(engine { it.post("/api/local/transfers", offer.body(peer, keep, all).put("preview", true), readTimeout = 600_000) })
 
-    suspend fun start(offer: TransferOffer, peer: Server, keep: Boolean, all: Boolean, preview: String) {
-        now = Transfers.from(engine { it.post("/api/local/transfers", offer.body(peer, keep, all).put("id", preview)) })
+    suspend fun start(offer: TransferOffer, peer: Server, keep: Boolean, all: Boolean, recent: Boolean, preview: String) {
+        now = Transfers.from(engine { it.post("/api/local/transfers", offer.body(peer, keep, all, recent).put("id", preview)) })
         allOfThem = offer.working
         shown = true
         watch()
@@ -174,6 +179,7 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
     var preview by remember(offer) { mutableStateOf<TransferPreview?>(null) }
     var problem by remember(offer) { mutableStateOf<String?>(null) }
     var busy by remember(offer) { mutableStateOf(false) }
+    var large by remember(offer) { mutableStateOf(false) } // asking how much of a large chat goes
     val scope = rememberCoroutineScope()
     val source = offer.from?.name ?: "this phone"
     val target = if (offer.from != null) "this phone" else peer?.name.orEmpty()
@@ -185,12 +191,33 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { problem = failure.message ?: "Could not compare both devices." }
     }
+    fun start(recent: Boolean) {
+        val to = peer ?: return
+        val from = preview ?: return
+        busy = true
+        scope.launch {
+            try { app.transfers.start(offer, to, keep, all, recent, from.id); onDone() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { problem = failure.message; large = false }
+            finally { busy = false }
+        }
+    }
     GlassBackdrop()
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDone() }, containerColor = Palette.surface, scrimColor = GlassScrim,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            preview?.takeIf { large }?.let { about ->
+                Text("Large chat", style = Type.title)
+                for (part in about.large.split("\n\n")) Text(part, style = Type.small)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Cancel", enabled = !busy) { large = false }
+                    Pill("Recent part only", enabled = !busy) { start(recent = true) }
+                    Pill(if (busy) "Starting…" else "Transfer everything", primary = true, enabled = !busy) { start(recent = false) }
+                }
+                return@Column
+            }
             Text(if (offer.working) "Transfer running work" else "Transfer “${offer.title}”", style = Type.title)
             if (offer.working) Text("Every agent at work on this phone goes on there: you can then turn this phone off.", style = Type.body)
             else if (offer.whole) Text("The project with all its chats.", style = Type.body)
@@ -226,15 +253,7 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
                 Pill("Cancel", enabled = !busy, onClick = onDone)
                 Spacer(Modifier.width(10.dp))
                 Pill(if (busy) "Starting…" else "Transfer", primary = true, enabled = !busy && preview?.problem?.isEmpty() == true) {
-                    val to = peer ?: return@Pill
-                    val from = preview ?: return@Pill
-                    busy = true
-                    scope.launch {
-                        try { app.transfers.start(offer, to, keep, all, from.id); onDone() }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { problem = failure.message }
-                        finally { busy = false }
-                    }
+                    if (preview?.large.isNullOrEmpty()) start(recent = false) else large = true
                 }
             }
         }

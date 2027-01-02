@@ -442,7 +442,7 @@ func TestTransferKeepsWhatDidNotLeave(t *testing.T) {
 	if content(t, root, "a") != "changed at the last moment" {
 		t.Fatal("a change was lost")
 	}
-	if report := transfer.Progress().Report; !strings.Contains(report, "stay on Laptop") {
+	if report := transfer.Progress().Report; !strings.Contains(report, "stays on Laptop") {
 		t.Fatalf("report: %s", report)
 	}
 	if !b.host.Chats["chat-1"].Running && b.host.Chats["chat-1"].Away != nil {
@@ -770,23 +770,38 @@ func TestTransferUndoesWhatAFileRefuses(t *testing.T) {
 	}
 }
 
-func TestTransferConflicts(t *testing.T) {
+// What goes replaces what is there, whoever changed it; what was there is in
+// the trash, and only files the source never had stay.
+func TestTransferOverwrites(t *testing.T) {
 	a, b := newDevice(t, "A"), newDevice(t, "B")
-	root := a.project(t, "p", map[string]string{"both": "1", "file": "1", "folder/x": "1"})
+	root := a.project(t, "p", map[string]string{"both": "1", "file": "1", "folder/x": "1", "there": "1", "gone": "1", "dropped": "1"})
 	chat := a.chat("chat-1", "One", root, false)
 	run(t, send(a, b, root, []string{"chat-1"}, true))
 	there := filepath.Join(b.host.base, "p")
 	a.host.Chats["chat-1"].Away = nil // "continue here"
 	chat.Chat.History = append(chat.Chat.History, agent.Message{Role: "user", Content: "here"})
 	b.host.Chats["chat-1"].Chat.History = append(b.host.Chats["chat-1"].Chat.History, agent.Message{Role: "user", Content: "there"})
+	b.host.Chats["chat-1"].Chat.Items = append(b.host.Chats["chat-1"].Chat.Items, agent.ChatItem{Kind: "user", Text: "there"})
 	fill(t, root, map[string]string{"both": "from a"})
-	fill(t, there, map[string]string{"both": "from b", "folder/mine": "m", "newdir": "a file"})
+	fill(t, there, map[string]string{"both": "from b", "folder/mine": "m", "newdir": "a file", "there": "from b", "dropped": "from b", "only there": "1"})
+	os.Remove(filepath.Join(there, "gone"))
+	os.Remove(filepath.Join(root, "dropped"))
 	os.Remove(filepath.Join(root, "file"))
 	os.RemoveAll(filepath.Join(root, "folder"))
 	fill(t, root, map[string]string{"file/now": "a folder", "folder": "a file", "newdir/x": "x"})
 
 	transfer := send(a, b, root, []string{"chat-1"}, true)
+	preview, err := transfer.Preview(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Join(preview.Lines("B", true), "\n"); !strings.Contains(lines, "Changed on B too, and replaced: the chat “One” and 3 files.") {
+		t.Fatalf("it does not say what is replaced: %s", lines)
+	}
 	run(t, transfer)
+	if content(t, there, "there") != "1" || content(t, there, "gone") != "1" || exists(filepath.Join(there, "dropped")) || content(t, there, "only there") != "1" {
+		t.Fatal("what only the target changed is not as on the source")
+	}
 	if content(t, there, "both") != "from a" || content(t, there, "file", "now") != "a folder" || content(t, there, "folder") != "a file" || content(t, there, "newdir", "x") != "x" {
 		t.Fatal("the source's versions are not there")
 	}
@@ -797,14 +812,94 @@ func TestTransferConflicts(t *testing.T) {
 		}
 		return nil
 	})
-	if kept != 3 {
-		t.Fatalf("%d versions kept aside, not 3", kept)
+	if kept != 0 {
+		t.Fatalf("%d versions are still in the project", kept)
 	}
-	if len(b.host.Chats) != 2 || b.host.Chats["chat-1"].Chat.History[1].Content != "there" {
+	if len(b.host.Chats) != 1 || b.host.Chats["chat-1"].Chat.History[1].Content != "here" {
 		t.Fatalf("chats: %+v", b.host.Chats)
 	}
-	if !strings.Contains(transfer.Progress().Report, "kept twice") {
-		t.Fatal(transfer.Progress().Report)
+	trash := map[string]string{}
+	filepath.WalkDir(TrashDir(), func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			name, _ := filepath.Rel(TrashDir(), path)
+			_, name, _ = strings.Cut(filepath.ToSlash(name), "/p/")
+			trash[name] = content(t, path)
+		}
+		return nil
+	})
+	for name, want := range map[string]string{"both": "from b", "there": "from b", "dropped": "from b", "newdir": "a file", "folder (folder)/mine": "m"} {
+		if trash[name] != want {
+			t.Errorf("%s is not in the trash: %v", name, trash)
+		}
+	}
+	if chat, err := readWhole(strings.NewReader(trash["1loop chats/chat-1.json"])); err != nil || chat.History[1].Content != "there" {
+		t.Errorf("the chat that was there is not in the trash: %v", err)
+	}
+
+	// A second time, nothing changed there: nothing to say.
+	a.host.Chats["chat-1"].Away = nil
+	if preview, err = send(a, b, root, nil, true).Preview(t.Context()); err != nil || preview.Replaced+len(preview.ReplacedChats)+preview.Files > 0 {
+		t.Fatalf("%+v %v", preview, err)
+	}
+}
+
+// Commits that only the target has keep a branch, under another name.
+func TestTransferOverwritesABranch(t *testing.T) {
+	for _, packed := range []bool{false, true} {
+		a, b := newDevice(t, "A"), newDevice(t, "B")
+		root := a.project(t, "p", map[string]string{"f": "1"})
+		git(t, root, "init")
+		git(t, root, "add", ".")
+		git(t, root, "commit", "-m", "one")
+		if packed {
+			git(t, root, "pack-refs", "--all")
+		}
+		run(t, send(a, b, root, nil, true))
+		there, was := filepath.Join(b.host.base, "p"), git(t, root, "rev-parse", "HEAD")
+		git(t, there, "commit", "--allow-empty", "-m", "only there")
+		theirs := git(t, there, "rev-parse", "HEAD")
+		run(t, send(a, b, root, nil, true))
+		if now := git(t, there, "rev-parse", "main"); now != was {
+			t.Fatalf("packed %v: main is %s there, not the source's", packed, now)
+		}
+		if branches := git(t, there, "branch", "--contains", theirs); !strings.Contains(branches, "main-before-copy-from-a") {
+			t.Fatalf("packed %v: the commit is lost: %q", packed, branches)
+		}
+	}
+}
+
+// A chat at work on the target is stopped before it is replaced, and goes on
+// when nothing comes.
+func TestTransferStopsWhatItReplaces(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		a, b := newDevice(t, "A"), newDevice(t, "B")
+		root := a.project(t, "p", map[string]string{"f": "1"})
+		a.chat("chat-1", "One", root, false)
+		run(t, send(a, b, root, []string{"chat-1"}, true))
+		a.host.Chats["chat-1"].Away = nil
+		b.host.Chats["chat-1"].Running = true
+		transfer := send(a, b, root, []string{"chat-1"}, true)
+		if preview, err := transfer.Preview(t.Context()); err != nil || !slices.Equal(preview.Stopped, []string{"One"}) {
+			t.Fatalf("%+v %v", preview, err)
+		}
+		if !fails {
+			run(t, transfer)
+			if chat := b.host.Chats["chat-1"]; chat.Running || len(chat.Chat.History) != 1 {
+				t.Fatalf("not replaced: %+v", chat)
+			}
+			continue
+		}
+		a.host.refuse = errors.New("the disk is full") // the source cannot let it go
+		transfer.remote = &beforeCommit{b.Local, func() {
+			os.RemoveAll(filepath.Join(b.host.base, "p"))
+			os.WriteFile(filepath.Join(b.host.base, "p"), nil, 0600)
+		}}
+		if transfer.Run(t.Context()) == nil {
+			t.Fatal("it went")
+		}
+		if chat := b.host.Chats["chat-1"]; !chat.Running || chat.Away != nil {
+			t.Fatalf("it does not go on there: %+v", chat)
+		}
 	}
 }
 
@@ -1128,13 +1223,13 @@ func TestTransferUndoesAfterARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if content(t, root, "z/locked") != "new z/locked" || content(t, root, "both") != "new both" || content(t, root, "gone/deep/in") != "new gone/deep/in" || len(placed.Conflicts) != 3 {
+	if content(t, root, "z/locked") != "new z/locked" || content(t, root, "both") != "new both" || content(t, root, "gone/deep/in") != "new gone/deep/in" || len(placed.Conflicts) != 0 {
 		t.Fatalf("placed: %+v", placed)
 	}
 }
 
-// The target's chat was written to while the source's came.
-func TestTransferKeepsAChatWrittenMeanwhile(t *testing.T) {
+// The target's chat was written to while the source's came: it is replaced too.
+func TestTransferReplacesAChatWrittenMeanwhile(t *testing.T) {
 	a, b := newDevice(t, "A"), newDevice(t, "B")
 	root := a.project(t, "p", map[string]string{"f": "1"})
 	a.chat("chat-1", "One", root, false)
@@ -1150,9 +1245,9 @@ func TestTransferKeepsAChatWrittenMeanwhile(t *testing.T) {
 		b.host.Chats["chat-1"].Chat.History = append(b.host.Chats["chat-1"].Chat.History, agent.Message{Role: "user", Content: "written there"})
 	}}
 	run(t, transfer)
-	mine := b.host.Chats["chat-1"].Chat.History
-	if len(b.host.Chats) != 2 || mine[len(mine)-1].Content != "written there" {
-		t.Fatalf("the message was lost: %+v", b.host.Chats)
+	there := b.host.Chats["chat-1"].Chat.History
+	if len(b.host.Chats) != 1 || there[len(there)-1].Content != "more" {
+		t.Fatalf("not replaced: %+v", b.host.Chats)
 	}
 }
 
@@ -1210,7 +1305,7 @@ func TestTransferLooksAgainBeforeItDeletes(t *testing.T) {
 	}
 }
 
-// A file the target deleted since the last time is no error, and a stalled
+// A file the target deleted since the last time goes again, and a stalled
 // connection is asked again.
 func TestTransferForGoodAfterADeletion(t *testing.T) {
 	defer func(was time.Duration) { stall = was }(stall)
@@ -1226,7 +1321,7 @@ func TestTransferForGoodAfterADeletion(t *testing.T) {
 	transfer := send(a, b, root, nil, false)
 	transfer.remote = &stuckOnce{End: b.Local}
 	run(t, transfer)
-	if exists(root) || exists(filepath.Join(b.host.base, "p", "g")) || content(t, b.host.base, "p", "f") != "2" {
+	if exists(root) || !exists(filepath.Join(b.host.base, "p", "g")) || content(t, b.host.base, "p", "f") != "2" {
 		t.Fatalf("report: %s", transfer.Progress().Report)
 	}
 }

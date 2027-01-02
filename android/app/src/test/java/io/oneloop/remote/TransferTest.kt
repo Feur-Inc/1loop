@@ -30,6 +30,17 @@ class TransferTest {
     }
 
     @Test
+    fun asksHowMuchOfALargeChatGoes() {
+        val offer = TransferOffer("One", "/p/app", "chat-1")
+        assertFalse(offer.body(desk, keep = true, all = false).getBoolean("recent"))
+        assertTrue(offer.body(desk, keep = true, all = false, recent = true).getBoolean("recent"))
+        val large = TransferPreview.from(JSONObject("""{"id":"a","preview":{"problem":""},"lines":["1 chat."],"large":"Large."}"""))
+        assertEquals("Large.", large.large)
+        assertEquals(listOf("1 chat."), large.lines)
+        assertEquals("", TransferPreview.from(JSONObject("""{"id":"a","lines":[]}""")).large)
+    }
+
+    @Test
     fun saysHowTheTransfersGo() {
         fun one(id: String, phase: String, finished: Boolean) =
             """{"state":{"id":"$id","title":"$id","to":"Desk","phase":"$phase","cancel":${!finished}},"text":"…","finished":$finished}"""

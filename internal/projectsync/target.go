@@ -81,12 +81,10 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 	result.Inventory.Folder = root
 	known := map[string]*Away{}
 	for _, chat := range local.Host.Passengers(nil, opening.Chats) {
-		known[chat.ID] = chat.Away
-		state := ChatState{Title: chat.Title, Revision: chat.Chat.Revision()}
-		if chat.Running {
-			state.Revision = "at work" // never what the source has: it arrives beside
+		if known[chat.ID] = chat.Away; chat.Away != nil && chat.Away.Transfer == opening.ID {
+			known[chat.ID] = nil // stopped for this one (halt)
 		}
-		result.Chats[chat.ID] = state
+		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: chat.Chat.Revision(), Running: chat.Running}
 	}
 	above := root
 	for {
@@ -216,11 +214,43 @@ type journal struct {
 	Skipped []string          `json:"skipped"`
 }
 
+// halt stops the chats at work here that are about to be replaced.
+func (local *Local) halt(ctx context.Context, kept *record, seats []Seat) error {
+	var working []string
+	for _, chat := range local.Host.Passengers(nil, seatIDs(seats)) {
+		if chat.Running {
+			working = append(working, chat.ID)
+		}
+	}
+	if len(working) == 0 {
+		return nil
+	}
+	if err := local.Transfers.change(kept, func() { kept.Beside = append(kept.Beside, working...) }); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		busy, err := local.Host.Pause(kept.ID, kept.Device, working, PauseNow)
+		if err != nil || len(busy) == 0 {
+			return err
+		}
+		if pause(ctx, 100*time.Millisecond) != nil {
+			return fmt.Errorf("“%s” is at work there and does not stop", busy[0])
+		}
+	}
+}
+
+// unhalt lets them go on: nothing came to replace them.
+func (local *Local) unhalt(kept *record) {
+	local.wake(kept.ID, kept.Beside, "this conversation was about to be replaced by the one of "+kept.Device+", which did not come")
+}
+
 // Commit puts the order in place, its chats asleep. Before it touches the
 // project it has everything, ready to be renamed; from there on it only goes
 // forward, after a restart too, unless a file refuses: then what was renamed
 // is put back.
-func (local *Local) Commit(ctx context.Context, id string, order Order) (Placed, error) {
+func (local *Local) Commit(ctx context.Context, id string, order Order) (placed Placed, err error) {
 	kept, err := local.Transfers.get(id)
 	if err != nil {
 		return Placed{}, err
@@ -235,6 +265,14 @@ func (local *Local) Commit(ctx context.Context, id string, order Order) (Placed,
 	case stateOpen:
 	default:
 		return Placed{}, ErrReturned
+	}
+	defer func() {
+		if err != nil && kept.State == stateOpen && !errors.Is(err, ErrChanged) && !errors.Is(err, ErrMissing) { // those are asked again
+			local.unhalt(kept)
+		}
+	}()
+	if err := local.halt(ctx, kept, order.Seats); err != nil {
+		return Placed{}, err
 	}
 	if err := local.prepare(ctx, kept, order); err != nil {
 		return Placed{}, err
@@ -606,7 +644,7 @@ func (local *Local) place(kept *record) (Placed, error) {
 				return Placed{}, err
 			}
 		}
-		head := header{From: kept.Device, RefBases: order.Plan.RefBases, PackedRefs: order.Packed}
+		head := header{From: kept.Device, RefBases: order.Plan.RefBases, PackedRefs: order.Packed, overwrites: true}
 		branches, err := settleRefs(kept.Root, gitRefs{written.Loose, written.Refs}, head, slices.Contains(order.Plan.Conflicts, ".git/packed-refs"), written.Stamp)
 		if err != nil {
 			return Placed{}, err
@@ -619,7 +657,6 @@ func (local *Local) place(kept *record) (Placed, error) {
 		}
 	}
 
-	local.beside(kept, order.Seats)
 	arrivals, err := local.arrivals(kept, written, placed.Chats)
 	if err != nil {
 		return Placed{}, err
@@ -631,11 +668,6 @@ func (local *Local) place(kept *record) (Placed, error) {
 	}
 	if err := local.Host.Arrive(arrivals); err != nil {
 		return Placed{}, err
-	}
-	for _, seat := range order.Seats {
-		if seat.CopyID != "" {
-			placed.Conflicts = append(placed.Conflicts, "chat “"+seat.Title+"”")
-		}
 	}
 	if local.Bases != nil {
 		if err := local.Bases.Put(kept.Between, kept.Folder, kept.Between, kept.Root, order.Base); err != nil {
@@ -668,11 +700,9 @@ func (local *Local) place(kept *record) (Placed, error) {
 }
 
 // aside is where this device's version of a file goes when the source's takes
-// its place: next to it when both changed (kept), else on its way to the trash.
+// its place: on its way to the trash, but for a branch that moved here too. It
+// stays under another name (kept), for its commits not to be lost.
 func (kept *record) aside(name, full, stamp string) (to string, both bool, err error) {
-	if !strings.HasPrefix(name, ".git/") {
-		return conflictName(full, kept.Device, stamp), true, nil
-	}
 	if ref := refConflict(name, refSuffix(kept.Device, stamp)); ref != "" {
 		to, err = inside(kept.Root, ref)
 		return to, true, err
@@ -680,6 +710,8 @@ func (kept *record) aside(name, full, stamp string) (to string, both bool, err e
 	return kept.old(name), false, nil
 }
 
+// old is where what was replaced or removed waits for the trash. A folder that
+// gives its place to a file has its own, as its files may be there by name.
 func (kept *record) old(name string) string {
 	return filepath.Join(kept.bench(), "old", filepath.FromSlash(name))
 }
@@ -760,11 +792,12 @@ func (kept *record) install(written journal) (conflicts []string, err error) {
 			}
 		}
 		if info, err := os.Lstat(full); err == nil {
-			folder := info.IsDir() && stateAt(full, nil) != folderHash // with files of its own
 			switch {
 			case item.Dir && info.IsDir():
 				continue
-			case twice[item.Name] || folder:
+			case info.IsDir():
+				err = moveTo(full, kept.old(item.Name+wholeFolder))
+			case twice[item.Name]:
 				err = aside(item.Name, full)
 			default:
 				err = moveTo(full, kept.old(item.Name))
@@ -791,6 +824,9 @@ func (kept *record) undo(written journal) error {
 		}
 		if to, both, err := kept.aside(name, full, written.Stamp); err == nil && both && exists(to) {
 			return moveTo(to, full)
+		}
+		if old := kept.old(name + wholeFolder); exists(old) {
+			return moveTo(old, full)
 		}
 		if old := kept.old(name); exists(old) {
 			return moveTo(old, full)
@@ -853,6 +889,9 @@ func (kept *record) undo(written journal) error {
 	return nil
 }
 
+// wholeFolder ends the name of a folder moved with what is in it.
+const wholeFolder = " (folder)"
+
 // removeEmpty removes a folder if there are only folders in it.
 func removeEmpty(folder string) bool {
 	entries, err := os.ReadDir(folder)
@@ -865,27 +904,6 @@ func removeEmpty(folder string) bool {
 		}
 	}
 	return os.Remove(folder) == nil
-}
-
-// beside gives an identity of its own to a chat that would replace one that
-// was written to, or began to work, since both devices were compared.
-func (local *Local) beside(kept *record, seats []Seat) {
-	copyID := func(id string) string {
-		sum := sha256.Sum256([]byte(kept.ID + "/" + id)) // the same after a cut
-		return hex.EncodeToString(sum[:8])
-	}
-	for i, seat := range seats { // decided before a cut: what the chat became since does not count
-		if len(local.Host.Passengers(nil, []string{copyID(seat.ID)})) > 0 {
-			seats[i].CopyID = copyID(seat.ID)
-		}
-	}
-	for _, chat := range local.Host.Passengers(nil, seatIDs(seats)) {
-		i := slices.IndexFunc(seats, func(seat Seat) bool { return seat.ID == chat.ID })
-		arrived := chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Arriving
-		if seats[i].CopyID == "" && !arrived && (chat.Running || chat.Chat.Revision() != seats[i].Here) {
-			seats[i].CopyID = copyID(chat.ID)
-		}
-	}
 }
 
 func seatIDs(seats []Seat) []string {
@@ -917,15 +935,15 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 	seats := written.Order.Seats
 	for _, seat := range seats {
 		ids[seat.ID] = seat.ID
-		if seat.CopyID != "" {
-			ids[seat.ID] = seat.CopyID
-		}
+	}
+	here := map[string]Chat{}
+	for _, chat := range local.Host.Passengers(nil, seatIDs(seats)) {
+		here[chat.ID] = chat.Chat
 	}
 	var arrivals []Arrival
 	for _, seat := range seats {
-		var chat Chat
 		reader := kept.reader(seat.Item.FileState)
-		err := json.NewDecoder(reader).Decode(&chat)
+		chat, err := readWhole(reader)
 		reader.Close()
 		if err != nil {
 			return nil, fmt.Errorf("“%s”: %w", seat.Title, err)
@@ -934,8 +952,18 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 			return nil, fmt.Errorf("Invalid conversation in the transfer")
 		}
 		chat = chat.Portable()
-		if chat.ID = ids[seat.ID]; seat.CopyID != "" {
-			chat.Title += " (copy)"
+		if was, known := here[chat.ID]; known {
+			if chat.partial() && !was.partial() {
+				left := len(chat.Items)
+				if chat = chat.joined(was); seat.Session != nil {
+					seat.Session.Mark += len(chat.Items) - left
+				}
+			}
+			if !chat.holds(was) { // what was said here since goes to the trash too
+				if err := keepChat(was, kept.old("1loop chats/"+chat.ID+".json")); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if chat.Subchat != nil && ids[chat.Subchat.Parent] != "" {
 			link := *chat.Subchat
@@ -954,8 +982,7 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 				arrival.Folder = tree.Folder
 			}
 		}
-		// A copy goes on from its messages: the session is the other's.
-		if folder := local.Host.SessionFolder(seat.Session, arrival.Folder); seat.Session != nil && seat.CopyID == "" && folder != "" {
+		if folder := local.Host.SessionFolder(seat.Session, arrival.Folder); seat.Session != nil && folder != "" {
 			for _, file := range seat.Files {
 				full := filepath.Join(folder, filepath.FromSlash(strings.TrimPrefix(file.Name, sessionsPrefix)))
 				if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
@@ -970,6 +997,21 @@ func (local *Local) arrivals(kept *record, written journal, ids map[string]strin
 		arrivals = append(arrivals, arrival)
 	}
 	return arrivals, nil
+}
+
+// keepChat writes a chat that is replaced, unless that was done before a cut.
+func keepChat(chat Chat, full string) error {
+	if exists(full) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(full, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(chat.Portable().writeWhole(file), file.Close())
 }
 
 // Verify reads the files again and says which are not what was expected.
@@ -1101,6 +1143,7 @@ func (local *Local) Drop(_ context.Context, id string, forget bool) error {
 			}
 		}
 	}
+	local.unhalt(kept)
 	if forget {
 		removeAll(kept.staging())
 		if kept.New {

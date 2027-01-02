@@ -276,6 +276,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	var dialog *sheet
 	var start *tapRow
 	var transfers []*projectsync.Transfer
+	var found projectsync.Preview // of them
 	var stop context.CancelFunc = func() {}
 	started := false
 
@@ -351,7 +352,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 					say(append(total.Lines(to, keeps), total.Problem+".")...)
 				default:
 					say(total.Lines(to, keeps)...)
-					transfers = ready
+					transfers, found = ready, total
 					start.Enable()
 				}
 			})
@@ -369,10 +370,11 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		}
 	}
 	cancel := newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() })
-	start = newRow("Transfer", nil, stylePrimary, func() {
+	begin := func(recent bool) {
 		started = true
 		server := peers[peerName]
 		for _, transfer := range transfers {
+			transfer.Recent = recent
 			if ui.transferOpen == nil {
 				ui.transferOpen = map[string]func(string){}
 			}
@@ -392,6 +394,13 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		dialog.dismiss()
 		ui.watchTransfers()
 		ui.showTransfers()
+	}
+	start = newRow("Transfer", nil, stylePrimary, func() {
+		if len(found.Large) == 0 {
+			begin(false)
+			return
+		}
+		ui.askLarge(found, target(), keep, begin)
 	})
 
 	body := container.New(layout.NewCustomPaddedVBoxLayout(8), plainFlow(offer.title, 14, colText))
@@ -424,6 +433,25 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	mode.Selected = mode.Options[0]
 	mode.Refresh()
 	compare()
+}
+
+// askLarge asks how much of the large chats goes: nothing yet, their recent
+// part, or all.
+func (ui *desktopUI) askLarge(preview projectsync.Preview, to string, keep bool, begin func(recent bool)) {
+	text := preview.LargeText(to, keep)
+	body := container.New(layout.NewCustomPaddedVBoxLayout(10))
+	for _, part := range strings.Split(text, "\n\n") {
+		body.Add(muted(part))
+	}
+	var dialog *sheet
+	title := "Large chat"
+	if len(preview.Large) > 1 {
+		title = "Large chats"
+	}
+	dialog = ui.modal(title, body, 540, nil,
+		newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() }),
+		newRow("Recent part only", nil, styleOutline, func() { dialog.dismiss(); begin(true) }),
+		newRow("Transfer everything", nil, stylePrimary, func() { dialog.dismiss(); begin(false) }))
 }
 
 // transferBar is a progress bar in 1loop's colours.

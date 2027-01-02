@@ -193,6 +193,14 @@ type FileState struct {
 type ChatState struct {
 	Title    string `json:"title"`
 	Revision string `json:"revision"`
+	// What a transfer's source says: about how many bytes it is, how many
+	// without its older part when it is large, and whether that part is
+	// elsewhere already.
+	Size   int64 `json:"size,omitempty"`
+	Recent int64 `json:"recent,omitempty"`
+	Part   bool  `json:"part,omitempty"`
+	// What its target says: its agent works there.
+	Running bool `json:"running,omitempty"`
 }
 
 // Manifest is a project's state on one engine.
@@ -535,6 +543,7 @@ type header struct {
 	TargetHashes  map[string]string `json:"targetHashes,omitempty"`
 	RefBases      map[string]string `json:"refBases,omitempty"`   // the plan's
 	PackedRefs    map[string]string `json:"packedRefs,omitempty"` // the source's branches and tags that are only in packed-refs
+	overwrites    bool              // a transfer: the source's version wins even where only the target's changed
 }
 
 // Export writes the plan's files and chats as an archive.

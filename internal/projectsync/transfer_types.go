@@ -14,6 +14,8 @@ package projectsync
 //     start them. Cut before that, they go on where they were; after, they
 //     are on the other device, whatever happens to this one.
 //   - Every step can be asked again: a lost answer changes nothing.
+//   - What arrives replaces what the target had: that goes to its trash
+//     (TrashDir).
 //   - The source removes its files only once the target read all of them
 //     again from its disk, and none changed here since.
 
@@ -148,11 +150,12 @@ type Arrival struct {
 // Opening starts a transfer on one side.
 type Opening struct {
 	ID      string   `json:"id"`
-	Leaves  bool     `json:"leaves"`  // this side is the source
-	Project string   `json:"project"` // its folder, or its name
-	Device  string   `json:"device"`  // the other device's name
-	Chats   []string `json:"chats"`   // the source: nil for the whole project; the target: those that come
-	Keep    bool     `json:"keep"`    // nothing is removed from the source
+	Leaves  bool     `json:"leaves"`           // this side is the source
+	Project string   `json:"project"`          // its folder, or its name
+	Device  string   `json:"device"`           // the other device's name
+	Chats   []string `json:"chats"`            // the source: nil for the whole project; the target: those that come
+	Keep    bool     `json:"keep"`             // nothing is removed from the source
+	Recent  bool     `json:"recent,omitempty"` // of a large chat, its recent part only
 	Scope   Scope    `json:"scope"`
 	Between string   `json:"between"`           // the two devices, for what they shared last time
 	Folder  string   `json:"folder"`            // the project's folder on the source
@@ -199,12 +202,6 @@ type Seat struct {
 	Item     Item                 `json:"item"`
 	Session  *agent.TravelSession `json:"session,omitempty"`
 	Files    []Item               `json:"files,omitempty"` // the session's
-	// Here is the revision of the chat the target has, which this one
-	// replaces: "" when it has none.
-	Here string `json:"here,omitempty"`
-	// CopyID is set when the chat changed on the target too: it arrives
-	// beside that one, under this identity.
-	CopyID string `json:"copyId,omitempty"`
 }
 
 // Packed is the source once its agents are paused: all that travels.
@@ -234,9 +231,9 @@ type Order struct {
 // Placed is what the target did with an order.
 type Placed struct {
 	Folder    string            `json:"folder"`
-	Chats     map[string]string `json:"chats"` // identity on the source → on the target
-	Conflicts []string          `json:"conflicts,omitempty"`
-	Skipped   []string          `json:"skipped,omitempty"` // files the target cannot have
+	Chats     map[string]string `json:"chats"`               // identity on the source → on the target
+	Conflicts []string          `json:"conflicts,omitempty"` // the branches it had moved too, kept under another name
+	Skipped   []string          `json:"skipped,omitempty"`   // files the target cannot have
 }
 
 // Want is a piece of an item to fetch.
@@ -303,7 +300,8 @@ type record struct {
 	Root      string            `json:"root"`            // the project's folder here
 	Seats     []string          `json:"seats,omitempty"` // the chats that travel, by identity here
 	Placed    *Placed           `json:"placed,omitempty"`
-	Beside    []string          `json:"beside,omitempty"`    // source: chats paused only while the files were read
+	Cut       []string          `json:"cut,omitempty"`       // source: the chats whose older part did not leave
+	Beside    []string          `json:"beside,omitempty"`    // source: chats paused only while the files were read; target: those stopped to be replaced
 	Files     map[string]string `json:"files,omitempty"`     // source: what left, by hash
 	Worktrees []Worktree        `json:"worktrees,omitempty"` // source: those that left
 	New       bool              `json:"new,omitempty"`       // target: the project was not here

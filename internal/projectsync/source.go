@@ -140,7 +140,12 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 		}
 	})
 	for _, chat := range chosen {
-		result.Chats[chat.ID] = ChatState{Title: chat.Title}
+		state := ChatState{Title: chat.Title, Size: chat.weight(), Part: chat.partial()}
+		if state.Size >= LargeChat {
+			recent, _ := chat.recent("")
+			state.Recent = recent.weight()
+		}
+		result.Chats[chat.ID] = state
 	}
 	for _, chat := range all {
 		if chat.Running {
@@ -378,19 +383,23 @@ func (local *Local) Pack(ctx context.Context, id string, accounts []agent.Travel
 		return Packed{}, err
 	}
 	paths := map[string]string{}
+	var cut []string
 	for _, chat := range local.Host.Passengers(nil, kept.Seats) {
 		if chat.Away == nil || chat.Away.Transfer != id {
 			return Packed{}, ErrReturned
 		}
-		seat, err := local.seat(chat, kept, inventory.Worktrees, folder, accounts, paths)
+		seat, older, err := local.seat(chat, kept, inventory.Worktrees, folder, accounts, paths)
 		if err != nil {
 			return Packed{}, fmt.Errorf("“%s”: %w", chat.Title, err)
+		}
+		if older {
+			cut = append(cut, chat.ID)
 		}
 		packed.Seats = append(packed.Seats, seat)
 	}
 	kept.paths = paths
 	return packed, local.Transfers.change(kept, func() {
-		kept.Files, kept.Worktrees = map[string]string{}, nil
+		kept.Files, kept.Worktrees, kept.Cut = map[string]string{}, nil, cut
 		for name, state := range inventory.Files {
 			kept.Files[name] = state.Hash
 		}
@@ -407,15 +416,17 @@ func (local *Local) spool(id string) string {
 	return filepath.Join(filepath.Dir(local.Transfers.Path), "transfers", id)
 }
 
-func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder string, accounts []agent.TravelAccount, paths map[string]string) (Seat, error) {
-	seat := Seat{ID: chat.ID, Title: chat.Title, Working: chat.Away.Working, Queue: chat.Away.Queue, Cut: chat.Away.Cut, Goal: chat.Away.Goal, ReportTo: chat.Away.ReportTo}
+// seat is a chat that leaves, written to be sent. older says that only its
+// recent part is.
+func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder string, accounts []agent.TravelAccount, paths map[string]string) (seat Seat, older bool, err error) {
+	seat = Seat{ID: chat.ID, Title: chat.Title, Working: chat.Away.Working, Queue: chat.Away.Queue, Cut: chat.Away.Cut, Goal: chat.Away.Goal, ReportTo: chat.Away.ReportTo}
 	for _, tree := range trees {
 		if tree.Folder == chat.Config.Workspace {
 			seat.Folder = tree.Prefix
 		}
 	}
 	if seat.Folder == "" && chat.Config.Workspace != kept.Root {
-		return seat, fmt.Errorf("it moved to another folder meanwhile")
+		return seat, false, fmt.Errorf("it moved to another folder meanwhile")
 	}
 	session, files := agent.PackSession(chat.ID, chat.Config, accounts)
 	if session != nil {
@@ -423,6 +434,15 @@ func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder 
 		seen := Chat{Items: chat.Items[:min(session.Mark, len(chat.Items))]}
 		session.Mark = len(seen.Portable().Items)
 		seat.Session = session
+	}
+	portable := chat.Chat.Portable()
+	if kept.Recent && chat.weight() >= LargeChat {
+		recent, left := portable.recent(local.Device)
+		older = recent.partial()
+		if added := len(recent.Items) + left - len(portable.Items); session != nil {
+			session.Mark = max(0, session.Mark-left) + added
+		}
+		portable = recent
 	}
 	item := func(name, full string) (Item, error) {
 		info, err := os.Stat(full)
@@ -436,29 +456,25 @@ func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder 
 	for name, full := range files {
 		file, err := item(sessionsPrefix+name, full)
 		if err != nil {
-			return seat, err
+			return seat, older, err
 		}
 		seat.Files = append(seat.Files, file)
 	}
-	portable := chat.Chat.Portable()
 	seat.Revision = portable.Revision()
 	full := filepath.Join(folder, chat.ID+".json")
 	file, err := os.OpenFile(full, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
-		return seat, err
+		return seat, older, err
 	}
-	size, err := portable.writeJSON(file)
+	err = portable.writeWhole(file)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil && size > maxTravelChat {
-		err = fmt.Errorf("it is larger than %d MB", maxTravelChat>>20)
-	}
 	if err != nil {
-		return seat, err
+		return seat, older, err
 	}
 	seat.Item, err = item(chatsPrefix+chat.ID+".json", full)
-	return seat, err
+	return seat, older, err
 }
 
 // The kinds of items, by the start of their name.
@@ -467,10 +483,6 @@ const (
 	chatsPrefix    = "chats/"
 	sessionsPrefix = "sessions/"
 )
-
-// maxTravelChat is the largest conversation a transfer carries: it is read
-// whole by the target.
-const maxTravelChat = 512 << 20
 
 // Release lets the chats go: from here on they are on the other device,
 // which this device writes on its disk before it answers.
@@ -578,11 +590,19 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 	if kept.Keep {
 		return Erased{}, fmt.Errorf("This transfer keeps a copy here")
 	}
+	older := "" // what of it is only here
+	for _, chat := range local.Host.Passengers(nil, kept.Cut) {
+		older = fmt.Sprintf("the older messages of “%s” did not leave", chat.Title)
+	}
 	if kept.Opening.Chats != nil { // the folder is still the project's
-		if err := local.Host.Forget("", nil, kept.Seats); err != nil {
+		gone := slices.DeleteFunc(slices.Clone(kept.Seats), func(id string) bool { return slices.Contains(kept.Cut, id) })
+		if err := local.Host.Forget("", nil, gone); err != nil {
 			return Erased{}, err
 		}
-		return Erased{}, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
+		return Erased{Kept: older}, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
+	}
+	if older != "" {
+		return Erased{Kept: older}, nil
 	}
 	folders := foldersOf(kept.Root, kept.Worktrees)
 	aside := make([]string, len(folders))

@@ -464,6 +464,7 @@ type transferRequest struct {
 	Direction string // "push" from this phone, or "pull" to it
 	Keep      bool   // a copy stays where it was
 	All       bool   // ignored files and secrets too
+	Recent    bool   // of large chats, their recent part only
 	Items     []struct {
 		Project string   // its folder on the source
 		Chats   []string // null: the whole project
@@ -483,7 +484,7 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 	engine := server.syncEngine()
 	make := func(project, title string, chats []string) *projectsync.Transfer {
 		return &projectsync.Transfer{Local: engine, Peer: args.Peer, Name: server.transferName(), PeerName: args.PeerName, Push: args.Direction == "push",
-			Project: project, Chats: chats, Keep: args.Keep, All: args.All, Title: title}
+			Project: project, Chats: chats, Keep: args.Keep, All: args.All, Recent: args.Recent, Title: title}
 	}
 	var transfers []*projectsync.Transfer
 	for _, item := range args.Items {
@@ -526,7 +527,11 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 				}
 			}()
 		}
-		core.WriteJSON(w, 200, map[string]any{"id": id, "preview": preview, "lines": preview.Lines(to, args.Keep)})
+		reply := map[string]any{"id": id, "preview": preview, "lines": preview.Lines(to, args.Keep)}
+		if len(preview.Large) > 0 { // the app asks how much of them goes
+			reply["large"] = preview.LargeText(to, args.Keep)
+		}
+		core.WriteJSON(w, 200, reply)
 		return
 	}
 	server.leader.Start(server.ctx, transfers, nil)

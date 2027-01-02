@@ -200,7 +200,8 @@ func isAncestor(root, commit, of string) (yes, known bool) {
 // the other, which comparing files does not see. had is what the target had
 // before the copy. As for files, what only one side moved is its version, and
 // what both moved is the source's, with the target's under refConflict's
-// name. It returns the branches and tags written for the target.
+// name; with head.overwrites, what only the target moved is too. It returns the
+// branches and tags written for the target.
 func settleRefs(root string, had gitRefs, head header, packedConflict bool, stamp string) ([]string, error) {
 	now, suffix := readRefs(root), refSuffix(head.From, stamp)
 	var kept []string
@@ -255,14 +256,19 @@ func settleRefs(root string, had gitRefs, head header, packedConflict bool, stam
 	for _, name := range slices.Sorted(maps.Keys(head.PackedRefs)) {
 		hash := head.PackedRefs[name]
 		current, loose := now.loose[name]
-		if !loose || !branchOrTag(name) || !isHash(hash) || current == hash || had.loose[name] != current || now.packed[name] != hash || had.packed[name] == hash {
+		if !loose || !branchOrTag(name) || !isHash(hash) || current == hash || had.loose[name] != current || now.packed[name] != hash {
 			continue
 		}
-		if yes, known := moved(name, hash); known && !yes {
-			continue
-		}
-		if ahead, known := isAncestor(root, hash, current); ahead || !known {
-			continue
+		if !head.overwrites {
+			if had.packed[name] == hash {
+				continue
+			}
+			if yes, known := moved(name, hash); known && !yes {
+				continue
+			}
+			if ahead, known := isAncestor(root, hash, current); ahead || !known {
+				continue
+			}
 		}
 		if behind, _ := isAncestor(root, current, hash); !behind {
 			if err := keep(aside(name), current); err != nil {

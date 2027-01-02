@@ -370,6 +370,9 @@ func (ui *desktopUI) appendItem(chat *conversation, index int) {
 		return // the loader picks up newly appended items on its next frame
 	}
 	item := chat.Items[index]
+	if item.Kind == unreadItem {
+		return
+	}
 	var currentTurn *turn
 	if chat.run != nil {
 		currentTurn = chat.run.turn
@@ -1378,6 +1381,7 @@ func (ui *desktopUI) relayoutColumn() {
 	}
 	ui.syncFooterFade()     // the height changed without a scroll event
 	relayout(ui.transcript) // bring the final viewport's items in once
+	ui.readEarlier()
 }
 
 // ---------------------------------------------------------------------------

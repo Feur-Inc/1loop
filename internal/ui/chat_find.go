@@ -9,6 +9,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -142,6 +143,7 @@ func (find *chatFind) collect() []findMatch {
 
 // search finds again; jump goes to the first match from the top of the view.
 func (find *chatFind) search(jump bool) {
+	find.ui.readEarlier() // a server's chat: its other messages too
 	find.matches = find.collect()
 	find.at = 0
 	if jump && len(find.matches) > 0 {
@@ -164,6 +166,8 @@ func (find *chatFind) label() {
 	switch {
 	case strings.TrimSpace(find.field.Text) == "":
 		find.count.Text = ""
+	case find.ui.current != nil && find.ui.current.unread > 0: // more of them may come
+		find.count.Text = fmt.Sprintf("%d of %d…", min(find.at+1, len(find.matches)), len(find.matches))
 	case len(find.matches) == 0:
 		find.count.Text = "No matches"
 	default:
@@ -337,4 +341,19 @@ func collectLayers(object fyne.CanvasObject, layers *[]*selectLayer) {
 			collectLayers(child, layers)
 		}
 	}
+}
+
+// more counts again once earlier messages came: the match shown stays it.
+func (find *chatFind) more() {
+	current := findMatch{-1, 0}
+	if find.at < len(find.matches) {
+		current = find.matches[find.at]
+	}
+	find.matches = find.collect()
+	find.at = max(0, slices.Index(find.matches, current))
+	if current.item < 0 && len(find.matches) > 0 {
+		find.at = len(find.matches) - 1 // the first found: the nearest to the end
+		find.show()
+	}
+	find.label()
 }

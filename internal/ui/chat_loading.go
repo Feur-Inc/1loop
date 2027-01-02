@@ -77,8 +77,8 @@ func (ui *desktopUI) openAtEnd(chat *conversation) bool {
 		return false
 	}
 	from, height := len(chat.Items), float32(0)
-	for from > 0 && height < 2*view {
-		start := rowStart(chat.Items, from-loadTailStep)
+	for from > chat.unread && height < 2*view {
+		start := max(chat.unread, rowStart(chat.Items, from-loadTailStep))
 		if len(chat.Items)-start > loadTailMost {
 			if height >= view {
 				break
@@ -102,7 +102,7 @@ func (ui *desktopUI) openAtEnd(chat *conversation) bool {
 		from = start
 	}
 	ui.items.width = width
-	if from > 0 {
+	if from > chat.unread {
 		ui.earlier = ui.rowsBefore(chat, from)
 		ui.earlier.warm = warmChat(chat.Items[:from], width)
 	}
@@ -166,12 +166,16 @@ func (ui *desktopUI) showEarlier(load *conversationLoad) {
 		ui.scroll.Offset.Y += ui.items.tops[count]
 	}
 	ui.panel.syncRows() // another call may be on display by now
+	ui.syncUnreadNote()
 	ui.relayoutColumn()
 	canvas.Refresh(ui.transcript)
 	ui.cacheCurrentChatView()
 	platform.Devf("ui", "earlier messages ready: %d items in %s", load.until, time.Since(load.started).Round(time.Millisecond))
 	if load.after != nil {
 		load.after()
+	}
+	if load.chat.server != nil && ui.find.view.Visible() {
+		ui.find.more()
 	}
 }
 

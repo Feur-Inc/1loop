@@ -479,7 +479,8 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 		return
 	}
 	ui.ahead = ui.decodeAhead(chat)
-	if len(chat.Items) > chatLoadThreshold {
+	ui.syncUnreadNote()
+	if len(chat.Items)-chat.unread > chatLoadThreshold {
 		if ui.openAtEnd(chat) {
 			ui.finishChatLoad()
 			return

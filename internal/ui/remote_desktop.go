@@ -847,13 +847,13 @@ func chatItem(item remoteapi.Item) agent.ChatItem {
 
 // showItems brings the open chat's conversation to the server's: a growing
 // answer or a tool call changes in place, new items are added, and anything
-// else (a new version, an edit) draws the chat again.
-func (remote *remoteDesktop) showItems(conv *conversation, items []remoteapi.Item) {
+// else (a new version, an edit) draws the chat again. items are the chat's
+// from index first: those before are kept as read earlier, or not read yet.
+func (remote *remoteDesktop) showItems(conv *conversation, first int, items []remoteapi.Item) {
 	ui := remote.parent
-	next := make([]agent.ChatItem, len(items))
-	states := map[int]string{}
-	versions := map[string]remoteapi.Versions{}
-	for i, item := range items {
+	next, states, versions, unread := conv.before(first, items)
+	for at, item := range items[max(0, unread-first):] {
+		i := max(first, unread) + at
 		next[i] = chatItem(item)
 		if item.Versions != nil {
 			versions[item.Versions.Anchor] = *item.Versions
@@ -866,17 +866,17 @@ func (remote *remoteDesktop) showItems(conv *conversation, items []remoteapi.Ite
 		}
 	}
 	if ui.current != conv { // kept for when it opens: drawn then
-		conv.Items, conv.states, conv.versions = next, states, versions
-		remote.fetchImages(conv, items)
+		conv.Items, conv.states, conv.versions, conv.unread = next, states, versions, unread
+		remote.fetchImages(conv, first, items)
 		return
 	}
-	remote.fetchImages(conv, items)
-	changed := len(next) < len(conv.Items) || !maps.Equal(versions, conv.versions)
-	for i := 0; i < len(conv.Items) && i < len(next) && !changed; i++ {
+	remote.fetchImages(conv, first, items)
+	changed := len(next) < len(conv.Items) || unread != conv.unread || !maps.Equal(versions, conv.versions)
+	for i := max(first, unread); i < len(conv.Items) && i < len(next) && !changed; i++ {
 		changed = !remote.updateRow(conv, i, next[i], states[i])
 	}
 	if changed || len(next)-len(conv.Items) > chatLoadThreshold {
-		conv.Items, conv.states, conv.versions = next, states, versions
+		conv.Items, conv.states, conv.versions, conv.unread = next, states, versions, unread
 		ui.reloadChat(conv)
 		return
 	}
@@ -928,10 +928,11 @@ func (remote *remoteDesktop) updateRow(conv *conversation, i int, next agent.Cha
 }
 
 // fetchImages loads attached and generated pictures, which the server
-// lists without their data, then shows the chat again with them.
-func (remote *remoteDesktop) fetchImages(conv *conversation, items []remoteapi.Item) {
-	for index, item := range items {
-		remote.fetchImage(conv, index, item)
+// lists without their data, then shows the chat again with them. items are
+// the chat's from index first.
+func (remote *remoteDesktop) fetchImages(conv *conversation, first int, items []remoteapi.Item) {
+	for at, item := range items {
+		remote.fetchImage(conv, first+at, item)
 	}
 }
 

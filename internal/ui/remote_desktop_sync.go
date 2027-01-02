@@ -5,7 +5,7 @@ package ui
 // How a server window keeps up with its server (#591): the server's events
 // are applied as they come (an item changes its row, a meta the chat's
 // state, chats and projects the sidebar, settings the models), and the
-// state or a chat is read in full only when that is needed: on connecting
+// state or a chat's last page is read only when that is needed: on connecting
 // or reconnecting, on opening a chat, on "replace", or when an event cannot
 // be applied (an item past the chat's end, a chat not read yet). An older
 // server that sends fewer events still works: what an action changes is
@@ -55,7 +55,8 @@ type remoteChatCache struct {
 	hasMeta bool
 	tabs    []remoteapi.Tab
 	hasTabs bool
-	reading bool          // a full read is on its way
+	reading bool          // a read is on its way
+	earlier bool          // the page before is on its way, or was just refused
 	during  []serverEvent // the chat's events meanwhile, applied again over the read
 }
 
@@ -222,6 +223,9 @@ func (remote *remoteDesktop) applyItem(chat string, index int, item remoteapi.It
 	if versions := item.Versions; versions != nil && conv.versions[versions.Anchor] != *versions {
 		return false // a new version: the chat is drawn again
 	}
+	if index < conv.unread {
+		return true // it comes with its page
+	}
 	next, state := chatItem(item), ""
 	if item.Kind == "tool" {
 		state = item.State
@@ -285,11 +289,12 @@ type remoteState struct {
 	Settings        serverSettingsState
 }
 
-// remoteChatRead is a full read of a chat.
+// remoteChatRead is a read of a chat: its meta and its last items.
 type remoteChatRead struct {
 	changed bool // false: the copy tagged as asked is still the server's
 	tag     string
 	seq     uint64
+	first   int // its first item's index: those before come when they are needed (remote_pages.go)
 	items   []remoteapi.Item
 	meta    remoteapi.Meta
 	err     error
@@ -297,12 +302,13 @@ type remoteChatRead struct {
 
 func (remote *remoteDesktop) readChat(ctx context.Context, id, tag string) remoteChatRead {
 	var chat struct {
+		First int
 		Items []remoteapi.Item
 		Meta  remoteapi.Meta
 	}
 	read := remoteChatRead{}
-	read.changed, read.tag, read.seq, read.err = remote.client.snapshot(ctx, "/api/chats/"+id, tag, &chat)
-	read.items, read.meta = chat.Items, chat.Meta
+	read.changed, read.tag, read.seq, read.err = remote.client.snapshot(ctx, pagePath(id, -1), tag, &chat)
+	read.first, read.items, read.meta = max(0, chat.First), chat.Items, chat.Meta
 	return read
 }
 
@@ -460,7 +466,7 @@ func (remote *remoteDesktop) applyRead(id string, read remoteChatRead) {
 	conv := remote.conv(id)
 	if read.changed {
 		cache.tag = read.tag
-		remote.showItems(conv, read.items)
+		remote.showItems(conv, read.first, read.items)
 		if !cache.loaded && id == remote.current {
 			remote.showLoading(false)
 		}

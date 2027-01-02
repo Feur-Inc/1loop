@@ -29,7 +29,7 @@ package ui
 //   GET  /api/state                     projects, chats, settings
 //   GET  /api/chats/{id}                one chat with its items
 //   GET  /api/events                    server-sent events (remoteapi.Events)
-//   POST /api/send       {chat,text,mode,workspace}  mode: send, queue or steer
+//   POST /api/send       {chat,text,mode,workspace,folder}  mode: send, queue or steer; folder: the chat folder of a new chat
 //   POST /api/stop       {chat}
 //   POST /api/next-step/dismiss {chat,index}     closes a next-step card, nothing sent (#869)
 //   POST /api/approve    {id,allow,note,files,denied}
@@ -54,6 +54,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/png"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -77,6 +78,7 @@ import (
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/platform"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 	"1loop/internal/usage"
 )
@@ -236,12 +238,9 @@ func (server *remoteServer) Routes() map[string]http.HandlerFunc {
 	routes["POST /api/chats/{id}/queue"] = server.editQueue
 	routes["POST /api/attachments"] = server.uploadAttachment
 	syncEngine := server.ui.syncEngine()
-	syncEngine.Identity = server.fingerprint
 	syncManifest, syncExport, syncImport := syncEngine.Routes()
-	pause, resume, moved := syncEngine.MoveRoutes()
-	routes["POST /api/chats/{id}/pause"] = pause
-	routes["POST /api/chats/{id}/resume"] = resume
-	routes["POST /api/chats/{id}/moved"] = moved
+	routes[projectsync.TransferRoute] = syncEngine.ServeTransfer
+	routes["POST /api/chats/{id}/continue"] = server.continueChat
 	routes["GET /api/sync/base"] = syncEngine.BaseRoute
 	routes["POST /api/sync/base"] = syncEngine.BaseRoute
 	routes["GET /api/sync/manifest"] = syncManifest
@@ -561,7 +560,12 @@ func (ui *desktopUI) phoneSidebar() remoteapi.SidebarOrder {
 		project, ok := strings.CutPrefix(key, "project:")
 		return ok && !strings.Contains(project, "|")
 	}
-	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}}
+	order := remoteapi.SidebarOrder{Pinned: []string{}, Rank: map[string]int64{}, ChatFolders: ui.chatFolders.Clone()}
+	order.Folders = slices.DeleteFunc(order.Folders, func(folder remoteapi.ChatFolder) bool { return !own(folder.Project) })
+	maps.DeleteFunc(order.Filed, func(_, id string) bool {
+		return !slices.ContainsFunc(order.Folders, func(folder remoteapi.ChatFolder) bool { return folder.ID == id })
+	})
+	maps.DeleteFunc(order.Sorts, func(project, _ string) bool { return !own(project) })
 	for _, key := range ui.pinned {
 		if own(key) {
 			order.Pinned = append(order.Pinned, key)
@@ -587,12 +591,13 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 	var out remoteapi.SidebarOrder
 	server.onUI(func() {
 		ui := server.ui
-		order := remoteapi.SidebarOrder{Pinned: ui.pinned, Rank: ui.sideRank}
+		order := remoteapi.SidebarOrder{Pinned: ui.pinned, Rank: ui.sideRank, ChatFolders: ui.chatFolders}
 		if err = order.Apply(change, time.Now().UnixNano()); err != nil {
 			return
 		}
-		ui.pinned, ui.sideRank = order.Pinned, order.Rank
+		ui.pinned, ui.sideRank, ui.chatFolders = order.Pinned, order.Rank, order.ChatFolders
 		ui.save()
+		ui.startFolderChanged()
 		ui.renderChats()
 		server.chatsChanged()
 		out = ui.phoneSidebar()
@@ -606,7 +611,7 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 
 func chatSummary(chat *conversation) remoteapi.Chat {
 	status, blocked := agent.WrapUpStatus(chat.Items)
-	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked}
+	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked, Away: awayForPhone(chat.Away), Twin: awayForPhone(chat.Twin)}
 	if chat.Subchat != nil {
 		summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
 	}
@@ -646,7 +651,10 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 }
 
 func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
-	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}}
+	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}, Away: awayForPhone(chat.Away), Twin: awayForPhone(chat.Twin)}
+	if twin := remoteMetaValue.Twin; twin != nil {
+		twin.Peer = chat.Twin.Peer(ui.syncEngine())
+	}
 	for _, message := range chat.queue {
 		remoteMetaValue.Queue = append(remoteMetaValue.Queue, message.Typed())
 	}
@@ -967,6 +975,7 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 		Mode        string                 `json:"mode"`
 		Workspace   string                 `json:"workspace"`
 		NoFolder    bool                   `json:"noFolder"` // a new chat in a folder 1loop makes for it
+		Folder      string                 `json:"folder"`   // the chat folder a new chat goes in
 		Attachments []agent.FileAttachment `json:"attachments"`
 	}
 	if core.ReadJSON(req, &body) != nil || strings.TrimSpace(body.Text) == "" && len(body.Attachments) == 0 {
@@ -999,7 +1008,7 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 	// /goal is 1loop's, as typed in the window (goal.go).
 	if command, ok := agent.ParseGoalCommand(body.Text); ok && len(body.Attachments) == 0 {
 		var problem, chatID string
-		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, root, command) })
+		server.onUI(func() { chatID, problem = server.ui.remoteGoal(body.Chat, root, body.Folder, command) })
 		if problem != "" {
 			core.Fail(writer, http.StatusBadRequest, problem)
 			return
@@ -1014,7 +1023,7 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 	}
 	var problem, chatID string
 	server.onUI(func() {
-		chatID, problem = server.ui.remoteSend(body.Chat, body.Mode, root, message)
+		chatID, problem = server.ui.remoteSend(body.Chat, body.Mode, root, body.Folder, message)
 	})
 	if problem != "" {
 		core.Fail(writer, http.StatusConflict, problem)
@@ -1025,7 +1034,8 @@ func (server *remoteServer) send(writer http.ResponseWriter, req *http.Request) 
 
 // remoteSend sends a phone's message as if it had been typed in the window:
 // the chat opens on the computer and the message is sent, queued or steered.
-func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue agent.Message) (string, string) {
+// A new chat goes in folder, one of its project's chat folders or "".
+func (ui *desktopUI) remoteSend(chatID, mode, workspace, folder string, messageValue agent.Message) (string, string) {
 	if ui.server == nil && ui.cfg.MachineID != "" { // the phone works on this computer's chats
 		ui.leaveMachine()
 	}
@@ -1048,7 +1058,7 @@ func (ui *desktopUI) remoteSend(chatID, mode, workspace string, messageValue age
 				ui.ensureProject(root)
 			}
 		}
-		ui.startNew()
+		ui.startNewIn(folder)
 	}
 	if chat != nil && chat.run != nil {
 		// As in the window: "send" or "queue" waits for the end of the

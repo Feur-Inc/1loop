@@ -8,6 +8,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -181,6 +182,9 @@ func (server *headlessServer) turnEndedLocked(chat *serverChat, ended string) {
 // goalCommandLocked runs a /goal sent to chat (agent/goal.go): its note
 // joins the chat, and a goal to work on now starts its turn.
 func (server *headlessServer) goalCommandLocked(chat *serverChat, command agent.GoalCommand) error {
+	if chat.Away != nil {
+		return errors.New(chat.awayRefusal())
+	}
 	if chat.Goal == nil {
 		chat.Goal = &agent.GoalState{}
 	}

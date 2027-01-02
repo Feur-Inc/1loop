@@ -26,6 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -85,12 +88,15 @@ private fun markIcon(kind: TargetKind?) = when (kind) {
 internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) {
     var deleting by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var renaming by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
-    var moving by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var chatMenu by remember(app.server) { mutableStateOf<TargetChat?>(null) }
     var groupMenu by remember(app.server) { mutableStateOf<String?>(null) } // a group's key
+    var filing by remember(app.server) { mutableStateOf<Pair<String, ChatSummary>?>(null) } // a chat to put in a folder, with its project
+    var folderMenu by remember(app.server) { mutableStateOf<Pair<DrawerGroup, ChatFolder>?>(null) }
+    var folderEdit by remember(app.server) { mutableStateOf<FolderEdit?>(null) }
+    var sorting by remember(app.server) { mutableStateOf<String?>(null) } // the project whose sort is chosen
     var worktreeActions by remember(app.server) { mutableStateOf<Pair<String, Worktree>?>(null) }
     var newWorktree by remember(app.server) { mutableStateOf<String?>(null) }
-    val shownInFull = remember { mutableStateListOf<String>() } // groups whose every chat is listed
+    val shownInFull = remember { mutableStateListOf<String>() } // groups and folders whose every chat is listed
     val active = app.server?.key
     val targets = app.drawerTargets()
     val groups = orderedGroups(drawerGroups(targets, app.selectedProject == NO_FOLDER), app.sidebar)
@@ -129,7 +135,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                 val hasMenu = group.project != null || group.key == SCRATCH_GROUP
                 NavRow(
                     group.name, null,
-                    selected = app.current == null && (if (group.key == SCRATCH_GROUP) app.selectedProject == NO_FOLDER else onOpenTarget && group.project != null && group.project == app.selectedProject),
+                    selected = app.current == null && (if (group.key == SCRATCH_GROUP) app.selectedProject == NO_FOLDER else onOpenTarget && group.project != null && group.project == app.selectedProject && app.startFolder() == null),
                     chevron = if (folded) Icons.chevronRight else Icons.chevron,
                     mark = if (target?.active == true && group.project != null && app.sidebar.pinned(SidebarOrder.projectKey(group.project))) Icons.bookmark
                         else markIcon(target?.let { projectMark(it.target.kind) }),
@@ -154,8 +160,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                                 style = Type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 26.dp, top = 6.dp, bottom = 6.dp),
                             )
                         } else {
-                            GroupChats(app, group, side, group.key in shownInFull, { full -> if (full) shownInFull.add(group.key) else shownInFull.remove(group.key) }, onPicked,
-                                onMenu = { chatMenu = it })
+                            GroupChats(app, group, side, shownInFull, onPicked, onMenu = { chatMenu = it }, onFolderMenu = { folderMenu = group to it })
                         }
                         // Its worktrees, after its chats, while the project is the open one.
                         if (onOpenTarget && group.project != null && group.project == opened) {
@@ -170,6 +175,12 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Spacer(Modifier.height(8.dp))
+        TransferStrip(app)
+        // This phone's agents at work, all at once: to turn it off, or to leave them a faster machine.
+        val atWork = targets.firstOrNull { it.target.key == PHONE_TARGET }?.let { here -> groups.filter { it.target?.target?.key == here.target.key }.flatMap { it.chats }.count { it.chat.running } } ?: 0
+        if (atWork > 0) NavRow(if (atWork == 1) "Transfer the chat at work" else "Transfer $atWork chats at work", Icons.server, selected = false) {
+            app.transfers.offer = TransferOffer("Running work", "", working = true)
+        }
         // Projects come from every linked target: another one is linked here, none is switched to.
         NavRow("Link a target", Icons.plus, selected = false) { app.linkTarget() }
         // As the desktop's sidebar, Usage has its own entry (#701, #415).
@@ -184,13 +195,17 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
         when {
             group == null -> groupMenu = null
             group.project != null && target != null && !target.active -> SideMenuSheet(
-                group.name, listOf(SideAction("New chat in ${group.name}", Icons.plus) { app.openOn(target.target.key, group.project); onPicked() }),
+                group.name, listOfNotNull(
+                    SideAction("New chat in ${group.name}", Icons.plus) { app.openOn(target.target.key, group.project); onPicked() },
+                    *transferActions(app, target.target.key, group.name, group.project, twin = copyOf(group.chats.map { it.chat })).takeIf { target.reach != Reach.Offline }.orEmpty().toTypedArray(),
+                ),
             ) { groupMenu = null }
             group.project != null -> ProjectActionsSheet(
                 app, group.project, onNewWorktree = { newWorktree = group.project },
                 onNewChat = { app.selectProject(group.project); app.open(null); onPicked() },
                 order = orderActions(app, SidebarOrder.projectKey(group.project),
-                    groups.filter { it.target?.active == true && it.project != null }.map { SidebarOrder.projectKey(it.project!!) }),
+                    groups.filter { it.target?.active == true && it.project != null }.map { SidebarOrder.projectKey(it.project!!) }) +
+                    folderProjectActions(app, onNew = { folderEdit = FolderEdit(SidebarOrder.projectKey(group.project)) }, onSort = { sorting = group.project }),
             ) { groupMenu = null }
             else -> SideMenuSheet("No folder", listOf(SideAction("New chat with no folder", Icons.plus) { app.newChatWithNoFolder(); onPicked() })) { groupMenu = null }
         }
@@ -198,44 +213,103 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     chatMenu?.let { entry ->
         val chat = entry.chat
         if (entry.target != active) {
-            // Another target's chat: opened there first; its actions are there.
-            SideMenuSheet(chat.title, listOf(SideAction("Open", Icons.chats) { app.openOn(entry.target, chat = chat.id); onPicked() })) { chatMenu = null }
+            // Another target's chat: opened there first, its other actions are there.
+            SideMenuSheet(chat.title, listOfNotNull(
+                SideAction("Open", Icons.chats) { app.openOn(entry.target, chat = chat.id); onPicked() },
+                *transferActions(app, entry.target, chat.title, chat.workspace, chat.id, chat.twin)
+                    .takeIf { chat.workspace.isNotEmpty() && chat.away == null && targets.any { it.target.key == entry.target && it.reach != Reach.Offline } }.orEmpty().toTypedArray(),
+            )) { chatMenu = null }
         } else {
             val parent = app.chats.firstOrNull { it.id == chat.parent }
+            val group = groups.firstOrNull { group -> group.chats.any { it.target == entry.target && it.chat.id == chat.id } }
+            val project = group?.project?.takeIf { side.isTop(entry) && app.sidebar.folders != null } // one that can have folders
             SideMenuSheet(
                 chat.title,
                 listOfNotNull(
                     if (chat.parent.isNotEmpty() && chat.running) SideAction("Stop", Icons.close) { app.stop(chat.id) } else null,
                     if (parent != null) SideAction("Open parent", Icons.subchat) { app.open(parent.id); onPicked() } else null,
                     SideAction("Rename", Icons.pencil) { renaming = chat },
-                    // Its place in the drawer, as the desktop's menu (#699): among its project's chats.
-                    *orderActions(app, SidebarOrder.chatKey(chat.id),
-                        groups.firstOrNull { group -> group.chats.any { it.chat.id == chat.id } }?.chats.orEmpty()
-                            .filter { it.chat.parent.isEmpty() }.map { SidebarOrder.chatKey(it.chat.id) }).toTypedArray(),
-                    if (!chat.scratch && chat.workspace.isNotEmpty()) SideAction("Move to another device", Icons.server) { moving = chat } else null,
+                    if (project != null) SideAction("Move to folder", Icons.folder) { filing = project to chat } else null,
+                    // Its place in the drawer, as the desktop's menu (#699): among its list's chats.
+                    *orderActions(app, SidebarOrder.chatKey(chat.id), movableAmong(app, group, entry)).toTypedArray(),
+                    *transferActions(app, entry.target, chat.title, chat.workspace, chat.id, chat.twin).takeIf { chat.workspace.isNotEmpty() && chat.away == null }.orEmpty().toTypedArray(),
                     SideAction("Delete", Icons.trash, danger = true) { deleting = chat },
                 ),
             ) { chatMenu = null }
         }
     }
+    filing?.let { (project, chat) ->
+        FileChatSheet(app, project, chat, onNew = { folderEdit = FolderEdit(SidebarOrder.projectKey(project), chat = SidebarOrder.chatKey(chat.id)) }) { filing = null }
+    }
+    folderMenu?.let { (group, folder) ->
+        val target = group.target
+        FolderMenuSheet(app, folder, onOpenTarget = target?.active == true, onNewChat = {
+            if (target != null) {
+                app.fold(target.target.key, folderKey(folder.id), false) // the chat shows there
+                app.openOn(target.target.key, group.project, folder = folder.id)
+                onPicked()
+            }
+        }, onEdit = { folderEdit = FolderEdit(folder.project, folder) }) { folderMenu = null }
+    }
+    folderEdit?.let { edit -> FolderSheet(app, edit) { folderEdit = null } }
+    sorting?.let { project -> SortSheet(app, project) { sorting = null } }
     worktreeActions?.let { (project, worktree) -> WorktreeSheet(app, project, worktree) { worktreeActions = null } }
     newWorktree?.let { project -> NewWorktreeSheet(app, project) { newWorktree = null } }
-    moving?.let { chat -> MoveChatSheet(app, chat) { moving = null } }
     renaming?.let { chat -> RenameChatSheet(app, chat) { renaming = null } }
     deleting?.let { chat -> DeleteChatSheet(app, chat) { deleting = null } }
 }
 
-/** A group's chats: the first few unless it was unfolded in full or the open chat is further down. */
+/** The keys a chat moves among: its folder's chats, or its group's in none; none when they sort by title or age. */
+private fun movableAmong(app: RemoteApp, group: DrawerGroup?, entry: TargetChat): List<String> {
+    val chats = group?.chats.orEmpty().filter { it.chat.parent.isEmpty() }
+    val folders = app.sidebar.folders
+    val project = group?.project?.let { SidebarOrder.projectKey(it) }
+    if (folders == null || project == null) return chats.map { SidebarOrder.chatKey(it.chat.id) }
+    if (folders.sortOf(project) != SORT_RECENT) return emptyList()
+    fun folder(chat: TargetChat) = folders.folderOf(project, SidebarOrder.chatKey(chat.chat.id))
+    return chats.filter { folder(it) == folder(entry) }.map { SidebarOrder.chatKey(it.chat.id) }
+}
+
+/** A group's folders, each with its chats, then its chats in none (Folders.kt). */
 @Composable
-private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, full: Boolean, setFull: (Boolean) -> Unit, onPicked: () -> Unit, onMenu: (TargetChat) -> Unit) {
+private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, shownInFull: MutableList<String>, onPicked: () -> Unit, onMenu: (TargetChat) -> Unit, onFolderMenu: (ChatFolder) -> Unit) {
     val chats = group.chats.filter { side.isTop(it) }
-    Column(Modifier.padding(start = 16.dp)) {
+    val (filed, loose) = group.project?.let { group.target?.folders?.split(SidebarOrder.projectKey(it), chats) } ?: (emptyList<FolderChats>() to chats)
+    // Among folders, every chat is in line with the folders' names, clear of their lines.
+    val indent = if (filed.isEmpty()) 16.dp else 22.dp
+    Column {
+        for ((folder, inside) in filed) {
+            val target = group.target?.target?.key ?: ""
+            val folded = app.folded(target, folderKey(folder.id))
+            val hue = folderHue(folder.color)
+            val menu = { onFolderMenu(folder) }
+            NavRow(
+                folder.name, null, selected = group.target?.active == true && app.startFolder() == folder, chevron = if (folded) Icons.folder else Icons.folderOpen, chevronTint = hue,
+                running = folded && inside.any { side.workingHere(it) }, trailing = inside.size.takeIf { folded && it > 0 }?.toString(),
+                onLongClick = menu, longClickLabel = "Folder menu", onMore = menu, moreLabel = "Menu of ${folder.name}",
+            ) { app.fold(target, folderKey(folder.id), !folded) }
+            // No further in than the other chats, to leave the titles the room: a line of the folder's colour runs down from its icon.
+            if (!folded) Column(Modifier.folderRail(hue).padding(start = indent)) { ChatRows(app, group, side, "$target|${folderKey(folder.id)}", inside, shownInFull, onPicked, onMenu) }
+        }
+        if (loose.isNotEmpty() || filed.isEmpty()) Column(Modifier.padding(start = indent)) { ChatRows(app, group, side, group.key, loose, shownInFull, onPicked, onMenu) }
+    }
+}
+
+/** The line beside a folder's chats, under the middle of its icon. */
+private fun Modifier.folderRail(hue: Color) = drawBehind {
+    drawRect(hue.copy(alpha = 0.6f), Offset(17.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
+}
+
+/** A list of chats: the first few unless it was unfolded in full ([key] in [shownInFull]) or the open chat is further down. */
+@Composable
+private fun ChatRows(app: RemoteApp, group: DrawerGroup, side: SideChats, key: String, chats: List<TargetChat>, shownInFull: MutableList<String>, onPicked: () -> Unit, onMenu: (TargetChat) -> Unit) {
+    Column {
         if (chats.isEmpty()) {
             Text("No chats yet", style = Type.caption, modifier = Modifier.padding(10.dp))
             return@Column
         }
         var shown = chats
-        if (!full && chats.size > GROUP_CHAT_LIMIT) {
+        if (key !in shownInFull && chats.size > GROUP_CHAT_LIMIT) {
             shown = chats.take(GROUP_CHAT_LIMIT)
             if (chats.drop(GROUP_CHAT_LIMIT).any { side.openHere(it, app) }) shown = chats
         }
@@ -257,7 +331,7 @@ private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, full
             Text(
                 if (shown.size == chats.size) "Show less" else "Show ${chats.size - shown.size} more",
                 style = Type.caption.copy(color = Palette.faint, fontSize = 13.sp),
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { setFull(shown.size < chats.size) }.padding(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { if (shown.size < chats.size) shownInFull.add(key) else shownInFull.remove(key) }.padding(horizontal = 10.dp, vertical = 10.dp),
             )
         }
     }
@@ -282,7 +356,29 @@ private fun SubchatRows(app: RemoteApp, side: SideChats, parent: TargetChat, dep
 }
 
 /** One entry of a bottom-sheet menu. */
-internal class SideAction(val label: String, val icon: ImageVector, val danger: Boolean = false, val run: () -> Unit)
+internal class SideAction(val label: String, val icon: ImageVector, val danger: Boolean = false, val tint: Color? = null, val checked: Boolean = false, val run: () -> Unit)
+
+/** Where a copy of a project is, from its chats. */
+internal fun copyOf(chats: List<ChatSummary>) = chats.firstNotNullOfOrNull { it.twin?.takeIf { twin -> twin.folder.isNotEmpty() } }
+
+/**
+ * Transfers a target's project ([chat] null) or chat: from this phone to a device chosen then, from any other to this
+ * phone. When a paired device has a copy ([twin]), either copy is made as the other.
+ */
+internal fun transferActions(app: RemoteApp, target: String, title: String, project: String, chat: String? = null, twin: Away? = null): List<SideAction> {
+    fun offer(offer: TransferOffer): () -> Unit = { app.transfers.offer = offer }
+    if (target != PHONE_TARGET) {
+        val from = app.servers.firstOrNull { it.key == target } ?: return emptyList()
+        return listOf(SideAction("Transfer to this phone", Icons.server, run = offer(TransferOffer(title, project, chat, from))))
+    }
+    val another = SideAction("Transfer to another device", Icons.server, run = offer(TransferOffer(title, project, chat)))
+    val there = twin?.among(app.servers) ?: return listOf(another)
+    return listOfNotNull(
+        SideAction("Synchronize ${there.name}", Icons.server, run = offer(TransferOffer(title, project, chat, to = there))),
+        SideAction("Copy back from ${there.name}", Icons.undo, run = offer(TransferOffer(title, twin.folder, chat?.let { twin.chat.ifEmpty { it } }, from = there))).takeIf { twin.folder.isNotEmpty() },
+        another.takeIf { app.servers.count { !it.localPhone && it.token.isNotEmpty() } > 1 },
+    )
+}
 
 /** A chat's or a group's menu, one row per action, as the desktop's "…" menu. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -293,7 +389,7 @@ internal fun SideMenuSheet(title: String, actions: List<SideAction>, onDone: () 
         onDismissRequest = onDone, containerColor = Palette.surface, scrimColor = GlassScrim,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 24.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 24.dp)) {
             Text(title, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             for (action in actions) {
                 Row(
@@ -301,61 +397,12 @@ internal fun SideMenuSheet(title: String, actions: List<SideAction>, onDone: () 
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val ink = if (action.danger) Palette.danger else Palette.text
-                    Icon(action.icon, null, tint = ink, modifier = Modifier.size(20.dp))
+                    Icon(action.icon, null, tint = action.tint ?: ink, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(14.dp))
-                    Text(action.label, style = Type.body.copy(color = ink))
+                    Text(action.label, style = Type.body.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (action.checked) Icon(Icons.check, "Chosen", tint = Palette.amber, modifier = Modifier.size(20.dp))
                 }
             }
-        }
-    }
-}
-
-/** Moves a chat, its agent at work, between this phone and a paired device (#18). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MoveChatSheet(app: RemoteApp, chat: ChatSummary, onDone: () -> Unit) {
-    val here = app.server
-    val onPhone = here?.localPhone == true
-    val peers = if (onPhone) app.servers.filter { !it.localPhone && it.token.isNotEmpty() } else emptyList()
-    val name = chat.workspace.replace('\\', '/').substringAfterLast('/')
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    fun move(peer: Server, pull: Boolean, to: String) {
-        busy = true
-        status = if (chat.running) "Waiting for the agent to finish its step, then copying…" else "Copying…"
-        scope.launch {
-            try {
-                app.moveChat(peer, pull, if (pull) name else chat.workspace, if (pull) chat.workspace else name, chat.id)
-                status = "Moved to $to."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                status = failure.message ?: "Could not move the chat."
-            } finally {
-                busy = false
-            }
-        }
-    }
-    GlassBackdrop()
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDone() }, containerColor = Palette.surface, scrimColor = GlassScrim,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Move “${chat.title}”", style = Type.title)
-            Text(
-                "Moves this conversation, its tasks and the project's changed files. An agent at work finishes its step, pauses, and goes on there with that device's model. Commands left running, terminals, browser tabs, ignored files and secrets stay here.",
-                style = Type.small,
-            )
-            if (onPhone) {
-                if (peers.isEmpty()) Text("Pair a desktop or a server first: it then appears here.", style = Type.small.copy(color = Palette.danger))
-                for (peer in peers) Pill("Move to ${peer.name}", enabled = !busy) { move(peer, false, peer.name) }
-            } else if (here != null) {
-                Pill("Move to this phone", enabled = !busy) { move(here, true, "this phone") }
-            }
-            status?.let { Text(it, style = Type.small) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Pill("Close", enabled = !busy, onClick = onDone) }
         }
     }
 }

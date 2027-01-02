@@ -112,7 +112,7 @@ func (server *headlessServer) drainSubchatQueueLocked() {
 	}
 	for len(server.subchatQueue) > 0 {
 		sub := server.subchatQueue[0]
-		if server.chatLocked(sub.ID) != sub || sub.QueuedSubchat == nil || sub.run != nil {
+		if server.chatLocked(sub.ID) != sub || sub.QueuedSubchat == nil || sub.run != nil || sub.Away.Holds() {
 			server.subchatQueue = server.subchatQueue[1:]
 			continue
 		}

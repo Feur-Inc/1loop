@@ -13,12 +13,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"1loop/internal/core"
 )
@@ -44,11 +47,15 @@ type Local struct {
 	AddChat  func(workspace string, chat Chat, conflict bool) (string, error) // stores one; returns its title
 	Saved    func() error                                                     // after an import
 
-	// Moving a chat (move.go).
-	PauseChat  func(ctx context.Context, chat string) (Paused, error)
-	ResumeChat func(chat, from, problem string, paused Paused) error
-	MovedChat  func(chat, to string) error
+	// Transferring chats and projects (transfer_types.go).
+	Host      Host
+	Transfers *Transfers
+
+	modeless bool // its files have no modes, as on Windows (for the tests)
 }
+
+// modes says whether the files' modes mean something here.
+func (local *Local) modes() bool { return !local.modeless && runtime.GOOS != "windows" }
 
 func (local *Local) ID() string {
 	if local.Identity != "" {
@@ -95,9 +102,11 @@ func (local *Local) Import(_ context.Context, project string, r io.Reader) (Resu
 type peerError struct {
 	status  int
 	problem string
+	known   error // one of problems (peer.go)
 }
 
 func (err *peerError) Error() string { return err.problem }
+func (err *peerError) Unwrap() error { return err.known }
 
 // Peer is a paired engine: its address, the device token it gave, and its
 // certificate's fingerprint.
@@ -114,7 +123,22 @@ func (peer *Peer) ID() string {
 	return peer.URL
 }
 
+// peerClients are kept: a transfer makes many requests, on open connections.
+var peerClients sync.Map // address and fingerprint -> *http.Client
+
 func (peer *Peer) client() (*http.Client, error) {
+	key := peer.URL + "|" + peer.Fingerprint
+	if client, ok := peerClients.Load(key); ok {
+		return client.(*http.Client), nil
+	}
+	client, err := peer.newClient()
+	if err == nil {
+		peerClients.Store(key, client)
+	}
+	return client, err
+}
+
+func (peer *Peer) newClient() (*http.Client, error) {
 	settings := &tls.Config{MinVersion: tls.VersionTLS12}
 	if peer.Fingerprint != "" {
 		expected, err := hex.DecodeString(strings.ToLower(strings.ReplaceAll(peer.Fingerprint, ":", "")))
@@ -134,7 +158,8 @@ func (peer *Peer) client() (*http.Client, error) {
 			return nil
 		}
 	}
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: settings, Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: settings, Proxy: nil, TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 6,
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return fmt.Errorf("The paired engine redirected the request")
 	}}, nil
 }
@@ -162,12 +187,12 @@ func (peer *Peer) request(ctx context.Context, method, path string, body io.Read
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer response.Body.Close()
-		var problem struct{ Error string }
+		var problem struct{ Error, Code string }
 		json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&problem)
 		if problem.Error == "" {
 			problem.Error = response.Status
 		}
-		return nil, &peerError{status: response.StatusCode, problem: problem.Error}
+		return nil, &peerError{status: response.StatusCode, problem: problem.Error, known: problems[problem.Code]}
 	}
 	return response, nil
 }
@@ -260,6 +285,12 @@ func (peer *Peer) SaveBase(ctx context.Context, project, otherID, otherWorkspace
 	return nil
 }
 
+// readListing reads a request that names every file of a project: far more
+// than core.ReadJSON lets through.
+func readListing(r *http.Request, v any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, maxListing)).Decode(v)
+}
+
 // BaseRoute exposes only the checkpoint for an authorized, registered project.
 func (local *Local) BaseRoute(w http.ResponseWriter, r *http.Request) {
 	project, peer, workspace := r.URL.Query().Get("project"), r.URL.Query().Get("peer"), r.URL.Query().Get("workspace")
@@ -273,7 +304,7 @@ func (local *Local) BaseRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var base Base
-	if core.ReadJSON(r, &base) != nil {
+	if readListing(r, &base) != nil {
 		core.Fail(w, 400, "Invalid copy checkpoint")
 		return
 	}
@@ -297,7 +328,7 @@ func (local *Local) Routes() (manifest, export, importing http.HandlerFunc) {
 	}
 	export = func(w http.ResponseWriter, r *http.Request) {
 		var plan Plan
-		if core.ReadJSON(r, &plan) != nil {
+		if readListing(r, &plan) != nil {
 			core.Fail(w, 400, "Invalid copy plan")
 			return
 		}
@@ -320,38 +351,6 @@ func (local *Local) Routes() (manifest, export, importing http.HandlerFunc) {
 		core.WriteJSON(w, 200, map[string]any{"result": result, "workspace": workspace})
 	}
 	return manifest, export, importing
-}
-
-// MoveRoutes are the routes a peer moves a chat with.
-func (local *Local) MoveRoutes() (pause, resume, moved http.HandlerFunc) {
-	answer := func(w http.ResponseWriter, value any, err error) {
-		if err != nil {
-			core.Fail(w, 409, err.Error())
-			return
-		}
-		core.WriteJSON(w, 200, value)
-	}
-	pause = func(w http.ResponseWriter, r *http.Request) {
-		paused, err := local.PauseChat(r.Context(), r.PathValue("id"))
-		answer(w, paused, err)
-	}
-	resume = func(w http.ResponseWriter, r *http.Request) {
-		var args ResumeRequest
-		if core.ReadJSON(r, &args) != nil {
-			core.Fail(w, 400, "Invalid request")
-			return
-		}
-		answer(w, map[string]bool{"ok": true}, local.ResumeChat(r.PathValue("id"), args.From, args.Problem, args.Paused))
-	}
-	moved = func(w http.ResponseWriter, r *http.Request) {
-		var args struct{ To string }
-		if core.ReadJSON(r, &args) != nil {
-			core.Fail(w, 400, "Invalid request")
-			return
-		}
-		answer(w, map[string]bool{"ok": true}, local.MovedChat(r.PathValue("id"), args.To))
-	}
-	return pause, resume, moved
 }
 
 // Report is a copy, done or only planned.
@@ -466,6 +465,63 @@ func (store *BaseStore) Put(a, aWorkspace, b, bWorkspace string, base Base) erro
 	all[pairKey(a, aWorkspace, b, bWorkspace)] = base
 	data, _ := json.Marshal(all)
 	return core.WriteFileSafely(store.Path, 0600, false, data)
+}
+
+// Delete forgets what two projects had in common: one of them is gone.
+func (store *BaseStore) Delete(a, aWorkspace, b, bWorkspace string) error {
+	baseFileMu.Lock()
+	defer baseFileMu.Unlock()
+	all, key := store.read(), pairKey(a, aWorkspace, b, bWorkspace)
+	if _, known := all[key]; !known {
+		return nil
+	}
+	delete(all, key)
+	data, _ := json.Marshal(all)
+	return core.WriteFileSafely(store.Path, 0600, false, data)
+}
+
+// Runs are the files of a folder here that can be run on a device it was
+// exchanged with.
+func (store *BaseStore) Runs(folder string) map[string]bool {
+	baseFileMu.Lock()
+	defer baseFileMu.Unlock()
+	runs := map[string]bool{}
+	for key, base := range store.read() {
+		a, b, _ := strings.Cut(key, "||")
+		if !strings.HasSuffix(a, "|"+folder) && !strings.HasSuffix(b, "|"+folder) {
+			continue
+		}
+		for name, run := range base.Exec {
+			if run {
+				runs[name] = true
+			}
+		}
+	}
+	return runs
+}
+
+// Paired is the folder here of a project that is in another folder on the
+// other device, "" when the two never exchanged it. between names the devices.
+func (store *BaseStore) Paired(between, folder string) string {
+	baseFileMu.Lock()
+	defer baseFileMu.Unlock()
+	for key := range store.read() {
+		a, b, _ := strings.Cut(key, "||")
+		a, okA := strings.CutPrefix(a, between+"|")
+		b, okB := strings.CutPrefix(b, between+"|")
+		if !okA || !okB {
+			continue
+		}
+		if b == folder {
+			a, b = b, a
+		}
+		if a == folder {
+			if info, err := os.Stat(b); err == nil && info.IsDir() {
+				return b
+			}
+		}
+	}
+	return ""
 }
 
 // Summary says in a line what a plan does, or did.

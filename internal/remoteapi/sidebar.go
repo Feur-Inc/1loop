@@ -20,10 +20,12 @@ import (
 )
 
 // SidebarOrder is an engine's pinned projects and chats and their ranks,
-// by ProjectKey and ChatKey.
+// by ProjectKey and ChatKey, and its projects' chat folders
+// (chat_folders.go).
 type SidebarOrder struct {
 	Pinned []string         `json:"pinned"`
 	Rank   map[string]int64 `json:"rank"`
+	ChatFolders
 }
 
 func ProjectKey(project string) string { return "project:" + project }
@@ -31,12 +33,24 @@ func ChatKey(id string) string         { return "chat:" + id }
 
 // SidebarChange is POST /api/sidebar's body: pin or unpin key, or move it
 // to index To among Siblings, the keys of its list in the sidebar's order
-// (the pinned ones, for a pinned key).
+// (the pinned ones, for a pinned key). The chat folders' changes:
+//
+//	addFolder     a folder Name of Color in project Key, with Chat in it if given
+//	editFolder    Folder's Name and Color
+//	moveFolder    Folder to index To among its project's
+//	removeFolder  Folder; its chats stay
+//	file          chat Key in Folder, or in none when it is empty
+//	sort          project Key's chats by Sort
 type SidebarChange struct {
-	Action   string   `json:"action"` // pin, unpin or move
-	Key      string   `json:"key"`
+	Action   string   `json:"action"` // pin, unpin or move, or one of those above
+	Key      string   `json:"key,omitempty"`
 	Siblings []string `json:"siblings,omitempty"`
 	To       int      `json:"to"`
+	Folder   string   `json:"folder,omitempty"` // a folder's ID
+	Name     string   `json:"name,omitempty"`
+	Color    string   `json:"color,omitempty"`
+	Chat     string   `json:"chat,omitempty"` // a chat's key
+	Sort     string   `json:"sort,omitempty"`
 }
 
 // Touch ranks keys first: a message was sent in them. now is in
@@ -52,6 +66,9 @@ func (order *SidebarOrder) Touch(now int64, keys ...string) {
 
 // Apply makes a change; now is in nanoseconds.
 func (order *SidebarOrder) Apply(change SidebarChange, now int64) error {
+	if mine, err := order.ChatFolders.apply(change); mine {
+		return err
+	}
 	if change.Key == "" {
 		return fmt.Errorf("Say which project or chat")
 	}

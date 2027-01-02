@@ -544,6 +544,7 @@ fun ChatScreen(app: RemoteApp) {
     PairingRequestDialog(app) // a device asking to use this phone, or the server
     app.handoffAsk?.let { HandoffDialog(it) } // the chat continues with another model
     SharedFilesDialog(app) // files shared to 1loop from another app
+    TransferSheets(app)
     val page = app.repositoryOpen?.let { ChatPage("repository", it) }
         ?: if (app.searchOpen) ChatPage("search")
         else if (app.usageOpen) ChatPage("usage") // from Settings or from the drawer (#701)
@@ -627,7 +628,7 @@ private fun ChatMain(app: RemoteApp) {
 }
 
 @Composable
-internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, onClick: () -> Unit) {
+internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running: Boolean = false, onLongClick: (() -> Unit)? = null, longClickLabel: String = "Delete chat", trailing: String? = null, status: String = "", blocked: Boolean = false, chevron: ImageVector? = null, onMore: (() -> Unit)? = null, moreLabel: String = "More", mark: ImageVector? = null, markLabel: String? = null, chevronTint: Color? = null, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     val fill by animateColorAsState(if (selected) Palette.selected else Color.Transparent, motion(tween(180)), label = "row")
     Row(
@@ -636,7 +637,7 @@ internal fun NavRow(text: String, icon: ImageVector?, selected: Boolean, running
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (chevron != null) {
-            Icon(chevron, null, tint = Palette.faint, modifier = Modifier.size(16.dp))
+            Icon(chevron, null, tint = chevronTint ?: Palette.faint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
         }
         if (icon != null) {
@@ -828,6 +829,10 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
     val pending = app.meta?.steer.orEmpty()
     LaunchedEffect(tail, running, app.meta?.label, pending.size, follow) {
         if (follow && items.isNotEmpty()) list.scrollToItem(items.size + 1 + pending.size, 0)
+    }
+    // What comes above the composer (the warning of a copy) takes height from the list: its end stays shown.
+    LaunchedEffect(list) {
+        snapshotFlow { list.layoutInfo.viewportSize.height }.drop(1).collect { if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1) }
     }
     // Items from fresh on arrived after the chat opened; older ones loaded above reset it.
     var fresh by remember(app.current) { mutableIntStateOf(items.size) }
@@ -1173,6 +1178,8 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                 }
             }
         }
+        meta?.twin?.takeIf { meta.away == null }?.let { twin -> app.current?.let { CopyTray(app, it, twin) } }
+        meta?.away?.let { away -> if (app.current != null) { AwayTray(app, app.current!!, away); Spacer(Modifier.height(8.dp)) } }
         if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
         // The chat's question waits here, above the composer; Answer opens its sheet.
         app.current?.let { app.questions[it] }?.takeIf { it.id !in app.questionsOpen }?.let { request ->
@@ -1301,7 +1308,7 @@ private fun ProjectChip(app: RemoteApp, chosen: String?, onChoose: (String) -> U
             Icon(Icons.folder, null, tint = Palette.muted, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             val machine = app.machineOf(path.takeIf { it != NO_FOLDER })
-            Text(app.folderName(path) + (machine?.let { " · on ${it.label}" } ?: ""), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
+            Text(app.folderName(path) + (app.startFolder()?.let { " › ${it.name}" } ?: "") + (machine?.let { " · on ${it.label}" } ?: ""), style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
         }
         if (open) GlassMenuOpen()
         DropdownMenu(open, { open = false }, containerColor = Color.Transparent, modifier = Modifier.glassMenu(Palette.popover), border = GlassEdge, shape = GlassMenuShape) {

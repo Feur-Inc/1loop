@@ -20,7 +20,22 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/core"
 	"1loop/internal/projectsync"
+	"1loop/internal/remoteapi"
 )
+
+// certificateIdentity is this computer's identity for the devices paired
+// with it, even while it takes no connection: its certificate's fingerprint.
+func certificateIdentity() string {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	certificate, err := remoteapi.Certificate(filepath.Join(config, "1loop", "remote"), "", "")
+	if err != nil {
+		return ""
+	}
+	return remoteapi.Fingerprint(certificate)
+}
 
 // syncEngine is this desktop's projects and chats, for a copy. Its calls
 // come from other goroutines: the window's state is read on its thread.
@@ -34,15 +49,16 @@ func (ui *desktopUI) syncEngine() *projectsync.Local {
 	if device == "" {
 		device = "Desktop"
 	}
-	identity := ""
-	if ui.remote != nil {
-		identity = ui.remote.fingerprint
-	}
+	ui.transfersOnce.Do(func() { // asked from the window and by the devices that call it
+		ui.identity = certificateIdentity()
+		ui.transfers = &projectsync.Transfers{Path: filepath.Join(filepath.Dir(ui.statePath), "transfers.json")}
+	})
 	return &projectsync.Local{
 		Device:    device,
-		PauseChat: ui.pauseChat, ResumeChat: ui.resumeMoved, MovedChat: ui.movedChat,
-		Identity: identity,
-		Bases:    &projectsync.BaseStore{Path: filepath.Join(filepath.Dir(ui.statePath), "sync-bases.json")},
+		Host:      transferHost{ui},
+		Transfers: ui.transfers,
+		Identity:  ui.identity,
+		Bases:     &projectsync.BaseStore{Path: filepath.Join(filepath.Dir(ui.statePath), "sync-bases.json")},
 		Resolve: func(project string, create bool) (string, error) {
 			var found string
 			var problem error

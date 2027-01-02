@@ -279,7 +279,7 @@ func (ui *desktopUI) selectProject(path string) {
 		ui.server.selectProject(path)
 		return
 	}
-	if path == ui.cfg.Workspace {
+	if path == ui.cfg.Workspace && ui.startFolder().ID == "" { // else the project, out of the folder
 		return
 	}
 	platform.Devf("ui", "project %s", path)
@@ -360,6 +360,7 @@ func (ui *desktopUI) removeProject(target projectTarget, path string) {
 		}
 		ui.setProjectsOn(target, projects)
 		ui.keepProjectEnv(target, path, nil)
+		ui.chatFolders.RemoveProject(projectKey(target, path))
 		if ui.server == nil && ui.cfg.MachineID == machine && ui.cfg.Workspace == path {
 			next := ""
 			if len(projects) > 0 {
@@ -575,6 +576,7 @@ func (ui *desktopUI) removeChats(chats ...*conversation) {
 		chat.queue, chat.steer = nil, nil
 		chat.tasks.StopAll()
 		agent.DropClaudeChat(chat.ID)
+		ui.chatFolders.Forget(chat.ID)
 		ui.prompt.drafts.set(chat.ID, "")
 		for _, view := range ui.allPanes() {
 			if view.current == chat {
@@ -604,7 +606,8 @@ func (ui *desktopUI) confirm(title, text, verb string, run func()) {
 // window's sidebar.
 func (ui *desktopUI) renderChats() {
 	ui.remote.chatsChanged()
-	ui.syncTray()                        // a chat removed, or its run started or ended
+	ui.syncTray() // a chat removed, or its run started or ended
+	ui.renderWork()
 	for _, view := range ui.allPanes() { // every pane of every window (panes.go)
 		view.pruneChatViews(ui.chats)
 		if view.server == nil && view.worktreeMap()[view.cfg.Workspace] == "" && !view.cfg.InScratch() {
@@ -645,7 +648,7 @@ func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	ui.updateRow = newRow("", iconArrowTurn, styleNav, func() { ui.settings(); ui.prefs.show("Updates") })
 	ui.updateRow.Hide()
 	ui.usageRow = newRow("Usage", iconUsage, styleNav, ui.showUsage)
-	bottom := container.NewVBox(divider, padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))
+	bottom := container.NewVBox(divider, ui.buildTransferStrip(), padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))
 	// Under the logo: the chats, or the settings' sections while they are open.
 	scroll := newKineticVScroll(lists)
 	ui.sideGlide.scroll = scroll

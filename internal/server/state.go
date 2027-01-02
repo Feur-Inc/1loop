@@ -27,6 +27,7 @@ import (
 	"1loop/internal/core"
 	"1loop/internal/loopy/engine"
 	"1loop/internal/platform"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 	"1loop/internal/sshmachine"
 	"1loop/internal/usage"
@@ -61,10 +62,14 @@ type serverChat struct {
 	Working bool `json:"working,omitempty"`
 	// Resumed: 1loop resumed the chat after a restart cut its turn off,
 	// and that turn has not ended yet: cut off again, it waits for a message.
-	Resumed       bool `json:"resumed,omitempty"`
-	hops          int  // messages between chats since the user last wrote (agent.TurnHops)
-	run           *serverRun
-	moving        bool // paused to move to another device: it starts nothing (chat_move.go)
+	Resumed bool `json:"resumed,omitempty"`
+	hops    int  // messages between chats since the user last wrote (agent.TurnHops)
+	run     *serverRun
+	// Away: it was transferred, or is being: it starts nothing here
+	// (transfer.go).
+	Away          *projectsync.Away `json:"away,omitempty"`
+	Twin          *projectsync.Away `json:"twin,omitempty"` // where its copy is, which went on from it (projectsync.Stay)
+	lastLeft      *serverRun        // the run that ended since it was asked to pause
 	tabs          []*serverTab
 	session       *browser.Session
 	queue, steer  []agent.Message
@@ -82,7 +87,9 @@ type serverRun struct {
 	used         int
 	pause        *agent.PauseSignal
 	ended        chan struct{} // closed once the run is over
-	paused       bool          // it ended between two steps, to move
+	paused       bool          // it ended between two steps, to be transferred
+	cut          bool          // it was stopped in a step, for the same reason
+	leaving      bool          // it was asked to: what it had left to do is looked at once it ended
 	label, mark  string
 	tool         string // executing now, from tool_exec to its tool_result
 	approval     *remoteapi.Approval
@@ -118,7 +125,9 @@ type serverSettings struct {
 
 type headlessServer struct {
 	mu                         sync.Mutex
-	loopyMu                    sync.Mutex // Loopy (loopy.go), woken on first use
+	transfers                  *projectsync.Transfers // chats and projects from and to other devices (transfer.go)
+	leader                     projectsync.Leader     // those this engine leads: the phone's
+	loopyMu                    sync.Mutex             // Loopy (loopy.go), woken on first use
 	loopy                      *engine.Engine
 	loopyClosed                bool
 	loopyOnce                  sync.Once
@@ -221,6 +230,7 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 		loading:          true,
 		trust:            &hostTrust{out: os.Stderr},
 		cfg:              agent.Config{Provider: "compatible", Workspace: root},
+		transfers:        &projectsync.Transfers{Path: filepath.Join(dir, "transfers.json")},
 		readMemory:       platform.ReadMemory,
 		subchatQueuePoll: defaultSubchatQueuePoll,
 	}
@@ -314,6 +324,15 @@ func newHeadlessServer(ctx context.Context, root, dir, configPath string) (*head
 			chat.Working, chat.Resumed = false, false
 			continue
 		}
+		if chat.Away != nil { // the end of its transfer says what becomes of it
+			chat.Away.Cut = chat.Away.Cut || chat.Working
+			chat.Away.Working = chat.Away.Working || chat.Working
+			if chat.Working {
+				chat.Away.ReportTo = append(chat.Away.ReportTo, chat.ReportTo...)
+			}
+			chat.Working, chat.Resumed, chat.ReportTo = false, false, nil
+			continue
+		}
 		// A turn that was working (or, saved before Working, reporting) was
 		// cut off: it shows so at once, and goes on or is told once the
 		// models are loaded (#584).
@@ -372,7 +391,7 @@ func (server *headlessServer) stateLocked() (write func() error) {
 			Items: append([]agent.ChatItem{}, chat.Items...), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions),
 			Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(), ContextUsage: chat.ContextUsage, Browsers: append([]browser.Info{}, chat.Browsers...),
 			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...), // its parent: forgetting it detached every subchat on restart (#356)
-			Working: chat.Working, Resumed: chat.Resumed, QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
+			Working: chat.Working, Resumed: chat.Resumed, Away: chat.Away.Copy(), Twin: chat.Twin.Copy(), QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
 	}
 	devices := append([]remoteapi.PairedDevice{}, server.devices...)
 	server.saveCount++
@@ -707,6 +726,8 @@ func (server *headlessServer) sidebarLocked() remoteapi.SidebarOrder {
 	order := remoteapi.SidebarOrder{
 		Pinned: slices.Clone(server.sidebar.Pinned),
 		Rank:   maps.Clone(server.sidebar.Rank),
+
+		ChatFolders: server.sidebar.ChatFolders.Clone(),
 	}
 	if order.Pinned == nil {
 		order.Pinned = []string{}
@@ -728,6 +749,7 @@ func (server *headlessServer) summariesLocked() []remoteapi.Chat {
 				summary.Branch = chat.Subchat.Branch
 			}
 		}
+		summary.Away, summary.Twin = server.awayOf(chat.Away), server.awayOf(chat.Twin)
 		out = append(out, summary)
 	}
 	return out
@@ -738,6 +760,8 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		Chat:    chat.ID,
 		Title:   chat.Title,
 		Running: chat.run != nil,
+		Away:    server.awayOf(chat.Away),
+		Twin:    server.awayOf(chat.Twin),
 		Items:   len(chat.Items),
 		Queue:   []string{},
 		Steer:   []string{},
@@ -1033,7 +1057,7 @@ func (server *headlessServer) runConfigLocked(chat *serverChat, capabilities cha
 }
 
 func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message, id string) {
-	if chat.moving { // it goes on with the chat, wherever that is
+	if chat.Away.Holds() { // it waits with the chat, for when it goes on here
 		chat.queue = append(chat.queue, m)
 		return
 	}
@@ -1119,8 +1143,8 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 		chat.Working = false
 		ended := agent.SubchatDone
 		paused := errors.Is(err, agent.ErrPaused)
-		if paused {
-			run.paused = true
+		if paused || run.cut && err != nil {
+			run.paused, paused = true, true
 		} else if err != nil {
 			ended = agent.SubchatFailed
 			text := err.Error()
@@ -1128,6 +1152,9 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 				ended, text = agent.SubchatStopped, agent.StoppedText
 			}
 			server.addLocked(chat, agent.ChatItem{Kind: "error", Text: text})
+		}
+		if run.leaving {
+			chat.lastLeft = run
 		}
 		moved := server.finishMoveLocked(chat, cfg.Move)
 		server.broadcastLocked("replace", map[string]string{"chat": chat.ID})
@@ -1145,7 +1172,7 @@ func (server *headlessServer) runWithIDLocked(chat *serverChat, m agent.Message,
 		if connection, ok := server.connectionLocked(chat.Config.ConnectionID); ok {
 			go server.noteLimits(connection, server.keys[connection.ID], agent.TurnLimitsInterval(connection.Provider))
 		}
-		if server.ctx.Err() != nil || paused || chat.moving {
+		if server.ctx.Err() != nil || paused || chat.Away.Holds() {
 			return
 		}
 		if moved != "" { // the agent goes on in the new folder

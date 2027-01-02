@@ -28,6 +28,7 @@ import (
 	"1loop/internal/githubconnector"
 	"1loop/internal/gitrepo"
 	"1loop/internal/loopy/engine"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 	"1loop/internal/usage"
 )
@@ -72,7 +73,9 @@ func (server *headlessServer) routes() http.Handler {
 		mux.HandleFunc("GET /api/local/claude/login", server.localOnly(server.claudeLoginState))
 		mux.HandleFunc("POST /api/local/claude/login", server.localOnly(server.beginClaudeLogin))
 		mux.HandleFunc("POST /api/local/sync", server.localOnly(server.localSync))
-		mux.HandleFunc("POST /api/local/move", server.localOnly(server.localMove))
+		mux.HandleFunc("GET /api/local/transfers", server.localOnly(server.localTransfers))
+		mux.HandleFunc("POST /api/local/transfers", server.localOnly(server.startTransfers))
+		mux.HandleFunc("POST /api/local/transfers/{id}/{action}", server.localOnly(server.changeTransfer))
 		mux.HandleFunc("GET /api/local/sharing", server.localOnly(server.sharingState))
 		mux.HandleFunc("POST /api/local/sharing", server.localOnly(server.setSharing))
 		mux.HandleFunc("POST /api/local/pairings/{id}", server.localOnly(server.answerPairing))
@@ -184,8 +187,8 @@ func (server *headlessServer) Routes() map[string]http.HandlerFunc {
 	syncEngine := server.syncEngine()
 	syncManifest, syncExport, syncImport := syncEngine.Routes()
 	endpoints["GET /api/sync/base"] = syncEngine.BaseRoute
-	pause, resume, moved := syncEngine.MoveRoutes()
-	endpoints["POST /api/chats/{id}/pause"], endpoints["POST /api/chats/{id}/resume"], endpoints["POST /api/chats/{id}/moved"] = pause, resume, moved
+	endpoints[projectsync.TransferRoute] = syncEngine.ServeTransfer
+	endpoints["POST /api/chats/{id}/continue"] = server.continueHere
 	endpoints["POST /api/sync/base"] = syncEngine.BaseRoute
 	endpoints["GET /api/sync/manifest"] = syncManifest
 	endpoints["POST /api/sync/export"] = syncExport
@@ -400,9 +403,11 @@ func (server *headlessServer) deleteChatsLocked(gone []*serverChat) ([]string, e
 		return nil, err
 	}
 	var tabs []*serverTab
+	filed := len(server.sidebar.Filed)
 	deleted := make([]string, 0, len(gone))
 	for _, member := range gone {
 		deleted = append(deleted, member.ID)
+		server.sidebar.Forget(member.ID)
 		if member.run != nil {
 			member.run.cancel()
 			member.run = nil
@@ -420,6 +425,11 @@ func (server *headlessServer) deleteChatsLocked(gone []*serverChat) ([]string, e
 	}
 	server.subchatQueue = slices.DeleteFunc(server.subchatQueue, func(c *serverChat) bool { return slices.Contains(gone, c) })
 	server.drainSubchatQueueLocked()
+	if len(server.sidebar.Filed) != filed {
+		if err := server.saveSettingsLocked(); err != nil {
+			log.Printf("Unable to save the chat folders: %v", err)
+		}
+	}
 	server.broadcastLocked("chats", server.chatsEventLocked())
 	server.mu.Unlock()
 	for _, tab := range tabs {
@@ -548,6 +558,7 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		Attachments                 []agent.FileAttachment
 		Images                      []core.ImagePart
 		Handoff                     *agent.HandoffChoice // the answer to a handoff the server asked for
+		Folder                      string               // the chat folder a new chat goes in
 	}
 	if core.ReadJSON(r, &args) != nil || strings.TrimSpace(args.Text) == "" && len(args.Attachments) == 0 && len(args.Images) == 0 {
 		core.Fail(w, 400, "Nothing to send")
@@ -650,6 +661,10 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
+	if chat != nil && chat.Away.Holds() {
+		core.Fail(w, 409, chat.awayRefusal())
+		return
+	}
 	if chat == nil {
 		if server.cfg.Model == "" {
 			core.Fail(w, 409, "Configure a provider and model on the server first")
@@ -715,6 +730,9 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 			project = owner
 		}
 		keys = append(keys, remoteapi.ProjectKey(project))
+		if args.Chat == "" {
+			server.sidebar.FileNew(remoteapi.ChatKey(chat.ID), remoteapi.ProjectKey(project), args.Folder)
+		}
 	}
 	server.sidebar.Touch(time.Now().UnixNano(), keys...)
 	if err := server.saveSettingsLocked(); err != nil {
@@ -746,7 +764,7 @@ func (server *headlessServer) changeSidebar(w http.ResponseWriter, r *http.Reque
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	previous := remoteapi.SidebarOrder{Pinned: slices.Clone(server.sidebar.Pinned), Rank: maps.Clone(server.sidebar.Rank)}
+	previous := server.sidebarLocked()
 	if err := server.sidebar.Apply(change, time.Now().UnixNano()); err != nil {
 		core.Fail(w, 400, err.Error())
 		return

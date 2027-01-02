@@ -30,7 +30,7 @@ import org.json.JSONObject
  * parent: a subchat's parent chat, listed above it.
  * status and blocked come from the chat's last wrap_up: its recap's first sentence, and whether it waits on the user.
  */
-data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false)
+data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false, val away: Away? = null, val twin: Away? = null)
 
 /** The chats under the chat [id]: its subchats at every level, parents first (agent.SubchatSubtree). */
 fun chatSubtree(chats: List<ChatSummary>, id: String): List<String> {
@@ -284,6 +284,8 @@ data class Meta(
     val subchats: List<Subchat> = emptyList(), // the chat's own, newest first
     val spent: String = "", // what the chat and its subchats spent (Usage.kt)
     val goal: Goal? = null, // its /goal
+    val away: Away? = null, // transferred to another device
+    val twin: Away? = null, // or where its copy is
 ) {
     companion object {
         fun from(o: JSONObject) = Meta(
@@ -310,6 +312,8 @@ data class Meta(
             },
             spentText(o.optJSONObject("spent")),
             o.optJSONObject("goal")?.let { Goal.from(it) },
+            o.optJSONObject("away")?.let { Away.from(it) },
+            o.optJSONObject("twin")?.let { Away.from(it) },
         )
     }
 }
@@ -418,13 +422,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     var returnTo by mutableStateOf<String?>(null) // the target open before linking another: Back goes there
         private set
     private var pendingNew = false // a new chat was asked for: the target's current chat is not opened
+    private var pendingFolder: String? = null // the chat folder it goes in
+    private var newIn by mutableStateOf<String?>(null) // the chat folder the start screen's chat goes in (startFolder)
     private val targetsRead = Mutex()
 
     val linked: List<LinkedTarget> get() = linkedTargets(phoneLinked, "This phone", servers)
 
     /** Every linked target as the drawer lists it. */
     fun drawerTargets(): List<TargetGroup> = targetGroups(
-        linked, server?.key, if (liveLoaded) TargetListing(projects, chats.toList(), worktrees) else null,
+        linked, server?.key, if (liveLoaded) TargetListing(projects, chats.toList(), worktrees, sidebar.folders) else null,
         listings, reaches, remembered,
     )
 
@@ -437,7 +443,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     /** The open target's listing, kept for the drawer while another one opens. */
     private fun keepListing() {
         val open = server ?: return
-        if (liveLoaded) listings[open.key] = TargetListing(projects, chats.toList(), worktrees)
+        if (liveLoaded) listings[open.key] = TargetListing(projects, chats.toList(), worktrees, sidebar.folders)
         liveLoaded = false
     }
 
@@ -455,7 +461,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             try {
                 val state = withContext(Dispatchers.IO) { Api(reached).get("/api/state") }
                 if (key == server?.key) continue // opened meanwhile: its own listing counts
-                val listing = TargetListing(strings(state.optJSONArray("projects")), parseChats(state.optJSONArray("chats")), stringMap(state.optJSONObject("worktrees")))
+                val listing = TargetListing(strings(state.optJSONArray("projects")), parseChats(state.optJSONArray("chats")), stringMap(state.optJSONObject("worktrees")), ChatFolders.from(state.optJSONObject("sidebar")))
                 listings[key] = listing
                 reaches[key] = Reach.Online
                 remember(key, listing.projects)
@@ -486,17 +492,19 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     /**
      * Opens a target's project (a new chat in it), one of its chats, or a new
      * chat with no folder ([NO_FOLDER]): the target opens first when it is not
-     * the open one.
+     * the open one. The project's new chat goes in [folder], one of its chat
+     * folders, when given.
      */
-    fun openOn(key: String, project: String? = null, chat: String? = null) {
+    fun openOn(key: String, project: String? = null, chat: String? = null, folder: String? = null) {
         if (key == server?.key) {
             when {
                 chat != null -> open(chat)
-                project != null -> selectProject(project)
+                project != null -> selectProject(project, folder)
                 else -> open(null)
             }
             return
         }
+        pendingFolder = folder
         project?.let { prefs.edit { putString("project:$key", it) } }
         pendingChat = chat
         pendingNew = chat == null
@@ -555,6 +563,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         prefs.edit { putString("worktreeSort", id) }
     }
     // The drawer's project groups that were folded, as "server key, group": kept for the next start, as the desktop keeps its own.
+    /** The projects whose copy on another device is not said any more (CopyNote.key). */
+    var copiesMuted by mutableStateOf(prefs.getStringSet("copiesMuted", emptySet()).orEmpty().toSet())
+        private set
+
+    fun muteCopy(key: String) {
+        copiesMuted = copiesMuted + key
+        prefs.edit { putStringSet("copiesMuted", copiesMuted) }
+    }
+
     private val foldedGroups = mutableStateListOf<String>().apply { addAll(prefs.getStringSet("folded", emptySet()).orEmpty()) }
 
     // A group's fold, by its target's key and its own (the key it had before targets: kept).
@@ -1003,6 +1020,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         items.clear()
         meta = null
         current = null
+        newIn = null
         approvals.clear()
         questions.clear()
         questionsOpen.clear()
@@ -1108,7 +1126,9 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             pendingChat = null
             // Opened for a new chat (a project's, or one with no folder): none of its chats is opened.
             if (current == null && !pendingNew) current = state.optString("current").ifEmpty { null } ?: chats.firstOrNull { it.workspace == selectedProject }?.id
+            if (pendingNew) newIn = pendingFolder
             pendingNew = false
+            pendingFolder = null
             liveLoaded = true
             reaches[target.key] = Reach.Online
             listings.remove(target.key)
@@ -1122,7 +1142,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     private fun parseChats(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { i ->
-        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked")) }
+        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked"), it.optJSONObject("away")?.let(Away::from), it.optJSONObject("twin")?.let(Away::from)) }
     }
 
     private suspend fun load(id: String, target: Server, generation: Long) {
@@ -1173,12 +1193,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
      * Pins or unpins a project or chat of the open target, or moves it to index
      * to among siblings, the keys of its list in the drawer's order (#699).
      */
-    fun changeSidebar(action: String, key: String, siblings: List<String> = emptyList(), to: Int = 0) {
+    fun changeSidebar(action: String, key: String, siblings: List<String> = emptyList(), to: Int = 0) =
+        changeSidebar(JSONObject().put("action", action).put("key", key).put("siblings", JSONArray(siblings)).put("to", to))
+
+    /** Makes a change of the open target's sidebar (remoteapi.SidebarChange). */
+    fun changeSidebar(body: JSONObject) {
         val generation = connectionGeneration
         val target = server ?: return
         scope.launch {
             try {
-                val body = JSONObject().put("action", action).put("key", key).put("siblings", JSONArray(siblings)).put("to", to)
                 val reply = onConnection(target, generation) { it.post("/api/sidebar", body) }
                 if (generation == connectionGeneration) sidebar = SidebarOrder.from(reply.optJSONObject("sidebar"))
             } catch (e: CancellationException) {
@@ -1239,6 +1262,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             followEnd = true
         }
         current = id
+        newIn = null
         chats.firstOrNull { it.id == id }?.let { if (it.scratch) NO_FOLDER else it.workspace }?.let {
             selectedProject = it
             server?.let { target -> prefs.edit { putString("project:${target.key}", it) } }
@@ -1399,6 +1423,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             .put("workspace", project ?: chats.firstOrNull { it.id == current }?.workspace ?: selectedProject ?: workspace)
         if (current == null && body.optString("workspace") == NO_FOLDER) body.put("workspace", "").put("noFolder", true)
         if (sent.isNotEmpty()) body.put("attachments", JSONArray(sent.map { it.ready }))
+        startFolder()?.let { body.put("folder", it.id) }
         handoff?.let { body.put("handoff", it) }
         val pending = "sending:${java.util.UUID.randomUUID()}|$draft"
         drafts.save(pending, text)
@@ -1503,11 +1528,20 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         }
     }
 
-    fun selectProject(path: String) {
+    /** The chat folder the start screen's chat goes in, one of the project's; null for none, or while a chat is open. */
+    fun startFolder(): ChatFolder? {
+        val id = newIn?.takeIf { current == null } ?: return null
+        val project = selectedProject ?: workspace
+        return sidebar.folders?.folderIn(SidebarOrder.projectKey(worktrees[project] ?: project), id)
+    }
+
+    /** Opens a new chat in a project; it goes in [folder], one of its chat folders, when given. */
+    fun selectProject(path: String, folder: String? = null) {
         if (path !in projects && path !in worktrees && path != NO_FOLDER) return
         selectedProject = path
         server?.let { target -> prefs.edit { putString("project:${target.key}", path) } }
         open(null)
+        newIn = folder
     }
 
     /** Folders to choose a project from: the target's own, or an SSH machine's (its ID). */
@@ -2032,19 +2066,14 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             Api(engine).post("/api/local/sync", body, readTimeout = 3_600_000)
         }
 
-    /**
-     * Moves a chat with its project, its agent at work, between this phone's
-     * engine and a paired desktop or server (#18). It waits for the agent's
-     * step to end, so it may last.
-     */
-    suspend fun moveChat(peer: Server, pull: Boolean, local: String, remote: String, chat: String): JSONObject =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val engine = this@RemoteApp.local.activeServer.value ?: throw ApiError("Start the agent on this phone first (Local phone).")
-            val body = JSONObject()
-                .put("peer", JSONObject().put("url", "https://${peer.host}:${peer.port}").put("token", peer.token).put("fingerprint", peer.fingerprint))
-                .put("peerName", peer.name).put("direction", if (pull) "pull" else "push").put("local", local).put("remote", remote).put("chat", chat)
-            Api(engine).post("/api/local/move", body, readTimeout = 3_600_000)
-        }
+    /** Chats and projects on their way to another device, or from one (Transfer.kt). */
+    val transfers = TransferStore(this, scope)
+
+    /** Goes on on the open target with a chat that was transferred from it. */
+    suspend fun continueChat(chat: String) {
+        val target = server ?: throw ApiError("Connect first.")
+        onConnection(target, connectionGeneration) { it.post("/api/chats/${android.net.Uri.encode(chat)}/continue", JSONObject()) }
+    }
 
     /** Files shared to 1loop from another app, waiting for the user to place them (Files.kt). */
     val shared = mutableStateListOf<android.net.Uri>()

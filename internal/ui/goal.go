@@ -20,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 
 	"1loop/internal/agent"
+	"1loop/internal/projectsync"
 )
 
 // goalCommand runs a /goal in chat (nil: the start screen, where only a new
@@ -48,6 +49,9 @@ func (ui *desktopUI) goalCommand(chat *conversation, command agent.GoalCommand, 
 			ui.goalUpdated(ui.current)
 		}
 		return ""
+	}
+	if chat.Away != nil {
+		return projectsync.AwayText(chat.Away)
 	}
 	if chat.Goal == nil {
 		chat.Goal = &agent.GoalState{}
@@ -221,7 +225,7 @@ func (ui *desktopUI) goalButton(chat *conversation, text string) {
 
 // remoteGoal runs a phone's /goal: in its chat, or, for a new goal, in a
 // new chat of workspace, as remoteSend starts one.
-func (ui *desktopUI) remoteGoal(chatID, workspace string, command agent.GoalCommand) (string, string) {
+func (ui *desktopUI) remoteGoal(chatID, workspace, folder string, command agent.GoalCommand) (string, string) {
 	if chatID != "" {
 		chat := ui.chatByID(chatID)
 		if chat == nil {
@@ -238,7 +242,7 @@ func (ui *desktopUI) remoteGoal(chatID, workspace string, command agent.GoalComm
 		return "", err.Error()
 	}
 	ui.pendingGoal = state
-	id, problem := ui.remoteSend("", "", workspace, *outcome.Start)
+	id, problem := ui.remoteSend("", "", workspace, folder, *outcome.Start)
 	ui.pendingGoal = nil
 	if chat := ui.chatByID(id); chat != nil {
 		ui.goalUpdated(chat)

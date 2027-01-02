@@ -33,7 +33,9 @@ func TestHarden(t *testing.T) {
 		{"/api/send", MaxBody, 200},
 		{"/api/send", MaxBody + 1, 413},
 		{"/api/sync/export", MaxBody + 1, 200},
-		{"/api/sync/export", MaxExportBody + 1, 413},
+		{"/api/sync/export", MaxListingBody + 1, 413},
+		{"/api/sync/base", MaxBody + 1, 200},
+		{"/api/sync/base", MaxListingBody + 1, 413},
 		{"/api/files/upload", MaxBody + 1, 200}, // its handler sets its own limit
 	} {
 		if got := post(c.path, c.size).Code; got != c.want {

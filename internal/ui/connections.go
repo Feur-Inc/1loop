@@ -87,13 +87,9 @@ func (ui *desktopUI) initializeConnections() {
 	}
 }
 
-func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
-	previous := ui.cfg
-	// The catalog, loaded again at each start, selects the model already
-	// chosen: nothing then changes in what is saved, and the whole state
-	// file (megabytes of chats) need not be written again.
-	before := savedConfigs(ui)
-	platform.Devf("ui", "model %s (%s)", choice.ID, choice.Display())
+// choiceConfig is the configuration of a chat that goes on with choice after
+// previous.
+func choiceConfig(choice agent.ModelChoice, previous agent.Config) agent.Config {
 	cfg := choice.Connection.Config(previous.Workspace)
 	cfg.MachineID = previous.MachineID // the project stays on its SSH machine
 	cfg.Model = choice.ID
@@ -110,7 +106,17 @@ func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
 		identity := agent.IdentityOf(previous)
 		cfg.RanWith = &identity
 	}
+	return cfg
+}
 
+func (ui *desktopUI) selectModel(choice agent.ModelChoice) {
+	previous := ui.cfg
+	// The catalog, loaded again at each start, selects the model already
+	// chosen: nothing then changes in what is saved, and the whole state
+	// file (megabytes of chats) need not be written again.
+	before := savedConfigs(ui)
+	platform.Devf("ui", "model %s (%s)", choice.ID, choice.Display())
+	cfg := choiceConfig(choice, previous)
 	ui.cfg = cfg
 	display := choice.Display()
 	if runes := []rune(display); len(runes) > 32 {

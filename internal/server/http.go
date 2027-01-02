@@ -403,9 +403,11 @@ func (server *headlessServer) deleteChatsLocked(gone []*serverChat) ([]string, e
 		return nil, err
 	}
 	var tabs []*serverTab
+	filed := len(server.sidebar.Filed)
 	deleted := make([]string, 0, len(gone))
 	for _, member := range gone {
 		deleted = append(deleted, member.ID)
+		server.sidebar.Forget(member.ID)
 		if member.run != nil {
 			member.run.cancel()
 			member.run = nil
@@ -423,6 +425,11 @@ func (server *headlessServer) deleteChatsLocked(gone []*serverChat) ([]string, e
 	}
 	server.subchatQueue = slices.DeleteFunc(server.subchatQueue, func(c *serverChat) bool { return slices.Contains(gone, c) })
 	server.drainSubchatQueueLocked()
+	if len(server.sidebar.Filed) != filed {
+		if err := server.saveSettingsLocked(); err != nil {
+			log.Printf("Unable to save the chat folders: %v", err)
+		}
+	}
 	server.broadcastLocked("chats", server.chatsEventLocked())
 	server.mu.Unlock()
 	for _, tab := range tabs {
@@ -551,6 +558,7 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 		Attachments                 []agent.FileAttachment
 		Images                      []core.ImagePart
 		Handoff                     *agent.HandoffChoice // the answer to a handoff the server asked for
+		Folder                      string               // the chat folder a new chat goes in
 	}
 	if core.ReadJSON(r, &args) != nil || strings.TrimSpace(args.Text) == "" && len(args.Attachments) == 0 && len(args.Images) == 0 {
 		core.Fail(w, 400, "Nothing to send")
@@ -722,6 +730,9 @@ func (server *headlessServer) send(w http.ResponseWriter, r *http.Request) {
 			project = owner
 		}
 		keys = append(keys, remoteapi.ProjectKey(project))
+		if args.Chat == "" {
+			server.sidebar.FileNew(remoteapi.ChatKey(chat.ID), remoteapi.ProjectKey(project), args.Folder)
+		}
 	}
 	server.sidebar.Touch(time.Now().UnixNano(), keys...)
 	if err := server.saveSettingsLocked(); err != nil {
@@ -753,7 +764,7 @@ func (server *headlessServer) changeSidebar(w http.ResponseWriter, r *http.Reque
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	previous := remoteapi.SidebarOrder{Pinned: slices.Clone(server.sidebar.Pinned), Rank: maps.Clone(server.sidebar.Rank)}
+	previous := server.sidebarLocked()
 	if err := server.sidebar.Apply(change, time.Now().UnixNano()); err != nil {
 		core.Fail(w, 400, err.Error())
 		return

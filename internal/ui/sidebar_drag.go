@@ -8,12 +8,15 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+
+	"1loop/internal/remoteapi"
 )
 
 // A project or chat row can be dragged among its siblings (#283): the row
 // follows the pointer, a line shows where it would land, and letting go
 // places it there, as its menu's Move up and Move down would. The pinned
-// section's rows are dragged among the pinned ones. A chat row carried out
+// section's rows are dragged among the pinned ones, a chat also into and out
+// of its project's folders (sidebar_folders.go). A chat row carried out
 // of the sidebar goes back to its place, dimmed, and the panes show where
 // it would open instead (split_drag.go); Escape cancels either drag.
 
@@ -72,16 +75,15 @@ func (ui *desktopUI) dragSide(key string, siblings []string, e *fyne.DragEvent) 
 		ui.endCarry()
 	}
 	drag.object.Move(drag.home.AddXY(0, drag.dy))
-	to := ui.dropIndex(drag)
-	ui.showDropLine(drag, to)
+	ui.showSideDrop(drag)
 }
 
-// dropIndex is where the dragged row lands among its siblings: the count of
+// dropIndex is where the dragged row lands among siblings: the count of
 // the other siblings whose middle is above the row's middle now.
-func (ui *desktopUI) dropIndex(drag *sideDrag) int {
+func (ui *desktopUI) dropIndex(drag *sideDrag, siblings []string) int {
 	centre := drag.home.Y + drag.dy + drag.height/2
 	to := 0
-	for _, key := range drag.siblings {
+	for _, key := range siblings {
 		if kept := ui.sideRows[key]; key != drag.key && kept != nil && kept.object.Position().Y+kept.object.Size().Height/2 < centre {
 			to++
 		}
@@ -91,9 +93,9 @@ func (ui *desktopUI) dropIndex(drag *sideDrag) int {
 
 // showDropLine draws the line at the top of the sibling that comes at index
 // to among the others, or under the last one.
-func (ui *desktopUI) showDropLine(drag *sideDrag, to int) {
+func (ui *desktopUI) showDropLine(drag *sideDrag, siblings []string, to int) {
 	var others []fyne.CanvasObject
-	for _, key := range drag.siblings {
+	for _, key := range siblings {
 		if kept := ui.sideRows[key]; key != drag.key && kept != nil {
 			others = append(others, kept.object)
 		}
@@ -106,6 +108,7 @@ func (ui *desktopUI) showDropLine(drag *sideDrag, to int) {
 	if to < len(others) {
 		y = others[to].Position().Y
 	}
+	ui.sideMarker.FillColor, ui.sideMarker.CornerRadius = colAmber, 0
 	ui.sideMarker.Move(fyne.NewPos(0, y-1))
 	ui.sideMarker.Resize(fyne.NewSize(ui.projectList.Size().Width, 2))
 	ui.sideMarker.Show()
@@ -132,14 +135,19 @@ func (ui *desktopUI) dropSide() {
 		ui.renderChats()
 		return
 	}
-	to := ui.dropIndex(drag)
+	drop := ui.dropOf(drag)
 	if ui.isPinned(drag.key) {
-		ui.pinned = reorderKeys(drag.siblings, drag.key, to)
-	} else {
+		ui.pinned = reorderKeys(drag.siblings, drag.key, drop.to)
+	} else if target, ok := ui.sideFolders[drag.key]; ok {
+		ui.changeFolders(target, remoteapi.SidebarChange{Action: "moveFolder", Folder: strings.TrimPrefix(drag.key, folderKey("")), To: drop.to})
+	} else if !drop.into {
 		if ui.sideRank == nil {
 			ui.sideRank = map[string]int64{}
 		}
-		placeRank(ui.sideRank, drag.siblings, drag.key, to, time.Now().UnixNano())
+		placeRank(ui.sideRank, drop.siblings, drag.key, drop.to, time.Now().UnixNano())
+	}
+	if zone := drop.zone; drop.moved(drag.key) {
+		ui.changeFolders(zone.target, remoteapi.SidebarChange{Action: "file", Key: zone.bookKey(drag.key), Folder: zone.folder})
 	}
 	ui.save()
 	ui.renderChats()

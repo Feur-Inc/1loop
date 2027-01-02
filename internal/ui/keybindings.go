@@ -345,7 +345,7 @@ func (ui *desktopUI) stepChat(step int) {
 		return
 	}
 	chat := chats[next]
-	delete(ui.foldedProjects, chat.group) // show where it is
+	ui.unfoldTo(chat) // show where it is
 	chat.open()
 	ui.renderChats()
 }

@@ -43,3 +43,25 @@ func TestRowNameBeforeBranch(t *testing.T) {
 		t.Errorf("the branch was cut short: %v, hidden: %v", sawCut, sawHidden)
 	}
 }
+
+// A project's branch leaves its place to the ⋯ while hovered; a folder's
+// count sits beside the ⋯ and stays.
+func TestCountStaysHovered(t *testing.T) {
+	test.NewTempApp(t)
+	for _, steady := range []bool{false, true} {
+		row := newRow("Bugs", iconFolder, styleNav, nil)
+		row.trailing, row.steady, row.endInset = "12", steady, moreButtonInset()
+		renderer := test.WidgetRenderer(row).(*tapRowRenderer)
+		row.Resize(fyne.NewSize(260, 32))
+		row.hover, row.covered = 1, true
+		row.Refresh()
+		_, _, _, alpha := renderer.trailing.Color.RGBA()
+		if shown := alpha > 0; shown != steady {
+			t.Errorf("steady %v: shown while hovered: %v", steady, shown)
+		}
+		clear := renderer.trailing.Position().X+renderer.trailing.MinSize().Width <= 260-moreButtonInset()
+		if clear != steady {
+			t.Errorf("steady %v: clear of the ⋯: %v", steady, clear)
+		}
+	}
+}

@@ -406,8 +406,9 @@ func (ui *desktopUI) createWorktree(project string, request gitrepo.NewWorktree,
 			if ui.repoWindow != nil {
 				ui.repoWindow.close()
 			}
+			folder := ui.startFolder().ID // the chat being written keeps its chat folder
 			ui.selectFolder(created.Path)
-			ui.startNew()
+			ui.startNewIn(folder)
 			if draft != "" {
 				ui.prompt.SetText(draft)
 			}
@@ -571,6 +572,7 @@ func (ui *desktopUI) forgetLocalWorktree(project, folder string) {
 			}
 			chat.tasks.StopAll()
 			agent.DropClaudeChat(chat.ID)
+			ui.chatFolders.Forget(chat.ID)
 			chat.disposePanel()
 			continue
 		}

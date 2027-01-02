@@ -133,6 +133,7 @@ func readServerListing(ctx context.Context, client *remoteClient) (serverListing
 		Projects        *[]string
 		Chats           []remoteapi.Chat
 		Worktrees       map[string]string
+		Sidebar         *remoteapi.SidebarOrder
 	}
 	if err := client.json(ctx, "GET", "/api/state", nil, &state); err != nil {
 		return serverListing{}, err
@@ -145,13 +146,13 @@ func readServerListing(ctx context.Context, client *remoteClient) (serverListing
 		client.json(ctx, "GET", "/api/projects", nil, &listed) // an older server has none to list
 		projects = listed.Projects
 	}
-	return serverListing{name: state.Name, chats: state.Chats, worktrees: state.Worktrees,
+	return serverListing{name: state.Name, chats: state.Chats, worktrees: state.Worktrees, folders: foldersOf(state.Sidebar),
 		projects: serverProjectList(state.Workspace, projects, state.Chats, state.Worktrees)}, nil
 }
 
 func (listing serverListing) equal(other serverListing) bool {
 	return listing.name == other.name && slices.Equal(listing.projects, other.projects) &&
-		slices.Equal(listing.chats, other.chats) && maps.Equal(listing.worktrees, other.worktrees)
+		slices.Equal(listing.chats, other.chats) && maps.Equal(listing.worktrees, other.worktrees) && sameFolders(listing.folders, other.folders)
 }
 
 // handOver gives the server's link what the window's connection to it
@@ -163,7 +164,7 @@ func (ui *desktopUI) handOver(remote *remoteDesktop) {
 		return
 	}
 	link.answered = true
-	link.listing = serverListing{name: remote.name, projects: remote.projects, chats: remote.chats, worktrees: remote.worktrees}
+	link.listing = serverListing{name: remote.name, projects: remote.projects, chats: remote.chats, worktrees: remote.worktrees, folders: remote.folders}
 	select {
 	case link.wake <- struct{}{}:
 	default:

@@ -44,6 +44,8 @@ object Icons {
         line("M10.5 5.5V4.2c0-.7-.5-1.2-1.2-1.2H4.2C3.5 3 3 3.5 3 4.2v5.1c0 .7.5 1.2 1.2 1.2h1.3"))
     val picture = lineIcon("picture", line("M4.1 3h7.8a1.6 1.6 0 0 1 1.6 1.6v6.8a1.6 1.6 0 0 1-1.6 1.6H4.1a1.6 1.6 0 0 1-1.6-1.6V4.6A1.6 1.6 0 0 1 4.1 3z"), line("M6 5.3a1.1 1.1 0 1 0 0 2.2a1.1 1.1 0 1 0 0-2.2z"), line("m2.8 11.6 3.4-3.3 2.4 2.3 1.8-1.7 2.8 2.7"))
     val folder = lineIcon("folder", line("M2.5 5c0-.8.6-1.5 1.4-1.5h2.7l1.3 1.4h4.2c.8 0 1.4.6 1.4 1.4v4.9c0 .8-.6 1.3-1.4 1.3H3.9c-.8 0-1.4-.5-1.4-1.3z"))
+    val folderOpen = lineIcon("folder-open", line("M2.5 11.8V5c0-.8.6-1.5 1.4-1.5h2.7l1.3 1.4h3.7c.8 0 1.4.6 1.4 1.4v1M2.5 11.8l1.6-3.9c.2-.4.5-.6.9-.6h8.2c.6 0 1 .6.8 1.1l-1.4 3.4c-.2.5-.6.7-1.1.7H3.6c-.7 0-1.1-.2-1.1-.7z"))
+    val sort = lineIcon("sort", line("M2.5 4.5h11M2.5 8h7.5M2.5 11.5h4"))
     val arrowDown = lineIcon("arrow-down", line("M8 3.2v9.4M3.9 8.5 8 12.6l4.1-4.1", 1.8f))
     val send = lineIcon("send", line("M8 13.2V2.9M3.5 7.4 8 2.9l4.5 4.5", 2f))
     val usage = lineIcon("usage", line("M2.4 12.2A6 6 0 1 1 13.6 12.2"), line("M8 9.8 10.9 6.6"), line("M8 9.9h.01", 2.4f)) // the desktop's gauge

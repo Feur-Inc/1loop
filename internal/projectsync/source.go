@@ -380,7 +380,7 @@ func (local *Local) Pack(ctx context.Context, id string, accounts []agent.Travel
 		packed.Settings.Env = nil
 	}
 	if kept.Opening.Chats != nil { // the project is not what moves
-		packed.Settings.Rank = 0
+		packed.Settings.onlyChats()
 	}
 	folder := local.spool(id)
 	if err := os.MkdirAll(folder, 0700); err != nil {

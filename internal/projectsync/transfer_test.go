@@ -108,7 +108,7 @@ func (host *memoryHost) Register(folder string, _ []Worktree, settings Settings)
 }
 
 func (host *memoryHost) SettingsOf(folder string, chats []string) Settings {
-	settings := PlacesOf(host.Sidebar.Rank, folder, chats)
+	settings := PlacesOf(host.Sidebar, folder, chats)
 	settings.Env = host.Env[folder]
 	return settings
 }

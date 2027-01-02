@@ -66,7 +66,7 @@ func wantRows(t *testing.T, ui *desktopUI, when string, want ...string) {
 func TestSidebarListsFolders(t *testing.T) {
 	ui, bugs, _ := foldersUI(t)
 	wantRows(t, ui, "at first", "app", "Bugs", "Part 10", "part 2", "Ideas", "Zoom", "About")
-	if row := ui.sideRows[folderKey(bugs)].row; row.iconInk != folderHue("red") || row.trailing != "" {
+	if row := ui.sideRows[folderKey(localTarget, bugs)].row; row.iconInk != folderHue("red") || row.trailing != "" {
 		t.Errorf("the folder's row: ink %v, count %q", row.iconInk, row.trailing)
 	}
 	inside, outside := ui.sideRows[chatKey("", "part 2")].row, ui.sideRows[chatKey("", "Zoom")].row
@@ -88,9 +88,9 @@ func TestSidebarListsFolders(t *testing.T) {
 	ui.changeFolders(localTarget, remoteapi.SidebarChange{Action: "sort", Key: project, Sort: remoteapi.SortRecent})
 	wantRows(t, ui, "by use", "app", "Bugs", "part 2", "Part 10", "Ideas", "About", "Zoom")
 
-	ui.foldProject(folderKey(bugs), true)
+	ui.foldProject(folderKey(localTarget, bugs), true)
 	wantRows(t, ui, "folded", "app", "Bugs", "Ideas", "About", "Zoom")
-	if row := ui.sideRows[folderKey(bugs)].row; row.trailing != "2" || !row.steady {
+	if row := ui.sideRows[folderKey(localTarget, bugs)].row; row.trailing != "2" || !row.steady {
 		t.Errorf("folded, the folder's count is %q, kept while hovered: %v", row.trailing, row.steady)
 	}
 	hidden := ui.sideChats[slices.IndexFunc(ui.sideChats, func(chat sideChat) bool { return chat.id == "part 2" })]
@@ -123,7 +123,7 @@ func TestDragChatIntoFolder(t *testing.T) {
 		return object.Position().Y + object.Size().Height/2
 	}
 	zoom := chatKey("", "Zoom")
-	dragTo(ui, zoom, middle(folderKey(ideas)))
+	dragTo(ui, zoom, middle(folderKey(localTarget, ideas)))
 	wantRows(t, ui, "dropped on Ideas", "app", "Bugs", "Part 10", "part 2", "Ideas", "Zoom", "About")
 	if ui.chatFolders.Filed[zoom] != ideas {
 		t.Fatalf("filed = %v", ui.chatFolders.Filed)
@@ -135,7 +135,7 @@ func TestDragChatIntoFolder(t *testing.T) {
 	if ui.chatFolders.Filed[zoom] != "" {
 		t.Errorf("still filed: %v", ui.chatFolders.Filed)
 	}
-	dragTo(ui, folderKey(ideas), middle(folderKey(bugs))-4)
+	dragTo(ui, folderKey(localTarget, ideas), middle(folderKey(localTarget, bugs))-4)
 	wantRows(t, ui, "Ideas first", "app", "Ideas", "Bugs", "Part 10", "part 2", "About", "Zoom")
 }
 
@@ -149,7 +149,7 @@ func TestNewChatInFolder(t *testing.T) {
 	}
 	ui.newIn = bugs
 	ui.renderChats()
-	if !ui.sideRows[folderKey(bugs)].row.selected || ui.sideRows[projectKey(localTarget, "/home/u/app")].row.selected {
+	if !ui.sideRows[folderKey(localTarget, bugs)].row.selected || ui.sideRows[projectKey(localTarget, "/home/u/app")].row.selected {
 		t.Error("the sidebar does not show the chat's folder as the place it starts in")
 	}
 	if label := ui.folderLabel(); label != "app › Bugs" {
@@ -362,5 +362,32 @@ func TestRemovedWorktreeLeavesNoFolderEntry(t *testing.T) {
 	ui.forgetLocalWorktree("/home/u/app", "/home/u/app-fix")
 	if len(ui.chatFolders.Filed) != 1 || ui.chatFolders.Filed[chatKey("", "part 2")] != bugs {
 		t.Errorf("filed: %+v", ui.chatFolders.Filed)
+	}
+}
+
+// A project copied to a server has the same folders there: a fold, a move
+// or a click on one is not one on the other.
+func TestTheFoldersOfACopyAreItsOwn(t *testing.T) {
+	server := serverTarget("https://studio:47100")
+	if folderKey(localTarget, "a") == folderKey(server, "a") || folderKey(server, "a") == folderKey(serverTarget("https://attic:47100"), "a") {
+		t.Fatal("two folders have one key")
+	}
+	if (sideChat{target: server.id}).on() != server || (sideChat{}).on() != localTarget {
+		t.Fatal("a chat is not on its target")
+	}
+	ui, _, _ := serverWindow(t, nil)
+	folders := func(project string) *remoteapi.ChatFolders {
+		return &remoteapi.ChatFolders{Folders: []remoteapi.ChatFolder{{ID: "a", Project: remoteapi.ProjectKey(project), Name: "Bugs", Color: "red"}}, Filed: map[string]string{remoteapi.ChatKey("chat-1"): "a"}}
+	}
+	here := targetGroup{target: localTarget, known: true, projects: []string{"/src/garden"}, chats: []sideChat{{id: "chat-1", title: "One", folder: "/src/garden", open: func() {}}}, folders: folders("/src/garden")}
+	there := targetGroup{target: server, known: true, projects: []string{"/srv/garden"}, chats: []sideChat{{target: server.id, id: "chat-1", title: "One", folder: "/srv/garden", open: func() {}}}, folders: folders("/srv/garden")}
+	ui.foldedProjects[folderKey(server, "a")] = true
+	ui.renderSidebar([]targetGroup{here, there})
+	local, remote := ui.sideRows[folderKey(localTarget, "a")], ui.sideRows[folderKey(server, "a")]
+	if local.row == nil || remote.row == nil || local.row == remote.row || local.row.trailing != "" || remote.row.trailing != "1" {
+		t.Fatalf("the folders are not two rows: %+v, %+v", local.row, remote.row)
+	}
+	if ui.sideRows[chatKey("", "chat-1")] == nil || ui.sideRows[chatKey(server.id, "chat-1")] != nil {
+		t.Error("the fold of one folds the other")
 	}
 }

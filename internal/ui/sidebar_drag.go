@@ -139,7 +139,7 @@ func (ui *desktopUI) dropSide() {
 	if ui.isPinned(drag.key) {
 		ui.pinned = reorderKeys(drag.siblings, drag.key, drop.to)
 	} else if target, ok := ui.sideFolders[drag.key]; ok {
-		ui.changeFolders(target, remoteapi.SidebarChange{Action: "moveFolder", Folder: strings.TrimPrefix(drag.key, folderKey("")), To: drop.to})
+		ui.changeFolders(target, remoteapi.SidebarChange{Action: "moveFolder", Folder: strings.TrimPrefix(drag.key, folderKey(target, "")), To: drop.to})
 	} else if !drop.into {
 		if ui.sideRank == nil {
 			ui.sideRank = map[string]int64{}

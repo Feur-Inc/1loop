@@ -51,8 +51,14 @@ func folderHue(name string) color.NRGBA {
 	return hues[0]
 }
 
-// folderKey is a folder's key in the sidebar's rows and folds.
-func folderKey(id string) string { return "folder:" + id }
+// folderKey is a folder's key in the sidebar's rows and folds. A project
+// copied to another device has the same folders there: each is its own.
+func folderKey(target projectTarget, id string) string {
+	if target.kind == targetServer {
+		return "folder:" + target.id + "|" + id
+	}
+	return "folder:" + id
+}
 
 // chatIndent is how far in a project's chats are listed: under its name. A
 // folder's are no further in, to leave their titles the room: a line of the
@@ -164,8 +170,8 @@ func (ui *desktopUI) startFolderChanged() {
 // startInFolder shows the start screen for a chat of a project that goes in
 // one of its folders, unfolded to show it there.
 func (ui *desktopUI) startInFolder(target projectTarget, project, folder string) {
-	if ui.foldedProjects[folderKey(folder)] {
-		ui.foldProject(folderKey(folder), false)
+	if ui.foldedProjects[folderKey(target, folder)] {
+		ui.foldProject(folderKey(target, folder), false)
 	}
 	if target.kind == targetSSH && (ui.server != nil || ui.cfg.MachineID != target.id) {
 		ui.useMachineOn(target.id, project, folder) // once connected
@@ -240,14 +246,14 @@ func (ui *desktopUI) addFolders(group targetGroup, project string, header fyne.C
 	var zones []*folderZone
 	var siblings []string
 	for _, folder := range filed {
-		siblings = append(siblings, folderKey(folder.ID))
+		siblings = append(siblings, folderKey(group.target, folder.ID))
 	}
 	for _, folder := range filed {
 		row := ui.addFolderRow(group, project, folder, siblings)
-		if !ui.foldedProjects[folderKey(folder.ID)] {
+		if !ui.foldedProjects[folderKey(group.target, folder.ID)] {
 			inside := list
 			inside.place.rail = railInk(folder.Color)
-			ui.addGroupChats(folderKey(folder.ID), project, folder.chats, inside)
+			ui.addGroupChats(folderKey(group.target, folder.ID), project, folder.chats, inside)
 		}
 		zones = append(zones, &folderZone{target: group.target, folder: folder.ID, hue: folderHue(folder.Color), row: row,
 			last: ui.projectList.Objects[len(ui.projectList.Objects)-1], chats: ui.unpinnedChatKeys(folder.chats), sorted: list.sorted})
@@ -265,7 +271,7 @@ func (ui *desktopUI) addFolders(group targetGroup, project string, header fyne.C
 
 // addFolderRow lists a folder's own row: a click folds it.
 func (ui *desktopUI) addFolderRow(group targetGroup, project string, folder folderChats, siblings []string) fyne.CanvasObject {
-	key := folderKey(folder.ID)
+	key := folderKey(group.target, folder.ID)
 	folded := ui.foldedProjects[key]
 	icon := iconFolderOpen
 	if folded {
@@ -302,7 +308,7 @@ func (ui *desktopUI) folderActions(group targetGroup, project string, folder fol
 			change(remoteapi.SidebarChange{Action: "editFolder", Name: name, Color: colour})()
 		})
 	}}}
-	at := slices.Index(siblings, folderKey(folder.ID))
+	at := slices.Index(siblings, folderKey(group.target, folder.ID))
 	if at > 0 {
 		actions = append(actions, menuAction{label: "Move up", icon: iconChevronUp, run: change(remoteapi.SidebarChange{Action: "moveFolder", To: at - 1})})
 	}
@@ -484,7 +490,7 @@ func sameFolders(a, b *remoteapi.ChatFolders) bool {
 func (ui *desktopUI) unfoldTo(chat sideChat) {
 	delete(ui.foldedProjects, chat.group)
 	if chat.inFolder != "" {
-		delete(ui.foldedProjects, folderKey(chat.inFolder))
+		delete(ui.foldedProjects, folderKey(chat.on(), chat.inFolder))
 	}
 }
 

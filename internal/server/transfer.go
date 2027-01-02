@@ -111,7 +111,7 @@ func (server transferHost) Register(folder string, trees []projectsync.Worktree,
 func (server transferHost) SettingsOf(folder string, chats []string) projectsync.Settings {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	settings := projectsync.PlacesOf(server.sidebar.Rank, folder, chats)
+	settings := projectsync.PlacesOf(server.sidebar, folder, chats)
 	settings.Env = server.projectEnvLocked(folder)
 	return settings
 }
@@ -400,6 +400,7 @@ func (server transferHost) Forget(folder string, trees []projectsync.Worktree, i
 			delete(server.worktrees, tree.Folder)
 		}
 		server.moveProjectEnvLocked(folder, "")
+		server.sidebar.RemoveProject(remoteapi.ProjectKey(folder))
 		if server.cfg.Workspace == folder || server.worktrees[server.cfg.Workspace] == folder {
 			server.cfg.Workspace = ""
 			if len(server.projects) > 0 {

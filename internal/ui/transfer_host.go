@@ -141,9 +141,9 @@ func (host transferHost) Register(folder string, trees []projectsync.Worktree, s
 			ui.worktrees[tree.Folder] = folder
 		}
 		ui.keepProjectEnv(localTarget, folder, projectsync.MergeEnv(ui.projectEnvOf(localTarget, folder), settings.Env))
-		order := remoteapi.SidebarOrder{Rank: ui.sideRank}
+		order := remoteapi.SidebarOrder{Rank: ui.sideRank, ChatFolders: ui.chatFolders}
 		settings.PlaceIn(&order, folder)
-		ui.sideRank = order.Rank
+		ui.sideRank, ui.chatFolders = order.Rank, order.ChatFolders
 		ui.save()
 		ui.renderChats()
 	})
@@ -151,7 +151,7 @@ func (host transferHost) Register(folder string, trees []projectsync.Worktree, s
 
 func (host transferHost) SettingsOf(folder string, chats []string) (settings projectsync.Settings) {
 	host.do(func(ui *desktopUI) {
-		settings = projectsync.PlacesOf(ui.sideRank, folder, chats)
+		settings = projectsync.PlacesOf(remoteapi.SidebarOrder{Rank: ui.sideRank, ChatFolders: ui.chatFolders}, folder, chats)
 		settings.Env = ui.projectEnvOf(localTarget, folder)
 	})
 	return settings
@@ -458,6 +458,7 @@ func (host transferHost) Forget(folder string, trees []projectsync.Worktree, ids
 			}
 			ui.projects = slices.DeleteFunc(slices.Clone(ui.projects), func(project string) bool { return project == folder })
 			ui.moveProjectEnv(folder, "")
+			ui.chatFolders.RemoveProject(projectKey(localTarget, folder))
 			next := ""
 			if len(ui.projects) > 0 {
 				next = ui.projects[0]

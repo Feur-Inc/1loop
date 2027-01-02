@@ -816,7 +816,18 @@ func (ui *desktopUI) keepPlaces(transfers []*projectsync.Transfer, server server
 				ranks[id] = rank
 			}
 		}
+		folded := map[string]bool{} // the project's chat folders, by what its keys start with
+		if transfer.Chats == nil {
+			for key, on := range ui.foldedProjects {
+				if id, ok := strings.CutPrefix(key, folderKey(from, "")); ok && !strings.Contains(id, "|") {
+					folded[id] = on
+				}
+			}
+		}
 		ui.transferPlaces[transfer.ID()] = func(folder string) {
+			for id, on := range folded { // the same folders are there, by the same names
+				ui.foldedProjects[folderKey(to, id)] = on
+			}
 			rename := map[string]string{projectKey(from, transfer.Project): projectKey(to, folder)}
 			if ui.sideRank == nil {
 				ui.sideRank = map[string]int64{}

@@ -156,30 +156,105 @@ type Settings struct {
 	// has every chat that travels; Rank is 0 when only some of them do.
 	Rank  int64            `json:"rank,omitempty"`
 	Ranks map[string]int64 `json:"ranks,omitempty"`
+	// Its chat folders: all of them, in order, and how its chats sort, when
+	// the whole project travels; else only those of the chats that do. Filed
+	// is the folder of each of these chats.
+	Whole   bool                   `json:"whole,omitempty"`
+	Folders []remoteapi.ChatFolder `json:"folders,omitempty"`
+	Filed   map[string]string      `json:"filed,omitempty"`
+	Sort    string                 `json:"sort,omitempty"`
 }
 
-// PlaceIn puts them in a device's sidebar.
+// PlaceIn puts them in a device's sidebar. A folder only that device has
+// stays there, after the others, while it holds chats.
 func (settings Settings) PlaceIn(order *remoteapi.SidebarOrder, project string) {
+	key := remoteapi.ProjectKey(project)
 	if order.Rank == nil {
 		order.Rank = map[string]int64{}
 	}
 	if settings.Rank != 0 {
-		order.Rank[remoteapi.ProjectKey(project)] = settings.Rank
+		order.Rank[key] = settings.Rank
 	}
 	for id, rank := range settings.Ranks {
 		if order.Rank[remoteapi.ChatKey(id)] = rank; rank == 0 {
 			delete(order.Rank, remoteapi.ChatKey(id))
 		}
 	}
+	// A folder keeps its identity, for the next transfer to know it again.
+	// One that is another project's here takes that of its like, or a new one.
+	ids := map[string]string{}
+	var came, rest []remoteapi.ChatFolder
+	known := func(same func(remoteapi.ChatFolder) bool) int { return slices.IndexFunc(order.Folders, same) }
+	for _, folder := range settings.Folders {
+		from := folder.ID
+		at := known(func(here remoteapi.ChatFolder) bool { return here.ID == from })
+		if folder.Project = key; at >= 0 && order.Folders[at].Project != key {
+			at = known(func(here remoteapi.ChatFolder) bool {
+				return here.Project == key && here.Name == folder.Name && here.Color == folder.Color
+			})
+			if folder.ID = core.Identifier()[:12]; at >= 0 {
+				folder.ID = order.Folders[at].ID
+			}
+		}
+		if ids[from] = folder.ID; at < 0 || settings.Whole {
+			came = append(came, folder)
+		}
+	}
+	if order.Filed == nil {
+		order.Filed = map[string]string{}
+	}
+	for id := range settings.Ranks {
+		if folder := ids[settings.Filed[id]]; folder != "" {
+			order.Filed[remoteapi.ChatKey(id)] = folder
+		} else {
+			delete(order.Filed, remoteapi.ChatKey(id))
+		}
+	}
+	holds := map[string]bool{}
+	for _, folder := range order.Filed {
+		holds[folder] = true
+	}
+	for _, folder := range order.Folders {
+		if slices.ContainsFunc(came, func(one remoteapi.ChatFolder) bool { return one.ID == folder.ID }) {
+			continue
+		}
+		if folder.Project != key || !settings.Whole || holds[folder.ID] { // else it was removed on the source
+			rest = append(rest, folder)
+		}
+	}
+	if order.Folders = slices.Concat(rest, came); !settings.Whole {
+		return
+	}
+	order.Folders = slices.Concat(came, rest)
+	if order.Sorts == nil {
+		order.Sorts = map[string]string{}
+	}
+	if order.Sorts[key] = settings.Sort; settings.Sort == "" {
+		delete(order.Sorts, key)
+	}
 }
 
 // PlacesOf are their places in a device's sidebar.
-func PlacesOf(rank map[string]int64, project string, chats []string) Settings {
-	settings := Settings{Rank: rank[remoteapi.ProjectKey(project)], Ranks: map[string]int64{}}
+func PlacesOf(order remoteapi.SidebarOrder, project string, chats []string) Settings {
+	key := remoteapi.ProjectKey(project)
+	settings := Settings{Whole: true, Rank: order.Rank[key], Ranks: map[string]int64{}, Filed: map[string]string{}, Folders: order.Of(key), Sort: order.Sorts[key]}
 	for _, id := range chats {
-		settings.Ranks[id] = rank[remoteapi.ChatKey(id)]
+		settings.Ranks[id] = order.Rank[remoteapi.ChatKey(id)]
+		if folder, ok := order.In(key, order.Filed[remoteapi.ChatKey(id)]); ok {
+			settings.Filed[id] = folder.ID
+		}
 	}
 	return settings
+}
+
+// onlyChats leaves out what is the project's, not its chats'.
+func (settings *Settings) onlyChats() {
+	settings.Whole, settings.Rank, settings.Sort = false, 0, ""
+	used := map[string]bool{}
+	for _, folder := range settings.Filed {
+		used[folder] = true
+	}
+	settings.Folders = slices.DeleteFunc(settings.Folders, func(folder remoteapi.ChatFolder) bool { return !used[folder.ID] })
 }
 
 // Arrival is a chat to store on the target.

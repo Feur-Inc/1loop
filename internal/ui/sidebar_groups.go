@@ -49,6 +49,14 @@ type sideChat struct {
 	age      int             // its place in its target's list, the newest first
 }
 
+// on is the target whose folders hold the chat.
+func (chat sideChat) on() projectTarget {
+	if chat.target != "" {
+		return serverTarget(chat.target)
+	}
+	return localTarget
+}
+
 // nestSubchats puts each subchat under its parent, wherever its folder is
 // (its worktree, or a parent's scratch folder), as a tree: a subchat's own
 // subchats go under it, down to agent.MaxSubchatDepth. One whose parent is

@@ -289,7 +289,7 @@ private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, show
                 onLongClick = menu, longClickLabel = "Folder menu", onMore = menu, moreLabel = "Menu of ${folder.name}",
             ) { app.fold(target, folderKey(folder.id), !folded) }
             // No further in than the other chats, to leave the titles the room: a line of the folder's colour runs down from its icon.
-            if (!folded) Column(Modifier.folderRail(hue).padding(start = indent)) { ChatRows(app, group, side, folderKey(folder.id), inside, shownInFull, onPicked, onMenu) }
+            if (!folded) Column(Modifier.folderRail(hue).padding(start = indent)) { ChatRows(app, group, side, "$target|${folderKey(folder.id)}", inside, shownInFull, onPicked, onMenu) }
         }
         if (loose.isNotEmpty() || filed.isEmpty()) Column(Modifier.padding(start = indent)) { ChatRows(app, group, side, group.key, loose, shownInFull, onPicked, onMenu) }
     }

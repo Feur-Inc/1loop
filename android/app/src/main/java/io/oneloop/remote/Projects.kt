@@ -178,9 +178,9 @@ internal fun ProjectActionsSheet(app: RemoteApp, path: String, onNewWorktree: ()
                     Pill("Environment variables", icon = Icons.terminal) { action = "env" }
                     Pill("Default model", icon = Icons.sliders) { action = "model" }
                     Pill("Project memory", icon = Icons.document) { action = "memory" }
-                    Pill(if (app.server?.localPhone == true) "Transfer to another device" else "Transfer to this phone", icon = Icons.server) {
-                        onDone()
-                        app.transfers.offer = TransferOffer(projectName(path), path, from = app.server?.takeIf { !it.localPhone })
+                    val twin = copyOf(app.chats.filter { (app.worktrees[it.workspace] ?: it.workspace) == path })
+                    for (one in transferActions(app, if (app.server?.localPhone == true) PHONE_TARGET else app.server?.key.orEmpty(), projectName(path), path, twin = twin)) {
+                        Pill(one.label, icon = one.icon) { onDone(); one.run() }
                     }
                     if (app.projectActions) {
                         Pill("Rename") { action = "rename" }

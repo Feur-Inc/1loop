@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Where a chat that was transferred is (remoteapi.Away). */
+/** Where a chat that was transferred is, or where its copy is (remoteapi.Away). */
 data class Away(val device: String, val state: String, val folder: String = "", val chat: String = "", val peer: String = "") {
     /** It is there: not on its way. */
     val gone get() = state == "away"
@@ -51,7 +51,7 @@ data class Away(val device: String, val state: String, val folder: String = "", 
 }
 
 /** What a transfer is offered for: a chat, a project with its chats ([chat] null), or every agent at work here ([working]). */
-data class TransferOffer(val title: String, val project: String, val chat: String? = null, val from: Server? = null, val working: Boolean = false) {
+data class TransferOffer(val title: String, val project: String, val chat: String? = null, val from: Server? = null, val working: Boolean = false, val to: Server? = null) {
     val whole get() = chat == null && !working
 
     fun body(peer: Server, keep: Boolean, all: Boolean, recent: Boolean = false): JSONObject = JSONObject()
@@ -63,7 +63,7 @@ data class TransferOffer(val title: String, val project: String, val chat: Strin
 }
 
 /** One transfer as this phone's engine tells it. */
-data class TransferProgress(val id: String, val title: String, val to: String, val phase: String, val text: String, val finished: Boolean, val cancel: Boolean, val moved: Boolean)
+data class TransferProgress(val id: String, val title: String, val to: String, val phase: String, val text: String, val finished: Boolean, val cancel: Boolean, val moved: Boolean, val again: Boolean = false)
 
 data class Transfers(val list: List<TransferProgress> = emptyList(), val part: Float = 0f, val busy: Boolean = false, val working: Int = 0) {
     /** Some did not go: one that failed after its work moved did. */
@@ -72,9 +72,11 @@ data class Transfers(val list: List<TransferProgress> = emptyList(), val part: F
         val last = list.lastOrNull() ?: return ""
         val failed = list.count { it.phase == "failed" && !it.moved }
         return when {
+            busy && last.again -> "Synchronizing with ${last.to} · ${(part * 100).toInt()} %"
             busy -> "Transferring to ${last.to} · ${(part * 100).toInt()} %"
             failed == list.size -> "Not transferred"
             failed > 0 -> "${list.size - failed} of ${list.size} transferred to ${last.to}"
+            last.again -> "Synchronized with ${last.to}"
             else -> "Transferred to ${last.to}"
         }
     }
@@ -86,18 +88,25 @@ data class Transfers(val list: List<TransferProgress> = emptyList(), val part: F
                 val one = array.getJSONObject(i)
                 val state = one.getJSONObject("state")
                 TransferProgress(state.optString("id"), state.optString("title"), state.optString("to"), state.optString("phase"), one.optString("text"),
-                    one.optBoolean("finished"), state.optBoolean("cancel"), state.optBoolean("moved"))
+                    one.optBoolean("finished"), state.optBoolean("cancel"), state.optBoolean("moved"), state.optBoolean("again"))
             }, o.optDouble("part", 0.0).toFloat().coerceIn(0f, 1f), o.optBoolean("busy"), o.optInt("working"))
         }
     }
 }
 
-/** What a transfer would do; [large] asks how much of a large chat goes, empty when none is. */
-class TransferPreview(val id: String, val lines: List<String>, val problem: String, val large: String) {
+/**
+ * What a transfer would do; [large] asks how much of a large chat goes, empty when none is; [conflict] whether what was
+ * changed there since is overwritten, empty when nothing was. [again]: both had it already, and only what differs is sent.
+ */
+class TransferPreview(val id: String, val lines: List<String>, val problem: String, val large: String, val conflict: String = "", val again: Boolean = false) {
     companion object {
         fun from(o: JSONObject): TransferPreview {
             val lines = o.optJSONArray("lines") ?: JSONArray()
-            return TransferPreview(o.optString("id"), (0 until lines.length()).map { lines.getString(it) }, o.optJSONObject("preview")?.optString("problem").orEmpty(), o.optString("large"))
+            val preview = o.optJSONObject("preview")
+            return TransferPreview(
+                o.optString("id"), (0 until lines.length()).map { lines.getString(it) }, preview?.optString("problem").orEmpty(), o.optString("large"),
+                o.optString("conflict"), preview?.optBoolean("again") == true,
+            )
         }
     }
 }
@@ -173,12 +182,13 @@ internal fun TransferSheets(app: RemoteApp) {
 @Composable
 private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit) {
     val peers = remember(offer) { offer.from?.let { listOf(it) } ?: app.servers.filter { !it.localPhone && it.token.isNotEmpty() } }
-    var peer by remember(offer) { mutableStateOf(peers.firstOrNull()) }
+    var peer by remember(offer) { mutableStateOf(peers.firstOrNull { it.key == offer.to?.key } ?: peers.firstOrNull()) }
     var keep by remember(offer) { mutableStateOf(true) }
     var all by remember(offer) { mutableStateOf(false) }
     var preview by remember(offer) { mutableStateOf<TransferPreview?>(null) }
     var problem by remember(offer) { mutableStateOf<String?>(null) }
     var busy by remember(offer) { mutableStateOf(false) }
+    var conflict by remember(offer) { mutableStateOf(false) } // asking whether what changed there is overwritten
     var large by remember(offer) { mutableStateOf(false) } // asking how much of a large chat goes
     val scope = rememberCoroutineScope()
     val source = offer.from?.name ?: "this phone"
@@ -198,10 +208,11 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
         scope.launch {
             try { app.transfers.start(offer, to, keep, all, recent, from.id); onDone() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { problem = failure.message; large = false }
+            catch (failure: Exception) { problem = failure.message; large = false; conflict = false }
             finally { busy = false }
         }
     }
+    fun next() = if (preview?.large.isNullOrEmpty()) start(recent = false) else large = true
     GlassBackdrop()
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDone() }, containerColor = Palette.surface, scrimColor = GlassScrim,
@@ -215,6 +226,15 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
                     Pill("Cancel", enabled = !busy) { large = false }
                     Pill("Recent part only", enabled = !busy) { start(recent = true) }
                     Pill(if (busy) "Starting…" else "Transfer everything", primary = true, enabled = !busy) { start(recent = false) }
+                }
+                return@Column
+            }
+            preview?.takeIf { conflict }?.let { about ->
+                Text("Both were used", style = Type.title)
+                for (part in about.conflict.split("\n\n")) Text(part, style = Type.small)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Cancel", enabled = !busy) { conflict = false }
+                    Pill(if (busy) "Starting…" else "Overwrite everything", primary = true, enabled = !busy) { next() }
                 }
                 return@Column
             }
@@ -241,7 +261,8 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
                 }
                 Text(
                     when {
-                        keep -> "Everything also stays on $source. Bring it back when you like: only what changed travels."
+                        keep && offer.whole -> "Two separate projects: the one on $source stays exactly as it is, and the same one is on $target. Later, only what changed travels."
+                        keep -> "Two separate chats: the one on $source stays exactly as it is, and the same one is on $target. Later, only what changed travels."
                         offer.whole -> "For good: once every file was read again on $target, the project and its chats are removed from $source. Ignored files and secrets go too."
                         else -> "The conversation is removed from $source once it is on $target. The project's files stay: they may serve other chats."
                     },
@@ -252,8 +273,9 @@ private fun OfferSheet(app: RemoteApp, offer: TransferOffer, onDone: () -> Unit)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Pill("Cancel", enabled = !busy, onClick = onDone)
                 Spacer(Modifier.width(10.dp))
-                Pill(if (busy) "Starting…" else "Transfer", primary = true, enabled = !busy && preview?.problem?.isEmpty() == true) {
-                    if (preview?.large.isNullOrEmpty()) start(recent = false) else large = true
+                val verb = if (preview?.again == true) "Synchronize" else "Transfer"
+                Pill(if (busy) "Starting…" else verb, primary = true, enabled = !busy && preview?.problem?.isEmpty() == true) {
+                    if (preview?.conflict.isNullOrEmpty()) next() else conflict = true
                 }
             }
         }
@@ -326,7 +348,7 @@ internal fun AwayTray(app: RemoteApp, chat: String, away: Away) {
             when {
                 away.state == "leaving" -> "This chat is leaving for ${away.device}…"
                 away.state == "arriving" -> "This chat is arriving from ${away.device}…"
-                asked -> "It goes on here from where it left. What was done on ${away.device} since then stays there: to have it here, bring it back instead."
+                asked -> "It goes on here from where it left. What was done on ${away.device} since then stays there: to have it here, copy it back instead."
                 else -> "This chat is now on ${away.device}."
             },
             style = Type.small,
@@ -336,7 +358,7 @@ internal fun AwayTray(app: RemoteApp, chat: String, away: Away) {
             val id = away.chat.ifEmpty { chat }
             if (there != null && !asked) {
                 Pill("Open it there", primary = true) { app.openOn(there.key, chat = id) }
-                if (away.folder.isNotEmpty()) Pill("Bring it back") {
+                if (away.folder.isNotEmpty()) Pill("Copy it back") {
                     app.transfers.offer = TransferOffer(app.chats.firstOrNull { it.id == chat }?.title ?: "chat", away.folder, id, from = there)
                 }
             }
@@ -352,4 +374,43 @@ internal fun AwayTray(app: RemoteApp, chat: String, away: Away) {
             }
         }
     }
+}
+
+/** What the open chat says of its project's copy on another device. */
+internal data class CopyNote(val key: String, val text: String, val target: String?, val chat: String)
+
+/**
+ * The note for [chat] of [project], open on [server]: [twin] is where its copy is, [phone] this phone's engine when it
+ * runs. [CopyNote.target] is the device to open it on, null when it is not paired here.
+ */
+internal fun copyNote(server: Server, servers: List<Server>, phone: Server?, project: String, chat: String, twin: Away): CopyNote {
+    val onThisPhone = phone != null && twin.peer.isNotEmpty() && phone.fingerprint.replace(":", "").lowercase() == twin.peer
+    val there = if (onThisPhone) phone else twin.among(servers.filter { it.key != server.key })
+    val here = if (server.localPhone) "this phone" else server.name
+    val name = if (onThisPhone) "this phone" else there?.name ?: twin.device
+    return CopyNote(
+        "${server.key}|$project|${twin.peer.ifEmpty { twin.device }}", "This project is also on $name. You are in the copy of $here.",
+        there?.let { if (onThisPhone) PHONE_TARGET else it.key }, twin.chat.ifEmpty { chat },
+    )
+}
+
+/** Over the composer while the open chat has a copy on another device: it is only said, the chat works as any other. */
+@Composable
+internal fun CopyTray(app: RemoteApp, chat: String, twin: Away) {
+    val server = app.server ?: return
+    val phone by app.local.activeServer.collectAsState()
+    val folder = app.chats.firstOrNull { it.id == chat }?.workspace.orEmpty()
+    val note = copyNote(server, app.servers, phone, app.worktrees[folder] ?: folder, chat, twin)
+    if (note.key in app.copiesMuted) return
+    Column(
+        Modifier.widthIn(max = 728.dp).fillMaxWidth().background(Palette.popover, RoundedCornerShape(12.dp)).border(1.dp, Palette.borderSoft, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(note.text, style = Type.small)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            note.target?.let { target -> Pill("Open it there", primary = true) { app.openOn(target, chat = note.chat) } }
+            Pill("Don't remind me for this project") { app.muteCopy(note.key) }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
 }

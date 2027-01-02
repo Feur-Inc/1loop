@@ -1174,6 +1174,7 @@ private fun Composer(app: RemoteApp, running: Boolean) {
                 }
             }
         }
+        meta?.twin?.takeIf { meta.away == null }?.let { twin -> app.current?.let { CopyTray(app, it, twin) } }
         meta?.away?.let { away -> if (app.current != null) { AwayTray(app, app.current!!, away); Spacer(Modifier.height(8.dp)) } }
         if (meta != null && meta.queue.isNotEmpty()) QueueTray(meta)
         // The chat's question waits here, above the composer; Answer opens its sheet.

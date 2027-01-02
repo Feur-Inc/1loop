@@ -69,11 +69,34 @@ class TransferTest {
     }
 
     @Test
-    fun aChatThatLeftSaysWhereItIs() {
-        val chat = ChatSummary("c", "Chat", "/p", false, status = "Tests pass")
-        assertEquals("Tests pass", chat.under)
-        assertEquals("On Desk", chat.copy(away = Away("Desk", "away")).under)
-        assertEquals("Tests pass", chat.copy(away = Away("Desk", "leaving")).under)
-        assertNull(chat.away)
+    fun theOpenChatSaysWhereItsCopyIs() {
+        val phone = Server("This phone", "127.0.0.1", 47102, token = "t", fingerprint = "CC:DD", localPhone = true)
+        val twin = Away("its old name", "away", "/srv/garden", "there", "aa")
+        val note = copyNote(phone, listOf(phone, desk), phone, "/p/garden", "here", twin)
+        assertEquals("This project is also on Desk. You are in the copy of this phone.", note.text)
+        assertEquals(desk.key, note.target)
+        assertEquals("there", note.chat)
+        assertEquals(note.key, copyNote(phone, listOf(phone, desk), phone, "/p/garden", "another", twin).key) // muted with its project
+        assertFalse(note.key == copyNote(phone, listOf(phone, desk), phone, "/p/other", "here", twin).key)
+
+        val back = copyNote(desk, listOf(phone, desk), phone, "/srv/garden", "there", Away("phone", "away", "/p/garden", peer = "ccdd"))
+        assertEquals("This project is also on this phone. You are in the copy of Desk.", back.text)
+        assertEquals(PHONE_TARGET, back.target)
+        assertEquals("there", back.chat)
+
+        val unknown = copyNote(phone, listOf(phone, desk), phone, "/p", "c", twin.copy(peer = "ee"))
+        assertEquals("This project is also on its old name. You are in the copy of this phone.", unknown.text)
+        assertNull(unknown.target)
+    }
+
+    @Test
+    fun anotherTransferIsASynchronization() {
+        fun told(phase: String, busy: Boolean) = Transfers.from(JSONObject("""{"transfers":[{"state":{"id":"a","to":"Desk","phase":"$phase","again":true},"text":"…","finished":${!busy}}],"part":0.5,"busy":$busy}""")).headline
+        assertEquals("Synchronizing with Desk · 50 %", told("sending", true))
+        assertEquals("Synchronized with Desk", told("done", false))
+        val preview = TransferPreview.from(JSONObject("""{"id":"a","preview":{"again":true},"lines":[],"conflict":"Desk was used."}"""))
+        assertTrue(preview.again)
+        assertEquals("Desk was used.", preview.conflict)
+        assertEquals("", TransferPreview.from(JSONObject("""{"id":"a","lines":[]}""")).conflict)
     }
 }

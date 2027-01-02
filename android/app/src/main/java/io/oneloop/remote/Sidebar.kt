@@ -191,7 +191,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
             group.project != null && target != null && !target.active -> SideMenuSheet(
                 group.name, listOfNotNull(
                     SideAction("New chat in ${group.name}", Icons.plus) { app.openOn(target.target.key, group.project); onPicked() },
-                    transferAction(app, target.target.key, group.name, group.project).takeIf { target.reach != Reach.Offline },
+                    *transferActions(app, target.target.key, group.name, group.project, twin = copyOf(group.chats.map { it.chat })).takeIf { target.reach != Reach.Offline }.orEmpty().toTypedArray(),
                 ),
             ) { groupMenu = null }
             group.project != null -> ProjectActionsSheet(
@@ -209,7 +209,8 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
             // Another target's chat: opened there first, its other actions are there.
             SideMenuSheet(chat.title, listOfNotNull(
                 SideAction("Open", Icons.chats) { app.openOn(entry.target, chat = chat.id); onPicked() },
-                transferAction(app, entry.target, chat.title, chat.workspace, chat.id).takeIf { chat.workspace.isNotEmpty() && chat.away == null && targets.any { it.target.key == entry.target && it.reach != Reach.Offline } },
+                *transferActions(app, entry.target, chat.title, chat.workspace, chat.id, chat.twin)
+                    .takeIf { chat.workspace.isNotEmpty() && chat.away == null && targets.any { it.target.key == entry.target && it.reach != Reach.Offline } }.orEmpty().toTypedArray(),
             )) { chatMenu = null }
         } else {
             val parent = app.chats.firstOrNull { it.id == chat.parent }
@@ -223,7 +224,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                     *orderActions(app, SidebarOrder.chatKey(chat.id),
                         groups.firstOrNull { group -> group.chats.any { it.chat.id == chat.id } }?.chats.orEmpty()
                             .filter { it.chat.parent.isEmpty() }.map { SidebarOrder.chatKey(it.chat.id) }).toTypedArray(),
-                    transferAction(app, entry.target, chat.title, chat.workspace, chat.id).takeIf { chat.workspace.isNotEmpty() && chat.away == null },
+                    *transferActions(app, entry.target, chat.title, chat.workspace, chat.id, chat.twin).takeIf { chat.workspace.isNotEmpty() && chat.away == null }.orEmpty().toTypedArray(),
                     SideAction("Delete", Icons.trash, danger = true) { deleting = chat },
                 ),
             ) { chatMenu = null }
@@ -257,7 +258,7 @@ private fun GroupChats(app: RemoteApp, group: DrawerGroup, side: SideChats, full
                 (app.repositories[group.project]?.worktrees?.takeIf { onOpenTarget }?.firstOrNull { it.path == chat.workspace }?.label ?: projectName(chat.workspace)).substringAfterLast('/')
             } else null
             NavRow(
-                chat.title, null, selected = app.isOpen(entry), running = chat.running, status = chat.under, blocked = chat.blocked,
+                chat.title, null, selected = app.isOpen(entry), running = chat.running, status = chat.status, blocked = chat.blocked,
                 trailing = branch, onLongClick = { onMenu(entry) }, longClickLabel = "Chat menu", onMore = { onMenu(entry) }, moreLabel = "Menu of ${chat.title}",
                 mark = if (onOpenTarget && app.sidebar.pinned(SidebarOrder.chatKey(chat.id))) Icons.bookmark else null, markLabel = "Pinned",
             ) { app.openOn(entry.target, chat = chat.id); onPicked() }
@@ -294,12 +295,27 @@ private fun SubchatRows(app: RemoteApp, side: SideChats, parent: TargetChat, dep
 /** One entry of a bottom-sheet menu. */
 internal class SideAction(val label: String, val icon: ImageVector, val danger: Boolean = false, val run: () -> Unit)
 
-/** Transfers a target's project ([chat] null) or chat: from this phone to a device chosen then, from any other to this phone. */
-private fun transferAction(app: RemoteApp, target: String, title: String, project: String, chat: String? = null) =
-    SideAction(if (target == PHONE_TARGET) "Transfer to another device" else "Transfer to this phone", Icons.server) {
-        val from = app.servers.firstOrNull { it.key == target }
-        if (target == PHONE_TARGET || from != null) app.transfers.offer = TransferOffer(title, project, chat, from.takeIf { target != PHONE_TARGET })
+/** Where a copy of a project is, from its chats. */
+internal fun copyOf(chats: List<ChatSummary>) = chats.firstNotNullOfOrNull { it.twin?.takeIf { twin -> twin.folder.isNotEmpty() } }
+
+/**
+ * Transfers a target's project ([chat] null) or chat: from this phone to a device chosen then, from any other to this
+ * phone. When a paired device has a copy ([twin]), either copy is made as the other.
+ */
+internal fun transferActions(app: RemoteApp, target: String, title: String, project: String, chat: String? = null, twin: Away? = null): List<SideAction> {
+    fun offer(offer: TransferOffer): () -> Unit = { app.transfers.offer = offer }
+    if (target != PHONE_TARGET) {
+        val from = app.servers.firstOrNull { it.key == target } ?: return emptyList()
+        return listOf(SideAction("Transfer to this phone", Icons.server, run = offer(TransferOffer(title, project, chat, from))))
     }
+    val another = SideAction("Transfer to another device", Icons.server, run = offer(TransferOffer(title, project, chat)))
+    val there = twin?.among(app.servers) ?: return listOf(another)
+    return listOfNotNull(
+        SideAction("Synchronize ${there.name}", Icons.server, run = offer(TransferOffer(title, project, chat, to = there))),
+        SideAction("Copy back from ${there.name}", Icons.undo, run = offer(TransferOffer(title, twin.folder, chat?.let { twin.chat.ifEmpty { it } }, from = there))).takeIf { twin.folder.isNotEmpty() },
+        another.takeIf { app.servers.count { !it.localPhone && it.token.isNotEmpty() } > 1 },
+    )
+}
 
 /** A chat's or a group's menu, one row per action, as the desktop's "…" menu. */
 @OptIn(ExperimentalMaterial3Api::class)

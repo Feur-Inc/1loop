@@ -30,10 +30,7 @@ import org.json.JSONObject
  * parent: a subchat's parent chat, listed above it.
  * status and blocked come from the chat's last wrap_up: its recap's first sentence, and whether it waits on the user.
  */
-data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false, val away: Away? = null) {
-    /** What its row says under its title: where it is, else how it ended. */
-    val under get() = away?.takeIf { it.gone }?.let { "On ${it.device}" } ?: status
-}
+data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false, val away: Away? = null, val twin: Away? = null)
 
 /** The chats under the chat [id]: its subchats at every level, parents first (agent.SubchatSubtree). */
 fun chatSubtree(chats: List<ChatSummary>, id: String): List<String> {
@@ -288,6 +285,7 @@ data class Meta(
     val spent: String = "", // what the chat and its subchats spent (Usage.kt)
     val goal: Goal? = null, // its /goal
     val away: Away? = null, // transferred to another device
+    val twin: Away? = null, // or where its copy is
 ) {
     companion object {
         fun from(o: JSONObject) = Meta(
@@ -315,6 +313,7 @@ data class Meta(
             spentText(o.optJSONObject("spent")),
             o.optJSONObject("goal")?.let { Goal.from(it) },
             o.optJSONObject("away")?.let { Away.from(it) },
+            o.optJSONObject("twin")?.let { Away.from(it) },
         )
     }
 }
@@ -560,6 +559,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         prefs.edit { putString("worktreeSort", id) }
     }
     // The drawer's project groups that were folded, as "server key, group": kept for the next start, as the desktop keeps its own.
+    /** The projects whose copy on another device is not said any more (CopyNote.key). */
+    var copiesMuted by mutableStateOf(prefs.getStringSet("copiesMuted", emptySet()).orEmpty().toSet())
+        private set
+
+    fun muteCopy(key: String) {
+        copiesMuted = copiesMuted + key
+        prefs.edit { putStringSet("copiesMuted", copiesMuted) }
+    }
+
     private val foldedGroups = mutableStateListOf<String>().apply { addAll(prefs.getStringSet("folded", emptySet()).orEmpty()) }
 
     // A group's fold, by its target's key and its own (the key it had before targets: kept).
@@ -1127,7 +1135,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     private fun parseChats(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { i ->
-        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked"), it.optJSONObject("away")?.let(Away::from)) }
+        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked"), it.optJSONObject("away")?.let(Away::from), it.optJSONObject("twin")?.let(Away::from)) }
     }
 
     private suspend fun load(id: String, target: Server, generation: Long) {

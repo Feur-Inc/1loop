@@ -7,10 +7,12 @@ package projectsync
 // the rest, is joined to it again.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
+	"sync"
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
@@ -26,9 +28,22 @@ var (
 // partPrefix begins a chat whose older messages stayed elsewhere.
 const partPrefix = "[Recent part of the conversation]"
 
+// keptPictures are the sizes of the pictures kept out of memory, by hash.
+var keptPictures sync.Map
+
 func picturesWeight(pictures []core.ImagePart) (total int64) {
 	for _, picture := range pictures {
-		total += int64(len(picture.Data))
+		if picture.Data != "" || picture.Blob == "" {
+			total += int64(len(picture.Data))
+			continue
+		}
+		size, known := keptPictures.Load(picture.Blob)
+		if !known {
+			written, _ := json.Marshal(picture) // as it travels, read from where it is kept
+			size = int64(len(written))
+			keptPictures.Store(picture.Blob, size)
+		}
+		total += size.(int64)
 	}
 	return total
 }

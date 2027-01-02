@@ -868,6 +868,24 @@ func TestTransferOverwritesABranch(t *testing.T) {
 	}
 }
 
+// What nobody changed there is not said to be replaced, even once the target
+// stored it in its own way.
+func TestTransferAgainUnchangedThere(t *testing.T) {
+	a, b := newDevice(t, "A"), newDevice(t, "B")
+	root := a.project(t, "p", map[string]string{"f": "1"})
+	a.chat("chat-1", "One", root, false)
+	run(t, send(a, b, root, []string{"chat-1"}, true))
+	a.host.Chats["chat-1"].Away = nil // "continue here"
+	b.host.Chats["chat-1"].Chat.Todo = &agent.TodoState{}
+	if err := json.Unmarshal([]byte("[]"), b.host.Chats["chat-1"].Chat.Todo); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := send(a, b, root, []string{"chat-1"}, true).Preview(t.Context())
+	if err != nil || len(preview.ReplacedChats) != 0 || preview.Replaced != 0 {
+		t.Fatalf("it says it replaces %v and %d files: %v", preview.ReplacedChats, preview.Replaced, err)
+	}
+}
+
 // A chat at work on the target is stopped before it is replaced, and goes on
 // when nothing comes.
 func TestTransferStopsWhatItReplaces(t *testing.T) {

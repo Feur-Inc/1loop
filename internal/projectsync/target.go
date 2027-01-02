@@ -84,7 +84,15 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 		if known[chat.ID] = chat.Away; chat.Away != nil && chat.Away.Transfer == opening.ID {
 			known[chat.ID] = nil // stopped for this one (halt)
 		}
-		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: chat.Chat.Revision(), Running: chat.Running}
+		revision := chat.Chat.Revision()
+		if result.Base != nil && revision != result.Base.Chats[chat.ID] && len(chat.Todo.Snapshot()) == 0 {
+			// It came without a task list, and may be stored with an empty one.
+			bare := chat.Chat
+			if bare.Todo = nil; bare.Revision() == result.Base.Chats[chat.ID] {
+				revision = result.Base.Chats[chat.ID]
+			}
+		}
+		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: revision, Running: chat.Running}
 	}
 	above := root
 	for {

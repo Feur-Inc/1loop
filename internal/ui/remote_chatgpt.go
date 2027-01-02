@@ -9,6 +9,7 @@ package ui
 // trades it for the tokens. They never come here.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -77,7 +78,7 @@ func (remote *remoteDesktop) relayChatGPTSignIn(ctx context.Context, id string, 
 				w.WriteHeader(http.StatusBadRequest)
 				fmt.Fprint(w, "Sign-in failed. Check 1loop for details.")
 			} else {
-				fmt.Fprintf(w, "Sign-in successful: the account is connected on %s. You can return to 1loop.", remote.name)
+				fmt.Fprintf(w, "Sign-in successful: the account is connected on %s. You can return to 1loop.", cmp.Or(namedServer(remote.client.address.URL).Name, remote.name))
 			}
 			result <- outcome{answer.Email, err}
 		})

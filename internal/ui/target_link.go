@@ -48,7 +48,7 @@ func (ui *desktopUI) linkServers() {
 		if address.Token == "" { // the page's own server, not paired yet
 			continue
 		}
-		if i := slices.IndexFunc(ui.links, func(link *serverLink) bool { return link.address == address }); i >= 0 {
+		if i := slices.IndexFunc(ui.links, func(link *serverLink) bool { return link.address.unnamed() == address.unnamed() }); i >= 0 {
 			links = append(links, ui.links[i])
 			continue
 		}
@@ -110,6 +110,7 @@ func (ui *desktopUI) followServer(ctx context.Context, link *serverLink, client 
 				changed := !link.answered || !listing.equal(link.listing)
 				link.answered, link.listing = true, listing
 				ui.rememberServerProjects(link.address.URL, listing.projects)
+				ui.learnServerName(link.address.URL, listing.name)
 				if !ui.setReach(target, reachOnline, "") && changed {
 					ui.renderChats()
 				}

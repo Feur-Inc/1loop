@@ -9,6 +9,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TargetsTest {
+    @Test
+    fun aServerKeepsTheNameTheUserGave() {
+        val server = Server("192.168.1.240", "192.168.1.240", 47101, token = "t")
+        val named = server.named("  The  attic ")
+        assertEquals("The attic", named.name)
+        assertEquals("The attic", linkedTargets(false, "Phone", listOf(named)).single().name)
+        // Paired again, or found again with its own name.
+        val again = server.copy(name = "box", token = "new").keepingName(named)
+        assertEquals("The attic", again.name)
+        assertEquals("box", again.named("").name)
+        assertEquals("", again.named("box").ownName)
+        assertEquals("box", server.copy(name = "box").keepingName(server).name)
+    }
+
     private val desk = Server("Desk", "192.168.1.20", 47100, token = "t1", fingerprint = "aa", desktop = true)
     private val box = Server("Box", "box.example", 47101, token = "t2", fingerprint = "bb")
     private val unpaired = Server("New", "192.168.1.30", 47100, desktop = true)

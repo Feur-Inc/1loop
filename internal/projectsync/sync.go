@@ -185,6 +185,7 @@ type FileState struct {
 	// What only a transfer carries (inventory.go): the hashes of a large
 	// file's pieces, where a link leads, an empty folder.
 	Parts []string `json:"parts,omitempty"`
+	Sizes []int64  `json:"sizes,omitempty"` // of a chat's pieces (cutter); chunk each otherwise
 	Link  string   `json:"link,omitempty"`
 	Dir   bool     `json:"dir,omitempty"`
 	Time  int64    `json:"time,omitempty"` // its last change, in nanoseconds
@@ -199,8 +200,10 @@ type ChatState struct {
 	Size   int64 `json:"size,omitempty"`
 	Recent int64 `json:"recent,omitempty"`
 	Part   bool  `json:"part,omitempty"`
-	// What its target says: its agent works there.
-	Running bool `json:"running,omitempty"`
+	// What its target says: its agent works there, and in which worktree it
+	// is (Seat.Folder).
+	Running bool   `json:"running,omitempty"`
+	Folder  string `json:"folder,omitempty"`
 }
 
 // Manifest is a project's state on one engine.

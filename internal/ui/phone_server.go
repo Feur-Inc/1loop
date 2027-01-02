@@ -604,7 +604,7 @@ func (server *remoteServer) changeSidebar(writer http.ResponseWriter, req *http.
 
 func chatSummary(chat *conversation) remoteapi.Chat {
 	status, blocked := agent.WrapUpStatus(chat.Items)
-	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked, Away: awayForPhone(chat)}
+	summary := remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Scratch: chat.Config.InScratch(), Running: chat.run != nil, Items: len(chat.Items), Status: status, Blocked: blocked, Away: awayForPhone(chat.Away), Twin: awayForPhone(chat.Twin)}
 	if chat.Subchat != nil {
 		summary.Parent, summary.Ended = chat.Subchat.Parent, chat.Subchat.Ended
 	}
@@ -644,7 +644,10 @@ func itemForPhone(chat *conversation, index int) remoteapi.Item {
 }
 
 func (ui *desktopUI) metaForPhone(chat *conversation) remoteapi.Meta {
-	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}, Away: awayForPhone(chat)}
+	remoteMetaValue := remoteapi.Meta{Chat: chat.ID, Title: chat.Title, Running: chat.run != nil, Items: len(chat.Items), Queue: []string{}, Steer: []string{}, Away: awayForPhone(chat.Away), Twin: awayForPhone(chat.Twin)}
+	if twin := remoteMetaValue.Twin; twin != nil {
+		twin.Peer = chat.Twin.Peer(ui.syncEngine())
+	}
 	for _, message := range chat.queue {
 		remoteMetaValue.Queue = append(remoteMetaValue.Queue, message.Typed())
 	}

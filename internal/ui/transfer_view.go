@@ -7,6 +7,7 @@ package ui
 // progress, and the bar over a chat that is on another device.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,33 +64,44 @@ func peerNames(addresses []serverAddress) map[string]serverAddress {
 	return named
 }
 
-// transferChat offers to send a chat of this computer.
-func (ui *desktopUI) transferChat(chat *conversation) {
+// chatOffer is a chat of this computer, to send.
+func (ui *desktopUI) chatOffer(chat *conversation) transferOffer {
 	work := projectsync.Work{Project: chat.Config.Workspace, Title: chat.Title, Chats: []string{chat.ID}}
-	ui.offerTransfer(transferOffer{title: "“" + chat.Title + "”", work: []projectsync.Work{work}, open: func(server serverAddress) { ui.openServerChat(server, chat.ID) }})
+	return transferOffer{title: "“" + chat.Title + "”", work: []projectsync.Work{work}, open: func(server serverAddress) { ui.openServerChat(server, chat.ID) }}
 }
 
-// transferProject offers to send a project of this computer with its chats.
-func (ui *desktopUI) transferProject(project string) {
+// transferChat offers to send it.
+func (ui *desktopUI) transferChat(chat *conversation) { ui.offerTransfer(ui.chatOffer(chat)) }
+
+// projectTransfers are a project's entries in its menu: to another device,
+// and, when one has a copy, what makes either copy as the other.
+func (ui *desktopUI) projectTransfers(project string) []menuAction {
 	name := filepath.Base(project)
-	ui.offerTransfer(transferOffer{title: "“" + name + "” with all its chats", whole: true, work: []projectsync.Work{{Project: project, Title: name}}})
-}
-
-// bringProjectBack offers to take a whole project back from the device its
-// chats are on; nil when they are here.
-func (ui *desktopUI) bringProjectBack(project string) *menuAction {
+	send := transferOffer{title: "“" + name + "” with all its chats", whole: true, work: []projectsync.Work{{Project: project, Title: name}}}
 	for _, chat := range ui.chats {
-		if chat.Away == nil || chat.Away.Folder == "" || projectsync.MainFolder(chat.Config.Workspace) != project {
+		there := chat.elsewhere()
+		if there == nil || there.Folder == "" || chat.Config.MachineID != "" || cmp.Or(ui.worktrees[chat.Config.Workspace], chat.Config.Workspace) != project {
 			continue
 		}
 		if server, ok := ui.awayAt(chat); ok {
-			folder, name := chat.Away.Folder, filepath.Base(project)
-			return &menuAction{label: "Bring back from " + chat.Away.Device + "…", icon: theme.ComputerIcon(), run: func() {
-				ui.offerTransfer(transferOffer{title: "“" + name + "” with all its chats", whole: true, from: &server, work: []projectsync.Work{{Project: folder, Title: name}}})
-			}}
+			back := send
+			back.from, back.work = &server, []projectsync.Work{{Project: there.Folder, Title: name}}
+			return ui.copyActions(send, back, server)
 		}
 	}
-	return nil
+	return []menuAction{{label: "Transfer to another device…", icon: theme.ComputerIcon(), run: func() { ui.offerTransfer(send) }}}
+}
+
+// copyActions are those of what this computer and server both have.
+func (ui *desktopUI) copyActions(send, back transferOffer, server serverAddress) []menuAction {
+	name, again := serverName(server.URL), send
+	again.to = &server
+	actions := []menuAction{{label: "Synchronize " + name + "…", icon: theme.ComputerIcon(), run: func() { ui.offerTransfer(again) }},
+		{label: "Copy back from " + name + "…", icon: iconArrowTurn, run: func() { ui.offerTransfer(back) }}}
+	if len(transferPeers()) > 1 {
+		actions = append(actions, menuAction{label: "Transfer to another device…", icon: theme.ComputerIcon(), run: func() { ui.offerTransfer(send) }})
+	}
+	return actions
 }
 
 // renderWork shows how many chats at work here could go on elsewhere.
@@ -132,32 +144,47 @@ func (ui *desktopUI) transferRunning() {
 	ui.offerTransfer(offer)
 }
 
-// bringBack offers to take a chat back from the device it is on.
-func (ui *desktopUI) bringBack(chat *conversation) {
-	server, ok := ui.awayAt(chat)
-	if !ok {
-		return
-	}
-	id := chat.Away.Chat
-	if id == "" {
-		id = chat.ID
-	}
-	ui.offerTransfer(transferOffer{title: "“" + chat.Title + "”", from: &server, work: []projectsync.Work{{Project: chat.Away.Folder, Title: chat.Title, Chats: []string{id}}},
-		open: func(serverAddress) {
-			if chat := ui.chatByID(chat.ID); chat != nil {
-				ui.openLocalChat(chat)
-			}
-		}})
+// backOffer is that chat as server has it, to take back.
+func (ui *desktopUI) backOffer(chat *conversation, server serverAddress) transferOffer {
+	there := chat.elsewhere()
+	return transferOffer{title: "“" + chat.Title + "”", from: &server, work: []projectsync.Work{{Project: there.Folder, Title: chat.Title, Chats: []string{cmp.Or(there.Chat, chat.ID)}}},
+		open: func(serverAddress) { ui.openChatHere(chat.ID) }}
 }
 
-// awayAt is the paired device a chat is on.
+// openChatHere shows a chat of this computer.
+func (ui *desktopUI) openChatHere(id string) {
+	if chat := ui.chatByID(id); chat != nil {
+		ui.openLocalChat(chat)
+	}
+}
+
+// elsewhere is where a chat went, or where its copy is; nil when it is here
+// only.
+func (chat *conversation) elsewhere() *projectsync.Away {
+	if chat.Away != nil && chat.Away.State == projectsync.Gone {
+		return chat.Away
+	}
+	return chat.Twin
+}
+
+// awayAt is the paired device a chat, or its copy, is on.
 func (ui *desktopUI) awayAt(chat *conversation) (serverAddress, bool) {
-	if chat == nil || chat.Away == nil || chat.Away.State != projectsync.Gone {
+	if chat == nil || chat.elsewhere() == nil {
 		return serverAddress{}, false
 	}
-	engine := ui.syncEngine()
+	return peerAddress(chat.elsewhere().Peer(ui.syncEngine()))
+}
+
+// isThis says whether that identity is this computer's.
+func (ui *desktopUI) isThis(id string) bool {
+	own := projectsync.Peer{Fingerprint: ui.syncEngine().ID()}
+	return id != "" && id == own.ID()
+}
+
+// peerAddress is the paired device of that identity.
+func peerAddress(id string) (serverAddress, bool) {
 	for _, address := range transferPeers() {
-		if chat.Away.Is(engine, pairedPeer(address)) {
+		if peer := pairedPeer(address); id != "" && peer.ID() == id {
 			return address, true
 		}
 	}
@@ -171,11 +198,7 @@ func (ui *desktopUI) transferHere(server serverAddress, project, id, title strin
 	offer := transferOffer{title: "“" + title + "”", from: &server}
 	if id != "" {
 		work.Chats = []string{id}
-		offer.open = func(serverAddress) {
-			if chat := ui.chatByID(id); chat != nil {
-				ui.openLocalChat(chat)
-			}
-		}
+		offer.open = func(serverAddress) { ui.openChatHere(id) }
 	} else {
 		offer.title, offer.whole = offer.title+" with all its chats", true
 	}
@@ -220,6 +243,11 @@ func (ui *desktopUI) openServerChat(address serverAddress, id string) {
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
+		fyne.Do(func() {
+			if ui.server == remote {
+				ui.notice("Open", serverName(address.URL)+" does not list this chat: it was deleted there, or is still loading.")
+			}
+		})
 	}()
 }
 
@@ -291,7 +319,10 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		if !push {
 			source, there = peerName, "here"
 		}
-		text := "Everything also stays on " + source + ". Bring it back when you like: only what changed travels."
+		text := "Two separate projects: the one on " + source + " stays exactly as it is, and the same one is " + there + ". Later, only what changed travels."
+		if !offer.whole {
+			text = "Two separate chats: the one on " + source + " stays exactly as it is, and the same one is " + there + ". Later, only what changed travels."
+		}
 		switch {
 		case !keep && offer.whole:
 			text = "For good: once every file was read again " + there + ", the project and its chats are removed from " + source + ". Ignored files and secrets go too."
@@ -353,6 +384,14 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 				default:
 					say(total.Lines(to, keeps)...)
 					transfers, found = ready, total
+					verb := "Transfer"
+					if total.Again {
+						verb = "Synchronize"
+					}
+					if start.text != verb {
+						start.SetText(verb)
+						dialog.content.Refresh() // the button takes another width
+					}
 					start.Enable()
 				}
 			})
@@ -373,6 +412,7 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	begin := func(recent bool) {
 		started = true
 		server := peers[peerName]
+		ui.keepPlaces(transfers, server)
 		for _, transfer := range transfers {
 			transfer.Recent = recent
 			if ui.transferOpen == nil {
@@ -395,12 +435,23 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 		ui.watchTransfers()
 		ui.showTransfers()
 	}
-	start = newRow("Transfer", nil, stylePrimary, func() {
+	ask := func() {
 		if len(found.Large) == 0 {
 			begin(false)
 			return
 		}
 		ui.askLarge(found, target(), keep, begin)
+	}
+	start = newRow("Transfer", nil, stylePrimary, func() {
+		if found.Changed() == "" {
+			ask()
+			return
+		}
+		source := here
+		if !push {
+			source = peerName
+		}
+		ui.askOverwrite(found.ConflictText(source, target()), ask)
 	})
 
 	body := container.New(layout.NewCustomPaddedVBoxLayout(8), plainFlow(offer.title, 14, colText))
@@ -433,6 +484,19 @@ func (ui *desktopUI) offerTransfer(offer transferOffer) {
 	mode.Selected = mode.Options[0]
 	mode.Refresh()
 	compare()
+}
+
+// askOverwrite asks whether what the target has that is newer, or its own, is
+// replaced: nothing goes, or everything does.
+func (ui *desktopUI) askOverwrite(text string, run func()) {
+	body := container.New(layout.NewCustomPaddedVBoxLayout(10))
+	for _, part := range strings.Split(text, "\n\n") {
+		body.Add(muted(part))
+	}
+	var dialog *sheet
+	over := newRow("Overwrite everything", nil, stylePrimary, func() { dialog.dismiss(); run() })
+	over.danger = true
+	dialog = ui.modal("Both were used", body, 540, nil, newRow("Cancel", nil, styleOutline, func() { dialog.dismiss() }), over)
 }
 
 // askLarge asks how much of the large chats goes: nothing yet, their recent
@@ -511,18 +575,22 @@ func transferTexts(states []projectsync.Progress) (title, text string, part floa
 	if host, _ := os.Hostname(); host == last.To {
 		last.To, current.To = "this computer", "this computer"
 	}
+	doing, did := "Transferring to ", "Transferred to "
+	if cmp.Or(current.ID, last.ID) == last.ID && last.Again || current.Again {
+		doing, did = "Synchronizing with ", "Synchronized with "
+	}
 	switch {
 	case done < len(states):
-		title, text = fmt.Sprintf("Transferring to %s · %d %%", current.To, int(100*part)), current.Text()
+		title, text = fmt.Sprintf("%s%s · %d %%", doing, current.To, int(100*part)), current.Text()
 		if current.ID == "" { // between two
-			title, text = "Transferring to "+last.To, "Waiting for its turn"
+			title, text = doing+last.To, "Waiting for its turn"
 		}
 	case failed == len(states):
 		title, text = "Not transferred", last.Text()
 	case failed > 0:
 		title, text = fmt.Sprintf("%d of %d transferred to %s", done-failed, len(states), last.To), "Open to see what stayed"
 	default:
-		title, text = "Transferred to "+last.To, last.Text()
+		title, text = did+last.To, last.Text()
 	}
 	return title, text, part
 }
@@ -562,6 +630,12 @@ func (ui *desktopUI) watchTransfers() {
 
 func (ui *desktopUI) drawTransfers() {
 	states := ui.leader.Progress()
+	for _, state := range states {
+		if place := ui.transferPlaces[state.ID]; place != nil && (state.Phase == projectsync.PhaseDone || state.Moved) {
+			delete(ui.transferPlaces, state.ID)
+			place(state.Folder)
+		}
+	}
 	for _, view := range ui.allWindows() {
 		if view.transferStrip != nil {
 			if len(states) == 0 {
@@ -713,8 +787,69 @@ func (ui *desktopUI) resumeTransfers() {
 	})
 }
 
+// keepPlaces lists what a transfer brings as it was listed where it was:
+// this window keeps the order of the chats of every device (sideRank). What
+// keeps no copy also keeps its pins.
+func (ui *desktopUI) keepPlaces(transfers []*projectsync.Transfer, server serverAddress) {
+	if ui.transferPlaces == nil {
+		ui.transferPlaces = map[string]func(string){}
+	}
+	for _, transfer := range transfers {
+		from, to := localTarget, serverTarget(server.URL)
+		if !transfer.Push {
+			from, to = to, from
+		}
+		ranks := map[string]int64{} // of the chats that go, by ID; "" is the project
+		if rank, ok := ui.sideRank[projectKey(from, transfer.Project)]; ok && transfer.Chats == nil {
+			ranks[""] = rank
+		}
+		ids := transfer.Chats
+		if ids == nil && transfer.Push {
+			for _, chat := range ui.chats {
+				if chat.Config.MachineID == "" && cmp.Or(ui.worktrees[chat.Config.Workspace], chat.Config.Workspace) == transfer.Project {
+					ids = append(ids, chat.ID)
+				}
+			}
+		}
+		for key, rank := range ui.sideRank {
+			if id, ok := strings.CutPrefix(key, chatKey(from.id, "")); ok && (slices.Contains(ids, id) || transfer.Chats == nil && !transfer.Push) {
+				ranks[id] = rank
+			}
+		}
+		ui.transferPlaces[transfer.ID()] = func(folder string) {
+			rename := map[string]string{projectKey(from, transfer.Project): projectKey(to, folder)}
+			if ui.sideRank == nil {
+				ui.sideRank = map[string]int64{}
+			}
+			for id, rank := range ranks {
+				key := projectKey(to, folder)
+				if id != "" {
+					if !transfer.Push && ui.chatByID(id) == nil {
+						continue // it did not come: another project's
+					}
+					key = chatKey(to.id, id)
+					rename[chatKey(from.id, id)] = key
+				}
+				ui.sideRank[key] = rank
+			}
+			for _, id := range ids {
+				rename[chatKey(from.id, id)] = chatKey(to.id, id)
+			}
+			if !transfer.Keep {
+				pinned := slices.Clone(ui.pinned)
+				for i, key := range pinned {
+					pinned[i] = cmp.Or(rename[key], key)
+				}
+				ui.pinned = slices.Compact(pinned)
+			}
+			ui.save()
+			ui.renderChats()
+		}
+	}
+}
+
 // buildAwayBar is over the composer while the open chat is on another
-// device.
+// device, or has a copy there.
 func (ui *desktopUI) buildAwayBar() fyne.CanvasObject {
 	ui.awayText = plainFlow("", 13, colText)
 	ui.awayActions = container.NewHBox()
@@ -728,48 +863,96 @@ func (ui *desktopUI) renderAway() {
 	if ui.awayBar == nil {
 		return
 	}
-	device, state := "", ""
-	var actions []*tapRow
-	if remote := ui.server; remote != nil {
-		if away := remote.meta.Away; away != nil {
-			device, state = away.Device, away.State
-			id := remote.current
-			actions = append(actions, newRow("Continue on "+serverName(remote.client.address.URL), nil, styleOutline, func() { remote.continueChat(id) }))
+	text, actions := "", []*tapRow(nil)
+	held := func(device, state string, more ...*tapRow) {
+		switch state {
+		case projectsync.Leaving:
+			text = "This chat is leaving for " + device + "…"
+		case projectsync.Arriving:
+			text = "This chat is arriving from " + device + "…"
+		default:
+			text, actions = "This chat is now on "+device+".", more
 		}
-	} else if chat := ui.current; chat != nil && chat.Away != nil {
-		device, state = chat.Away.Device, chat.Away.State
-		if server, ok := ui.awayAt(chat); ok {
-			id := chat.Away.Chat
-			if id == "" {
-				id = chat.ID
-			}
-			actions = append(actions, newRow("Open it there", nil, stylePrimary, func() { ui.openServerChat(server, id) }),
-				newRow("Bring it back…", nil, styleOutline, func() { ui.bringBack(chat) }))
-		}
-		actions = append(actions, newRow("Continue here", nil, styleOutline, func() { ui.confirmContinue(chat) }))
 	}
-	if state == "" {
+	// A copy is only said: the chat works here as any other.
+	twin := func(here, device, peer, project string, open func()) {
+		key := project + "|" + peer
+		if ui.copiesMuted[key] {
+			return
+		}
+		text = "This project is also on " + device + ". You are in the copy of " + here + "."
+		if open != nil {
+			actions = append(actions, newRow("Open it there", nil, stylePrimary, open))
+		}
+		actions = append(actions, newRow("Don't remind me for this project", nil, styleOutline, func() { ui.muteCopies(key) }))
+	}
+	if remote := ui.server; remote != nil {
+		id := remote.current
+		if away := remote.meta.Away; away != nil {
+			held(away.Device, away.State, newRow("Continue on "+serverName(remote.client.address.URL), nil, styleOutline, func() { remote.continueChat(id) }))
+		} else if other := remote.meta.Twin; other != nil && ui.current != nil {
+			address, device, there := remote.client.address, other.Device, cmp.Or(other.Chat, id)
+			var open func()
+			if server, ok := peerAddress(other.Peer); ok {
+				device, open = serverName(server.URL), func() { ui.openServerChat(server, there) }
+			} else if ui.home == "" && ui.isThis(other.Peer) {
+				device = "this computer"
+				if ui.chatByID(there) != nil {
+					open = func() { ui.openChatHere(there) }
+				}
+			}
+			twin(serverName(address.URL), device, other.Peer, projectKey(serverTarget(address.URL), ui.projectOf(ui.current.Config.Workspace)), open)
+		}
+	} else if chat := ui.current; chat != nil {
+		there := chat.elsewhere()
+		server, paired := ui.awayAt(chat)
+		switch {
+		case chat.Away != nil:
+			var more []*tapRow
+			if paired {
+				more = append(more, newRow("Open it there", nil, stylePrimary, func() { ui.openServerChat(server, cmp.Or(there.Chat, chat.ID)) }))
+			}
+			device := chat.Away.Device
+			if paired {
+				device = serverName(server.URL)
+			}
+			held(device, chat.Away.State, append(more, newRow("Continue here", nil, styleOutline, func() { ui.confirmContinue(chat) }))...)
+		case there != nil:
+			device, open := there.Device, func() { ui.openServerChat(server, cmp.Or(there.Chat, chat.ID)) }
+			if paired {
+				device = serverName(server.URL)
+			} else {
+				open = nil
+			}
+			twin("this computer", device, there.Peer(ui.syncEngine()), projectKey(localTarget, ui.projectOf(chat.Config.Workspace)), open)
+		}
+	}
+	if text == "" {
 		ui.awayBar.Hide()
 		return
 	}
-	text := "This chat is now on " + device + "."
 	ui.awayActions.RemoveAll()
-	switch state {
-	case projectsync.Leaving:
-		text = "This chat is leaving for " + device + "…"
-	case projectsync.Arriving:
-		text = "This chat is arriving from " + device + "…"
-	default:
-		for _, action := range actions {
-			ui.awayActions.Add(action)
-		}
+	for _, action := range actions {
+		ui.awayActions.Add(action)
 	}
 	setFlow(ui.awayText, text)
 	ui.awayBar.Show()
 }
 
+// muteCopies says no more of a project that another device has a copy of it.
+func (ui *desktopUI) muteCopies(key string) {
+	if ui.copiesMuted == nil {
+		ui.copiesMuted = map[string]bool{}
+	}
+	ui.copiesMuted[key] = true
+	ui.save()
+	for _, view := range ui.allPanes() {
+		view.renderAway()
+	}
+}
+
 func (ui *desktopUI) confirmContinue(chat *conversation) {
-	ui.confirm("Continue here?", "This chat goes on here from where it left. What was done on "+chat.Away.Device+" since then stays there. To have it here, bring it back instead.", "Continue here", func() {
+	ui.confirm("Continue here?", "This chat goes on here from where it left. What was done on "+chat.Away.Device+" since then stays there. To have it here, copy it back instead.", "Continue here", func() {
 		if problem := ui.continueHere(chat); problem != "" {
 			ui.notice("Continue here", problem)
 		}
@@ -792,6 +975,10 @@ func (ui *desktopUI) transferActions(chat *conversation) []menuAction {
 	if ui.home != "" || chat.Config.MachineID != "" || chat.Config.Workspace == "" {
 		return nil
 	}
+	server, paired := ui.awayAt(chat)
+	if chat.Away == nil && paired {
+		return ui.copyActions(ui.chatOffer(chat), ui.backOffer(chat, server), server)
+	}
 	if chat.Away == nil {
 		return []menuAction{{label: "Transfer to another device…", icon: theme.ComputerIcon(), run: func() { ui.transferChat(chat) }}}
 	}
@@ -799,8 +986,8 @@ func (ui *desktopUI) transferActions(chat *conversation) []menuAction {
 		return nil
 	}
 	var actions []menuAction
-	if _, ok := ui.awayAt(chat); ok {
-		actions = append(actions, menuAction{label: "Bring back from " + chat.Away.Device + "…", icon: theme.ComputerIcon(), run: func() { ui.bringBack(chat) }})
+	if paired {
+		actions = append(actions, menuAction{label: "Copy back from " + serverName(server.URL) + "…", icon: theme.ComputerIcon(), run: func() { ui.offerTransfer(ui.backOffer(chat, server)) }})
 	}
 	return append(actions, menuAction{label: "Continue here", icon: iconArrowTurn, run: func() { ui.confirmContinue(chat) }})
 }

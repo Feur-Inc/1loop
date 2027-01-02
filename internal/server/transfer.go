@@ -100,6 +100,7 @@ func (server transferHost) Register(folder string, trees []projectsync.Worktree,
 		server.worktrees[tree.Folder] = folder
 	}
 	server.setProjectEnvLocked(folder, projectsync.MergeEnv(server.projectEnv[folder], settings.Env))
+	settings.PlaceIn(&server.sidebar, folder)
 	if err := server.saveSettingsLocked(); err != nil {
 		return err
 	}
@@ -107,10 +108,12 @@ func (server transferHost) Register(folder string, trees []projectsync.Worktree,
 	return nil
 }
 
-func (server transferHost) SettingsOf(folder string) projectsync.Settings {
+func (server transferHost) SettingsOf(folder string, chats []string) projectsync.Settings {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	return projectsync.Settings{Env: server.projectEnvLocked(folder)}
+	settings := projectsync.PlacesOf(server.sidebar.Rank, folder, chats)
+	settings.Env = server.projectEnvLocked(folder)
+	return settings
 }
 
 func (server transferHost) Passengers(folders, ids []string) []projectsync.Passenger {
@@ -124,7 +127,7 @@ func (server transferHost) Passengers(folders, ids []string) []projectsync.Passe
 		// A run edits its items in place: the list is copied.
 		passenger := projectsync.Passenger{Chat: projectsync.Chat{ID: chat.ID, Title: chat.Title, Config: chat.Config, History: slices.Clone(chat.History), Items: slices.Clone(chat.Items),
 			Todo: chat.Todo.Copy(), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions), Goal: chat.Goal.Copy(), Subchat: chat.Subchat.Copy()},
-			Running: chat.run != nil || chat.QueuedSubchat != nil, Away: chat.Away.Copy()}
+			Running: chat.run != nil || chat.QueuedSubchat != nil, Stay: projectsync.Stay{Away: chat.Away.Copy(), Twin: chat.Twin.Copy()}}
 		if chat.Config.MachineID != "" {
 			passenger.Problem = projectsync.OnMachine
 		}
@@ -195,25 +198,30 @@ func (server *headlessServer) awayChangedLocked(chat *serverChat) {
 	server.broadcastLocked("chats", server.chatsEventLocked())
 }
 
-func (server transferHost) Mark(states map[string]*projectsync.Away) error {
+func (server transferHost) Mark(states map[string]projectsync.Stay) error {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	before := map[*serverChat]*projectsync.Away{}
-	for id, away := range states {
+	before := map[*serverChat]projectsync.Stay{}
+	for id, stay := range states {
 		if chat := server.chatLocked(id); chat != nil {
-			before[chat], chat.Away = chat.Away, away
+			before[chat] = projectsync.Stay{Away: chat.Away, Twin: chat.Twin}
+			chat.Away, chat.Twin = stay.Away, stay.Twin
 		}
 	}
 	if err := server.saveOutsideLocked(); err != nil {
-		for chat, away := range before {
-			chat.Away = away
+		for chat, was := range before {
+			chat.Away, chat.Twin = was.Away, was.Twin
 		}
 		return err
 	}
-	for chat := range before {
-		if chat.Away != nil && chat.Away.State == projectsync.Gone {
+	for chat, was := range before {
+		if (projectsync.Stay{Away: chat.Away, Twin: chat.Twin}).Left(was.Away) {
 			chat.tasks.StopAll() // its commands: the agent makes them again there
 			chat.ReportTo = nil
+			if chat.Away == nil {
+				chat.Goal.Pause()
+				server.scheduleSaveLocked()
+			}
 		}
 		server.awayChangedLocked(chat)
 	}
@@ -331,6 +339,7 @@ func (server transferHost) Arrive(arrivals []projectsync.Arrival) error {
 	var added []*serverChat
 	type before struct{ chat, was *serverChat }
 	var changed []before
+	known := server.chats
 	for _, arrival := range arrivals {
 		existing := server.chatLocked(arrival.ID)
 		cfg := server.arrivedConfigLocked(arrival, existing)
@@ -347,7 +356,7 @@ func (server transferHost) Arrive(arrivals []projectsync.Arrival) error {
 		if chat == nil {
 			chat = &serverChat{ID: arrival.ID}
 			added = append(added, chat)
-			server.chats = append([]*serverChat{chat}, server.chats...)
+			server.chats = slices.Concat(added, known)
 		} else {
 			was := *chat
 			changed = append(changed, before{chat, &was})
@@ -355,7 +364,7 @@ func (server transferHost) Arrive(arrivals []projectsync.Arrival) error {
 		chat.Title, chat.Config, chat.History, chat.Items = copied.Title, copied.Config, copied.History, copied.Items
 		chat.Todo, chat.Goal, chat.Version, chat.Versions = copied.Todo, copied.Goal, copied.Version, copied.Versions
 		chat.Cache, chat.Compaction, chat.review, chat.ContextUsage = &agent.ContextCache{}, &agent.CompactionState{}, nil, nil
-		chat.Away = arrival.Away
+		chat.Away, chat.Twin = arrival.Away, nil
 		if copied.Subchat != nil && server.chatLocked(copied.Subchat.Parent) != nil || slices.ContainsFunc(arrivals, func(other projectsync.Arrival) bool {
 			return copied.Subchat != nil && other.ID == copied.Subchat.Parent
 		}) {
@@ -364,7 +373,7 @@ func (server transferHost) Arrive(arrivals []projectsync.Arrival) error {
 		agent.DropClaudeChat(chat.ID)
 	}
 	if err := server.saveOutsideLocked(); err != nil {
-		server.chats = slices.DeleteFunc(slices.Clone(server.chats), func(chat *serverChat) bool { return slices.Contains(added, chat) })
+		server.chats = known
 		for _, saved := range changed {
 			*saved.chat = *saved.was
 		}
@@ -528,6 +537,13 @@ func (server *headlessServer) startTransfers(w http.ResponseWriter, r *http.Requ
 			}()
 		}
 		reply := map[string]any{"id": id, "preview": preview, "lines": preview.Lines(to, args.Keep)}
+		if preview.Changed() != "" { // the app asks before that is replaced
+			from := "this phone"
+			if args.Direction == "pull" {
+				from = args.PeerName
+			}
+			reply["conflict"] = preview.ConflictText(from, to)
+		}
 		if len(preview.Large) > 0 { // the app asks how much of them goes
 			reply["large"] = preview.LargeText(to, args.Keep)
 		}
@@ -599,10 +615,10 @@ func (server *headlessServer) changeTransfer(w http.ResponseWriter, r *http.Requ
 	server.localTransfers(w, r)
 }
 
-func (server *headlessServer) awayOf(chat *serverChat) *remoteapi.Away {
-	if chat.Away == nil {
+// awayOf is where a chat is, or its copy is, as the clients read it.
+func (server *headlessServer) awayOf(away *projectsync.Away) *remoteapi.Away {
+	if away == nil {
 		return nil
 	}
-	return &remoteapi.Away{Device: strings.TrimSpace(chat.Away.Device), State: chat.Away.State, Folder: chat.Away.Folder, Chat: chat.Away.Chat,
-		Peer: chat.Away.Peer(server.syncEngine())}
+	return &remoteapi.Away{Device: strings.TrimSpace(away.Device), State: away.State, Folder: away.Folder, Chat: away.Chat, Peer: away.Peer(server.syncEngine())}
 }

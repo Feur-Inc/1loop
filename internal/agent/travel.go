@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -119,7 +120,7 @@ func (session *TravelSession) SessionFolder(conn Connection, workspace string) s
 
 // SessionFile says whether name is one PackSession gives for this session.
 func (session *TravelSession) SessionFile(name string) bool {
-	return name == session.ID+".jsonl" || strings.HasPrefix(name, session.ID+"/") && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
+	return name == session.ID+".jsonl" || strings.HasPrefix(name, session.ID+"/") && path.Clean(name) == name && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
 }
 
 // Attach makes the session the configuration's, which uses conn.
@@ -177,6 +178,18 @@ func (state *GoalState) Continue() {
 	defer state.mu.Unlock()
 	if state.goal != nil && state.goal.Status == GoalPaused {
 		state.goal.Status, state.goal.Reason = GoalActive, ""
+	}
+}
+
+// Pause leaves a goal for the copy of the chat that goes on with it elsewhere.
+func (state *GoalState) Pause() {
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.goal != nil && state.goal.Status == GoalActive {
+		state.goal.Status, state.goal.Reason = GoalPaused, "it goes on on the other device"
 	}
 }
 

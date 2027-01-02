@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"1loop/internal/agent"
 	"1loop/internal/core"
 )
 
@@ -58,6 +57,8 @@ type Progress struct {
 	Error  string `json:"error,omitempty"`
 	Report string `json:"report,omitempty"` // once it is done
 	Folder string `json:"folder,omitempty"` // the project's on the target
+	// Again says that both devices had the project from an earlier transfer.
+	Again bool `json:"again,omitempty"`
 	// Moved says that the work is on the target, even if a last step failed.
 	Moved bool `json:"moved,omitempty"`
 }
@@ -191,6 +192,10 @@ type Preview struct {
 	Left    map[string]int64 `json:"left,omitempty"`    // folders that do not travel, by size
 	Refused []string         `json:"refused,omitempty"` // files that cannot
 	All     bool             `json:"all"`               // ignored files and secrets too
+	// Again: the target has the project from an earlier transfer. Only what
+	// differs is sent: Same is how many of Chats are as they are here.
+	Again bool `json:"again,omitempty"`
+	Same  int  `json:"same,omitempty"`
 	// Of what goes, what the target has already and changed: it is replaced.
 	Replaced      int        `json:"replaced"` // files
 	ReplacedChats []string   `json:"replacedChats,omitempty"`
@@ -227,9 +232,36 @@ func (preview Preview) LargeText(to string, keep bool) string {
 	return text
 }
 
+// Changed is what of it was changed on the target since both were the same,
+// "" when nothing was. It is lost if the transfer goes on: the user says so.
+func (preview Preview) Changed() string {
+	var list []string
+	if n := len(preview.ReplacedChats) + len(preview.Stopped); n == 1 {
+		list = append(list, "the chat “"+slices.Concat(preview.ReplacedChats, preview.Stopped)[0]+"”")
+	} else if n > 1 {
+		list = append(list, fmt.Sprintf("%d chats", n))
+	}
+	if preview.Replaced > 0 {
+		list = append(list, counted(preview.Replaced, "file", "files"))
+	}
+	return strings.Join(list, " and ")
+}
+
+// ConflictText asks the user whether what changed on the device named to is
+// overwritten; from is the one it comes from.
+func (preview Preview) ConflictText(from, to string) string {
+	since := "was used since the last transfer"
+	if !preview.Again {
+		since = "has other versions"
+	}
+	return fmt.Sprintf("%s %s: %s.\n\nOverwrite everything there with what is on %s? What is replaced stays in 1loop's trash on %s for 30 days.", to, since, preview.Changed(), from, to)
+}
+
 // Add counts another transfer in.
 func (preview *Preview) Add(other Preview) {
 	preview.Folder, preview.New, preview.Free = "", false, other.Free // each goes in its own
+	preview.Again = preview.Again || other.Again
+	preview.Same += other.Same
 	preview.Files += other.Files
 	preview.Bytes += other.Bytes
 	preview.Replaced += other.Replaced
@@ -285,16 +317,30 @@ func counted(n int, one, many string) string {
 // Lines say it to the user: what goes to the device named to, what does not.
 // keep says that a copy stays where it was.
 func (preview Preview) Lines(to string, keep bool) []string {
-	what := counted(len(preview.Chats), "chat", "chats")
+	chats, files := counted(len(preview.Chats), "chat", "chats"), ""
+	if preview.Same > 0 {
+		chats = fmt.Sprintf("%d of %s", len(preview.Chats)-preview.Same, chats)
+	}
 	if n := len(preview.Working); n > 0 {
-		what += fmt.Sprintf(" (%d at work)", n)
+		chats += fmt.Sprintf(" (%d at work)", n)
 	}
 	if preview.Files > 0 {
-		what += fmt.Sprintf(" and %s, %s to send", counted(preview.Files, "file", "files"), core.ByteSize(preview.Bytes))
-	} else {
-		what += "; the files are there already"
+		files = fmt.Sprintf("%s (%s)", counted(preview.Files, "file", "files"), core.ByteSize(preview.Bytes))
 	}
-	lines := []string{what + "."}
+	what := chats + "; the files are there already."
+	switch {
+	case preview.Again && files == "" && preview.Same == len(preview.Chats):
+		what = "Nothing to send: both are the same already."
+	case preview.Again && files == "":
+		what = "Only what changed is sent: " + chats + ". The files are the same already."
+	case preview.Again && preview.Same == len(preview.Chats):
+		what = "Only what changed is sent: " + files + ". The chats are the same already."
+	case preview.Again:
+		what = "Only what changed is sent: " + chats + " and " + files + "."
+	case files != "":
+		what = chats + " and " + files + " to send."
+	}
+	lines := []string{what}
 	switch {
 	case preview.Folder != "" && preview.New:
 		lines = append(lines, "In a new folder: "+preview.Folder)
@@ -316,22 +362,15 @@ func (preview Preview) Lines(to string, keep bool) []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s%s%s (%s).", why, strings.Join(names, ", "), more, core.ByteSize(size)))
 	}
-	var replaced []string
-	if n := len(preview.ReplacedChats); n == 1 {
-		replaced = append(replaced, "the chat “"+preview.ReplacedChats[0]+"”")
-	} else if n > 1 {
-		replaced = append(replaced, fmt.Sprintf("%d chats", n))
+	if changed := preview.Changed(); changed != "" {
+		since := "Used since the last transfer on "
+		if !preview.Again {
+			since = "Different on "
+		}
+		lines = append(lines, since+to+": "+changed+". You are asked before anything is replaced.")
 	}
-	if preview.Replaced > 0 {
-		replaced = append(replaced, counted(preview.Replaced, "file", "files"))
-	}
-	if len(replaced) > 0 {
-		lines = append(lines, fmt.Sprintf("Changed on %s too, and replaced: %s. What was there goes to 1loop's trash for 30 days.", to, strings.Join(replaced, " and ")))
-	}
-	if n := len(preview.Stopped); n == 1 {
-		lines = append(lines, fmt.Sprintf("“%s” is at work on %s: it is stopped there and replaced.", preview.Stopped[0], to))
-	} else if n > 1 {
-		lines = append(lines, fmt.Sprintf("%d of these chats are at work on %s: they are stopped there and replaced.", n, to))
+	if n := len(preview.Stopped); n > 0 {
+		lines = append(lines, fmt.Sprintf("%s at work on %s: stopped there if you go on.", counted(n, "of them is", "of them are"), to))
 	}
 	if n := len(preview.Refused); n > 0 {
 		lines = append(lines, fmt.Sprintf("%s cannot be written on %s, such as %s.", counted(n, "file", "files"), to, preview.Refused[0]))
@@ -490,7 +529,14 @@ func (transfer *Transfer) open(ctx context.Context) (*sides, error) {
 		return nil, named(toName, err)
 	}
 	both.compare(both.source.Inventory)
+	transfer.update(func(state *Progress) { state.Again = both.again() })
 	return both, nil
+}
+
+// again says that the target has the project from an earlier transfer.
+func (both *sides) again() bool {
+	base := both.target.Base
+	return !both.target.New && base != nil && len(base.Files)+len(base.Chats) > 0
 }
 
 func named(device string, err error) error {
@@ -660,17 +706,26 @@ func wants(items []Item, have []string) ([]Want, int64) {
 	var list []Want
 	var total int64
 	for _, item := range items {
+		var offset int64
 		for part, hash := range item.pieces() {
-			if known[hash] {
+			at, size := offset, item.pieceSize(part)
+			if offset += size; known[hash] {
 				continue
 			}
 			known[hash] = true
-			size := min(chunk, item.Size-int64(part)*chunk)
-			list = append(list, Want{Name: item.Name, Part: part, Hash: hash, Size: size})
+			list = append(list, Want{Name: item.Name, Offset: at, Hash: hash, Size: size})
 			total += size
 		}
 	}
 	return list, total
+}
+
+// items are what travels of a chat.
+func (seat Seat) items() []Item {
+	if seat.Same {
+		return nil
+	}
+	return append([]Item{seat.Item}, seat.Files...)
 }
 
 func projectFiles(items []Item) []Item {
@@ -686,7 +741,7 @@ func projectFiles(items []Item) []Item {
 func room(items []Item, missing, free int64) error {
 	var largest int64
 	for _, item := range items {
-		if len(item.Parts) > 0 {
+		if len(item.Parts) > 0 && item.Sizes == nil { // a chat is read from its pieces
 			largest = max(largest, item.Size)
 		}
 	}
@@ -710,18 +765,22 @@ func (transfer *Transfer) Preview(ctx context.Context) (Preview, error) {
 		files[want.Name] = true
 	}
 	preview := Preview{Folder: both.target.Inventory.Folder, New: both.target.New, Files: len(files), Bytes: bytes, Free: both.target.Free,
-		Working: both.source.Working, Left: both.source.Inventory.Left, Refused: both.refused, All: both.source.Scope.All, Replaced: both.replaced}
+		Working: both.source.Working, Left: both.source.Inventory.Left, Refused: both.refused, All: both.source.Scope.All, Replaced: both.replaced, Again: both.again()}
 	chats := int64(0) // at least
 	for _, id := range slices.Sorted(maps.Keys(both.source.Chats)) {
 		chat := both.source.Chats[id]
 		preview.Chats = append(preview.Chats, chat.Title)
+		here, known := both.target.Chats[id]
+		if known && !here.Running && here.Revision == chat.Revision {
+			preview.Same++
+			continue
+		}
 		if chat.Recent > 0 {
 			preview.Large = append(preview.Large, LargeOne{chat.Title, chat.Size, chat.Recent})
 			chats += chat.Recent
 		} else {
 			chats += chat.Size
 		}
-		here, known := both.target.Chats[id]
 		switch {
 		case here.Running:
 			preview.Stopped = append(preview.Stopped, chat.Title)
@@ -791,6 +850,9 @@ func (transfer *Transfer) Run(ctx context.Context) error {
 		return err
 	case err != nil: // nobody works twice meanwhile: the source or the target waits
 		transfer.after.Go(func() { transfer.Finish(app, task) })
+		if task.Placed == nil {
+			return ErrReturned
+		}
 	}
 	return nil
 }
@@ -867,14 +929,17 @@ func (transfer *Transfer) prepare(ctx context.Context, task *errand) error {
 			done()
 		}
 	}()
-	return transfer.deliver(ctx, task, both.target.Accounts, fromName, toName, from, to)
+	return transfer.deliver(ctx, task, both.target, fromName, toName, from, to)
 }
 
-// deliver sends what changed since the first look, and the chats.
-func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []agent.TravelAccount, fromName, toName string, from, to End) error {
+// deliver sends what changed since the first look, and of the chats what the
+// target, as it was last seen, does not have.
+func (transfer *Transfer) deliver(ctx context.Context, task *errand, target Opened, fromName, toName string, from, to End) error {
 	for try := 0; ; try++ {
 		transfer.phase(PhaseLast)
-		packed, err := retry(ctx, transfer, fromName, func(ctx context.Context) (Packed, error) { return from.Pack(ctx, task.ID, accounts) })
+		packed, err := retry(ctx, transfer, fromName, func(ctx context.Context) (Packed, error) {
+			return from.Pack(ctx, task.ID, target.Accounts, target.Chats)
+		})
 		if err != nil {
 			return named(fromName, err)
 		}
@@ -883,8 +948,11 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 		opening.Scope, opening.Scratch = packed.Scope, packed.Scratch
 		for _, seat := range packed.Seats {
 			opening.Chats = append(opening.Chats, seat.ID)
+			for _, item := range seat.items() {
+				opening.Pieces = append(opening.Pieces, item.pieces()...)
+			}
 		}
-		target, err := retry(ctx, transfer, toName, func(ctx context.Context) (Opened, error) { return to.Open(ctx, opening) })
+		target, err = retry(ctx, transfer, toName, func(ctx context.Context) (Opened, error) { return to.Open(ctx, opening) })
 		if err != nil {
 			return named(toName, err)
 		}
@@ -903,7 +971,7 @@ func (transfer *Transfer) deliver(ctx context.Context, task *errand, accounts []
 		for _, seat := range packed.Seats {
 			order.Base.Chats[seat.ID] = seat.Revision
 			order.Seats = append(order.Seats, seat)
-			items = append(append(items, seat.Item), seat.Files...)
+			items = append(items, seat.items()...)
 		}
 		if target.NotReady != "" && slices.ContainsFunc(order.Seats, func(seat Seat) bool { return seat.Working || seat.Goal || len(seat.Queue) > 0 }) {
 			return named(toName, errors.New(target.NotReady))
@@ -990,7 +1058,10 @@ func (transfer *Transfer) finish(ctx context.Context, task *errand, limit time.D
 			if err := store.setErrand(task.ID, task); err != nil {
 				return err
 			}
-			drop()
+			transfer.fail(ErrReturned, false)
+			if err := drop(); err != nil { // Finish asks again: the target must not keep its chats asleep
+				return err
+			}
 			return ErrReturned
 		}
 		if err != nil {
@@ -1012,7 +1083,10 @@ func (transfer *Transfer) finish(ctx context.Context, task *errand, limit time.D
 			return err
 		}
 	}
-	report := fmt.Sprintf("Now on %s", toName)
+	report := "Now on " + toName
+	if transfer.Progress().Again {
+		report = "Up to date on " + toName
+	}
 	if !task.Keep {
 		transfer.phase(PhaseRemoving)
 		var erased Erased
@@ -1280,7 +1354,7 @@ func (local *Local) recover() {
 		switch {
 		case kept.Leaves && (kept.State == stateHeld || kept.State == stateOpen):
 			gone := slices.ContainsFunc(local.Host.Passengers(nil, kept.Seats), func(chat Passenger) bool {
-				return chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Gone
+				return chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Gone || chat.Twin != nil && chat.Twin.Transfer == kept.ID
 			})
 			if gone { // stopped while it wrote that they left
 				store.change(kept, func() { kept.State = stateReleased })
@@ -1292,6 +1366,9 @@ func (local *Local) recover() {
 			local.wake(kept.ID, append(slices.Clone(kept.Seats), kept.Beside...), "1loop was closed during the transfer")
 		case kept.Leaves && kept.State == stateReleased:
 			local.wake(kept.ID, kept.Beside, "")
+			if kept.Keep || kept.Stays != "" { // stopped before they were free
+				local.free(kept, kept.Seats)
+			}
 		case kept.State == stateStarted:
 			local.start(kept)
 		case kept.State == stateErasing:

@@ -141,13 +141,19 @@ func (host transferHost) Register(folder string, trees []projectsync.Worktree, s
 			ui.worktrees[tree.Folder] = folder
 		}
 		ui.keepProjectEnv(localTarget, folder, projectsync.MergeEnv(ui.projectEnvOf(localTarget, folder), settings.Env))
+		order := remoteapi.SidebarOrder{Rank: ui.sideRank}
+		settings.PlaceIn(&order, folder)
+		ui.sideRank = order.Rank
 		ui.save()
 		ui.renderChats()
 	})
 }
 
-func (host transferHost) SettingsOf(folder string) (settings projectsync.Settings) {
-	host.do(func(ui *desktopUI) { settings.Env = ui.projectEnvOf(localTarget, folder) })
+func (host transferHost) SettingsOf(folder string, chats []string) (settings projectsync.Settings) {
+	host.do(func(ui *desktopUI) {
+		settings = projectsync.PlacesOf(ui.sideRank, folder, chats)
+		settings.Env = ui.projectEnvOf(localTarget, folder)
+	})
 	return settings
 }
 
@@ -161,7 +167,7 @@ func (host transferHost) Passengers(folders, ids []string) (list []projectsync.P
 			// A run edits its items in place: the list is copied.
 			passenger := projectsync.Passenger{Chat: projectsync.Chat{ID: chat.ID, Title: chat.Title, Config: chat.Config, History: slices.Clone(chat.History), Items: slices.Clone(chat.Items),
 				Todo: chat.Todo.Copy(), Version: chat.Version, Versions: copyVersions(chat.Versions), Goal: chat.Goal.Copy(), Subchat: chat.Subchat.Copy()},
-				Running: chat.run != nil, Away: chat.Away.Copy()}
+				Running: chat.run != nil, Stay: projectsync.Stay{Away: chat.Away.Copy(), Twin: chat.Twin.Copy()}}
 			if machine {
 				passenger.Problem = projectsync.OnMachine
 			}
@@ -238,22 +244,27 @@ func (ui *desktopUI) awayChanged(chat *conversation) {
 	ui.renderChats()
 }
 
-func (host transferHost) Mark(states map[string]*projectsync.Away) error {
-	before := map[*conversation]*projectsync.Away{}
+func (host transferHost) Mark(states map[string]projectsync.Stay) error {
+	before := map[*conversation]projectsync.Stay{}
 	saveErr := host.saveWith(func(ui *desktopUI) {
-		for id, away := range states {
+		for id, stay := range states {
 			if chat := ui.chatByID(id); chat != nil {
-				before[chat], chat.Away = chat.Away, away
+				before[chat] = projectsync.Stay{Away: chat.Away, Twin: chat.Twin}
+				chat.Away, chat.Twin = stay.Away, stay.Twin
 			}
 		}
 	})
 	if err := host.do(func(ui *desktopUI) {
-		for chat, away := range before {
+		for chat, was := range before {
 			if saveErr != nil {
-				chat.Away = away
-			} else if chat.Away != nil && chat.Away.State == projectsync.Gone {
+				chat.Away, chat.Twin = was.Away, was.Twin
+			} else if (projectsync.Stay{Away: chat.Away, Twin: chat.Twin}).Left(was.Away) {
 				chat.tasks.StopAll() // its commands: the agent makes them again there
 				chat.ReportTo = nil
+				if chat.Away == nil {
+					chat.Goal.Pause()
+					ui.save()
+				}
 			}
 			ui.awayChanged(chat)
 		}
@@ -325,11 +336,11 @@ func (server *remoteServer) continueChat(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func awayForPhone(chat *conversation) *remoteapi.Away {
-	if chat.Away == nil {
+func awayForPhone(away *projectsync.Away) *remoteapi.Away {
+	if away == nil {
 		return nil
 	}
-	return &remoteapi.Away{Device: chat.Away.Device, State: chat.Away.State, Folder: chat.Away.Folder, Chat: chat.Away.Chat}
+	return &remoteapi.Away{Device: away.Device, State: away.State, Folder: away.Folder, Chat: away.Chat}
 }
 
 // arrivedConfig is what a chat that comes works with here: the account of
@@ -362,7 +373,7 @@ func (ui *desktopUI) arrivedConfig(arrival projectsync.Arrival, existing *conver
 }
 
 func (host transferHost) Arrive(arrivals []projectsync.Arrival) error {
-	var added []*conversation
+	var added, known []*conversation
 	before := map[*conversation]conversation{}
 	var problem error
 	saveErr := host.saveWith(func(ui *desktopUI) {
@@ -372,6 +383,7 @@ func (host transferHost) Arrive(arrivals []projectsync.Arrival) error {
 				return
 			}
 		}
+		known = ui.chats
 		coming := map[string]bool{}
 		for _, arrival := range arrivals {
 			coming[arrival.ID] = true
@@ -391,7 +403,7 @@ func (host transferHost) Arrive(arrivals []projectsync.Arrival) error {
 			if chat == nil {
 				chat = &conversation{ID: arrival.ID}
 				added = append(added, chat)
-				ui.chats = append([]*conversation{chat}, ui.chats...)
+				ui.chats = slices.Concat(added, known)
 			} else {
 				before[chat] = *chat
 			}
@@ -399,7 +411,7 @@ func (host transferHost) Arrive(arrivals []projectsync.Arrival) error {
 			chat.Todo, chat.Goal, chat.Version, chat.Versions = copied.Todo, copied.Goal, copied.Version, copied.Versions
 			chat.todoCount = len(chat.Todo.Snapshot())
 			chat.Cache, chat.Compaction, chat.review, chat.ContextUsage, chat.handoff = &agent.ContextCache{}, &agent.CompactionState{}, nil, nil, nil
-			chat.Away = arrival.Away
+			chat.Away, chat.Twin = arrival.Away, nil
 			if link := copied.Subchat; link != nil && (coming[link.Parent] || ui.chatByID(link.Parent) != nil) {
 				chat.Subchat = link
 			}

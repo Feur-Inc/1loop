@@ -21,6 +21,7 @@ import (
 	"1loop/internal/agent"
 	"1loop/internal/core"
 	"1loop/internal/gitrepo"
+	"1loop/internal/projectsync"
 )
 
 var iconSubchat = lineIcon("subchat", `<path d="M3 3.5h7.5a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5H7l-2.5 2v-2H3A1.5 1.5 0 0 1 1.5 8V5A1.5 1.5 0 0 1 3 3.5z"/><path d="M9 12.5h2.5l2 1.5v-1.5h.5a1 1 0 0 0 1-1v-2"/>`)
@@ -372,6 +373,8 @@ func (ui *desktopUI) splitOff(parent *conversation, brief string) string {
 		return "Write the task for the subchat: its files and what done means."
 	case parent == nil:
 		return "Open the conversation to start the subchat from first."
+	case parent.Away != nil:
+		return projectsync.AwayText(parent.Away)
 	case agent.SubchatLimit(ui.subchatDepth(parent)) != "":
 		return fmt.Sprintf("This subchat is %d levels down, the most: start it from “%s”.", agent.MaxSubchatDepth, parentTitle(ui, parent))
 	}

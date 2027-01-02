@@ -20,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 
 	"1loop/internal/agent"
+	"1loop/internal/projectsync"
 )
 
 // goalCommand runs a /goal in chat (nil: the start screen, where only a new
@@ -48,6 +49,9 @@ func (ui *desktopUI) goalCommand(chat *conversation, command agent.GoalCommand, 
 			ui.goalUpdated(ui.current)
 		}
 		return ""
+	}
+	if chat.Away != nil {
+		return projectsync.AwayText(chat.Away)
 	}
 	if chat.Goal == nil {
 		chat.Goal = &agent.GoalState{}

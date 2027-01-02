@@ -140,7 +140,7 @@ func (local *Local) openSource(ctx context.Context, opening Opening) (Opened, er
 		}
 	})
 	for _, chat := range chosen {
-		state := ChatState{Title: chat.Title, Size: chat.weight(), Part: chat.partial()}
+		state := ChatState{Title: chat.Title, Revision: chat.Revision(), Size: chat.weight(), Part: chat.partial()}
 		if state.Size >= LargeChat {
 			recent, _ := chat.recent("")
 			state.Recent = recent.weight()
@@ -212,7 +212,7 @@ func (local *Local) Fetch(ctx context.Context, id string, wants []Want, w io.Wri
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if want.Size < 0 || want.Size > chunk || want.Part < 0 {
+		if want.Size < 0 || want.Size > chunk || want.Offset < 0 {
 			return fmt.Errorf("Invalid request")
 		}
 		var full string
@@ -235,7 +235,7 @@ func (local *Local) Fetch(ctx context.Context, id string, wants []Want, w io.Wri
 			buffer = make([]byte, want.Size)
 		}
 		buffer = buffer[:want.Size]
-		if !readPiece(full, int64(want.Part)*chunk, buffer) {
+		if !readPiece(full, want.Offset, buffer) {
 			continue
 		}
 		if err := archive.WriteHeader(&tar.Header{Name: want.Hash, Size: want.Size, Mode: 0600, Typeflag: tar.TypeReg}); err != nil {
@@ -360,7 +360,7 @@ func (local *Local) watch(id string) {
 
 // Pack lists all that travels, now that no agent works: the files as they
 // are, the chats and their sessions.
-func (local *Local) Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (Packed, error) {
+func (local *Local) Pack(ctx context.Context, id string, accounts []agent.TravelAccount, there map[string]ChatState) (Packed, error) {
 	kept, err := local.Transfers.get(id)
 	if err != nil {
 		return Packed{}, err
@@ -375,8 +375,12 @@ func (local *Local) Pack(ctx context.Context, id string, accounts []agent.Travel
 		return Packed{}, err
 	}
 	packed := Packed{Inventory: inventory, Packed: readRefs(kept.Root).onlyPacked(), Scope: kept.Scope, Modes: local.modes(), Scratch: local.Host.Scratch(kept.Root)}
-	if kept.Scope.All {
-		packed.Settings = local.Host.SettingsOf(kept.Root)
+	packed.Settings = local.Host.SettingsOf(kept.Root, kept.Seats)
+	if !kept.Scope.All {
+		packed.Settings.Env = nil
+	}
+	if kept.Opening.Chats != nil { // the project is not what moves
+		packed.Settings.Rank = 0
 	}
 	folder := local.spool(id)
 	if err := os.MkdirAll(folder, 0700); err != nil {
@@ -388,7 +392,7 @@ func (local *Local) Pack(ctx context.Context, id string, accounts []agent.Travel
 		if chat.Away == nil || chat.Away.Transfer != id {
 			return Packed{}, ErrReturned
 		}
-		seat, older, err := local.seat(chat, kept, inventory.Worktrees, folder, accounts, paths)
+		seat, older, err := local.seat(chat, kept, inventory.Worktrees, folder, accounts, there, paths)
 		if err != nil {
 			return Packed{}, fmt.Errorf("“%s”: %w", chat.Title, err)
 		}
@@ -416,17 +420,18 @@ func (local *Local) spool(id string) string {
 	return filepath.Join(filepath.Dir(local.Transfers.Path), "transfers", id)
 }
 
-// seat is a chat that leaves, written to be sent. older says that only its
-// recent part is.
-func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder string, accounts []agent.TravelAccount, paths map[string]string) (seat Seat, older bool, err error) {
+// seat is a chat that leaves, written to be sent unless it is there already
+// with nothing to do. older says that only its recent part is.
+func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder string, accounts []agent.TravelAccount, there map[string]ChatState, paths map[string]string) (seat Seat, older bool, err error) {
 	seat = Seat{ID: chat.ID, Title: chat.Title, Working: chat.Away.Working, Queue: chat.Away.Queue, Cut: chat.Away.Cut, Goal: chat.Away.Goal, ReportTo: chat.Away.ReportTo}
-	for _, tree := range trees {
-		if tree.Folder == chat.Config.Workspace {
-			seat.Folder = tree.Prefix
-		}
-	}
-	if seat.Folder == "" && chat.Config.Workspace != kept.Root {
+	if seat.Folder = seatFolder(kept.Root, trees, chat.Config.Workspace); seat.Folder == elsewhere {
 		return seat, false, fmt.Errorf("it moved to another folder meanwhile")
+	}
+	if now, known := there[chat.ID]; known && !now.Running && !seat.Working && !seat.Goal && len(seat.Queue) == 0 && now.Folder == seat.Folder {
+		if seat.Revision = chat.Revision(); seat.Revision == now.Revision {
+			seat.Same = true
+			return seat, false, nil
+		}
 	}
 	session, files := agent.PackSession(chat.ID, chat.Config, accounts)
 	if session != nil {
@@ -466,14 +471,16 @@ func (local *Local) seat(chat Passenger, kept *record, trees []Worktree, folder 
 	if err != nil {
 		return seat, older, err
 	}
-	err = portable.writeWhole(file)
+	seat.Item.Name = chatsPrefix + chat.ID + ".json"
+	paths[seat.Item.Name] = full
+	pieces := newCutter(nil)
+	err = portable.writeWhole(io.MultiWriter(file, pieces))
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return seat, older, err
+	if err == nil {
+		seat.Item.FileState, err = pieces.end()
 	}
-	seat.Item, err = item(chatsPrefix+chat.ID+".json", full)
 	return seat, older, err
 }
 
@@ -485,7 +492,8 @@ const (
 )
 
 // Release lets the chats go: from here on they are on the other device,
-// which this device writes on its disk before it answers.
+// which this device writes on its disk before it answers. With a copy kept,
+// they are free here too from then on (Stay.Twin).
 func (local *Local) Release(_ context.Context, id string, placed Placed, base Base) error {
 	kept, err := local.Transfers.get(id)
 	if err != nil {
@@ -504,12 +512,15 @@ func (local *Local) Release(_ context.Context, id string, placed Placed, base Ba
 	default:
 		return ErrReturned
 	}
-	state := map[string]*Away{}
+	state := map[string]Stay{}
 	for _, chat := range local.Host.Passengers(nil, kept.Seats) {
 		if chat.Away == nil || chat.Away.Transfer != id {
 			return ErrReturned
 		}
-		state[chat.ID] = &Away{Transfer: id, Device: kept.Device, State: Gone, Between: kept.Between, Folder: placed.Folder, Chat: placed.Chats[chat.ID]}
+		away := &Away{Transfer: id, Device: kept.Device, State: Gone, Between: kept.Between, Folder: placed.Folder, Chat: placed.Chats[chat.ID]}
+		if state[chat.ID] = (Stay{Away: away}); kept.Keep {
+			state[chat.ID] = Stay{Twin: away}
+		}
 	}
 	if err := local.Host.Mark(state); err != nil {
 		return err // nothing left: the disk does not say so
@@ -526,6 +537,20 @@ func (local *Local) Release(_ context.Context, id string, placed Placed, base Ba
 	local.wake(id, kept.Beside, "")
 	os.RemoveAll(local.spool(id))
 	return err
+}
+
+// free makes chats that left usable here again: a copy of them stays.
+func (local *Local) free(kept *record, ids []string) error {
+	state := map[string]Stay{}
+	for _, chat := range local.Host.Passengers(nil, ids) {
+		if chat.Away != nil && chat.Away.Transfer == kept.ID && chat.Away.State == Gone {
+			state[chat.ID] = Stay{Twin: chat.Away}
+		}
+	}
+	if len(state) == 0 {
+		return nil
+	}
+	return local.Host.Mark(state)
 }
 
 // wake lets the chats this transfer holds go on here.
@@ -572,7 +597,8 @@ func (local *Local) giveBack(id, problem string, late bool) error {
 }
 
 // Erase removes what left from this device: the chats, and for a whole
-// project its folder and its worktrees, unless something here did not leave.
+// project its folder and its worktrees, unless something here did not leave:
+// what stays is then a copy.
 func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 	kept, err := local.Transfers.get(id)
 	if err != nil {
@@ -590,6 +616,15 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 	if kept.Keep {
 		return Erased{}, fmt.Errorf("This transfer keeps a copy here")
 	}
+	if kept.Stays != "" { // asked again: the answer was lost
+		return Erased{Kept: kept.Stays}, local.free(kept, kept.Seats)
+	}
+	stays := func(ids []string, why string) (Erased, error) {
+		if err := local.Transfers.change(kept, func() { kept.Stays = why }); err != nil {
+			return Erased{}, err
+		}
+		return Erased{Kept: why}, local.free(kept, ids)
+	}
 	older := "" // what of it is only here
 	for _, chat := range local.Host.Passengers(nil, kept.Cut) {
 		older = fmt.Sprintf("the older messages of “%s” did not leave", chat.Title)
@@ -599,10 +634,13 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 		if err := local.Host.Forget("", nil, gone); err != nil {
 			return Erased{}, err
 		}
-		return Erased{Kept: older}, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
+		if older != "" {
+			return stays(kept.Cut, older)
+		}
+		return Erased{}, local.Transfers.change(kept, func() { kept.State, kept.Files = stateErased, nil })
 	}
 	if older != "" {
-		return Erased{Kept: older}, nil
+		return stays(kept.Seats, older)
 	}
 	folders := foldersOf(kept.Root, kept.Worktrees)
 	aside := make([]string, len(folders))
@@ -611,8 +649,11 @@ func (local *Local) Erase(ctx context.Context, id string) (Erased, error) {
 	}
 	if kept.State == stateReleased {
 		reason, err := local.setAside(ctx, kept, folders, aside)
-		if err != nil || reason != "" {
-			return Erased{Kept: reason}, err
+		if err != nil {
+			return Erased{}, err
+		}
+		if reason != "" {
+			return stays(kept.Seats, reason)
 		}
 		if err := local.Transfers.change(kept, func() { kept.State = stateErasing }); err != nil {
 			return Erased{}, err

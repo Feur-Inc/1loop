@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -79,21 +80,21 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 		}
 	}
 	result.Inventory.Folder = root
-	known := map[string]*Away{}
-	for _, chat := range local.Host.Passengers(nil, opening.Chats) {
-		if known[chat.ID] = chat.Away; chat.Away != nil && chat.Away.Transfer == opening.ID {
-			known[chat.ID] = nil // stopped for this one (halt)
+	known := map[string]Stay{}
+	here := local.Host.Passengers(nil, opening.Chats)
+	trees := worktreesOf(root)
+	for _, chat := range here {
+		stay := chat.Stay
+		if stay.Away != nil && stay.Away.Transfer == opening.ID {
+			stay.Away = nil // stopped for this one (halt)
 		}
-		revision := chat.Chat.Revision()
-		if result.Base != nil && revision != result.Base.Chats[chat.ID] && len(chat.Todo.Snapshot()) == 0 {
-			// It came without a task list, and may be stored with an empty one.
-			bare := chat.Chat
-			if bare.Todo = nil; bare.Revision() == result.Base.Chats[chat.ID] {
-				revision = result.Base.Chats[chat.ID]
-			}
-		}
-		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: revision, Running: chat.Running}
+		known[chat.ID] = stay
+		result.Chats[chat.ID] = ChatState{Title: chat.Title, Revision: chat.revisionSince(result.Base), Running: chat.Running, Folder: seatFolder(root, trees, chat.Config.Workspace)}
 	}
+	if err := local.seed(ctx, kept, here, opening.Pieces); err != nil {
+		return Opened{}, err
+	}
+	opening.Pieces = nil
 	above := root
 	for {
 		if _, err := os.Stat(above); err == nil || filepath.Dir(above) == above {
@@ -115,6 +116,34 @@ func (local *Local) openTarget(ctx context.Context, opening Opening) (Opened, er
 	})
 }
 
+// elsewhere is the folder of a chat that is in no folder of the project.
+const elsewhere = "?"
+
+// seatFolder is a folder of a project as Seat.Folder says it.
+func seatFolder(root string, trees []Worktree, folder string) string {
+	if folder == root {
+		return ""
+	}
+	for _, tree := range trees {
+		if tree.Folder == folder {
+			return tree.Prefix
+		}
+	}
+	return elsewhere
+}
+
+// revisionSince is a chat's revision, the one of base when it is as it came.
+func (chat Chat) revisionSince(base *Base) string {
+	revision := chat.Revision()
+	if base != nil && revision != base.Chats[chat.ID] && len(chat.Todo.Snapshot()) == 0 {
+		// It came without a task list, and may be stored with an empty one.
+		if chat.Todo = nil; chat.Revision() == base.Chats[chat.ID] {
+			return base.Chats[chat.ID]
+		}
+	}
+	return revision
+}
+
 // Vacant says whether a project can go in folder: nothing is there but what
 // an earlier transfer left on its way.
 func Vacant(folder string) bool {
@@ -130,6 +159,17 @@ func (kept *record) staging() string { return filepath.Join(kept.Root, transferF
 func (kept *record) blobs() string   { return filepath.Join(kept.staging(), "blobs") }
 func (kept *record) bench() string   { return filepath.Join(kept.staging(), kept.ID) }
 
+// stage makes the folder where what arrives waits.
+func (kept *record) stage() error {
+	if err := os.MkdirAll(kept.blobs(), 0700); err != nil {
+		return err
+	}
+	if ignore := filepath.Join(kept.staging(), ".gitignore"); !exists(ignore) {
+		return os.WriteFile(ignore, []byte("*\n"), 0600)
+	}
+	return nil
+}
+
 // Put keeps the pieces of an archive, each only if it is what its name says.
 func (local *Local) Put(ctx context.Context, id string, r io.Reader) ([]string, error) {
 	kept, err := local.Transfers.get(id)
@@ -139,13 +179,8 @@ func (local *Local) Put(ctx context.Context, id string, r io.Reader) ([]string, 
 	if state, _ := local.Transfers.now(kept); kept.Leaves || state != stateOpen {
 		return nil, ErrReturned
 	}
-	if err := os.MkdirAll(kept.blobs(), 0700); err != nil {
+	if err := kept.stage(); err != nil {
 		return nil, err
-	}
-	if ignore := filepath.Join(kept.staging(), ".gitignore"); !exists(ignore) {
-		if err := os.WriteFile(ignore, []byte("*\n"), 0600); err != nil {
-			return nil, err
-		}
 	}
 	var stored []string
 	archive := tar.NewReader(r)
@@ -210,6 +245,14 @@ func (state FileState) pieces() []string {
 	return []string{state.Hash}
 }
 
+// pieceSize is how long one of them is.
+func (state FileState) pieceSize(part int) int64 {
+	if part < len(state.Sizes) {
+		return state.Sizes[part]
+	}
+	return min(chunk, state.Size-int64(part)*chunk)
+}
+
 // journal is an order being put in place, as written before it starts: after
 // a cut, the target goes on from it.
 type journal struct {
@@ -220,6 +263,38 @@ type journal struct {
 	Missing map[string]bool   `json:"missing"` // committedOnly, before it
 	Stamp   string            `json:"stamp"`
 	Skipped []string          `json:"skipped"`
+}
+
+// coming are the chats of an order that replace those here, or are new.
+func (order Order) coming() []Seat {
+	return slices.DeleteFunc(slices.Clone(order.Seats), func(seat Seat) bool { return seat.Same })
+}
+
+// stayed checks that the chats which did not come are as the source was told.
+func (local *Local) stayed(kept *record, order Order) error {
+	same := map[string]Seat{}
+	for _, seat := range order.Seats {
+		if seat.Same {
+			same[seat.ID] = seat
+		}
+	}
+	if len(same) == 0 {
+		return nil
+	}
+	var base *Base
+	if local.Bases != nil {
+		found := local.Bases.Get(kept.Between, kept.Folder, kept.Between, kept.Root)
+		base = &found
+	}
+	for _, chat := range local.Host.Passengers(nil, slices.Collect(maps.Keys(same))) {
+		if !chat.Running && chat.revisionSince(base) == same[chat.ID].Revision {
+			delete(same, chat.ID)
+		}
+	}
+	for _, seat := range same {
+		return fmt.Errorf("%w (“%s”)", ErrChanged, seat.Title)
+	}
+	return nil
 }
 
 // halt stops the chats at work here that are about to be replaced.
@@ -279,7 +354,10 @@ func (local *Local) Commit(ctx context.Context, id string, order Order) (placed 
 			local.unhalt(kept)
 		}
 	}()
-	if err := local.halt(ctx, kept, order.Seats); err != nil {
+	if err := local.stayed(kept, order); err != nil {
+		return Placed{}, err
+	}
+	if err := local.halt(ctx, kept, order.coming()); err != nil {
 		return Placed{}, err
 	}
 	if err := local.prepare(ctx, kept, order); err != nil {
@@ -358,7 +436,7 @@ func (local *Local) prepare(ctx context.Context, kept *record, order Order) (err
 	// Everything that has to be here, and how often each piece is used.
 	uses := map[string]int{}
 	items := slices.Clone(order.Files)
-	for _, seat := range order.Seats {
+	for _, seat := range order.coming() {
 		if !validName(seat.ID) || strings.Contains(seat.ID, "/") || seat.Session != nil && slices.ContainsFunc(seat.Files, func(file Item) bool {
 			return !seat.Session.SessionFile(strings.TrimPrefix(file.Name, sessionsPrefix))
 		}) {
@@ -494,7 +572,7 @@ func (kept *record) reclaim(order Order) {
 }
 
 func validName(name string) bool {
-	return name != "" && path.Clean(name) == name && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
+	return name != "" && name != "." && path.Clean(name) == name && filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, `\`)
 }
 
 // reader reads an item from its pieces. Close it, even when it was read: a
@@ -676,6 +754,18 @@ func (local *Local) place(kept *record) (Placed, error) {
 	}
 	if err := local.Host.Arrive(arrivals); err != nil {
 		return Placed{}, err
+	}
+	// The ones that are the same already: no other device goes on from them now.
+	same := map[string]Stay{}
+	for id, stay := range kept.Known {
+		if stay.Twin != nil && slices.ContainsFunc(order.Seats, func(seat Seat) bool { return seat.Same && seat.ID == id }) {
+			same[id] = Stay{}
+		}
+	}
+	if len(same) > 0 {
+		if err := local.Host.Mark(same); err != nil {
+			return Placed{}, err
+		}
 	}
 	if local.Bases != nil {
 		if err := local.Bases.Put(kept.Between, kept.Folder, kept.Between, kept.Root, order.Base); err != nil {
@@ -940,10 +1030,10 @@ func linkWorktree(root string, tree Worktree) error {
 // arrivals are the order's chats, their session in place. ids is filled with
 // their identity here.
 func (local *Local) arrivals(kept *record, written journal, ids map[string]string) ([]Arrival, error) {
-	seats := written.Order.Seats
-	for _, seat := range seats {
+	for _, seat := range written.Order.Seats {
 		ids[seat.ID] = seat.ID
 	}
+	seats := written.Order.coming()
 	here := map[string]Chat{}
 	for _, chat := range local.Host.Passengers(nil, seatIDs(seats)) {
 		here[chat.ID] = chat.Chat
@@ -1118,10 +1208,10 @@ func (local *Local) Drop(_ context.Context, id string, forget bool) error {
 	}
 	if kept.State == statePlaced {
 		var fresh []string
-		back := map[string]*Away{}
+		back := map[string]Stay{}
 		for _, chat := range local.Host.Passengers(nil, kept.Seats) {
-			if away, known := kept.Known[chat.ID]; known {
-				back[chat.ID] = away
+			if stay, known := kept.Known[chat.ID]; known {
+				back[chat.ID] = stay
 			} else {
 				fresh = append(fresh, chat.ID)
 			}

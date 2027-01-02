@@ -35,7 +35,6 @@ type sideChat struct {
 	folder   string // its project, or a worktree of it
 	scratch  bool   // in a folder 1loop made for it: listed under No folder
 	running  bool
-	away     string // the device it goes on on, "" when it is where it is listed
 	queued   bool   // a subchat waiting in the server's memory queue (#649)
 	status   string // its last wrap-up's recap, first sentence
 	blocked  bool   // that wrap-up waits on the user
@@ -514,9 +513,6 @@ func (ui *desktopUI) addChatRow(chat sideChat, project string, indent bool, sibl
 	}
 	if !chat.running {
 		row.detail = chat.status
-	}
-	if chat.away != "" {
-		row.detail = "On " + chat.away
 	}
 	switch {
 	case chat.running:

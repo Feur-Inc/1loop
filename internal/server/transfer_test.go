@@ -122,8 +122,8 @@ func TestTransferRunningChat(t *testing.T) {
 		}
 	}
 	first.mu.Lock()
-	if chat.run != nil || len(chat.queue) > 0 || chat.Away == nil || chat.Away.State != projectsync.Gone || first.summariesLocked()[0].Away.Device != "second" {
-		t.Errorf("here: running %v, %d queued, %+v", chat.run != nil, len(chat.queue), chat.Away)
+	if chat.run != nil || len(chat.queue) > 0 || chat.Away != nil || chat.Twin == nil || first.summariesLocked()[0].Twin.Device != "second" {
+		t.Errorf("here: running %v, %d queued, %+v, %+v", chat.run != nil, len(chat.queue), chat.Away, chat.Twin)
 	}
 	for _, item := range chat.Items {
 		if item.Kind == "error" {
@@ -132,23 +132,36 @@ func TestTransferRunningChat(t *testing.T) {
 	}
 	first.mu.Unlock()
 
-	// A message here is refused until the user goes on here.
-	reply := httptest.NewRecorder()
-	first.send(reply, httptest.NewRequest("POST", "/api/send", strings.NewReader(`{"chat":"chat1","text":"hello"}`)))
-	if reply.Code != 409 || !strings.Contains(reply.Body.String(), "is on second now") {
-		t.Fatalf("sent: %d %s", reply.Code, reply.Body)
+	// The copy that stays is used as any chat. One on its way takes nothing,
+	// whatever is typed, until it is over.
+	send := func(text string) *httptest.ResponseRecorder {
+		reply := httptest.NewRecorder()
+		first.send(reply, httptest.NewRequest("POST", "/api/send", strings.NewReader(`{"chat":"chat1","text":"`+text+`"}`)))
+		return reply
+	}
+	if reply := send("hello"); reply.Code != 200 {
+		t.Fatalf("the copy refuses a message: %d %s", reply.Code, reply.Body)
+	}
+	waitIdle(t, first, chat)
+	first.mu.Lock()
+	chat.Away = chat.Twin.Copy()
+	first.mu.Unlock()
+	for _, text := range []string{"hello", "/goal tidy up", "/subchat tidy up"} {
+		if reply := send(text); reply.Code < 400 || !strings.Contains(reply.Body.String(), "is on second now") {
+			t.Fatalf("%s: %d %s", text, reply.Code, reply.Body)
+		}
 	}
 	request := httptest.NewRequest("POST", "/api/chats/chat1/continue", nil)
 	request.SetPathValue("id", "chat1")
 	for _, state := range []string{projectsync.Leaving, projectsync.Arriving} { // it would work on both
 		chat.Away.State = state
-		reply = httptest.NewRecorder()
+		reply := httptest.NewRecorder()
 		if first.continueHere(reply, request); reply.Code != 409 || chat.Away == nil {
 			t.Fatalf("continued while %s: %d", state, reply.Code)
 		}
 	}
 	chat.Away.State = projectsync.Gone
-	reply = httptest.NewRecorder()
+	reply := httptest.NewRecorder()
 	first.continueHere(reply, request)
 	if reply.Code != 200 || chat.Away != nil {
 		t.Fatalf("continue: %d %s", reply.Code, reply.Body)

@@ -25,6 +25,11 @@ import (
 // TransferRoute is where a step is asked for.
 const TransferRoute = "POST /api/transfers/{id}/{step}"
 
+type packArgs struct {
+	Accounts []agent.TravelAccount `json:"accounts"`
+	Chats    map[string]ChatState  `json:"chats"`
+}
+
 type holdArgs struct {
 	Now bool `json:"now"`
 }
@@ -85,8 +90,8 @@ func (peer *Peer) Hold(ctx context.Context, id string, now bool) (busy []string,
 	return busy, err
 }
 
-func (peer *Peer) Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (packed Packed, err error) {
-	err = peer.step(ctx, id, "pack", accounts, &packed)
+func (peer *Peer) Pack(ctx context.Context, id string, accounts []agent.TravelAccount, there map[string]ChatState) (packed Packed, err error) {
+	err = peer.step(ctx, id, "pack", packArgs{accounts, there}, &packed)
 	return packed, err
 }
 
@@ -258,11 +263,11 @@ func (local *Local) ServeTransfer(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err = local.Hold(ctx, id, args.Now)
 	case "pack":
-		var args []agent.TravelAccount
+		var args packArgs
 		if !read(&args) {
 			return
 		}
-		result, err = local.Pack(ctx, id, args)
+		result, err = local.Pack(ctx, id, args.Accounts, args.Chats)
 	case "release":
 		var args releaseArgs
 		if !read(&args) {

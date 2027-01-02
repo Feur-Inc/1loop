@@ -540,7 +540,9 @@ feed:
 		select {
 		case next <- file:
 		case <-stop:
+			mu.Lock()
 			problem = errStopped
+			mu.Unlock()
 			break feed
 		}
 	}

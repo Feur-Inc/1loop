@@ -83,6 +83,7 @@ type conversation struct {
 	// Away: it was transferred, or is being: it starts nothing here
 	// (transfer_host.go).
 	Away     *projectsync.Away `json:"away,omitempty"`
+	Twin     *projectsync.Away `json:"twin,omitempty"` // where its copy is, which went on from it (projectsync.Stay)
 	lastLeft *chatRun          // the run that ended since it was asked to pause
 
 	panel     *panelState // its side panel while 1loop runs (live tabs, terminals included)
@@ -362,6 +363,8 @@ type desktopApp struct {
 	transfersShown   bool                    // their progress is being drawn
 	transferAll      bool                    // they are every agent at work here
 	transferOpen     map[string]func(string) // shows what each brought, where it went
+	transferPlaces   map[string]func(string) // lists what each brought as it was (keepPlaces)
+	copiesMuted      map[string]bool         // the projects whose copy on another device is not said
 	identity         string                  // this computer's, for the devices it is paired with
 	stateProblem     string                  // why the saved state could not be read, said once the window is up
 	stateBlocked     bool                    // the unreadable state could not be put aside: never write over it
@@ -2553,6 +2556,9 @@ type savedState struct {
 	// Projects' default models for their new chats (#771), by target and
 	// folder (projectEnvKey); a server's projects keep theirs on the server.
 	ProjectModels map[string]remoteapi.ProjectModel `json:"projectModels,omitempty"`
+	// The projects whose copy on another device is not said any more
+	// (transfer_view.go).
+	CopiesMuted map[string]bool `json:"copiesMuted,omitempty"`
 }
 
 // save writes the state shortly after the last change, so bursts of
@@ -2686,6 +2692,7 @@ func (ui *desktopUI) stateWrite() func() error {
 		ui.pinned,
 		ui.keyedList(),
 		ui.projectModels,
+		ui.copiesMuted,
 	})
 	for _, view := range ui.allPanes() {
 		if view.panel != nil {
@@ -2697,7 +2704,7 @@ func (ui *desktopUI) stateWrite() func() error {
 		chats[i] = &conversation{ID: chat.ID, Title: chat.Title, Config: chat.Config, Panel: chat.Panel,
 			History: append([]agent.Message{}, chat.History...), Items: append([]agent.ChatItem{}, chat.Items...), Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(),
 			Version: chat.Version, Versions: copyVersions(chat.Versions), ContextUsage: chat.ContextUsage,
-			Away: chat.Away.Copy(), Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
+			Away: chat.Away.Copy(), Twin: chat.Twin.Copy(), Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
 	}
 	ui.saveCount++
 	count, path := ui.saveCount, ui.statePath
@@ -2846,6 +2853,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	ui.theme = themeChoice{theme: state.Theme, accent: state.Accent}
 	ui.projectThemes = state.ProjectThemes
 	ui.sideRank, ui.pinned = state.SidebarRank, state.Pinned
+	ui.copiesMuted = state.CopiesMuted
 	if state.ShaderFPS != "" {
 		shaderFPS = state.ShaderFPS
 	}

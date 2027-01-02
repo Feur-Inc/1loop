@@ -8,6 +8,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -316,6 +317,8 @@ func (server *headlessServer) subchatCommandLocked(parent *serverChat, brief str
 		return fmt.Errorf("Write what the subchat should do after /subchat: the task, the files and what done means")
 	case parent == nil:
 		return fmt.Errorf("Open the conversation to start the subchat from first")
+	case parent.Away != nil:
+		return errors.New(parent.awayRefusal())
 	case agent.SubchatLimit(server.subchatDepthLocked(parent)) != "":
 		return fmt.Errorf("This subchat is %d levels down, the most: start it from its parent", agent.MaxSubchatDepth)
 	}

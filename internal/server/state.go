@@ -68,6 +68,7 @@ type serverChat struct {
 	// Away: it was transferred, or is being: it starts nothing here
 	// (transfer.go).
 	Away          *projectsync.Away `json:"away,omitempty"`
+	Twin          *projectsync.Away `json:"twin,omitempty"` // where its copy is, which went on from it (projectsync.Stay)
 	lastLeft      *serverRun        // the run that ended since it was asked to pause
 	tabs          []*serverTab
 	session       *browser.Session
@@ -390,7 +391,7 @@ func (server *headlessServer) stateLocked() (write func() error) {
 			Items: append([]agent.ChatItem{}, chat.Items...), Version: chat.Version, Versions: agent.CopyVersions(chat.Versions),
 			Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(), ContextUsage: chat.ContextUsage, Browsers: append([]browser.Info{}, chat.Browsers...),
 			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...), // its parent: forgetting it detached every subchat on restart (#356)
-			Working: chat.Working, Resumed: chat.Resumed, Away: chat.Away.Copy(), QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
+			Working: chat.Working, Resumed: chat.Resumed, Away: chat.Away.Copy(), Twin: chat.Twin.Copy(), QueuedSubchat: queued, QueuedReason: chat.QueuedReason}
 	}
 	devices := append([]remoteapi.PairedDevice{}, server.devices...)
 	server.saveCount++
@@ -746,7 +747,7 @@ func (server *headlessServer) summariesLocked() []remoteapi.Chat {
 				summary.Branch = chat.Subchat.Branch
 			}
 		}
-		summary.Away = server.awayOf(chat)
+		summary.Away, summary.Twin = server.awayOf(chat.Away), server.awayOf(chat.Twin)
 		out = append(out, summary)
 	}
 	return out
@@ -757,7 +758,8 @@ func (server *headlessServer) metaLocked(chat *serverChat) remoteapi.Meta {
 		Chat:    chat.ID,
 		Title:   chat.Title,
 		Running: chat.run != nil,
-		Away:    server.awayOf(chat),
+		Away:    server.awayOf(chat.Away),
+		Twin:    server.awayOf(chat.Twin),
 		Items:   len(chat.Items),
 		Queue:   []string{},
 		Steer:   []string{},

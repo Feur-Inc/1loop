@@ -27,7 +27,6 @@ import (
 	"fyne.io/fyne/v2/theme"
 
 	"1loop/internal/agent"
-	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 )
 
@@ -371,13 +370,8 @@ func (ui *desktopUI) sideChatOf(chat *conversation) sideChat {
 			menu = append([]menuAction{{label: "Stop", icon: iconStop, run: func() { ui.stopSubchat(chat) }}}, menu...)
 		}
 	}
-	away := ""
-	if chat.Away != nil && chat.Away.State == projectsync.Gone {
-		away = chat.Away.Device
-	}
 	return sideChat{
-		away: away,
-		id:   chat.ID, parent: parent, ended: ended, seen: seen,
+		id: chat.ID, parent: parent, ended: ended, seen: seen,
 		title: chat.Title, folder: chat.Config.Workspace, scratch: chat.Config.InScratch(), running: chat.run != nil || chat.runningBackgroundTasks() > 0, selected: chat == ui.current,
 		status: status, blocked: blocked,
 		open:   func() { ui.openLocalChat(chat) },
@@ -404,17 +398,13 @@ func (ui *desktopUI) serverSideChats(target projectTarget, chats []remoteapi.Cha
 	server, paired := pairedServer(target.id)
 	for _, chat := range chats {
 		chat := chat
-		away := ""
-		if chat.Away != nil && chat.Away.State == projectsync.Gone {
-			away = chat.Away.Device
-		}
 		menu := []menuAction{{label: "Rename", icon: iconRename, run: onServer(func(remote *remoteDesktop) { remote.renameChat(chat) })}}
 		if paired && ui.home == "" && chat.Away == nil {
 			menu = append(menu, menuAction{label: "Transfer to this computer…", icon: theme.ComputerIcon(), run: func() { ui.transferHere(server, chat.Workspace, chat.ID, chat.Title) }})
 		}
 		menu = append(menu, menuAction{label: "Delete", icon: iconTrash, danger: true, run: onServer(func(remote *remoteDesktop) { remote.deleteChat(chat) })})
 		side = append(side, sideChat{
-			away: away, target: target.id, id: chat.ID, parent: chat.Parent, ended: chat.Ended,
+			target: target.id, id: chat.ID, parent: chat.Parent, ended: chat.Ended,
 			title: chat.Title, folder: chat.Workspace, running: chat.Running, queued: chat.Queued, // the agent works on it on the server
 			status: chat.Status, blocked: chat.Blocked,
 			selected: current != nil && current.server != nil && current.server.client.address.URL == target.id && current.serverID == chat.ID,
@@ -560,10 +550,7 @@ func (ui *desktopUI) projectActionsOn(group targetGroup, project string) []menuA
 				ui.transferHere(server, project, "", path.Base(strings.ReplaceAll(project, `\`, "/")))
 			}})
 		} else if target.kind == targetLocal {
-			actions = append(actions, menuAction{label: "Transfer to another device…", icon: theme.ComputerIcon(), run: func() { ui.transferProject(project) }})
-			if back := ui.bringProjectBack(project); back != nil {
-				actions = append(actions, *back)
-			}
+			actions = append(actions, ui.projectTransfers(project)...)
 		}
 	}
 	if target.kind == targetLocal {

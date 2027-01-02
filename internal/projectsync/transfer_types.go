@@ -35,10 +35,12 @@ import (
 
 	"1loop/internal/agent"
 	"1loop/internal/core"
+	"1loop/internal/remoteapi"
 )
 
 // Away is why a chat starts nothing on a device: it is leaving it, it is on
 // another one, or it just came and was not told to start. Saved with the chat.
+// It also says where the other copy of a chat is (Stay.Twin).
 type Away struct {
 	Transfer string `json:"transfer"`
 	Device   string `json:"device"` // the other device's name
@@ -76,12 +78,25 @@ func (away *Away) Copy() *Away {
 	return &saved
 }
 
+// Stay is how a chat is on a device: held there (Away), or free there while
+// another device has a copy that went on from it (Twin).
+type Stay struct {
+	Away *Away `json:"away,omitempty"`
+	Twin *Away `json:"twin,omitempty"`
+}
+
+// Left says that a chat which was away now goes on elsewhere: what it did
+// here ends, its commands and its goal.
+func (stay Stay) Left(was *Away) bool {
+	return was != nil && was.State != Arriving && (stay.Twin != nil || stay.Away != nil && stay.Away.State == Gone)
+}
+
 // Passenger is a chat as its device lists it for a transfer.
 type Passenger struct {
 	Chat
 	Running bool
 	Problem string // why it cannot be transferred, "" when it can
-	Away    *Away
+	Stay
 }
 
 // How a chat is asked to pause.
@@ -105,7 +120,8 @@ type Host interface {
 	Ready() error
 	// Register lists a project, its worktrees and its settings.
 	Register(folder string, worktrees []Worktree, settings Settings) error
-	SettingsOf(folder string) Settings
+	// SettingsOf are a project's, and the places of these chats of it.
+	SettingsOf(folder string, chats []string) Settings
 	// Passengers are the chats that work in these folders, and the ones with
 	// these identities.
 	Passengers(folders, ids []string) []Passenger
@@ -113,12 +129,13 @@ type Host interface {
 	// their away is then Leaving. It returns the titles of those still at
 	// work, and is asked again until none is.
 	Pause(transfer, device string, ids []string, how string) (busy []string, err error)
-	// Mark changes the chats' away, on the disk before it returns.
-	Mark(state map[string]*Away) error
+	// Mark changes how chats stay here, on the disk before it returns.
+	Mark(state map[string]Stay) error
 	// Resume lets a chat go on: its agent with message if it was at work, its
 	// queue, its goal. A chat that is not held stays as it is.
 	Resume(id string, message func(Away) agent.Message) error
-	// Arrive stores chats, asleep, on the disk before it returns.
+	// Arrive stores chats, asleep, on the disk before it returns. Those that
+	// are new come before the others, in this order.
 	Arrive(chats []Arrival) error
 	// Forget removes chats, and the project when folder is not "", on the
 	// disk before it returns.
@@ -135,6 +152,34 @@ type Host interface {
 // Settings are what 1loop keeps about a project outside its folder.
 type Settings struct {
 	Env map[string]string `json:"env,omitempty"` // its environment variables: with everything only
+	// Where the sidebar lists it and its chats (remoteapi.SidebarOrder). Ranks
+	// has every chat that travels; Rank is 0 when only some of them do.
+	Rank  int64            `json:"rank,omitempty"`
+	Ranks map[string]int64 `json:"ranks,omitempty"`
+}
+
+// PlaceIn puts them in a device's sidebar.
+func (settings Settings) PlaceIn(order *remoteapi.SidebarOrder, project string) {
+	if order.Rank == nil {
+		order.Rank = map[string]int64{}
+	}
+	if settings.Rank != 0 {
+		order.Rank[remoteapi.ProjectKey(project)] = settings.Rank
+	}
+	for id, rank := range settings.Ranks {
+		if order.Rank[remoteapi.ChatKey(id)] = rank; rank == 0 {
+			delete(order.Rank, remoteapi.ChatKey(id))
+		}
+	}
+}
+
+// PlacesOf are their places in a device's sidebar.
+func PlacesOf(rank map[string]int64, project string, chats []string) Settings {
+	settings := Settings{Rank: rank[remoteapi.ProjectKey(project)], Ranks: map[string]int64{}}
+	for _, id := range chats {
+		settings.Ranks[id] = rank[remoteapi.ChatKey(id)]
+	}
+	return settings
 }
 
 // Arrival is a chat to store on the target.
@@ -161,6 +206,9 @@ type Opening struct {
 	Folder  string   `json:"folder"`            // the project's folder on the source
 	Scratch bool     `json:"scratch,omitempty"` // it is a chat's own folder, not a project of the user's
 	Remote  bool     `json:"-"`                 // another device leads: the agents go on here without news of it
+	// Pieces are those of the chats that come, by hash: the target takes the
+	// ones it has in its own copies (seed).
+	Pieces []string `json:"pieces,omitempty"`
 }
 
 // Opened is what a side says of the project.
@@ -193,7 +241,8 @@ type Seat struct {
 	ID       string               `json:"id"`
 	Title    string               `json:"title"`
 	Revision string               `json:"revision"`
-	Folder   string               `json:"folder"` // "" or its worktree's prefix
+	Folder   string               `json:"folder"`         // "" or its worktree's prefix
+	Same     bool                 `json:"same,omitempty"` // the target has it like that already: nothing of it comes
 	Working  bool                 `json:"working,omitempty"`
 	Queue    []agent.Message      `json:"queue,omitempty"`
 	Cut      bool                 `json:"cut,omitempty"`
@@ -238,10 +287,10 @@ type Placed struct {
 
 // Want is a piece of an item to fetch.
 type Want struct {
-	Name string `json:"name"`
-	Part int    `json:"part"`
-	Hash string `json:"hash"`
-	Size int64  `json:"size"`
+	Name   string `json:"name"`
+	Offset int64  `json:"offset"`
+	Hash   string `json:"hash"`
+	Size   int64  `json:"size"`
 }
 
 // End is one of the two devices of a transfer: this one (Local) or a paired
@@ -252,7 +301,8 @@ type End interface {
 	// The source's.
 	Fetch(ctx context.Context, id string, wants []Want, w io.Writer) error
 	Hold(ctx context.Context, id string, now bool) (busy []string, err error)
-	Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (Packed, error)
+	// Pack is told of the target's accounts, and of the chats as it has them.
+	Pack(ctx context.Context, id string, accounts []agent.TravelAccount, there map[string]ChatState) (Packed, error)
 	Release(ctx context.Context, id string, placed Placed, base Base) error
 	Return(ctx context.Context, id, problem string) error
 	Erase(ctx context.Context, id string) (Erased, error)
@@ -305,7 +355,8 @@ type record struct {
 	Files     map[string]string `json:"files,omitempty"`     // source: what left, by hash
 	Worktrees []Worktree        `json:"worktrees,omitempty"` // source: those that left
 	New       bool              `json:"new,omitempty"`       // target: the project was not here
-	Known     map[string]*Away  `json:"known,omitempty"`     // target: the chats that were, with their away
+	Known     map[string]Stay   `json:"known,omitempty"`     // target: the chats that were, as they were
+	Stays     string            `json:"stays,omitempty"`     // source: why what was to be removed is still here
 	At        time.Time         `json:"at"`
 
 	paths   map[string]string // source: where each item is, but the project's files
@@ -509,6 +560,9 @@ func (away *Away) Peer(local *Local) string {
 	}
 	return ""
 }
+
+// Between names a pair of devices the same way from either (Away.Between).
+func Between(a, b string) string { return between(a, b) }
 
 // between names a pair of devices the same way from either.
 func between(a, b string) string {

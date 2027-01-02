@@ -65,6 +65,7 @@ type Chat struct {
 	Branch    string `json:"branch,omitempty"` // a subchat's own worktree's branch, removable with it
 	Ended     string `json:"ended,omitempty"`  // how a subchat's last turn ended: done, stopped or failed
 	Away      *Away  `json:"away,omitempty"`   // it starts nothing here: it is on another device
+	Twin      *Away  `json:"twin,omitempty"`   // another device has a copy, which went on from this one
 	// From its last wrap_up: the recap's first sentence, and whether the
 	// chat waits on the user.
 	Status  string `json:"status,omitempty"`
@@ -125,6 +126,7 @@ type Meta struct {
 	Title    string           `json:"title"`
 	Running  bool             `json:"running"`
 	Away     *Away            `json:"away,omitempty"`
+	Twin     *Away            `json:"twin,omitempty"`
 	Label    string           `json:"label,omitempty"`
 	Mark     string           `json:"mark,omitempty"`
 	Queue    []string         `json:"queue"`

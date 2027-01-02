@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"1loop/internal/agent"
+	"1loop/internal/remoteapi"
 	"1loop/internal/testhome"
 )
 
@@ -45,6 +46,7 @@ type memoryHost struct {
 	Projects []string
 	Chats    map[string]*memoryChat
 	Env      map[string]map[string]string
+	Sidebar  remoteapi.SidebarOrder
 	accounts []agent.TravelAccount
 	sessions string
 	steps    int // how many times a working chat is asked before it pauses
@@ -54,8 +56,8 @@ type memoryHost struct {
 type memoryChat struct {
 	Chat    Chat
 	Running bool
-	Away    *Away
-	Told    []string // what its agent was told when it went on
+	Stay
+	Told []string // what its agent was told when it went on
 }
 
 func (host *memoryHost) save() error {
@@ -101,10 +103,15 @@ func (host *memoryHost) Register(folder string, _ []Worktree, settings Settings)
 	if settings.Env != nil {
 		host.Env = map[string]map[string]string{folder: settings.Env}
 	}
+	settings.PlaceIn(&host.Sidebar, folder)
 	return host.save()
 }
 
-func (host *memoryHost) SettingsOf(folder string) Settings { return Settings{Env: host.Env[folder]} }
+func (host *memoryHost) SettingsOf(folder string, chats []string) Settings {
+	settings := PlacesOf(host.Sidebar.Rank, folder, chats)
+	settings.Env = host.Env[folder]
+	return settings
+}
 
 func (host *memoryHost) Passengers(folders, ids []string) []Passenger {
 	host.mu.Lock()
@@ -113,7 +120,7 @@ func (host *memoryHost) Passengers(folders, ids []string) []Passenger {
 	for _, id := range slices.Sorted(maps.Keys(host.Chats)) {
 		chat := host.Chats[id]
 		if slices.Contains(ids, id) || slices.Contains(folders, chat.Chat.Config.Workspace) {
-			list = append(list, Passenger{Chat: chat.Chat, Running: chat.Running, Away: chat.Away.Copy()})
+			list = append(list, Passenger{Chat: chat.Chat, Running: chat.Running, Stay: Stay{chat.Away.Copy(), chat.Twin.Copy()}})
 		}
 	}
 	return list
@@ -139,15 +146,15 @@ func (host *memoryHost) Pause(transfer, device string, ids []string, how string)
 	return busy, host.save()
 }
 
-func (host *memoryHost) Mark(state map[string]*Away) error {
+func (host *memoryHost) Mark(state map[string]Stay) error {
 	host.mu.Lock()
 	defer host.mu.Unlock()
 	if host.refuse != nil {
 		return host.refuse
 	}
-	for id, away := range state {
+	for id, stay := range state {
 		if host.Chats[id] != nil {
-			host.Chats[id].Away = away
+			host.Chats[id].Stay = stay
 		}
 	}
 	return host.save()
@@ -176,7 +183,7 @@ func (host *memoryHost) Arrive(chats []Arrival) error {
 		if chat.Session != nil {
 			chat.Chat.Config.Session, chat.Chat.Config.SessionMark = chat.Session.ID, chat.Session.Mark
 		}
-		host.Chats[chat.ID] = &memoryChat{Chat: chat.Chat, Away: chat.Away}
+		host.Chats[chat.ID] = &memoryChat{Chat: chat.Chat, Stay: Stay{Away: chat.Away}}
 	}
 	return host.save()
 }
@@ -327,8 +334,8 @@ func TestTransferAWorkingChatAndBack(t *testing.T) {
 	if last := moved.Chat.History[len(moved.Chat.History)-1].Content; last != "the last step" {
 		t.Fatalf("it lost its last step: %q", last)
 	}
-	if away := a.host.Chats["chat-1"].Away; away == nil || away.State != Gone || away.Device != "Server" || a.host.Chats["chat-1"].Running {
-		t.Fatalf("it still works on the source: %+v", away)
+	if chat := a.host.Chats["chat-1"]; chat.Away != nil || chat.Twin == nil || chat.Twin.Device != "Server" || chat.Twin.Folder != there || chat.Running {
+		t.Fatalf("it still works on the source: %+v", chat)
 	}
 	if b.host.Chats["chat-2"] != nil || a.host.Chats["chat-2"].Away != nil {
 		t.Fatal("the other chat moved")
@@ -448,6 +455,10 @@ func TestTransferKeepsWhatDidNotLeave(t *testing.T) {
 	if !b.host.Chats["chat-1"].Running && b.host.Chats["chat-1"].Away != nil {
 		t.Fatal("the chat did not arrive")
 	}
+	// What stays is a copy that can be used, as if it had been asked for.
+	if chat := a.host.Chats["chat-1"]; chat.Away != nil || chat.Twin == nil || chat.Twin.Device != "Server" {
+		t.Fatalf("the copy that stays: %+v", chat.Stay)
+	}
 }
 
 // lateWriter changes the project once the target checked it.
@@ -504,8 +515,8 @@ func (f *flaky) Hold(ctx context.Context, id string, now bool) (busy []string, e
 	err = f.lost("hold", func() (err error) { busy, err = f.End.Hold(ctx, id, now); return })
 	return
 }
-func (f *flaky) Pack(ctx context.Context, id string, accounts []agent.TravelAccount) (out Packed, err error) {
-	err = f.lost("pack", func() (err error) { out, err = f.End.Pack(ctx, id, accounts); return })
+func (f *flaky) Pack(ctx context.Context, id string, accounts []agent.TravelAccount, there map[string]ChatState) (out Packed, err error) {
+	err = f.lost("pack", func() (err error) { out, err = f.End.Pack(ctx, id, accounts, there); return })
 	return
 }
 func (f *flaky) Release(ctx context.Context, id string, placed Placed, base Base) error {
@@ -795,7 +806,7 @@ func TestTransferOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := strings.Join(preview.Lines("B", true), "\n"); !strings.Contains(lines, "Changed on B too, and replaced: the chat “One” and 3 files.") {
+	if lines := strings.Join(preview.Lines("B", true), "\n"); !strings.Contains(lines, "Used since the last transfer on B: the chat “One” and 3 files.") {
 		t.Fatalf("it does not say what is replaced: %s", lines)
 	}
 	run(t, transfer)

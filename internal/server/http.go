@@ -258,11 +258,7 @@ func (server *headlessServer) chat(w http.ResponseWriter, r *http.Request) {
 		core.Fail(w, 404, "Chat not found")
 		return
 	}
-	first, end := remoteapi.Page(r, len(chat.Items))
-	items := make([]remoteapi.Item, 0, end-first)
-	for i := first; i < end; i++ {
-		items = append(items, server.itemLocked(chat, i))
-	}
+	items, first := remoteapi.PageItems(r, len(chat.Items), func(i int) remoteapi.Item { return server.itemLocked(chat, i) })
 	snapshot := map[string]any{
 		"chat":  remoteapi.Chat{ID: chat.ID, Title: chat.Title, Workspace: chat.Config.Workspace, Machine: server.machineLabelLocked(chat.Config.MachineID), Running: chat.run != nil, Items: len(chat.Items)},
 		"items": items,

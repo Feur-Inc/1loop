@@ -16,7 +16,7 @@ func TestTabAfterEmojiDrawsEachCharacterOnce(t *testing.T) {
 	runes := []rune(text)
 	var drawn []rune
 	last := -1
-	walkString(face.Fonts, text, float32ToFixed266(14), fyne.TextStyle{}, new(float32), 1, func(run shaping.Output, x float32) {
+	walkString(&shaping.HarfbuzzShaper{}, face.Fonts, text, float32ToFixed266(14), fyne.TextStyle{}, new(float32), 1, func(run shaping.Output, x float32) {
 		for _, g := range run.Glyphs {
 			if g.ClusterIndex <= last {
 				t.Fatalf("%q drawn again after %q", string(runes[g.ClusterIndex]), string(drawn))

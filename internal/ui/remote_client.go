@@ -123,7 +123,7 @@ func (client *remoteClient) json(ctx context.Context, method, path string, body,
 		_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		return err
 	}
-	return json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(result)
+	return readReply(response.Body, result)
 }
 
 // snapshot reads the state or a chat into result, unless the copy tagged
@@ -141,10 +141,22 @@ func (client *remoteClient) snapshot(ctx context.Context, path, tag string, resu
 	if response.StatusCode == http.StatusNotModified {
 		return false, tag, seq, nil
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(result); err != nil {
+	if err := readReply(response.Body, result); err != nil {
 		return false, "", 0, err
 	}
 	return true, newTag, seq, nil
+}
+
+// replyLimit is how much of a server's answer is read.
+const replyLimit = 64 << 20
+
+func readReply(body io.Reader, result any) error {
+	limited := &io.LimitedReader{R: body, N: replyLimit}
+	err := json.NewDecoder(limited).Decode(result)
+	if err != nil && limited.N <= 0 {
+		return fmt.Errorf("The server's answer is too long") // cut: "unexpected EOF" says nothing
+	}
+	return err
 }
 
 // secureRemoteClient trusts a self-hosted server by the fingerprint read

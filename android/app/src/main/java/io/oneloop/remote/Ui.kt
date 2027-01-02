@@ -822,6 +822,10 @@ private fun BoxScope.Transcript(app: RemoteApp, running: Boolean, onCite: (Citat
             }
         }
     }
+    // A page is short when its messages are long or few: while the chat does not fill the screen, the page before comes too.
+    LaunchedEffect(list) {
+        snapshotFlow { app.firstItem.takeIf { it > 0 && items.isNotEmpty() && !list.canScrollBackward && !list.canScrollForward } }.collect { if (it != null) app.loadEarlier() }
+    }
     val tail by remember { derivedStateOf { items.size to (items.lastOrNull()?.text?.length ?: 0) } }
     // Steered while the agent works: greyed at the end until the agent takes them in.
     // Queued ones wait in the tray above the composer (QueueTray) for the task's end (#433).

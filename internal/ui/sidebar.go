@@ -472,11 +472,19 @@ func (ui *desktopUI) loadChat(chat *conversation, reuse bool) {
 	ui.items.reset()
 	ui.views, ui.copyRows = map[int]any{}, map[int]*fyne.Container{}
 	ui.find.reset()
+	ui.ahead.stop()
+	ui.ahead = nil
 	if reuse && ui.restoreChatView(chat) {
 		ui.finishChatLoad()
 		return
 	}
-	if len(chat.Items) > chatLoadThreshold {
+	ui.ahead = ui.decodeAhead(chat)
+	ui.syncUnreadNote()
+	if len(chat.Items)-chat.unread > chatLoadThreshold {
+		if ui.openAtEnd(chat) {
+			ui.finishChatLoad()
+			return
+		}
 		ui.beginChatLoad(chat)
 		return
 	}

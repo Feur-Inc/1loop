@@ -98,6 +98,7 @@ type conversation struct {
 	server   *remoteDesktop
 	serverID string
 	states   map[int]string
+	unread   int                           // its items before this one are not read yet (remote_pages.go)
 	versions map[string]remoteapi.Versions // by anchor
 	fetching map[string]bool
 }
@@ -240,6 +241,7 @@ type desktopUI struct {
 	thinking      *fyne.Container
 	thinkLabel    *fitLabel
 	transcriptBox *fyne.Container   // the transcript with its arrivals' veils over it
+	unreadNote    *fyne.Container   // above it while a server's chat has earlier messages to read (remote_pages.go)
 	inlineRow     fyne.CanvasObject // the activity line's place under the last message
 	inlineSlot    *fyne.Container
 	dockRow       *fyne.Container // its place beside the composer (see dockActivity)
@@ -253,6 +255,8 @@ type desktopUI struct {
 	copyRows      map[int]*fyne.Container // Copy buttons under its answers, by item index
 	thumbnails    transcriptThumbnailCache
 	loadingChat   *conversationLoad
+	earlier       *conversationLoad // the rows above those on screen, being made (chat_loading.go)
+	ahead         *aheadPictures    // of the open chat's messages (picture_ahead.go)
 	cachedChat    *conversationViewCache
 	chatWait      *loopMark
 	chatWaitView  *fyne.Container
@@ -918,6 +922,10 @@ func (ui *desktopUI) buildChat() {
 					load.measured = 0
 					continue
 				}
+				if load := view.earlier; load != nil {
+					clear(load.layout.early)
+					load.measured = 0
+				}
 				view.relayoutColumn()
 			}
 		}
@@ -944,7 +952,7 @@ func (ui *desktopUI) buildChat() {
 	ui.pendingBox = container.NewVBox()
 	ui.footerSpace = canvas.NewRectangle(color.Transparent) // the composer floats over the end (glassFooterLayout)
 	ui.nextStep = container.NewVBox()
-	ui.column = container.NewVBox(ui.transcriptBox, ui.nextStep, ui.inlineRow, ui.pendingBox, ui.footerSpace)
+	ui.column = container.NewVBox(ui.buildUnreadNote(), ui.transcriptBox, ui.nextStep, ui.inlineRow, ui.pendingBox, ui.footerSpace)
 	// Behind the column, over the whole width: a press in the margins starts
 	// a selection too (selectCatcher).
 	ui.scroll = newKineticVScroll(container.NewStack(newSelectCatcher(ui), container.New(columnLayout{width: 760, inset: 24, endInset: ui.panelToggleInset}, ui.column)))
@@ -957,6 +965,7 @@ func (ui *desktopUI) buildChat() {
 		ui.syncFooterFade()
 		ui.chatBar.sync()
 		relayout(ui.transcript) // items entering the view come back, those leaving it rest
+		ui.readEarlier()
 	}
 	ui.mark = newLoopMark(60)
 	ui.welcome = container.NewCenter(container.NewVBox(
@@ -1324,6 +1333,8 @@ func (ui *desktopUI) startNew() {
 	ui.transcript.RemoveAll()
 	ui.items.reset()
 	ui.views, ui.copyRows = map[int]any{}, map[int]*fyne.Container{}
+	ui.ahead.stop()
+	ui.ahead = nil
 	ui.showPanel(nil)
 	ui.find.reset()
 	ui.showTranscript(false)

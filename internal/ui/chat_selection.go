@@ -215,6 +215,7 @@ func (chatSel *chatSelection) keep(marked []*selectLayer) {
 
 // selectAll selects the whole conversation (Ctrl+A).
 func (chatSel *chatSelection) selectAll() {
+	chatSel.ui.finishEarlier() // the messages above are the conversation's too
 	layers := chatSel.layers()
 	if len(layers) == 0 {
 		return

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,6 +164,30 @@ func Page(req *http.Request, total int) (first, end int) {
 		return 0, end
 	}
 	return max(0, end-limit), end
+}
+
+// pageWeight is about how many bytes of text a page asked with ?limit=
+// holds: a few calls with long outputs are a page too. The client sees where
+// it starts ("first") and asks for the one before.
+const pageWeight = 2 << 20
+
+// PageItems is the page req asks of a chat of total items, and its first
+// item's index; item makes one.
+func PageItems(req *http.Request, total int, item func(index int) Item) ([]Item, int) {
+	first, end := Page(req, total)
+	limited := req.URL.Query().Get("limit") != ""
+	items := make([]Item, 0, end-first)
+	for i, weight := end-1, 0; i >= first; i-- {
+		made := item(i)
+		weight += len(made.Text) + len(made.Args) + len(made.Diff)
+		if limited && weight > pageWeight && len(items) > 0 {
+			first = i + 1
+			break
+		}
+		items = append(items, made)
+	}
+	slices.Reverse(items)
+	return items, first
 }
 
 // Question is the model's request_user_input; the answers go back with

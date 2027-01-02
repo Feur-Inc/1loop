@@ -49,7 +49,7 @@ func perfWindow(b testing.TB, n int) (*desktopUI, *conversation) {
 	chat := &conversation{ID: "long", Title: "Long", Items: perfItems(n)}
 	ui.chats = []*conversation{chat}
 	ui.openLocalChat(chat)
-	for ui.loadingChat != nil {
+	for ui.loading() {
 		ui.advanceChatLoad()
 	}
 	return ui, chat
@@ -65,14 +65,14 @@ func BenchmarkPerfOpenChat(b *testing.B) {
 				b.ResetTimer()
 				for range b.N {
 					ui.openLocalChat(other)
-					for ui.loadingChat != nil {
+					for ui.loading() {
 						ui.advanceChatLoad()
 					}
 					if !cached {
 						ui.cachedChat = nil // the cost of a first open
 					}
 					ui.openLocalChat(chat)
-					for ui.loadingChat != nil {
+					for ui.loading() {
 						ui.advanceChatLoad()
 					}
 				}

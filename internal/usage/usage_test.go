@@ -348,3 +348,32 @@ func TestChatSpend(t *testing.T) {
 		t.Errorf("unpriced text %q", text)
 	}
 }
+
+// Adding calls up finds each model's price once, and gives what adding them
+// one by one does.
+func TestSumFindsEachPriceOnce(t *testing.T) {
+	prices := OpenPrices("")
+	own := Price{Input: 3, Output: 7}
+	if err := prices.Set("mine", &own); err != nil {
+		t.Fatal(err)
+	}
+	cost := 0.5
+	var records []Record
+	for i := range 200 {
+		record := Record{Model: []string{"mine", "claude-opus-4-5", "unknown-model", "other:free"}[i%4], Provider: []string{"claudecode", "openai", "vllm"}[i%3],
+			Tokens: Tokens{Input: 10 * i, Output: i, CacheRead: 3 * i}}
+		if i%7 == 0 {
+			record.Cost = &cost
+		}
+		records = append(records, record)
+	}
+	for _, prices := range []*Prices{prices, nil} {
+		var want Totals
+		for _, record := range records {
+			want.add(prices, record)
+		}
+		if got := Sum(prices, records); got != want {
+			t.Errorf("%+v, want %+v", got, want)
+		}
+	}
+}

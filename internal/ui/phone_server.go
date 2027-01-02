@@ -752,11 +752,7 @@ func (server *remoteServer) chat(writer http.ResponseWriter, req *http.Request) 
 		if chat == nil {
 			return
 		}
-		first, end := remoteapi.Page(req, len(chat.Items))
-		items := make([]remoteapi.Item, 0, end-first)
-		for i := first; i < end; i++ {
-			items = append(items, itemForPhone(chat, i))
-		}
+		items, first := remoteapi.PageItems(req, len(chat.Items), func(i int) remoteapi.Item { return itemForPhone(chat, i) })
 		out = map[string]any{"chat": chatSummary(chat), "items": items, "first": first, "total": len(chat.Items), "meta": server.ui.metaForPhone(chat)}
 	})
 	if out == nil {

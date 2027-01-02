@@ -211,7 +211,8 @@ func (ui *desktopUI) turnEnded(chat *conversation, ended string) {
 // appendChatMessage draws another chat's message in chat's transcript: a
 // card under its sender's name, which opens the sender, with the pictures
 // it attached, apart from the user's own bubbles (it has no Edit).
-func (ui *desktopUI) appendChatMessage(chat *conversation, item agent.ChatItem) {
+func (ui *desktopUI) appendChatMessage(chat *conversation, index int) {
+	item := chat.Items[index]
 	sender := item.From
 	title := []rune(sender.Title)
 	if len(title) > 40 {
@@ -221,19 +222,20 @@ func (ui *desktopUI) appendChatMessage(chat *conversation, item agent.ChatItem) 
 	text := newFlowText(plainSpans(item.Text), theme.TextSize(), colText)
 	text.tail, text.tight = "", true
 	pad := theme.InnerPadding()
-	body := container.NewVBox(container.NewHBox(from, layout.NewSpacer()))
+	// Laid out when its row is (unplaced), not at each part added.
+	body := unplaced(layout.NewVBoxLayout(), container.NewHBox(from, layout.NewSpacer()))
 	if len(item.Images) > 0 { // the pictures its agent attached
 		pictures := &userImageView{pictures: newPictureStrip(0)}
-		ui.setUserImages(pictures, item.Images)
-		body.Add(padded(0, 0, pad, pad, pictures.pictures))
+		ui.setUserImages(pictures, item.Images, ui.ahead.of(chat, index))
+		body.Objects = append(body.Objects, unplacedPad(0, 0, pad, pad, pictures.pictures))
 	}
 	if chips := fileChips(item.Files); chips != nil { // and the other files, as the user's show
-		body.Add(padded(0, 0, pad, pad, chips))
+		body.Objects = append(body.Objects, unplacedPad(0, 0, pad, pad, chips))
 	}
-	body.Add(padded(0, pad, pad, pad, container.NewStack(text, newSelectLayer(ui, text))))
-	card := surface(body, colCode, colBorderSoft, 14, 2)
+	body.Objects = append(body.Objects, unplacedPad(0, pad, pad, pad, unplaced(layout.NewStackLayout(), text, newSelectLayer(ui, text))))
+	card := unplacedSurface(body, colCode, colBorderSoft, 14, 2)
 	copyRow := container.NewHBox(layout.NewSpacer(), copyChip(func() string { return item.Text }))
-	message := container.New(layout.NewCustomPaddedVBoxLayout(2), card, copyRow)
+	message := unplaced(layout.NewCustomPaddedVBoxLayout(2), card, copyRow)
 	ui.items.alone(message) // another chat's message: drawn like the user's, in no card
 	ui.place(message)
 }

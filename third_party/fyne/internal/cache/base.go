@@ -15,6 +15,10 @@ var (
 	lastClean                     time.Time
 	skippedCleanWithCanvasRefresh = false
 
+	// renderersLeft tells that expired renderers wait for the next frame, as
+	// this one's share of the time was used (1loop).
+	renderersLeft bool
+
 	// timeNow is the caches' clock. 1loop: the time read once per turn of
 	// the driver's loop (Tick), not the system clock: every object walked
 	// is stamped at every frame, and on machines that time with HPET each
@@ -39,6 +43,12 @@ func init() {
 // Clean run cache clean task, it should be called on paint events.
 func Clean(canvasRefreshed bool) {
 	now := timeNow()
+	if renderersLeft { // the rest of this clean is done
+		if canvasRefreshed { // they go on a canvas refresh only
+			renderersLeft = !destroyExpiredRenderers(now)
+		}
+		return
+	}
 	// do not run clean task too fast
 	if now.Sub(lastClean) < 10*time.Second {
 		if canvasRefreshed {
@@ -57,7 +67,7 @@ func Clean(canvasRefreshed bool) {
 	destroyExpiredFontMetrics(now)
 	if canvasRefreshed {
 		// Destroy renderers on canvas refresh to avoid flickering screen.
-		destroyExpiredRenderers(now)
+		renderersLeft = !destroyExpiredRenderers(now)
 		// canvases cache should be invalidated only on canvas refresh, otherwise there wouldn't
 		// be a way to recover them later
 		destroyExpiredCanvases(now)
@@ -111,17 +121,28 @@ func destroyExpiredCanvases(now time.Time) {
 	})
 }
 
+// destroyBudget is how long destroyExpiredRenderers may hold a frame (1loop).
+const destroyBudget = 4 * time.Millisecond
+
 // destroyExpiredRenderers deletes the renderer from the cache and calls
-// renderer.Destroy()
-func destroyExpiredRenderers(now time.Time) {
+// renderer.Destroy(). It tells whether it got through them all: a minute
+// after a long chat was made, tens of thousands expire at once, which held
+// the window for two frames (1loop).
+func destroyExpiredRenderers(now time.Time) (done bool) {
+	start, destroyed := time.Now(), 0
+	done = true
 	renderers.Range(func(wid fyne.Widget, rinfo *rendererInfo) bool {
 		if rinfo.isExpired(now) {
 			rinfo.renderer.Destroy()
 			overrides.Delete(wid)
 			renderers.Delete(wid)
+			if destroyed++; destroyed%128 == 0 && time.Since(start) > destroyBudget {
+				done = false
+			}
 		}
-		return true
+		return done
 	})
+	return done
 }
 
 type expiringCache struct {

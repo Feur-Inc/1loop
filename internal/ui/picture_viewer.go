@@ -61,7 +61,8 @@ type pictureTile struct {
 	img     image.Image
 	natural fyne.Size // its size when there is room
 	onTap   func()
-	remove  *tapRow // nil without one
+	remove  *tapRow       // nil without one
+	ahead   *aheadPicture // gives img once drawn, for a chat being opened
 }
 
 func newPictureTile(img image.Image, natural fyne.Size, onTap, onRemove func()) *pictureTile {
@@ -97,6 +98,9 @@ func (tile *pictureTile) MinSize() fyne.Size {
 
 func (tile *pictureTile) CreateRenderer() fyne.WidgetRenderer {
 	view := canvas.NewImageFromImage(tile.img)
+	if tile.ahead != nil {
+		tile.ahead.draw(view)
+	}
 	view.FillMode = canvas.ImageFillStretch // sized to its own shape by Layout
 	view.ScaleMode = canvas.ImageScaleSmooth
 	renderer := &pictureTileRenderer{tile: tile, view: view}
@@ -129,7 +133,9 @@ func (renderer *pictureTileRenderer) Layout(size fyne.Size) {
 
 func (renderer *pictureTileRenderer) MinSize() fyne.Size { return renderer.tile.MinSize() }
 func (renderer *pictureTileRenderer) Refresh() {
-	renderer.view.Image = renderer.tile.img
+	if renderer.tile.ahead == nil {
+		renderer.view.Image = renderer.tile.img
+	}
 	renderer.Layout(renderer.tile.Size())
 	renderer.view.Refresh()
 }
@@ -149,6 +155,9 @@ type pictureStrip struct {
 	inset float32 // around the pictures
 	gap   float32
 	width float32 // the width of the last layout, to give the matching height
+	// Its message is measured out of sight: a picture given its size is
+	// decoded. It gets it when the message comes into view, laid out again.
+	measuring bool
 }
 
 func newPictureStrip(inset float32) *fyne.Container {
@@ -190,7 +199,7 @@ func (strip *pictureStrip) place(objects []fyne.CanvasObject, width float32, app
 
 func (strip *pictureStrip) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	strip.width = size.Width
-	strip.place(objects, fyne.Max(1, size.Width-2*strip.inset), true)
+	strip.place(objects, fyne.Max(1, size.Width-2*strip.inset), !strip.measuring)
 }
 
 func (strip *pictureStrip) MinSize(objects []fyne.CanvasObject) fyne.Size {

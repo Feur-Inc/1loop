@@ -59,6 +59,9 @@ type Progress struct {
 	Folder string `json:"folder,omitempty"` // the project's on the target
 	// Again says that both devices had the project from an earlier transfer.
 	Again bool `json:"again,omitempty"`
+	// Here says that it comes to the device that leads it. Two devices can
+	// have the same name.
+	Here bool `json:"here,omitempty"`
 	// Moved says that the work is on the target, even if a last step failed.
 	Moved bool `json:"moved,omitempty"`
 }
@@ -81,10 +84,10 @@ func (progress Progress) Text() string {
 		if progress.Phase == PhaseLast {
 			text = "Sending the last changes"
 		}
-		if progress.Total > 0 {
+		if progress.Total > 0 && (progress.Phase == PhaseSending || progress.Bytes < progress.Total) { // else the chats are being packed
 			text += fmt.Sprintf(" · %s of %s", core.ByteSize(progress.Bytes), core.ByteSize(progress.Total))
 		}
-		if progress.Speed > 0 {
+		if progress.Speed > 0 && progress.Bytes < progress.Total {
 			text += fmt.Sprintf(" · %s/s", core.ByteSize(progress.Speed))
 		}
 		if progress.Left > 1 {
@@ -443,6 +446,7 @@ func (transfer *Transfer) Progress() Progress {
 	state := transfer.state
 	state.ID, state.Title = id, transfer.Title
 	state.From, state.To = transfer.names()
+	state.Here = !transfer.Push
 	state.Waiting = slices.Clone(state.Waiting)
 	state.Speed = transfer.rate.speed(time.Now())
 	state.Left = -1
@@ -775,7 +779,9 @@ func (transfer *Transfer) Preview(ctx context.Context) (Preview, error) {
 			preview.Same++
 			continue
 		}
-		if chat.Recent > 0 {
+		// Of one that is there already, whole, only what is new travels: that is
+		// not asked about.
+		if whole := known && here.Size >= chat.Size/2; chat.Recent > 0 && !whole {
 			preview.Large = append(preview.Large, LargeOne{chat.Title, chat.Size, chat.Recent})
 			chats += chat.Recent
 		} else {

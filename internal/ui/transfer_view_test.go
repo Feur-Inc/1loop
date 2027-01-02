@@ -116,6 +116,7 @@ func TestTransferTexts(t *testing.T) {
 		{[]projectsync.Progress{done}, "Transferred to studio"},
 		{[]projectsync.Progress{done, failed}, "1 of 2 transferred to studio"},
 		{[]projectsync.Progress{failed}, "Not transferred"},
+		{[]projectsync.Progress{{ID: "1", To: "debian", Here: true, Phase: projectsync.PhaseDone, Report: "Now on debian."}}, "Transferred to this computer"},
 		{[]projectsync.Progress{{ID: "1", To: "studio", Phase: projectsync.PhaseSending, Again: true}}, "Synchronizing with studio"},
 		{[]projectsync.Progress{{ID: "1", To: "studio", Phase: projectsync.PhaseDone, Again: true, Report: "Up to date on studio."}}, "Synchronized with studio"},
 	} {
@@ -233,9 +234,6 @@ func TestTransferAsksAboutALargeChat(t *testing.T) {
 	}
 	tapText(t, offer.content, "Synchronize")
 	tapText(t, topSheet(t, a).content, "Overwrite everything")
-	if large := topSheet(t, a); large != offer {
-		tapText(t, large.content, "Transfer everything")
-	}
 	wait("it does not end", over)
 	if items := b.chats[0].Items; items[len(items)-1].Text == "said there" {
 		t.Fatal("it was not overwritten")

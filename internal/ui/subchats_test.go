@@ -66,7 +66,7 @@ func TestSubchatLinkSurvivesRestart(t *testing.T) {
 // reached: unknown, itself, or on the 1loop server the window shows.
 // Past MaxChatHops nothing is sent.
 func TestChatAccessFinds(t *testing.T) {
-	ui := &desktopUI{desktopApp: &desktopApp{ctx: context.Background()}, server: &remoteDesktop{name: "build-box", chats: []remoteapi.Chat{{ID: "far", Title: "On the server"}}}}
+	ui := &desktopUI{desktopApp: &desktopApp{ctx: context.Background()}, server: &remoteDesktop{client: &remoteClient{address: serverAddress{URL: "https://build-box:47100"}}, chats: []remoteapi.Chat{{ID: "far", Title: "On the server"}}}}
 	parent := &conversation{ID: "parent", Title: "Main", Config: agent.Config{Workspace: "/src/app"}}
 	sub := &conversation{ID: "sub", Title: "Fix parser", Config: agent.Config{Workspace: "/src/app"}, Subchat: &agent.SubchatLink{Parent: "parent"}}
 	other := &conversation{ID: "other", Title: "Docs\nmore", Config: agent.Config{Workspace: "/src/docs"}}

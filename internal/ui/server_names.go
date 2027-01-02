@@ -123,6 +123,9 @@ func (ui *desktopUI) showServerNames() {
 	for _, window := range ui.windows {
 		if remote := window.server; remote != nil && window.machine != nil {
 			window.machine.SetText(serverName(remote.client.address.URL))
+			if remote.connected != "" {
+				remote.sayConnected()
+			}
 		}
 		if view := window.prefs; view != nil && view.open {
 			view.renderServers()

@@ -257,6 +257,7 @@ func TestOfflineServerPageExplains(t *testing.T) {
 func TestSearchFindsServerSettings(t *testing.T) {
 	ui := settingsUI(t)
 	_, alpha := settingsServerAPI(t, "alpha")
+	alpha.OwnName = "alpha" // known before, for it can be learned at any moment of the test
 	saveServerAddress(alpha)
 	ui.linkServers()
 	label := serverName(alpha.URL)
@@ -333,6 +334,7 @@ func TestSettingsSidebarScrolls(t *testing.T) {
 func TestOpenServerFolds(t *testing.T) {
 	ui := settingsUI(t)
 	_, alpha := settingsServerAPI(t, "alpha")
+	alpha.OwnName = "alpha" // known before, for it can be learned at any moment of the test
 	saveServerAddress(alpha)
 	ui.linkServers()
 	connections := serverPageID(alpha.URL, "Connections")

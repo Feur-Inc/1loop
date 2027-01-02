@@ -70,7 +70,7 @@ func (ui *desktopUI) findChat(chat *conversation, id string) (*conversation, err
 	if remote := ui.server; remote != nil {
 		for _, other := range remote.chats {
 			if other.ID == id {
-				return nil, fmt.Errorf("Chat %s “%s” is on the 1loop server %s, which chats on this computer cannot reach", id, other.Title, remote.name)
+				return nil, fmt.Errorf("Chat %s “%s” is on the 1loop server %s, which chats on this computer cannot reach", id, other.Title, serverName(remote.client.address.URL))
 			}
 		}
 	}

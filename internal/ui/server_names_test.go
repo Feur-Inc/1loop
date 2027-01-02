@@ -74,6 +74,7 @@ func TestRenameServerInUse(t *testing.T) {
 	if err := saveServerAddress(address); err != nil {
 		t.Fatal(err)
 	}
+	remote.sayConnected()
 	ui.renameServer(address.URL)
 	entry, _ := ui.window.Canvas().Focused().(*widget.Entry)
 	if entry == nil {
@@ -83,5 +84,8 @@ func TestRenameServerInUse(t *testing.T) {
 	entry.OnSubmitted(entry.Text)
 	if ui.machine.text != "Attic" {
 		t.Errorf("the target button says %q", ui.machine.text)
+	}
+	if remote.connected != "Connected to Attic" {
+		t.Errorf("the connection says %q", remote.connected)
 	}
 }

@@ -707,6 +707,13 @@ func (remote *remoteDesktop) showTab(key string) {
 	remote.want(wantPanel)
 }
 
+func (remote *remoteDesktop) sayConnected() {
+	if status := "Connected to " + serverName(remote.client.address.URL); status != remote.connected {
+		remote.connected = status
+		remote.status.SetText(status)
+	}
+}
+
 // show updates the server's name, projects and chats in the sidebar.
 func (remote *remoteDesktop) show(name, workspace string, chats []remoteapi.Chat, listed []string) {
 	ui := remote.parent
@@ -723,10 +730,7 @@ func (remote *remoteDesktop) show(name, workspace string, chats []remoteapi.Chat
 	// The connection only: the agent's activity is in the transcript and the
 	// sidebar (#546). Written when it changes, so that a notice or a failed
 	// send's error stays readable instead of being replaced at every refresh.
-	if status := "Connected to " + name; status != remote.connected {
-		remote.connected = status
-		remote.status.SetText(status)
-	}
+	remote.sayConnected()
 	if !first && slices.Equal(remote.chats, chats) && slices.Equal(remote.projects, projects) {
 		return
 	}

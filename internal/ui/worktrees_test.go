@@ -58,7 +58,7 @@ func TestWorktreeRowsKeyedByFolder(t *testing.T) {
 		{Path: "/tmp/a/base"},
 		{Path: "/tmp/b/base", Missing: true},
 	}}
-	rows, keys := ui.worktreeRows("/src/app", func(string) {})
+	rows, keys := ui.worktreeRows("/src/app", "/src/app", func(string) {})
 	if len(rows) != len(keys) {
 		t.Fatalf("%d rows, %d keys", len(rows), len(keys))
 	}

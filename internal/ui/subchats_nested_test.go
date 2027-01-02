@@ -4,7 +4,9 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"1loop/internal/agent"
@@ -30,7 +32,7 @@ func nestedChats() []*conversation {
 func TestSidebarShowsNestedSubchats(t *testing.T) {
 	ui := sidebarUI(t)
 	ui.chats = nestedChats()
-	ui.subchatsShown = map[string]bool{"here": true} // four subchats: unfolded by hand (#426)
+	ui.subchatsShown = map[string]bool{"chat:here": true} // four subchats: unfolded by hand (#426)
 	ui.renderChats()
 	listed := sidebarTexts(ui)
 	at := slices.Index(listed, "Fix the parser")
@@ -83,5 +85,47 @@ func TestStopNestedSubchatsOnDesktop(t *testing.T) {
 	}
 	if problem := ui.splitOff(ui.chatByID("three"), "more"); problem == "" {
 		t.Fatal("/subchat at level 3")
+	}
+}
+
+// A chat copied to a server keeps its ID there: its "nested sessions" row
+// and the local chat's are two rows, each in its place and folding on its own.
+func TestNestedSessionsOfACopiedChat(t *testing.T) {
+	ui := sidebarUI(t)
+	ui.tips = &tipLayer{}
+	const server = "https://10.0.0.2:47101"
+	tree := func(target string) []sideChat {
+		chats := []sideChat{{target: target, id: "main", title: "main", folder: "/home/u/app"}}
+		for i := range subchatsFolded + 1 {
+			chats = append(chats, sideChat{target: target, id: fmt.Sprintf("sub%d", i), parent: "main", title: fmt.Sprintf("Part %d", i), folder: "/home/u/app"})
+		}
+		return chats
+	}
+	render := func() {
+		ui.renderSidebar([]targetGroup{
+			{target: localTarget, projects: []string{"/home/u/app"}, chats: tree(""), known: true},
+			{target: serverTarget(server), projects: []string{"/home/u/app"}, chats: tree(server), known: true},
+		})
+	}
+	nested := func() (rows []*tapRow) {
+		for _, object := range ui.projectList.Objects {
+			if row := firstRow(object); row != nil && strings.Contains(row.text, "nested sessions") {
+				rows = append(rows, row)
+			}
+		}
+		return rows
+	}
+	for range 2 { // the second time, the rows of the first are used again
+		render()
+		rows := nested()
+		if len(rows) != 2 || rows[0] == rows[1] {
+			t.Fatalf("the two chats share a row: %v", rows)
+		}
+	}
+	count := len(ui.projectList.Objects)
+	nested()[1].onTap()
+	render()
+	if got := len(ui.projectList.Objects); got != count+subchatsFolded+1 {
+		t.Errorf("unfolding the server's chat shows %d more rows, want %d", got-count, subchatsFolded+1)
 	}
 }

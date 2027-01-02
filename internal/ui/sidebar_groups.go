@@ -340,7 +340,7 @@ func (ui *desktopUI) addTargetGroup(group targetGroup, shown func(rowKey string)
 		}
 		ui.addGroupChats(key, p, chats.chats)
 		if p != "" && p == opened { // its worktrees, after its chats
-			rows, keys := ui.worktreeRows(p, open)
+			rows, keys := ui.worktreeRows(key, p, open)
 			for i, object := range rows {
 				ui.addSide("worktree:"+key+":"+keys[i], object)
 			}
@@ -572,7 +572,8 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 		ui.addSubchatRows(chat.subchats, 1, trunkNone)
 		return
 	}
-	shown, chosen := ui.subchatsShown[chat.id]
+	key := chatKey(chat.target, chat.id) // a copied chat has its ID here and on the server
+	shown, chosen := ui.subchatsShown[key]
 	if !chosen {
 		shown = slices.ContainsFunc(chat.subchats, sideChat.openHere)
 	}
@@ -584,7 +585,7 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 		if ui.subchatsShown == nil {
 			ui.subchatsShown = map[string]bool{}
 		}
-		ui.subchatsShown[chat.id] = !shown
+		ui.subchatsShown[key] = !shown
 		ui.renderChats()
 	})
 	summary.ink, summary.size, summary.truncate = colMuted, 13, true
@@ -593,7 +594,7 @@ func (ui *desktopUI) addSubchatTree(chat sideChat) {
 	if failed > 0 {
 		summary.badge = iconWarning
 	}
-	ui.addSide("nested:"+chat.id, ui.reuseRow(fmt.Sprintf("nested:%s/%d", chat.id, trunk), summary, subchatPlace(1, trunk), nil))
+	ui.addSide("nested:"+key, ui.reuseRow(fmt.Sprintf("nested:%s/%d", key, trunk), summary, subchatPlace(1, trunk), nil))
 	if shown {
 		ui.addSubchatRows(chat.subchats, 1, trunkNone)
 	}

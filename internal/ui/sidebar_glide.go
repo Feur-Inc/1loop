@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"slices"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -13,7 +14,8 @@ import (
 // point apart. The sidebar is built again at every change, so each row
 // carries a key (a chat's id, a project's path): a row whose key was
 // already there glides from where it was drawn to its new place, a new
-// one fades in as it drops into place, and the selection's fill slides
+// one fades in as it drops into place, once the rows it pushes down have
+// cleared that place, and the selection's fill slides
 // from the row that had it to the one that has it now. Rows that leave
 // simply go: those below close the gap.
 type glideLayout struct {
@@ -204,13 +206,23 @@ func (glide *glideLayout) relayout(objects []fyne.CanvasObject, size fyne.Size) 
 // step draws the glide at progress p.
 func (glide *glideLayout) step(p float32) {
 	glide.progress = p
-	for _, object := range glide.objects {
+	// From the last row up: below is where the next row that was there
+	// before is drawn now. A long project unfolding pushes it down over
+	// every row that came in, and their texts were drawn on one another.
+	below, pushed := float32(0), false
+	for _, object := range slices.Backward(glide.objects) {
 		place, placed := glide.places[glide.keys[object]]
 		if !placed || !object.Visible() {
 			continue // no key: Layout put it in place
 		}
-		object.Move(fyne.NewPos(0, glide.at(place)))
-		if glide.fresh[object] {
+		top := glide.at(place)
+		object.Move(fyne.NewPos(0, top))
+		switch {
+		case !glide.fresh[object]:
+			below, pushed = top, true
+		case p < 1 && pushed && place.target+object.Size().Height > below:
+			fadeRows(object, 0) // still covered
+		default:
 			fadeRows(object, p)
 		}
 	}

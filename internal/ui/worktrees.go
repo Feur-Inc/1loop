@@ -267,13 +267,14 @@ func (ui *desktopUI) worktreeLabel(folder string) string {
 //
 // keys name each row for the sidebar's animation: a worktree by its
 // folder, since two can bear the same label ("base (detached)"), and two
-// rows with one key were laid on the same place, leaving a gap.
-func (ui *desktopUI) worktreeRows(project string, open func(folder string)) (rows []fyne.CanvasObject, keys []string) {
+// rows with one key were laid on the same place, leaving a gap. group is the
+// project's groupKey: the same folder on a server unfolds on its own.
+func (ui *desktopUI) worktreeRows(group, project string, open func(folder string)) (rows []fyne.CanvasObject, keys []string) {
 	state := ui.repoFor(project)
 	if state.repo == nil {
 		return nil, nil
 	}
-	shown := ui.worktreesShown[project]
+	shown := ui.worktreesShown[group]
 	count := 0
 	for _, worktree := range gitrepo.Sorted(state.repo.Worktrees, ui.worktreeSort) {
 		if worktree.Main {
@@ -313,7 +314,7 @@ func (ui *desktopUI) worktreeRows(project string, open func(folder string)) (row
 		icon = iconChevron
 	}
 	toggle := newRow(label, icon, styleNav, func() {
-		ui.worktreesShown[project] = !shown
+		ui.worktreesShown[group] = !shown
 		ui.renderChats()
 	})
 	toggle.ink = colFaint

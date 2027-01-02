@@ -198,6 +198,9 @@ func (ui *desktopUI) search() {
 			if project := ui.projectOf(chat.folder); project != "" {
 				row.detail = ui.projectName(project)
 			}
+			if chat.target != "" { // the same project can be here and there
+				row.detail += " · on " + serverName(chat.target)
+			}
 			if hit.Snippet != "" {
 				row.detail += " · " + hit.Snippet
 			}

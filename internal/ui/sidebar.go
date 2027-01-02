@@ -604,7 +604,8 @@ func (ui *desktopUI) confirm(title, text, verb string, run func()) {
 // window's sidebar.
 func (ui *desktopUI) renderChats() {
 	ui.remote.chatsChanged()
-	ui.syncTray()                        // a chat removed, or its run started or ended
+	ui.syncTray() // a chat removed, or its run started or ended
+	ui.renderWork()
 	for _, view := range ui.allPanes() { // every pane of every window (panes.go)
 		view.pruneChatViews(ui.chats)
 		if view.server == nil && view.worktreeMap()[view.cfg.Workspace] == "" && !view.cfg.InScratch() {
@@ -645,7 +646,7 @@ func (ui *desktopUI) buildSidebar() fyne.CanvasObject {
 	ui.updateRow = newRow("", iconArrowTurn, styleNav, func() { ui.settings(); ui.prefs.show("Updates") })
 	ui.updateRow.Hide()
 	ui.usageRow = newRow("Usage", iconUsage, styleNav, ui.showUsage)
-	bottom := container.NewVBox(divider, padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))
+	bottom := container.NewVBox(divider, ui.buildTransferStrip(), padded(6, 0, 0, 0, ui.updateRow), padded(0, 0, 0, 0, ui.usageRow), padded(0, 8, 0, 0, ui.connections))
 	// Under the logo: the chats, or the settings' sections while they are open.
 	scroll := newKineticVScroll(lists)
 	ui.sideGlide.scroll = scroll

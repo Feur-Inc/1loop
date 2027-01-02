@@ -103,7 +103,7 @@ func AddWorktree(ctx context.Context, host Host, project string, request NewWork
 	if err != nil {
 		return Created{}, err
 	}
-	if err := exclude(repo.common); err != nil {
+	if err := Exclude(repo.common); err != nil {
 		return Created{}, err
 	}
 	args := []string{"worktree", "add"}
@@ -136,9 +136,9 @@ func freeFolder(parent, name string) (string, error) {
 	return "", fmt.Errorf("No free folder for this worktree in %s", parent)
 }
 
-// exclude keeps .worktrees out of the repository's changes, without a
+// Exclude keeps .worktrees out of the repository's changes, without a
 // tracked change: in the repository's own info/exclude.
-func exclude(common string) error {
+func Exclude(common string) error {
 	path := filepath.Join(common, "info", "exclude")
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {

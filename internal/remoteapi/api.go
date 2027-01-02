@@ -64,10 +64,23 @@ type Chat struct {
 	Parent    string `json:"parent,omitempty"` // a subchat's parent chat (agent/subchats.go)
 	Branch    string `json:"branch,omitempty"` // a subchat's own worktree's branch, removable with it
 	Ended     string `json:"ended,omitempty"`  // how a subchat's last turn ended: done, stopped or failed
+	Away      *Away  `json:"away,omitempty"`   // it starts nothing here: it is on another device
+	Twin      *Away  `json:"twin,omitempty"`   // another device has a copy, which went on from this one
 	// From its last wrap_up: the recap's first sentence, and whether the
 	// chat waits on the user.
 	Status  string `json:"status,omitempty"`
 	Blocked bool   `json:"blocked,omitempty"`
+}
+
+// Away is where a chat that was transferred is (projectsync.Away).
+type Away struct {
+	Device string `json:"device"`
+	State  string `json:"state"` // leaving, away or arriving
+	// The project's folder there, and the chat's identity: to bring it back.
+	Folder string `json:"folder,omitempty"`
+	Chat   string `json:"chat,omitempty"`
+	// Peer is that device's certificate fingerprint: names can be the same.
+	Peer string `json:"peer,omitempty"`
 }
 
 type Item struct {
@@ -112,6 +125,8 @@ type Meta struct {
 	Chat     string           `json:"chat"`
 	Title    string           `json:"title"`
 	Running  bool             `json:"running"`
+	Away     *Away            `json:"away,omitempty"`
+	Twin     *Away            `json:"twin,omitempty"`
 	Label    string           `json:"label,omitempty"`
 	Mark     string           `json:"mark,omitempty"`
 	Queue    []string         `json:"queue"`

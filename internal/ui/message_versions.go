@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"1loop/internal/agent"
+	"1loop/internal/projectsync"
 )
 
 type chatVersion = agent.ChatVersion
@@ -62,6 +63,10 @@ func userItemBefore(chat *conversation, index int) int {
 func (ui *desktopUI) versionReady(chat *conversation) bool {
 	if chat != ui.current || chat.run != nil {
 		ui.notice("Response in progress", "Stop the current response before editing or switching versions.")
+		return false
+	}
+	if chat.Away != nil {
+		ui.notice("On another device", projectsync.AwayText(chat.Away))
 		return false
 	}
 	return true

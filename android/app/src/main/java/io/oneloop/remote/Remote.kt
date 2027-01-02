@@ -30,7 +30,7 @@ import org.json.JSONObject
  * parent: a subchat's parent chat, listed above it.
  * status and blocked come from the chat's last wrap_up: its recap's first sentence, and whether it waits on the user.
  */
-data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false)
+data class ChatSummary(val id: String, val title: String, val workspace: String, val running: Boolean, val scratch: Boolean = false, val parent: String = "", val status: String = "", val blocked: Boolean = false, val away: Away? = null, val twin: Away? = null)
 
 /** The chats under the chat [id]: its subchats at every level, parents first (agent.SubchatSubtree). */
 fun chatSubtree(chats: List<ChatSummary>, id: String): List<String> {
@@ -284,6 +284,8 @@ data class Meta(
     val subchats: List<Subchat> = emptyList(), // the chat's own, newest first
     val spent: String = "", // what the chat and its subchats spent (Usage.kt)
     val goal: Goal? = null, // its /goal
+    val away: Away? = null, // transferred to another device
+    val twin: Away? = null, // or where its copy is
 ) {
     companion object {
         fun from(o: JSONObject) = Meta(
@@ -310,6 +312,8 @@ data class Meta(
             },
             spentText(o.optJSONObject("spent")),
             o.optJSONObject("goal")?.let { Goal.from(it) },
+            o.optJSONObject("away")?.let { Away.from(it) },
+            o.optJSONObject("twin")?.let { Away.from(it) },
         )
     }
 }
@@ -555,6 +559,15 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
         prefs.edit { putString("worktreeSort", id) }
     }
     // The drawer's project groups that were folded, as "server key, group": kept for the next start, as the desktop keeps its own.
+    /** The projects whose copy on another device is not said any more (CopyNote.key). */
+    var copiesMuted by mutableStateOf(prefs.getStringSet("copiesMuted", emptySet()).orEmpty().toSet())
+        private set
+
+    fun muteCopy(key: String) {
+        copiesMuted = copiesMuted + key
+        prefs.edit { putStringSet("copiesMuted", copiesMuted) }
+    }
+
     private val foldedGroups = mutableStateListOf<String>().apply { addAll(prefs.getStringSet("folded", emptySet()).orEmpty()) }
 
     // A group's fold, by its target's key and its own (the key it had before targets: kept).
@@ -1122,7 +1135,7 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
     }
 
     private fun parseChats(array: JSONArray?) = (0 until (array?.length() ?: 0)).map { i ->
-        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked")) }
+        array!!.getJSONObject(i).let { ChatSummary(it.getString("id"), it.optString("title"), it.optString("workspace"), it.optBoolean("running"), it.optBoolean("scratch"), it.optString("parent"), it.optString("status"), it.optBoolean("blocked"), it.optJSONObject("away")?.let(Away::from), it.optJSONObject("twin")?.let(Away::from)) }
     }
 
     private suspend fun load(id: String, target: Server, generation: Long) {
@@ -2032,19 +2045,14 @@ class RemoteApp(private val context: Context, private val scope: CoroutineScope)
             Api(engine).post("/api/local/sync", body, readTimeout = 3_600_000)
         }
 
-    /**
-     * Moves a chat with its project, its agent at work, between this phone's
-     * engine and a paired desktop or server (#18). It waits for the agent's
-     * step to end, so it may last.
-     */
-    suspend fun moveChat(peer: Server, pull: Boolean, local: String, remote: String, chat: String): JSONObject =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val engine = this@RemoteApp.local.activeServer.value ?: throw ApiError("Start the agent on this phone first (Local phone).")
-            val body = JSONObject()
-                .put("peer", JSONObject().put("url", "https://${peer.host}:${peer.port}").put("token", peer.token).put("fingerprint", peer.fingerprint))
-                .put("peerName", peer.name).put("direction", if (pull) "pull" else "push").put("local", local).put("remote", remote).put("chat", chat)
-            Api(engine).post("/api/local/move", body, readTimeout = 3_600_000)
-        }
+    /** Chats and projects on their way to another device, or from one (Transfer.kt). */
+    val transfers = TransferStore(this, scope)
+
+    /** Goes on on the open target with a chat that was transferred from it. */
+    suspend fun continueChat(chat: String) {
+        val target = server ?: throw ApiError("Connect first.")
+        onConnection(target, connectionGeneration) { it.post("/api/chats/${android.net.Uri.encode(chat)}/continue", JSONObject()) }
+    }
 
     /** Files shared to 1loop from another app, waiting for the user to place them (Files.kt). */
     val shared = mutableStateListOf<android.net.Uri>()

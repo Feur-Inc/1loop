@@ -85,7 +85,6 @@ private fun markIcon(kind: TargetKind?) = when (kind) {
 internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit) {
     var deleting by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var renaming by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
-    var moving by remember(app.server) { mutableStateOf<ChatSummary?>(null) }
     var chatMenu by remember(app.server) { mutableStateOf<TargetChat?>(null) }
     var groupMenu by remember(app.server) { mutableStateOf<String?>(null) } // a group's key
     var worktreeActions by remember(app.server) { mutableStateOf<Pair<String, Worktree>?>(null) }
@@ -170,6 +169,12 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.borderSoft))
         Spacer(Modifier.height(8.dp))
+        TransferStrip(app)
+        // This phone's agents at work, all at once: to turn it off, or to leave them a faster machine.
+        val atWork = targets.firstOrNull { it.target.key == PHONE_TARGET }?.let { here -> groups.filter { it.target?.target?.key == here.target.key }.flatMap { it.chats }.count { it.chat.running } } ?: 0
+        if (atWork > 0) NavRow(if (atWork == 1) "Transfer the chat at work" else "Transfer $atWork chats at work", Icons.server, selected = false) {
+            app.transfers.offer = TransferOffer("Running work", "", working = true)
+        }
         // Projects come from every linked target: another one is linked here, none is switched to.
         NavRow("Link a target", Icons.plus, selected = false) { app.linkTarget() }
         // As the desktop's sidebar, Usage has its own entry (#701, #415).
@@ -184,7 +189,10 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
         when {
             group == null -> groupMenu = null
             group.project != null && target != null && !target.active -> SideMenuSheet(
-                group.name, listOf(SideAction("New chat in ${group.name}", Icons.plus) { app.openOn(target.target.key, group.project); onPicked() }),
+                group.name, listOfNotNull(
+                    SideAction("New chat in ${group.name}", Icons.plus) { app.openOn(target.target.key, group.project); onPicked() },
+                    *transferActions(app, target.target.key, group.name, group.project, twin = copyOf(group.chats.map { it.chat })).takeIf { target.reach != Reach.Offline }.orEmpty().toTypedArray(),
+                ),
             ) { groupMenu = null }
             group.project != null -> ProjectActionsSheet(
                 app, group.project, onNewWorktree = { newWorktree = group.project },
@@ -198,8 +206,12 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     chatMenu?.let { entry ->
         val chat = entry.chat
         if (entry.target != active) {
-            // Another target's chat: opened there first; its actions are there.
-            SideMenuSheet(chat.title, listOf(SideAction("Open", Icons.chats) { app.openOn(entry.target, chat = chat.id); onPicked() })) { chatMenu = null }
+            // Another target's chat: opened there first, its other actions are there.
+            SideMenuSheet(chat.title, listOfNotNull(
+                SideAction("Open", Icons.chats) { app.openOn(entry.target, chat = chat.id); onPicked() },
+                *transferActions(app, entry.target, chat.title, chat.workspace, chat.id, chat.twin)
+                    .takeIf { chat.workspace.isNotEmpty() && chat.away == null && targets.any { it.target.key == entry.target && it.reach != Reach.Offline } }.orEmpty().toTypedArray(),
+            )) { chatMenu = null }
         } else {
             val parent = app.chats.firstOrNull { it.id == chat.parent }
             SideMenuSheet(
@@ -212,7 +224,7 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
                     *orderActions(app, SidebarOrder.chatKey(chat.id),
                         groups.firstOrNull { group -> group.chats.any { it.chat.id == chat.id } }?.chats.orEmpty()
                             .filter { it.chat.parent.isEmpty() }.map { SidebarOrder.chatKey(it.chat.id) }).toTypedArray(),
-                    if (!chat.scratch && chat.workspace.isNotEmpty()) SideAction("Move to another device", Icons.server) { moving = chat } else null,
+                    *transferActions(app, entry.target, chat.title, chat.workspace, chat.id, chat.twin).takeIf { chat.workspace.isNotEmpty() && chat.away == null }.orEmpty().toTypedArray(),
                     SideAction("Delete", Icons.trash, danger = true) { deleting = chat },
                 ),
             ) { chatMenu = null }
@@ -220,7 +232,6 @@ internal fun ChatsPane(app: RemoteApp, modifier: Modifier, onPicked: () -> Unit)
     }
     worktreeActions?.let { (project, worktree) -> WorktreeSheet(app, project, worktree) { worktreeActions = null } }
     newWorktree?.let { project -> NewWorktreeSheet(app, project) { newWorktree = null } }
-    moving?.let { chat -> MoveChatSheet(app, chat) { moving = null } }
     renaming?.let { chat -> RenameChatSheet(app, chat) { renaming = null } }
     deleting?.let { chat -> DeleteChatSheet(app, chat) { deleting = null } }
 }
@@ -284,6 +295,28 @@ private fun SubchatRows(app: RemoteApp, side: SideChats, parent: TargetChat, dep
 /** One entry of a bottom-sheet menu. */
 internal class SideAction(val label: String, val icon: ImageVector, val danger: Boolean = false, val run: () -> Unit)
 
+/** Where a copy of a project is, from its chats. */
+internal fun copyOf(chats: List<ChatSummary>) = chats.firstNotNullOfOrNull { it.twin?.takeIf { twin -> twin.folder.isNotEmpty() } }
+
+/**
+ * Transfers a target's project ([chat] null) or chat: from this phone to a device chosen then, from any other to this
+ * phone. When a paired device has a copy ([twin]), either copy is made as the other.
+ */
+internal fun transferActions(app: RemoteApp, target: String, title: String, project: String, chat: String? = null, twin: Away? = null): List<SideAction> {
+    fun offer(offer: TransferOffer): () -> Unit = { app.transfers.offer = offer }
+    if (target != PHONE_TARGET) {
+        val from = app.servers.firstOrNull { it.key == target } ?: return emptyList()
+        return listOf(SideAction("Transfer to this phone", Icons.server, run = offer(TransferOffer(title, project, chat, from))))
+    }
+    val another = SideAction("Transfer to another device", Icons.server, run = offer(TransferOffer(title, project, chat)))
+    val there = twin?.among(app.servers) ?: return listOf(another)
+    return listOfNotNull(
+        SideAction("Synchronize ${there.name}", Icons.server, run = offer(TransferOffer(title, project, chat, to = there))),
+        SideAction("Copy back from ${there.name}", Icons.undo, run = offer(TransferOffer(title, twin.folder, chat?.let { twin.chat.ifEmpty { it } }, from = there))).takeIf { twin.folder.isNotEmpty() },
+        another.takeIf { app.servers.count { !it.localPhone && it.token.isNotEmpty() } > 1 },
+    )
+}
+
 /** A chat's or a group's menu, one row per action, as the desktop's "…" menu. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -306,56 +339,6 @@ internal fun SideMenuSheet(title: String, actions: List<SideAction>, onDone: () 
                     Text(action.label, style = Type.body.copy(color = ink))
                 }
             }
-        }
-    }
-}
-
-/** Moves a chat, its agent at work, between this phone and a paired device (#18). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MoveChatSheet(app: RemoteApp, chat: ChatSummary, onDone: () -> Unit) {
-    val here = app.server
-    val onPhone = here?.localPhone == true
-    val peers = if (onPhone) app.servers.filter { !it.localPhone && it.token.isNotEmpty() } else emptyList()
-    val name = chat.workspace.replace('\\', '/').substringAfterLast('/')
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    fun move(peer: Server, pull: Boolean, to: String) {
-        busy = true
-        status = if (chat.running) "Waiting for the agent to finish its step, then copying…" else "Copying…"
-        scope.launch {
-            try {
-                app.moveChat(peer, pull, if (pull) name else chat.workspace, if (pull) chat.workspace else name, chat.id)
-                status = "Moved to $to."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                status = failure.message ?: "Could not move the chat."
-            } finally {
-                busy = false
-            }
-        }
-    }
-    GlassBackdrop()
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDone() }, containerColor = Palette.surface, scrimColor = GlassScrim,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("Move “${chat.title}”", style = Type.title)
-            Text(
-                "Moves this conversation, its tasks and the project's changed files. An agent at work finishes its step, pauses, and goes on there with that device's model. Commands left running, terminals, browser tabs, ignored files and secrets stay here.",
-                style = Type.small,
-            )
-            if (onPhone) {
-                if (peers.isEmpty()) Text("Pair a desktop or a server first: it then appears here.", style = Type.small.copy(color = Palette.danger))
-                for (peer in peers) Pill("Move to ${peer.name}", enabled = !busy) { move(peer, false, peer.name) }
-            } else if (here != null) {
-                Pill("Move to this phone", enabled = !busy) { move(here, true, "this phone") }
-            }
-            status?.let { Text(it, style = Type.small) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Pill("Close", enabled = !busy, onClick = onDone) }
         }
     }
 }

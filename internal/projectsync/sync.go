@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,9 @@ type Chat struct {
 	Todo     *agent.TodoState    `json:"todo,omitempty"`
 	Version  string              `json:"version,omitempty"`
 	Versions []agent.ChatVersion `json:"versions,omitempty"`
+	// Only a transfer carries these (transfer_types.go).
+	Goal    *agent.GoalState   `json:"goal,omitempty"`
+	Subchat *agent.SubchatLink `json:"subchat,omitempty"`
 }
 
 // Revision identifies a chat's content: what the user and the models wrote.
@@ -70,7 +74,10 @@ func (chat Chat) Revision() string {
 	return hex.EncodeToString(sum.Sum(nil)[:12])
 }
 
-const relocationPrefix = "[Project copied between devices]"
+const (
+	relocationPrefix = "[Project copied between devices]"
+	movedPrefix      = "Moved to " // the note an older 1loop left in a chat that went elsewhere
+)
 
 // Portable returns an independent snapshot: account settings and CLI sessions
 // belong to their device, while messages, tool results, images and TODO travel.
@@ -94,7 +101,7 @@ func (chat Chat) Portable() Chat {
 			identity = *cfg.RanWith
 		}
 		identity.AuthProfile = ""
-		return agent.Config{Provider: cfg.Provider, Model: cfg.Model, Workspace: cfg.Workspace, RanWith: &identity}
+		return agent.Config{Provider: cfg.Provider, Model: cfg.Model, Effort: cfg.Effort, Workspace: cfg.Workspace, RanWith: &identity}
 	}
 	cleanHistory := func(history []agent.Message) []agent.Message {
 		out := make([]agent.Message, 0, len(history))
@@ -162,15 +169,41 @@ func (chat Chat) AtWorkspace(cfg agent.Config) Chat {
 	return chat
 }
 
+// InSession is the chat where its own session goes on (Config.Session): the
+// session has the conversation, and is only told of the new folder.
+func (chat Chat) InSession(cfg agent.Config) Chat {
+	session, mark, ranWith := cfg.Session, cfg.SessionMark, cfg.RanWith
+	chat = chat.AtWorkspace(cfg)
+	chat.Config.Session, chat.Config.SessionMark, chat.Config.RanWith = session, mark, ranWith
+	return chat
+}
+
 type FileState struct {
 	Size int64  `json:"size"`
 	Hash string `json:"hash"`
 	Mode uint32 `json:"mode"`
+	// What only a transfer carries (inventory.go): the hashes of a large
+	// file's pieces, where a link leads, an empty folder.
+	Parts []string `json:"parts,omitempty"`
+	Sizes []int64  `json:"sizes,omitempty"` // of a chat's pieces (cutter); chunk each otherwise
+	Link  string   `json:"link,omitempty"`
+	Dir   bool     `json:"dir,omitempty"`
+	Time  int64    `json:"time,omitempty"` // its last change, in nanoseconds
 }
 
 type ChatState struct {
 	Title    string `json:"title"`
 	Revision string `json:"revision"`
+	// What a transfer's source says: about how many bytes it is, how many
+	// without its older part when it is large, and whether that part is
+	// elsewhere already.
+	Size   int64 `json:"size,omitempty"`
+	Recent int64 `json:"recent,omitempty"`
+	Part   bool  `json:"part,omitempty"`
+	// What its target says: its agent works there, and in which worktree it
+	// is (Seat.Folder).
+	Running bool   `json:"running,omitempty"`
+	Folder  string `json:"folder,omitempty"`
 }
 
 // Manifest is a project's state on one engine.
@@ -178,6 +211,7 @@ type Manifest struct {
 	Workspace string               `json:"workspace"` // empty when the project does not exist there yet
 	Files     map[string]FileState `json:"files"`
 	Chats     map[string]ChatState `json:"chats"`
+	Modes     bool                 `json:"modes,omitempty"` // the files' modes mean something there (not on Windows)
 }
 
 // heavy folders are rebuilt by tools, never copied outside a Git project
@@ -185,7 +219,11 @@ type Manifest struct {
 var heavy = map[string]bool{"node_modules": true, ".venv": true, "venv": true, "__pycache__": true, ".gradle": true, ".mypy_cache": true, ".pytest_cache": true}
 
 // excluded keeps runtime/account material and local secrets on their device.
+// In the repository itself, these are names of branches and tags.
 func excluded(relative string) bool {
+	if strings.HasPrefix(relative, ".git/refs/") || strings.HasPrefix(relative, ".git/logs/") {
+		return strings.HasSuffix(relative, ".lock")
+	}
 	for _, component := range strings.Split(filepath.ToSlash(relative), "/") {
 		lower := strings.ToLower(component)
 		if component == ".home" || heavy[component] || lower == ".ssh" || lower == ".aws" {
@@ -200,6 +238,10 @@ func excluded(relative string) bool {
 	}
 	return strings.HasSuffix(relative, ".lock") && strings.HasPrefix(relative, ".git/")
 }
+
+// maxListing bounds what only lists a project's files with their hashes (a
+// plan, a checkpoint): about 150 bytes a file, so hundreds of thousands.
+const maxListing = 256 << 20
 
 // maxFile is the largest file a copy carries.
 const maxFile = 512 << 20
@@ -300,7 +342,7 @@ func fileHash(path string) (string, error) {
 
 // MakeManifest is a project's manifest with its chats.
 func MakeManifest(root string, chats []Chat) (Manifest, error) {
-	manifest := Manifest{Workspace: root, Files: map[string]FileState{}, Chats: map[string]ChatState{}}
+	manifest := Manifest{Workspace: root, Files: map[string]FileState{}, Chats: map[string]ChatState{}, Modes: runtime.GOOS != "windows"}
 	if root == "" {
 		return manifest, nil
 	}
@@ -319,6 +361,17 @@ func MakeManifest(root string, chats []Chat) (Manifest, error) {
 type Base struct {
 	Files map[string]string `json:"files"` // path -> hash
 	Chats map[string]string `json:"chats"` // id -> revision
+	// Exec tells whether each file could be run, nil when one of the sides
+	// has no such mode or the copy is older than this field.
+	Exec map[string]bool `json:"exec,omitempty"`
+}
+
+func (state FileState) exec() bool { return state.Mode&0100 != 0 }
+
+// execChanged says that only the source made a file executable, or not.
+func execChanged(p string, source, target Manifest, base Base) bool {
+	was, known := base.Exec[p]
+	return known && source.Modes && target.Modes && source.Files[p].exec() != was && target.Files[p].exec() == was
 }
 
 // Plan is what a copy from source to target does.
@@ -332,6 +385,9 @@ type Plan struct {
 	Bytes         int64             `json:"bytes"`
 	SourceHashes  map[string]string `json:"sourceHashes,omitempty"`
 	TargetHashes  map[string]string `json:"targetHashes,omitempty"`
+	// RefBases are the hashes, after the previous copy, of the Git branches
+	// and tags that now differ (settleRefs).
+	RefBases map[string]string `json:"refBases,omitempty"`
 }
 
 func (plan Plan) Empty() bool {
@@ -357,6 +413,10 @@ func MakePlan(source, target Manifest, base Base) Plan {
 		b, inBase := base.Files[p]
 		switch {
 		case inSource && inTarget && s.Hash == t.Hash:
+			if execChanged(p, source, target, base) {
+				plan.Copy = append(plan.Copy, p)
+				plan.Bytes += s.Size
+			}
 		case inSource && !inTarget:
 			if inBase && b == s.Hash {
 				continue // deleted on the target since the last copy: the target's choice stands
@@ -409,6 +469,14 @@ func MakePlan(source, target Manifest, base Base) Plan {
 			plan.TargetHashes[p] = target.Files[p].Hash
 		}
 	}
+	for p, hash := range base.Files {
+		if name, ok := strings.CutPrefix(p, ".git/"); ok && branchOrTag(name) && (source.Files[p].Hash != hash || target.Files[p].Hash != hash) {
+			if plan.RefBases == nil {
+				plan.RefBases = map[string]string{}
+			}
+			plan.RefBases[p] = hash
+		}
+	}
 	return plan
 }
 
@@ -425,6 +493,16 @@ func BaseAfter(source, target Manifest, base Base, plan Plan) Base {
 		return set
 	}
 	copied, conflicts, kept := in(plan.Copy), in(plan.Conflicts), in(plan.Kept)
+	if source.Modes && target.Workspace == "" || source.Modes && target.Modes {
+		next.Exec = map[string]bool{}
+		for p, s := range source.Files {
+			if t := target.Files[p]; copied[p] || conflicts[p] || t.Hash == s.Hash && t.exec() == s.exec() {
+				next.Exec[p] = s.exec()
+			} else if was, ok := base.Exec[p]; ok {
+				next.Exec[p] = was
+			}
+		}
+	}
 	for p, s := range source.Files {
 		t, inTarget := target.Files[p]
 		switch {
@@ -466,12 +544,16 @@ type header struct {
 	ChatConflicts []string          `json:"chatConflicts"`
 	SourceHashes  map[string]string `json:"sourceHashes,omitempty"`
 	TargetHashes  map[string]string `json:"targetHashes,omitempty"`
+	RefBases      map[string]string `json:"refBases,omitempty"`   // the plan's
+	PackedRefs    map[string]string `json:"packedRefs,omitempty"` // the source's branches and tags that are only in packed-refs
+	overwrites    bool              // a transfer: the source's version wins even where only the target's changed
 }
 
 // Export writes the plan's files and chats as an archive.
 func Export(w io.Writer, root, from string, plan Plan, chats []Chat) error {
 	archive := tar.NewWriter(w)
-	head, _ := json.Marshal(header{From: from, Conflicts: plan.Conflicts, Delete: plan.Delete, ChatConflicts: plan.ChatConflicts, SourceHashes: plan.SourceHashes, TargetHashes: plan.TargetHashes})
+	head, _ := json.Marshal(header{From: from, Conflicts: plan.Conflicts, Delete: plan.Delete, ChatConflicts: plan.ChatConflicts, SourceHashes: plan.SourceHashes, TargetHashes: plan.TargetHashes,
+		RefBases: plan.RefBases, PackedRefs: readRefs(root).onlyPacked()})
 	if err := writeEntry(archive, "sync.json", 0600, head); err != nil {
 		return err
 	}
@@ -563,6 +645,9 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 	seenHeader := false
 	conflicts := map[string]bool{}
 	var chatBytes int64
+	missing, index := committedOnly(root), false
+	refs, packedConflict := readRefs(root), false
+	pruneTrash(trash, time.Now())
 	stamp := time.Now().Format("2006-01-02 15.04.05") + "-" + core.Identifier()[:8]
 	for {
 		entry, err := archive.Next()
@@ -584,7 +669,7 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 				return result, fmt.Errorf("duplicate copy manifest")
 			}
 			seenHeader = true
-			if err := json.NewDecoder(io.LimitReader(archive, 16<<20)).Decode(&head); err != nil {
+			if err := json.NewDecoder(io.LimitReader(archive, maxListing)).Decode(&head); err != nil {
 				return result, err
 			}
 			for _, p := range head.Conflicts {
@@ -619,7 +704,16 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 					return err
 				}
 				if conflicts[relative] {
-					if _, err := os.Lstat(target); err == nil {
+					if _, err := os.Lstat(target); err == nil && strings.HasPrefix(relative, ".git/") {
+						packedConflict = packedConflict || relative == ".git/packed-refs"
+						branch, err := setAsideGit(root, trash, relative, head.From, stamp)
+						if err != nil {
+							return err
+						}
+						if branch != "" {
+							result.Conflicts = append(result.Conflicts, "Git "+branch)
+						}
+					} else if err == nil {
 						aside := conflictName(target, head.From, stamp)
 						if err := os.Rename(target, aside); err != nil {
 							return err
@@ -634,6 +728,7 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 				return result, fmt.Errorf("%s: %w", relative, err)
 			}
 			result.Files++
+			index = index || relative == ".git/index"
 		case strings.HasPrefix(entry.Name, "chats/") && strings.HasSuffix(entry.Name, ".json"):
 			if entry.Size > maxChat {
 				return result, fmt.Errorf("a conversation in the copy is larger than %d MB", maxChat>>20)
@@ -662,11 +757,36 @@ func Import(r io.Reader, root, trash string, addChat func(chat Chat, conflict bo
 	if !seenHeader {
 		return result, fmt.Errorf("missing copy manifest")
 	}
+	kept, err := settleRefs(root, refs, head, packedConflict, stamp)
+	for _, branch := range kept {
+		result.Conflicts = append(result.Conflicts, "Git "+branch)
+	}
+	if err != nil {
+		return result, err
+	}
+	if index {
+		restoreCommitted(root, missing)
+	}
 	return result, nil
 }
 
 // inside resolves an archive path in root, refusing any way out of it.
 func inside(root, relative string) (string, error) {
+	target, err := placeOf(root, relative)
+	if err != nil {
+		return "", err
+	}
+	// No link on the way may lead outside the project: its folder is
+	// resolved as agent.WorkspacePath does (core.NewPath). The path itself
+	// is kept as written, so a link of the project is read as a link.
+	if _, err := core.NewPath(root, filepath.Dir(target)); err != nil {
+		return "", fmt.Errorf("invalid path in the copy: %q", relative)
+	}
+	return target, nil
+}
+
+// placeOf is inside by the names alone.
+func placeOf(root, relative string) (string, error) {
 	if strings.ContainsAny(relative, `\\`) || filepath.IsAbs(relative) || filepath.VolumeName(relative) != "" {
 		return "", fmt.Errorf("invalid path in the copy: %q", relative)
 	}
@@ -675,13 +795,7 @@ func inside(root, relative string) (string, error) {
 		return "", fmt.Errorf("invalid path in the copy: %q", relative)
 	}
 	target := filepath.Join(root, filepath.FromSlash(clean))
-	// No link on the way may lead outside the project: its folder is
-	// resolved as agent.WorkspacePath does (core.NewPath). The path itself
-	// is kept as written, so a link of the project is read as a link.
 	if !core.Within(root, target) {
-		return "", fmt.Errorf("invalid path in the copy: %q", relative)
-	}
-	if _, err := core.NewPath(root, filepath.Dir(target)); err != nil {
 		return "", fmt.Errorf("invalid path in the copy: %q", relative)
 	}
 	return target, nil
@@ -797,7 +911,24 @@ func moveToTrash(root, trash, relative, stamp string) error {
 	return nil
 }
 
-// TrashDir is where a copy puts the files it removes.
+// trashAge is how long the files a copy removed can be taken back.
+const trashAge = 30 * 24 * time.Hour
+
+// pruneTrash removes the copies' folders older than trashAge. A folder
+// whose name does not start with a copy's date is not one: it stays.
+func pruneTrash(trash string, now time.Time) {
+	const layout = "2006-01-02 15.04.05"
+	entries, _ := os.ReadDir(trash)
+	for _, entry := range entries {
+		if name := entry.Name(); entry.IsDir() && len(name) > len(layout) {
+			if at, err := time.ParseInLocation(layout, name[:len(layout)], time.Local); err == nil && now.Sub(at) > trashAge {
+				os.RemoveAll(filepath.Join(trash, name))
+			}
+		}
+	}
+}
+
+// TrashDir is where a copy puts the files it removes, for trashAge.
 func TrashDir() string {
 	dir, err := os.UserCacheDir()
 	if err != nil {

@@ -28,8 +28,8 @@ func TestProjectMenuIsTheSameEverywhere(t *testing.T) {
 		repo   bool
 		want   string
 	}{
-		{"this computer", localTarget, false, all + ", Rename, Remove from 1loop"},
-		{"this computer, Git", localTarget, true, git + all + ", Rename, Remove from 1loop"},
+		{"this computer", localTarget, false, all + ", Transfer to another device…, Rename, Remove from 1loop"},
+		{"this computer, Git", localTarget, true, git + all + ", Transfer to another device…, Rename, Remove from 1loop"},
 		{"SSH machine", sshTarget("box"), true, all + ", Remove from 1loop"},
 		{"server", serverTarget(server), false, all},
 		{"server, Git", serverTarget(server), true, git + all},

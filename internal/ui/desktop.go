@@ -48,6 +48,7 @@ import (
 	"1loop/internal/keyring"
 	"1loop/internal/loopy"
 	"1loop/internal/platform"
+	"1loop/internal/projectsync"
 	"1loop/internal/remoteapi"
 	registry "1loop/internal/settings"
 	"1loop/internal/sshmachine"
@@ -79,6 +80,11 @@ type conversation struct {
 	// it ends (chats.go). Saved, so a turn cut off by a restart shows so.
 	ReportTo []string `json:"reportTo,omitempty"`
 	hops     int      // messages between chats since the user last wrote (agent.TurnHops)
+	// Away: it was transferred, or is being: it starts nothing here
+	// (transfer_host.go).
+	Away     *projectsync.Away `json:"away,omitempty"`
+	Twin     *projectsync.Away `json:"twin,omitempty"` // where its copy is, which went on from it (projectsync.Stay)
+	lastLeft *chatRun          // the run that ended since it was asked to pause
 
 	panel     *panelState // its side panel while 1loop runs (live tabs, terminals included)
 	failed    bool        // its last run failed and the user has not looked at it since: the tray says so
@@ -88,7 +94,6 @@ type conversation struct {
 
 	run     *chatRun        // the agent loop working on this chat, if any
 	asking  *questionCard   // the model's questions while they wait, this computer's or a server's (questions.go)
-	moving  bool            // paused to move to another device: it starts nothing (chat_move.go)
 	handoff *pendingHandoff // how the next turn's new model receives the chat
 	queue   []agent.Message // Enter while it runs: the next turns
 	steer   []agent.Message // Ctrl+Enter while it runs: joins at the next step
@@ -122,7 +127,9 @@ type chatRun struct {
 	started         time.Time
 	pause           *agent.PauseSignal
 	ended           chan struct{} // closed once the run is over
-	paused          bool          // it ended between two steps, to move
+	paused          bool          // it ended between two steps, to be transferred
+	cut             bool          // it was stopped in a step, for the same reason
+	leaving         bool          // it was asked to: what it had left to do is looked at once it ended
 }
 
 // desktopUI is one 1loop window: its widgets, the chat it shows, its
@@ -192,6 +199,15 @@ type desktopUI struct {
 	filesAttaching  int
 	editing         *queueEdit // a queued message being edited in the prompt
 	editBar         *fyne.Container
+	awayBar         *fyne.Container // the open chat is on another device (transfer_view.go)
+	awayText        *flowText
+	awayActions     *fyne.Container
+	transferStrip   *fyne.Container // the transfers that go on, over Settings
+	transferRow     *tapRow
+	workRow         *tapRow // sends every agent at work elsewhere
+	transferLine    *transferBar
+	transferDrawn   func([]projectsync.Progress) // draws their open dialog
+	transferCompare func()                       // compares again for the open dialog that offers one
 	queueTray       *fyne.Container
 	questionSlot    *fyne.Container // the open chat's questions, above the composer (questions.go)
 	shownQuestions  *questionCard   // what questionSlot shows, nil when nothing
@@ -338,9 +354,20 @@ type desktopApp struct {
 	saveLock         sync.Mutex // one write at a time, the newest state last
 	saveCount        int        // states handed to persist
 	saveDone         int        // the newest one written (under saveLock)
+	saveFailed       error      // what the last write said (under saveLock)
 	saveError        string
-	stateProblem     string // why the saved state could not be read, said once the window is up
-	stateBlocked     bool   // the unreadable state could not be put aside: never write over it
+	transfers        *projectsync.Transfers // chats and projects from and to other devices (transfer_host.go)
+	leader           projectsync.Leader     // those led from this computer (transfer_view.go)
+	transfersOnce    sync.Once
+	transfersTaken   bool                    // those the last stop interrupted go on
+	transfersShown   bool                    // their progress is being drawn
+	transferAll      bool                    // they are every agent at work here
+	transferOpen     map[string]func(string) // shows what each brought, where it went
+	transferPlaces   map[string]func(string) // lists what each brought as it was (keepPlaces)
+	copiesMuted      map[string]bool         // the projects whose copy on another device is not said
+	identity         string                  // this computer's, for the devices it is paired with
+	stateProblem     string                  // why the saved state could not be read, said once the window is up
+	stateBlocked     bool                    // the unreadable state could not be put aside: never write over it
 	ctx              context.Context
 	shutdown         context.CancelFunc
 	plan             agent.PlanUsage          // Claude Code connection: the subscription windows in use
@@ -1268,7 +1295,7 @@ func (ui *desktopUI) buildFooter() fyne.CanvasObject {
 	// to the chat, not to the message being written (#434).
 	ui.questionSlot = container.New(&questionSlotLayout{gap: 8})
 	ui.questionSlot.Hide()
-	stack := container.New(layout.NewCustomPaddedVBoxLayout(0), ui.buildLendBar(), padded(0, 6, 4, 4, contextRow), ui.buildCommandMenu(), ui.questionSlot, ui.queueTray, composer)
+	stack := container.New(layout.NewCustomPaddedVBoxLayout(0), ui.buildLendBar(), ui.buildAwayBar(), padded(0, 6, 4, 4, contextRow), ui.buildCommandMenu(), ui.questionSlot, ui.queueTray, composer)
 	return padded(0, 0, 24, 24, container.New(columnLayout{width: 760, inset: 0}, padded(0, 18, 0, 0, stack)))
 }
 
@@ -1550,8 +1577,11 @@ func (ui *desktopUI) runStarted(chat *conversation, run *chatRun) {
 func (ui *desktopUI) runEnded(chat *conversation, ended string) {
 	ui = ui.viewOf(chat) // the window showing it (windows.go)
 	run := chat.run
-	if run != nil && run.stopped {
+	if run != nil && run.stopped && !run.paused {
 		ended = "stopped"
+	}
+	if run != nil && run.leaving {
+		chat.lastLeft = run
 	}
 	if run != nil {
 		platform.Devf("run", "end %q [%s]: %s after %s, on screen %v", chat.Title, chat.ID, ended, time.Since(run.started).Round(time.Millisecond), chat == ui.current)
@@ -1593,7 +1623,7 @@ func (ui *desktopUI) runEnded(chat *conversation, ended string) {
 	// So does another chat's message or 1loop's note a failed turn never
 	// read: a subchat's report, left there, was never heard (#584).
 	failed := run != nil && !run.stopped && ended == "stopped"
-	if (ended == "done" || failed && slices.ContainsFunc(chat.steer, func(m agent.Message) bool { return m.Internal || m.From != nil })) && !chat.moving {
+	if (ended == "done" || failed && slices.ContainsFunc(chat.steer, func(m agent.Message) bool { return m.Internal || m.From != nil })) && !chat.Away.Holds() {
 		if next, ok := ui.takeNext(chat); ok {
 			ui.startIn(chat, next, "")
 			ui.save()
@@ -1705,6 +1735,10 @@ func (ui *desktopUI) submit() {
 			return
 		}
 	}
+	if chat != nil && chat.Away != nil && chat.run == nil {
+		ui.ready() // says where it is
+		return
+	}
 	if chat != nil && chat.handoff == nil && agent.HandoffNeeded(ui.runConfig(chat), chat.History) && (text != "" || len(ui.attachments)+len(ui.fileAttachments)+len(chat.queue) > 0) {
 		ui.askHandoff(chat, ui.submit)
 		return
@@ -1776,6 +1810,9 @@ func (ui *desktopUI) ready() bool {
 
 // notReady is why a message cannot be sent now ("" when it can).
 func (ui *desktopUI) notReady() string {
+	if ui.current != nil && ui.current.Away != nil {
+		return projectsync.AwayText(ui.current.Away)
+	}
 	if ui.modelsLoading {
 		return "The models are still loading."
 	}
@@ -1866,8 +1903,8 @@ func (ui *desktopUI) chatTasks(chat *conversation) *agent.BackgroundTasks {
 
 // startIn runs the agent loop for a message in chat (a new chat when nil).
 func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id string) {
-	ui = ui.viewOf(chat)            // the window showing it (windows.go); nil: a new chat in this one
-	if chat != nil && chat.moving { // it goes on with the chat, wherever that is
+	ui = ui.viewOf(chat)                  // the window showing it (windows.go); nil: a new chat in this one
+	if chat != nil && chat.Away.Holds() { // it waits with the chat, for when it goes on here
 		chat.queue = append(chat.queue, messageValue)
 		ui.renderQueue()
 		return
@@ -1987,7 +2024,7 @@ func (ui *desktopUI) startIn(chat *conversation, messageValue agent.Message, id 
 			turn.finish()
 			defer ui.finishMove(chat, cfg.Move) // after runEnded: its note starts the next turn
 			ended := "done"
-			if errors.Is(err, agent.ErrPaused) {
+			if errors.Is(err, agent.ErrPaused) || run.cut && err != nil {
 				run.paused = true
 			} else if err != nil {
 				ended = "stopped"
@@ -2152,7 +2189,8 @@ func (ui *desktopUI) compactChat(focus string) {
 	history := append([]agent.Message(nil), chat.History...)
 	turn := ui.newTurn(chat, cfg)
 	turn.show(agent.Activity{State: "compact"})
-	ui.runStarted(chat, &chatRun{cancel: cancel, turn: turn})
+	run := &chatRun{cancel: cancel, turn: turn}
+	ui.runStarted(chat, run)
 	pump := &eventPump{handle: turn.handle}
 	go func() {
 		defer cancel()
@@ -2163,7 +2201,9 @@ func (ui *desktopUI) compactChat(focus string) {
 				return
 			}
 			ended := "done"
-			if err != nil {
+			if err != nil && run.cut { // it leaves for another device: nothing is lost
+				run.stopped = false
+			} else if err != nil {
 				ended = "stopped"
 				if ctx.Err() != context.Canceled {
 					ui.runFailed(chat)
@@ -2372,6 +2412,7 @@ func (ui *desktopUI) refreshModels() {
 				}
 			}()
 			ui.modelsLoading = false
+			defer ui.resumeTransfers()
 			ui.choices = map[string]agent.ModelChoice{}
 			ui.model.Details = map[string]string{}
 			ui.modelUnavailable = map[string]string{}
@@ -2515,6 +2556,9 @@ type savedState struct {
 	// Projects' default models for their new chats (#771), by target and
 	// folder (projectEnvKey); a server's projects keep theirs on the server.
 	ProjectModels map[string]remoteapi.ProjectModel `json:"projectModels,omitempty"`
+	// The projects whose copy on another device is not said any more
+	// (transfer_view.go).
+	CopiesMuted map[string]bool `json:"copiesMuted,omitempty"`
 }
 
 // save writes the state shortly after the last change, so bursts of
@@ -2557,6 +2601,33 @@ func writeChats(w io.Writer, written *int64, before []byte, chats []*conversatio
 // freeze the window for as long as it took. wait is for closing, when the
 // file must be on disk before the process ends.
 func (ui *desktopUI) persist(wait bool) {
+	ui = ui.mainView()
+	write := ui.stateWrite()
+	if write == nil {
+		return
+	}
+	report := func(err error) {
+		if err != nil && err.Error() != ui.saveError && ui.ctx.Err() == nil {
+			ui.notice("Unable to save", err.Error()) // once per distinct problem
+		}
+		ui.saveError = ""
+		if err != nil {
+			ui.saveError = err.Error()
+		}
+	}
+	if wait {
+		report(write())
+		return
+	}
+	go func() {
+		err := write()
+		fyne.Do(func() { report(err) })
+	}()
+}
+
+// stateWrite takes the state as it is now and gives what writes it, for any
+// goroutine; nil when nothing is saved.
+func (ui *desktopUI) stateWrite() func() error {
 	ui = ui.mainView() // its settings are the ones kept; the other windows are listed
 	started := time.Now()
 	if ui.saveTimer != nil {
@@ -2564,10 +2635,10 @@ func (ui *desktopUI) persist(wait bool) {
 		ui.saveTimer = nil
 	}
 	if ui.statePath == "" { // the browser client: its chats are the server's (web_js.go)
-		return
+		return nil
 	}
 	if ui.stateBlocked {
-		return
+		return nil
 	}
 	remote := ui.remoteEnabled
 	// Everything but the chats is small, and holds maps the settings edit:
@@ -2621,6 +2692,7 @@ func (ui *desktopUI) persist(wait bool) {
 		ui.pinned,
 		ui.keyedList(),
 		ui.projectModels,
+		ui.copiesMuted,
 	})
 	for _, view := range ui.allPanes() {
 		if view.panel != nil {
@@ -2632,16 +2704,16 @@ func (ui *desktopUI) persist(wait bool) {
 		chats[i] = &conversation{ID: chat.ID, Title: chat.Title, Config: chat.Config, Panel: chat.Panel,
 			History: append([]agent.Message{}, chat.History...), Items: append([]agent.ChatItem{}, chat.Items...), Todo: chat.Todo.Copy(), Goal: chat.Goal.Copy(), Cache: chat.Cache.Copy(), Compaction: chat.Compaction.Copy(),
 			Version: chat.Version, Versions: copyVersions(chat.Versions), ContextUsage: chat.ContextUsage,
-			Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
+			Away: chat.Away.Copy(), Twin: chat.Twin.Copy(), Subchat: chat.Subchat.Copy(), ReportTo: append([]string(nil), chat.ReportTo...)} // its parent: forgetting it detached every subchat on restart (#356)
 	}
 	ui.saveCount++
 	count, path := ui.saveCount, ui.statePath
 	snapshot := time.Since(started) // what the interface's thread spent on this save
-	write := func() {
+	return func() error {
 		ui.saveLock.Lock()
 		defer ui.saveLock.Unlock()
 		if count < ui.saveDone {
-			return // a newer state is already on disk
+			return ui.saveFailed // a newer state is already on disk
 		}
 		ui.saveDone = count
 		// The chats go into the place the head keeps for them, encoded and
@@ -2664,25 +2736,8 @@ func (ui *desktopUI) persist(wait bool) {
 		}
 		platform.Devf("app", "state saved: %d chats, %d KiB, %s in all, %s of it on the interface's thread (error: %v)",
 			len(chats), written>>10, time.Since(started).Round(time.Millisecond), snapshot.Round(10*time.Microsecond), err)
-		report := func() {
-			if err != nil && err.Error() != ui.saveError && ui.ctx.Err() == nil {
-				ui.notice("Unable to save", err.Error()) // once per distinct problem
-			}
-			ui.saveError = ""
-			if err != nil {
-				ui.saveError = err.Error()
-			}
-		}
-		if wait {
-			report()
-		} else {
-			fyne.Do(report)
-		}
-	}
-	if wait {
-		write()
-	} else {
-		go write()
+		ui.saveFailed = err
+		return err
 	}
 }
 
@@ -2798,6 +2853,7 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 	ui.theme = themeChoice{theme: state.Theme, accent: state.Accent}
 	ui.projectThemes = state.ProjectThemes
 	ui.sideRank, ui.pinned = state.SidebarRank, state.Pinned
+	ui.copiesMuted = state.CopiesMuted
 	if state.ShaderFPS != "" {
 		shaderFPS = state.ShaderFPS
 	}
@@ -2843,7 +2899,9 @@ func (ui *desktopUI) loadFrom(state savedState, err error) {
 		chat.Items = upgradeItems(chat.Items)
 		chat.Versions = agent.ExpandVersions(chat.Versions, chat.History, chat.Items)
 		chat.todoCount = len(chat.Todo.Snapshot())
-		if len(chat.ReportTo) > 0 { // its turn was to report when 1loop closed: cut off (#584)
+		if chat.Away != nil { // the end of its transfer says what becomes of it
+			chat.Away.Cut = chat.Away.Cut || chat.Away.Working && chat.Away.State == projectsync.Leaving
+		} else if len(chat.ReportTo) > 0 { // its turn was to report when 1loop closed: cut off (#584)
 			item := agent.CutOffTurn(chat.Config, "1loop closed", false, false).Item
 			item.ID = core.Identifier()[:16]
 			chat.Items = append(chat.Items, item)

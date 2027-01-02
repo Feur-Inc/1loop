@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"fmt"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -97,6 +98,53 @@ func TestGlideFadeCutShort(t *testing.T) {
 	for key, row := range again {
 		if row.alpha != 1 {
 			t.Errorf("%s: alpha %v after the second rendering", key, row.alpha)
+		}
+	}
+}
+
+// A project unfolding on many chats pushes the rows after it down over them:
+// each chat shows once that row is past it, not under its text.
+func TestGlideUnfoldClearsRows(t *testing.T) {
+	test.NewTempApp(t)
+	animationsOff = false
+	glide := newGlideLayout()
+	list := container.New(glide)
+	list.Resize(fyne.NewSize(200, 400))
+	render := func(keys ...string) map[string]*tapRow {
+		rows := map[string]*tapRow{}
+		list.RemoveAll()
+		glide.begin()
+		for _, key := range keys {
+			row := newRow(key, nil, styleNav, func() {})
+			rows[key] = row
+			glide.key(row, key)
+			list.Add(row)
+		}
+		glide.end(list)
+		return rows
+	}
+	render("project", "after")
+	unfolded := []string{"project"}
+	for i := range 40 {
+		unfolded = append(unfolded, fmt.Sprintf("chat %d", i))
+	}
+	rows := render(append(unfolded, "after")...)
+	stopMotion(&glide.anim)
+	for _, p := range []float32{0, 0.25, 0.5, 0.9, 1} {
+		glide.step(p)
+		shown, top := 0, rows["after"].Position().Y
+		for _, key := range unfolded[1:] {
+			row := rows[key]
+			if row.alpha == 0 {
+				continue
+			}
+			shown++
+			if p < 1 && row.Position().Y+row.Size().Height > top {
+				t.Fatalf("at %v, %q shows at %v under the row at %v", p, key, row.Position().Y, top)
+			}
+		}
+		if p == 0.5 && shown == 0 || p == 1 && shown != 40 {
+			t.Errorf("at %v, %d chats show", p, shown)
 		}
 	}
 }

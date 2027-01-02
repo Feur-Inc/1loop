@@ -47,7 +47,7 @@ func TestSidebarSubchatGuides(t *testing.T) {
 	ui.chatByID("two").Subchat.Unseen = true
 	ui.chatByID("three").Subchat.Ended = agent.SubchatFailed
 	ui.chatByID("three").Subchat.Unseen = true
-	ui.subchatsShown = map[string]bool{"here": true} // four subchats: unfolded by hand (#426)
+	ui.subchatsShown = map[string]bool{"chat:here": true} // four subchats: unfolded by hand (#426)
 	ui.renderChats()
 	guides := guidesOf(ui)[1:] // after the summary row's
 	if len(guides) != 4 {

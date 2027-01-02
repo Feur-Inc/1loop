@@ -288,7 +288,7 @@ type desktopUI struct {
 	windowGlasses []*elementGlass   // blurred backgrounds owned by this window, removed when it closes
 	searchRow     *tapRow
 	find          *chatFind
-	subchatsShown map[string]bool           // chats whose many subchats the user unfolded (true) or folded (false), by ID
+	subchatsShown map[string]bool           // chats whose many subchats the user unfolded (true) or folded (false), by chatKey
 	registered    []*desktop.CustomShortcut // the shortcuts' keys the window has
 	pane          *paneLayout
 	sideHandle    *sidebarHandle
@@ -389,7 +389,7 @@ type desktopApp struct {
 	refCache          map[string]*referenceCache // what was read of each, by owner/name#N
 	shortcutKeys      map[string]string          // shortcut → key, where the user chose another than its default
 	allChatsShown     map[string]bool            // projects whose every chat is listed
-	worktreesShown    map[string]bool            // projects whose worktrees are unfolded
+	worktreesShown    map[string]bool            // projects whose worktrees are unfolded, by groupKey
 	foldedProjects    map[string]bool
 	sidebarWidth      float32 // dragged to, independent of window size; 0: the default
 
